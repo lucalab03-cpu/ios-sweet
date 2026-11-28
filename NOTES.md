@@ -2060,3 +2060,20 @@ turns out to be Metal's.
 - fix32 = drop di sola misura (`drop-fix32.zip`): `glargs` con `touch_lat=1` (riga `tl: g` per frame: inizio e fine,
   in us) e `glslow=20000` (riga `tl: slow NOME US at US` per ogni chiamata GL da 20 ms in su). Nessun build nuovo:
   servono `sweet-bundle-fix30.zip` (che ha `drop/`) e il dropbox fix30 per l'outbox.list.
+
+### 2026-11-28 17:45 — il GPU e' al 99%: fix33, nome e tetto di banda (M1+M2)
+- Il log del kernel (`log-area.bin`, 17:21) dice: `256 chains in 318 ms: GPU 314 ms (slot 0 308, slot 1 6), both slots
+  at once 0 ms, longest 26 ms, waiting in the queue 7480 ms, 0 faults, 0 resets, 823 MHz`. Il GPU e' saturo, i due slot
+  non si sovrappongono mai, e 99 catene singole da 8-32 ms (gruppi di 4-6 con la stessa durata).
+- Stessa sessione: i client chiedono **mode 3** (`queued, it keeps its imported pages coherent itself`): il ciclo di
+  store degli importati della 0173 **non gira mai** per loro. Il guadagno 310 -> 51 us viene dal riuso con lo stesso
+  indirizzo (niente ricostruzione dell'address space a ogni CREATE_BO), non dallo store: `sweetmalistore=1` e' un no-op
+  per backboardd. Correzione a quanto scritto il 17:25.
+- fix33 (una misura, un drop): `glchain=1` — `sweet_drm_chain_watch()`/`sweet_drm_chain_draws()` in sweet.drm.c,
+  `chain_tag()` in eagl.c scrive per ogni SUBMIT `jc ADDR US us kind draws A..B frame N fb X tex Y WxH surface|texture`,
+  senza forzare flush (le catene restano quelle dei frame). `tools/gpuprofile.py` unisce le righe `jc` con le
+  `SWEET MALI: chain ADDR ... took US us` della 0172 e aggrega per target: chi sono le catene da 24-26 ms.
+- `glbench=N`: una volta, tre frame dopo l'avvio, N copie di una superficie piena (lettura+scrittura) e N clear, con
+  glFinish, a 828x1792 o alla dimensione del primo framebuffer di display visto: il tetto di banda contro cui leggere
+  "1,24 ms a catena".
+- `payload-fix31-lat.bin` (ahead=8 invece di 32, solo latenza percepita) costruito in `C:\Users\lucal\Downloads`.

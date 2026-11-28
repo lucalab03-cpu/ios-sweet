@@ -1292,6 +1292,92 @@ static void shots_at_frame_end(struct eagl *e);
 static void chain_batch_end(struct eagl *e, const char *why);
 static struct image *timed_shot_due(struct eagl *e);
 static void timed_shot_take(struct eagl *e, struct image *display);
+/*
+ * fix33 (measurement): what the GPU can move, at the size the frames are drawn at -- "1.24 ms a chain" means nothing
+ * without a ceiling to read it against. glbench=N: N copies of a full surface (a write and a read each, the way a
+ * chain's writeback and preload do), then N clears, at the largest framebuffer seen (828x1792 until one is). Once,
+ * three frames in: the GPU is waited for there and then, and it says so.
+ */
+static unsigned bench_times;
+static bool bench_done;
+
+static void
+gpu_benchmark(struct eagl *e)
+{
+	GLuint textures[2] = { 0, 0 }, framebuffers[2] = { 0, 0 };
+	GLint w = 828, h = 1792, was = 0, viewport[4] = { 0, 0, 0, 0 }, box[4] = { 0, 0, 0, 0 }, texture = 0;
+	GLboolean boxed;
+	uint64_t began, took;
+	unsigned long long bytes;
+	unsigned i;
+
+	if (bench_done || bench_times == 0 || e->frames < 3) {
+		return;
+	}
+	bench_done = true;
+	for (i = 0; i < e->image_count; i++) {
+		if (e->images[i].target && e->images[i].width >= 1000 && e->images[i].height >= 2000) {
+			w = (GLint)e->images[i].width;
+			h = (GLint)e->images[i].height;
+			break;
+		}
+	}
+	glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &was);
+	glGetIntegerv(GL_VIEWPORT, viewport);
+	boxed = glIsEnabled(GL_SCISSOR_TEST);
+	glGetIntegerv(GL_SCISSOR_BOX, box);
+	glGetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
+	glDisable(GL_SCISSOR_TEST);
+	glViewport(0, 0, w, h);
+	glGenTextures(2, textures);
+	glGenFramebuffers(2, framebuffers);
+	for (i = 0; i < 2; i++) {
+		glBindTexture(GL_TEXTURE_2D, textures[i]);
+		glTexImage2D(GL_TEXTURE_2D, 0, 0x8058 /* GL_RGBA8 */, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffers[i]);
+		glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, textures[i], 0);
+		if (glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+			say("gb: a framebuffer of ours at %dx%d is not complete: no benchmark\n", w, h);
+			goto restore;
+		}
+	}
+	glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffers[0]);
+	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffers[1]);
+	began = now_us();
+	for (i = 0; i < bench_times; i++) {
+		glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+	}
+	glFinish();
+	took = now_us() - began;
+	bytes = (unsigned long long)bench_times * (unsigned long long)w * (unsigned long long)h * 8;
+	say("gb: copy %dx%d (read and write): x %u in %llu us, %llu MB/s; one copy %llu MB\n", w, h, bench_times,
+	    (unsigned long long)took, took != 0 ? bytes * 1000000 / (took * 1048576) : 0,
+	    (unsigned long long)w * (unsigned long long)h * 8 / 1048576);
+	glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffers[1]);
+	glClearColor(0.25f, 0.5f, 0.75f, 1.0f);
+	began = now_us();
+	for (i = 0; i < bench_times; i++) {
+		glClear(GL_COLOR_BUFFER_BIT);
+	}
+	glFinish();
+	took = now_us() - began;
+	bytes = (unsigned long long)bench_times * (unsigned long long)w * (unsigned long long)h * 4;
+	say("gb: clear %dx%d (write): x %u in %llu us, %llu MB/s; one clear %llu MB\n", w, h, bench_times,
+	    (unsigned long long)took, took != 0 ? bytes * 1000000 / (took * 1048576) : 0,
+	    (unsigned long long)w * (unsigned long long)h * 4 / 1048576);
+restore:
+	glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)was);
+	glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+	glScissor(box[0], box[1], box[2], box[3]);
+	if (boxed) {
+		glEnable(GL_SCISSOR_TEST);
+	}
+	glBindTexture(GL_TEXTURE_2D, (GLuint)texture);
+	glDeleteTextures(2, textures);
+	glDeleteFramebuffers(2, framebuffers);
+}
+
 static void
 frame_end(struct eagl *e, bool finished)
 {
@@ -1355,6 +1441,7 @@ frame_end(struct eagl *e, bool finished)
 		sweet_frame_mark();     /* ios-sweet: the shim cleans the big host imports again at the next frame's first SUBMIT */
 	}
 	after = now_us();
+	gpu_benchmark(e);         /* fix33: the GPU's own ceiling, once (glbench=N) */
 	e->in_frame = false;
 	e->frames++;
 	{
@@ -1524,15 +1611,53 @@ count_spans(struct eagl *e, GLenum mode, GLsizei count)
 static void (*chain_tag_fn)(const char *);
 static bool chain_tagged;
 
+/*
+ * fix33: the same tag on every SUBMIT, not only while a trace runs (glchain=1 in /var/sweet/glargs): the framebuffer,
+ * the texture drawn into and its size, and how many draws the chain carries, so that each chain the kernel finds slow
+ * (0172 names it by address) has a name. Nothing is forced to flush here: the chains stay the frames' own. One string
+ * when the framebuffer changes, two stores a draw.
+ */
+static int chain_watch_on;
+static void (*chain_watch_fn)(int);
+static void (*chain_draws_fn)(unsigned long);
+static unsigned chain_tag_framebuffer, chain_tag_texture;
+static bool chain_watch_tagged;
+
 static void
 chain_tag(struct eagl *e)
 {
-	static bool looked;
+	static bool looked, watching;
 	char tag[160];
+	GLint w = 0, h = 0;
+	struct image *image;
 
 	if (!looked) {
 		looked = true;
 		chain_tag_fn = (void (*)(const char *))dlsym(RTLD_DEFAULT, "sweet_drm_chain_tag");
+		chain_watch_fn = (void (*)(int))dlsym(RTLD_DEFAULT, "sweet_drm_chain_watch");
+		chain_draws_fn = (void (*)(unsigned long))dlsym(RTLD_DEFAULT, "sweet_drm_chain_draws");
+	}
+	if (chain_watch_on && chain_tag_fn != NULL && chain_watch_fn != NULL && chain_draws_fn != NULL) {
+		if (!watching) {
+			watching = true;
+			chain_watch_fn(1);
+			say("redwood-gl: glchain: a line for every SUBMIT, with its target and the draws it carries\n");
+		}
+		chain_draws_fn((unsigned long)e->draws);
+		if (!chain_watch_tagged || e->framebuffer != chain_tag_framebuffer || e->colour != chain_tag_texture) {
+			image = e->colour != 0 ? image_of(e, e->colour) : NULL;
+			if (image != NULL) {
+				w = image->width;
+				h = image->height;
+			}
+			snprintf(tag, sizeof(tag), "frame %u fb %u tex %u %dx%d %s", e->frames + 1, e->framebuffer, e->colour,
+			    w, h, image != NULL && image->surface != NULL ? "surface" : "texture");
+			chain_tag_fn(tag);
+			chain_watch_tagged = true;
+			chain_tag_framebuffer = e->framebuffer;
+			chain_tag_texture = e->colour;
+		}
+		return;
 	}
 	if (chain_tag_fn == NULL) {
 		return;
@@ -5386,6 +5511,10 @@ install(void)
 		vcm_plain_on = strstr(arguments, "glvcmplain=1") != NULL;
 		frame_lines = strstr(arguments, "glframes=1") != NULL;
 		frame_stats = strstr(arguments, "glstats=1") != NULL;
+		chain_watch_on = strstr(arguments, "glchain=1") != NULL;
+		if ((argument = strstr(arguments, "glbench=")) != NULL) {
+			bench_times = (unsigned)strtoul(argument + 8, NULL, 10);
+		}
 		latency_lines = strstr(arguments, "touch_lat=1") != NULL;
 		if ((argument = strstr(arguments, "glslow=")) != NULL) {
 			slow_calls_us = strtoull(argument + 7, NULL, 10);

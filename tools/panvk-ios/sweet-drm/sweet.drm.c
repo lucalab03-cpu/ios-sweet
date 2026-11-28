@@ -55,6 +55,30 @@ sweet_drm_chain_tag(const char *tag)
 	}
 }
 
+/*
+ * fix33: the tag on every SUBMIT, not only while a trace runs (glchain=1 in /var/sweet/glargs): the kernel's 0172
+ * names a slow chain by its address and says how long it took; this says what it draws into, of what size, and how
+ * many draws it carries. No flush is forced here -- the chains are the ones the frames make anyway, so the times stay
+ * the frames' own. One truncate a boot, two stores a draw, one line a SUBMIT.
+ */
+static int chain_watch;
+static unsigned long chain_draws, chain_draws_logged;
+__attribute__((visibility("default"))) void sweet_drm_chain_watch(int on);
+__attribute__((visibility("default"))) void
+sweet_drm_chain_watch(int on)
+{
+	if (on && !chain_watch) {
+		truncate("/var/tmp/sweetdrm-chains.log", 0);
+	}
+	chain_watch = on;
+}
+__attribute__((visibility("default"))) void sweet_drm_chain_draws(unsigned long draws);
+__attribute__((visibility("default"))) void
+sweet_drm_chain_draws(unsigned long draws)
+{
+	chain_draws = draws;
+}
+
 /* OpenGL ES self-coherency (below, at the host imports) */
 static int gl_self_coherent;
 static void hosts_flush(const uint32_t *handles, uint32_t count);
@@ -1057,6 +1081,7 @@ drmIoctl(int fd, unsigned long request, void *arg)
 		static FILE *chains;
 		uint64_t jc;
 		uint32_t req;
+		unsigned long first;
 
 		memcpy(&jc, arg, sizeof(jc));
 		memcpy(&req, (const uint8_t *)arg + 36, sizeof(req));
@@ -1064,9 +1089,17 @@ drmIoctl(int fd, unsigned long request, void *arg)
 			chains = fopen("/var/tmp/sweetdrm-chains.log", "a");
 		}
 		if (chains != NULL) {
-			fprintf(chains, "jc %#llx %s %s\n", (unsigned long long)jc, (req & 1) ? "fragment" : "vertex/tiler", chain_tag);
+			if (chain_watch) {
+				first = chain_draws >= chain_draws_logged ? chain_draws_logged + 1 : chain_draws;
+				fprintf(chains, "jc %#llx %llu us %s draws %lu..%lu %s\n", (unsigned long long)jc, time_us(),
+				    (req & 1) ? "fragment" : "vertex/tiler", first, chain_draws, chain_tag);
+			} else {
+				fprintf(chains, "jc %#llx %s %s\n", (unsigned long long)jc,
+				    (req & 1) ? "fragment" : "vertex/tiler", chain_tag);
+			}
 			fflush(chains);
 		}
+		chain_draws_logged = chain_draws;
 	}
 	if (gl_self_coherent && number == PANFROST_SUBMIT_NR) {
 		/* struct drm_panfrost_submit: u64 bo_handles at 24, u32 bo_handle_count at 32 (fix15) */

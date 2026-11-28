@@ -10,6 +10,10 @@ They assume the layout of that session (`/home/claude/in`, `/home/claude/out`); 
   handed out again, runs mapped whole, imports stored once per group (`--set sweetmalistore=1` for the old way).
 - `make-fix32.sh BUNDLE.zip [OUT] [PREV-DROP]`: measurement drop only (kernel and shim unchanged): `glargs` adds
   `touch_lat=1` (when every frame began and ended) and `glslow=20000` (every GL call of 20 ms or more, by name).
+- `make-fix33.sh ARTIFACT.zip [OUT] [PREV-DROP]`: the GPU plan's first round, one drop: `glchain=1` (a line for every
+  SUBMIT with its target, size and draws, which `tools/gpuprofile.py` joins with the kernel's slow chains) and
+  `glbench=8` (8 full-surface copies and 8 clears, timed on the GPU: the memory ceiling to read the chain times against).
+  Takes a bundle (has `drop/`) or the mesa-ios artifact alone (with PREV-DROP for the rest).
 - `make-fix19.sh`: example of a root.cmd with `sweetjob remove` and two `sweetstack prof` runs.
 - `make-fix30.sh BUNDLE.zip [OUT] [PREV-DROP]`: 0172/`sweetdrm-time.log` checks, drop-fix30 (no census, no trace, the
   two render-thread profiles); works with or without `zip`/`strings` (falls back to python's zipfile and `grep -a`).
