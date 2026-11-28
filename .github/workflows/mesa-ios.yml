@@ -45,7 +45,11 @@ jobs:
       - name: Build
         run: |
           cd mesa-25.0.7
-          ninja -C build src/gallium/targets/osmesa/libOSMesa.8.dylib 2>&1 | tail -150
+          if ! ninja -C build src/gallium/targets/osmesa/libOSMesa.8.dylib > build.log 2>&1; then
+            tail -80 build.log
+            grep -m 8 -E "error:|FAILED:" build.log | while IFS= read -r line; do echo "::error::$line"; done
+            exit 1
+          fi
           test -f build/src/gallium/targets/osmesa/libOSMesa.8.dylib
       - name: libsweet-gl, tests, wrapper
         run: |
