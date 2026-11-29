@@ -11,6 +11,9 @@ on:
       - 'tools/mesa-ios/**'
       - 'tools/sweetgl/**'
       - '.github/workflows/mesa-ios.yml'
+env:
+  DROP_SCRIPT: make-fix33.sh
+  DROP_NAME: drop-fix33
 jobs:
   build:
     runs-on: ${{ inputs.runner || 'macos-15' }}
@@ -48,7 +51,7 @@ jobs:
           p.write_text(s)
           print("u_endian.h: fallback to the compiler's __BYTE_ORDER__")
           EOF
-          flex --version; bison --version | head -1; xcrun --sdk iphoneos --show-sdk-version
+          echo "::notice::$(flex --version | head -1); $(bison --version | head -1); SDK $(xcrun --sdk iphoneos --show-sdk-version)"
       - name: Configure
         run: |
           cd mesa-25.0.7
@@ -72,31 +75,59 @@ jobs:
       - name: libsweet-gl, tests, wrapper
         run: |
           set -e
+          fail() {
+            echo "::error::$1"
+            if [ -f "$2" ]; then
+              tail -80 "$2"
+              grep -m 20 -E "error|Error|undefined|Undefined|not found|No such" "$2" | while IFS= read -r line; do echo "::error::$line"; done
+            fi
+            exit 1
+          }
           C="xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0"
           M=mesa-25.0.7/build/src/gallium/targets/osmesa/libOSMesa.8.dylib
           mkdir -p obj out/usr/local/lib out/usr/local/bin out/usr/local/libexec out/usr/lib
           cp $M out/usr/local/lib/
           install_name_tool -id /usr/local/lib/libOSMesa.8.dylib out/usr/local/lib/libOSMesa.8.dylib
-          nm -gU out/usr/local/lib/libOSMesa.8.dylib | awk '$3 ~ /^_gl/ {print substr($3, 2)}' | sort -u > obj/exported-gl.txt
-          wc -l obj/exported-gl.txt
-          nm -gU out/usr/local/lib/libOSMesa.8.dylib | grep -E 'sweet_drm_(frame_mark|import_host)' || echo "::warning::libOSMesa does not export sweet_drm_frame_mark"
+          nm -gU out/usr/local/lib/libOSMesa.8.dylib > obj/nm.txt 2>&1 || fail "nm of libOSMesa failed" obj/nm.txt
+          awk '$3 ~ /^_gl/ {print substr($3, 2)}' obj/nm.txt | sort -u > obj/exported-gl.txt
+          echo "::notice::libOSMesa exports $(wc -l < obj/exported-gl.txt | tr -d ' ') gl functions"
+          grep -E 'sweet_drm_(frame_mark|import_host)' obj/nm.txt || echo "::warning::libOSMesa does not export sweet_drm_frame_mark"
           grep -c "glEGLImageTargetTexture2DOES" obj/exported-gl.txt || echo "::warning::no glEGLImageTargetTexture2DOES export"
           python3 tools/sweetgl/mkeagl.py tools/sweetgl/eagl_slots.txt mesa-25.0.7/src/mapi/glapi/registry/gl.xml \
-            obj/exported-gl.txt tools/sweetgl/eagl.c > obj/eagl_gen.h
+            obj/exported-gl.txt tools/sweetgl/eagl.c > obj/eagl_gen.h 2> obj/mkeagl.log || fail "mkeagl.py failed" obj/mkeagl.log
           $C -O2 -dynamiclib -install_name /usr/local/lib/libsweet-gl.dylib -Iobj -Itools/sweetgl \
             -Wno-deprecated-declarations -framework CoreFoundation -framework IOKit -framework IOSurface -lobjc -lz \
             out/usr/local/lib/libOSMesa.8.dylib -o out/usr/local/lib/libsweet-gl.dylib \
-            tools/sweetgl/eagl.c tools/sweetgl/gl_osmesa.c tools/sweetgl/ca_hooks.c 2>&1 | grep -v "warning: " | head -80
-          test -f out/usr/local/lib/libsweet-gl.dylib
-          $C -O1 tools/mesa-ios/gltest/gltest.c -framework IOKit -o out/usr/local/bin/gltest
-          $C -O1 tools/drawtest/drawtest.c -o out/usr/local/bin/drawtest
-          $C -O1 tools/inject/backboardd-wrap.c -o out/usr/local/libexec/backboardd-wrap
-          $C -dynamiclib tools/inject/sweetinject.c -install_name /usr/lib/sweetinject.dylib -o out/usr/lib/sweetinject.dylib
+            tools/sweetgl/eagl.c tools/sweetgl/gl_osmesa.c tools/sweetgl/ca_hooks.c > obj/sweetgl.log 2>&1 \
+            || fail "libsweet-gl did not build" obj/sweetgl.log
+          test -f out/usr/local/lib/libsweet-gl.dylib || fail "libsweet-gl.dylib missing" obj/sweetgl.log
+          $C -O1 tools/mesa-ios/gltest/gltest.c -framework IOKit -o out/usr/local/bin/gltest > obj/gltest.log 2>&1 || fail "gltest did not build" obj/gltest.log
+          $C -O1 tools/drawtest/drawtest.c -o out/usr/local/bin/drawtest > obj/drawtest.log 2>&1 || fail "drawtest did not build" obj/drawtest.log
+          $C -O1 tools/inject/backboardd-wrap.c -o out/usr/local/libexec/backboardd-wrap > obj/wrap.log 2>&1 || fail "backboardd-wrap did not build" obj/wrap.log
+          $C -dynamiclib tools/inject/sweetinject.c -install_name /usr/lib/sweetinject.dylib -o out/usr/lib/sweetinject.dylib > obj/inject.log 2>&1 || fail "sweetinject did not build" obj/inject.log
           codesign -s - --force out/usr/local/lib/libOSMesa.8.dylib out/usr/local/lib/libsweet-gl.dylib \
-            out/usr/local/bin/gltest out/usr/local/bin/drawtest out/usr/local/libexec/backboardd-wrap out/usr/lib/sweetinject.dylib
-          otool -L out/usr/local/lib/libsweet-gl.dylib
+            out/usr/local/bin/gltest out/usr/local/bin/drawtest out/usr/local/libexec/backboardd-wrap out/usr/lib/sweetinject.dylib \
+            > obj/codesign.log 2>&1 || fail "codesign failed" obj/codesign.log
           ls -lR out
       - uses: actions/upload-artifact@v4
         with:
           name: mesa-ios
           path: out
+      - name: Drop
+        if: env.DROP_SCRIPT != ''
+        run: |
+          set -e
+          rm -rf ci-bundle ci-bundle.zip ci-drops
+          mkdir -p ci-bundle/drop ci-drops
+          cp -R out/. ci-bundle/drop/
+          printf 'mesa-ios %s\n' "$GITHUB_RUN_ID" > ci-bundle/RUNS.txt
+          (cd ci-bundle && zip -q -r ../ci-bundle.zip .)
+          sh "tools/drops/$DROP_SCRIPT" ci-bundle.zip ci-drops
+          test -d "ci-drops/$DROP_NAME" || { echo "::error::$DROP_SCRIPT made no ci-drops/$DROP_NAME"; exit 1; }
+          find "ci-drops/$DROP_NAME" -type f | sort
+          echo "::notice::drop $DROP_NAME ready: download the artifact $DROP_NAME"
+      - uses: actions/upload-artifact@v4
+        if: env.DROP_SCRIPT != ''
+        with:
+          name: ${{ env.DROP_NAME }}
+          path: ci-drops/${{ env.DROP_NAME }}
