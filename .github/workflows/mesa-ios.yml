@@ -1,8 +1,4 @@
 name: mesa-ios
-# Gallium/Panfrost (Mesa 25.0.7, OSMesa) for iOS over SweetMali, and CoreAnimation's OpenGL ES behind it
-# (tools/sweetgl, from HakiOS): libOSMesa.8.dylib with OpenGL ES contexts and IOSurface textures, libsweet-gl.dylib
-# (our EAGLContext for the window server), gltest and drawtest, and the backboardd wrapper and sweetinject that
-# load it when /var/sweet/gl exists.
 on:
   workflow_dispatch:
     inputs:
@@ -81,7 +77,6 @@ jobs:
           mkdir -p obj out/usr/local/lib out/usr/local/bin out/usr/local/libexec out/usr/lib
           cp $M out/usr/local/lib/
           install_name_tool -id /usr/local/lib/libOSMesa.8.dylib out/usr/local/lib/libOSMesa.8.dylib
-          # the gl* functions it exports, for mkeagl.py
           nm -gU out/usr/local/lib/libOSMesa.8.dylib | awk '$3 ~ /^_gl/ {print substr($3, 2)}' | sort -u > obj/exported-gl.txt
           wc -l obj/exported-gl.txt
           nm -gU out/usr/local/lib/libOSMesa.8.dylib | grep -E 'sweet_drm_(frame_mark|import_host)' || echo "::warning::libOSMesa does not export sweet_drm_frame_mark"
