@@ -24,4 +24,84 @@ jobs:
         run: |
           brew install meson ninja bison flex pkg-config python-setuptools
           pip3 install --break-system-packages mako pyyaml packaging || pip3 install mako pyyaml packaging
-          echo "$(brew
+          echo "$(brew --prefix)/opt/bison/bin:$(brew --prefix)/opt/flex/bin" >> $GITHUB_PATH
+      - name: Mesa 25.0.7
+        run: |
+          curl -sL --fail --retry 5 -o mesa.tar.xz https://archive.mesa3d.org/mesa-25.0.7.tar.xz
+          echo "592272df3cf01e85e7db300c449df5061092574d099da275d19e97ef0510f8a6  mesa.tar.xz" | shasum -a 256 -c
+          tar xJf mesa.tar.xz
+          python3 -I tools/mesa-ios/patch-mesa.py "$PWD/mesa-25.0.7" "$PWD/tools/mesa-ios"
+          python3 - <<'EOF'
+          import pathlib, re
+          p = pathlib.Path("mesa-25.0.7/src/util/u_endian.h")
+          s = p.read_text()
+          err = re.compile(r'^[ \t]*#[ \t]*error[ \t]+"UTIL_ARCH_LITTLE_ENDIAN and/or UTIL_ARCH_BIG_ENDIAN were unset\."[ \t]*$', re.M)
+          fallback = "\n".join([
+              "#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__",
+              "#undef UTIL_ARCH_LITTLE_ENDIAN",
+              "#undef UTIL_ARCH_BIG_ENDIAN",
+              "#define UTIL_ARCH_LITTLE_ENDIAN 1",
+              "#define UTIL_ARCH_BIG_ENDIAN 0",
+              "#else",
+              '#error "UTIL_ARCH_LITTLE_ENDIAN and/or UTIL_ARCH_BIG_ENDIAN were unset."',
+              "#endif",
+          ])
+          s, n = err.subn(lambda m: fallback, s)
+          if n != 1:
+              raise SystemExit("u_endian.h: #error line not found (%d)" % n)
+          p.write_text(s)
+          print("u_endian.h: fallback to the compiler's __BYTE_ORDER__")
+          EOF
+          flex --version; bison --version | head -1; xcrun --sdk iphoneos --show-sdk-version
+      - name: Configure
+        run: |
+          cd mesa-25.0.7
+          meson setup build --cross-file ../tools/mesa-ios/ios.cross --prefix /usr/local \
+            -Dbuildtype=release -Dsweet-ios=true -Dgallium-drivers=panfrost,softpipe \
+            -Dvulkan-drivers= -Dllvm=disabled -Dplatforms= -Dglx=disabled -Degl=disabled -Dgbm=disabled \
+            -Dgles1=disabled -Dgles2=enabled -Dopengl=true -Dosmesa=true -Dshared-glapi=enabled \
+            -Dshader-cache=disabled -Dxmlconfig=disabled -Dexpat=disabled -Dzstd=disabled -Dlmsensors=disabled -Dvalgrind=disabled \
+            -Dlibunwind=disabled -Dgallium-va=disabled -Dgallium-vdpau=disabled -Dgallium-xa=disabled \
+            -Dtools= -Dbuild-tests=false -Dmesa-clc=auto -Dprecomp-compiler=auto \
+            || { cat build/meson-logs/meson-log.txt | tail -80; exit 1; }
+      - name: Build
+        run: |
+          cd mesa-25.0.7
+          if ! ninja -k 0 -C build src/gallium/targets/osmesa/libOSMesa.8.dylib > build.log 2>&1; then
+            tail -100 build.log
+            grep -m 20 -E "error:|FAILED:" build.log | while IFS= read -r line; do echo "::error::$line"; done
+            exit 1
+          fi
+          test -f build/src/gallium/targets/osmesa/libOSMesa.8.dylib
+      - name: libsweet-gl, tests, wrapper
+        run: |
+          set -e
+          C="xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0"
+          M=mesa-25.0.7/build/src/gallium/targets/osmesa/libOSMesa.8.dylib
+          mkdir -p obj out/usr/local/lib out/usr/local/bin out/usr/local/libexec out/usr/lib
+          cp $M out/usr/local/lib/
+          install_name_tool -id /usr/local/lib/libOSMesa.8.dylib out/usr/local/lib/libOSMesa.8.dylib
+          # the gl* functions it exports, for mkeagl.py
+          nm -gU out/usr/local/lib/libOSMesa.8.dylib | awk '$3 ~ /^_gl/ {print substr($3, 2)}' | sort -u > obj/exported-gl.txt
+          wc -l obj/exported-gl.txt
+          nm -gU out/usr/local/lib/libOSMesa.8.dylib | grep -E 'sweet_drm_(frame_mark|import_host)' || echo "::warning::libOSMesa does not export sweet_drm_frame_mark"
+          grep -c "glEGLImageTargetTexture2DOES" obj/exported-gl.txt || echo "::warning::no glEGLImageTargetTexture2DOES export"
+          python3 tools/sweetgl/mkeagl.py tools/sweetgl/eagl_slots.txt mesa-25.0.7/src/mapi/glapi/registry/gl.xml \
+            obj/exported-gl.txt tools/sweetgl/eagl.c > obj/eagl_gen.h
+          $C -O2 -dynamiclib -install_name /usr/local/lib/libsweet-gl.dylib -Iobj -Itools/sweetgl \
+            -Wno-deprecated-declarations -framework CoreFoundation -framework IOKit -framework IOSurface -lobjc -lz \
+            out/usr/local/lib/libOSMesa.8.dylib -o out/usr/local/lib/libsweet-gl.dylib \
+            tools/sweetgl/eagl.c tools/sweetgl/gl_osmesa.c tools/sweetgl/ca_hooks.c 2>&1 | grep -v "warning: " | head -80
+          test -f out/usr/local/lib/libsweet-gl.dylib
+          $C -O1 tools/mesa-ios/gltest/gltest.c -framework IOKit -o out/usr/local/bin/gltest
+          $C -O1 tools/drawtest/drawtest.c -o out/usr/local/bin/drawtest
+          $C -O1 tools/inject/backboardd-wrap.c -o out/usr/local/libexec/backboardd-wrap
+          $C -dynamiclib tools/inject/sweetinject.c -install_name /usr/lib/sweetinject.dylib -o out/usr/lib/sweetinject.dylib
+          codesign -s - --force out/usr/local/lib/libOSMesa.8.dylib out/usr/local/lib/libsweet-gl.dylib \
+            out/usr/local/bin/gltest out/usr/local/bin/drawtest out/usr/local/libexec/backboardd-wrap out/usr/lib/sweetinject.dylib
+          otool -L out/usr/local/lib/libsweet-gl.dylib
+          ls -lR out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mesa-ios
+          path: out
