@@ -1,28 +1,27 @@
-      - name: Mesa 25.0.7
+name: mesa-ios
+# Gallium/Panfrost (Mesa 25.0.7, OSMesa) for iOS over SweetMali, and CoreAnimation's OpenGL ES behind it
+# (tools/sweetgl, from HakiOS): libOSMesa.8.dylib with OpenGL ES contexts and IOSurface textures, libsweet-gl.dylib
+# (our EAGLContext for the window server), gltest and drawtest, and the backboardd wrapper and sweetinject that
+# load it when /var/sweet/gl exists.
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: runner label (macos-15-intel when the arm64 Macs are queued)
+        required: false
+        default: macos-15
+  push:
+    paths:
+      - 'tools/mesa-ios/**'
+      - 'tools/sweetgl/**'
+      - '.github/workflows/mesa-ios.yml'
+jobs:
+  build:
+    runs-on: ${{ inputs.runner || 'macos-15' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
         run: |
-          curl -sL --fail --retry 5 -o mesa.tar.xz https://archive.mesa3d.org/mesa-25.0.7.tar.xz
-          echo "592272df3cf01e85e7db300c449df5061092574d099da275d19e97ef0510f8a6  mesa.tar.xz" | shasum -a 256 -c
-          tar xJf mesa.tar.xz
-          python3 -I tools/mesa-ios/patch-mesa.py "$PWD/mesa-25.0.7" "$PWD/tools/mesa-ios"
-          python3 - <<'EOF'
-          import pathlib, re
-          p = pathlib.Path("mesa-25.0.7/src/util/u_endian.h")
-          s = p.read_text()
-          err = re.compile(r'^[ \t]*#[ \t]*error[ \t]+"UTIL_ARCH_LITTLE_ENDIAN and/or UTIL_ARCH_BIG_ENDIAN were unset\."[ \t]*$', re.M)
-          fallback = "\n".join([
-              "#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__",
-              "#undef UTIL_ARCH_LITTLE_ENDIAN",
-              "#undef UTIL_ARCH_BIG_ENDIAN",
-              "#define UTIL_ARCH_LITTLE_ENDIAN 1",
-              "#define UTIL_ARCH_BIG_ENDIAN 0",
-              "#else",
-              '#error "UTIL_ARCH_LITTLE_ENDIAN and/or UTIL_ARCH_BIG_ENDIAN were unset."',
-              "#endif",
-          ])
-          s, n = err.subn(lambda m: fallback, s)
-          if n != 1:
-              raise SystemExit("u_endian.h: #error line not found (%d)" % n)
-          p.write_text(s)
-          print("u_endian.h: fallback to the compiler's __BYTE_ORDER__")
-          EOF
-          flex --version; bison --version | head -1; xcrun --sdk iphoneos --show-sdk-version
+          brew install meson ninja bison flex pkg-config python-setuptools
+          pip3 install --break-system-packages mako pyyaml packaging || pip3 install mako pyyaml packaging
+          echo "$(brew
