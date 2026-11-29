@@ -1323,7 +1323,7 @@ gpu_benchmark(struct eagl *e)
 		}
 	}
 	glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &was);
-	glGetIntegerv(GL_VIEWPORT, viewport);
+	glGetIntegerv(0x0BA2, viewport);
 	boxed = glIsEnabled(GL_SCISSOR_TEST);
 	glGetIntegerv(GL_SCISSOR_BOX, box);
 	glGetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
