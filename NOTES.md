@@ -2204,3 +2204,23 @@ turns out to be Metal's.
 - Built: **mesa-ios 46525221844** (macos-15-intel: the arm64 run 46524868136 stayed queued, cancelled), artifact
   `drop-fix38` (check: 1 x "lines drawn as quads"). User's rule: when the arm64 macOS runners queue, use
   `inputs[runner]=macos-15-intel`.
+
+### 2026-12-01 00:30 — fix38 observed; fix39 written: CA's spans as one mask a draw
+- fix38 (payload-fix34 + drop-fix38, fetchult35 + log-area): user: ring and charging symbol back, entering the widgets
+  page faster; leaving it and the App Library still slower. "fix38: lines drawn as quads, line width 1 (program 54)",
+  no refusals. Kernel: windows with a chain >= 30 ms 67 (fix36) -> **1**; slow chains now **14-17 ms**; 21 windows
+  >= 90 % busy. 200/203 slow chains named: **the same 9-draw batches** (124/128 into CA's 796x902 textures, also
+  213x454, 109x230, 134x134, 828x1792) at ~14.5 ms whatever the size -> the cost goes with the primitives (6 x 768
+  spans = 9216 triangles), not the pixels. One chain of 197 ms once (fb 270, 831x1794, 11 draws).
+- fix39 (`eagl.c span_mask()`, called first in line_quads): where exact, a draw's spans are added up on the processor
+  (each span's pixels quantized to 8 bits, then summed, clamped -- what ONE/ONE blending does) into a texture of the box
+  they cover, drawn once with our program (copy of the texture, NEAREST) under CA's own blending and scissor. Exact
+  when: the current program is CA's span program (vertex shader `color = vertex_color;` only, fragment
+  `vec4(color.rgb * color.a, color.a)`: solid_note_program sets span_program), blend ONE/ONE FUNC_ADD for colour and
+  alpha, line width 1, 8-bit colour attachment, no unpack buffer, colour attribute float/half/unorm byte or constant,
+  every line horizontal with both ends on pixel centres, box <= 2048x2048 and 1 M pixels. Else fix38's quads.
+  Textures: a ring of 16 a context. glspanmask=0: off. Log "fix39: program N draws CoreAnimation's spans" and a count
+  every 1024 masks (with refusals by reason).
+- Checked with a fake GL: two overlapping spans 0.5 + 0.25 -> 192; a gradient 255/191/128/64 at the pixel centres; box
+  4x2 at the right place; program, texture unit, binding, unpack state and attribute 0 put back; a slanted line ->
+  quads. `make-fix39.sh`; mesa-ios.yml Drop -> `drop-fix39`.

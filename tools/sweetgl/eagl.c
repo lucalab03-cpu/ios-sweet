@@ -300,6 +300,10 @@ struct eagl {
 	GLuint blur4;                   /* and for the four samples of a shadow's blur (blur4_fragment) */
 	GLint blur4_matrix, blur4_places;
 	GLuint halve, vblur;            /* and two for the blur whose radius varies (vblur_level(), vblur_draw_begin()) */
+	GLuint span_mask_program;       /* fix39: ours, that copies a mask of CoreAnimation's spans (span_mask()) */
+	GLint span_mask_box;
+	GLuint span_mask_textures[16];
+	unsigned span_mask_next;
 	GLint halve_texel, vblur_matrix, vblur_radius, vblur_levels, vblur_normalize, vblur_paint;
 	struct vblur_chain {
 		GLuint picture;         /* CoreAnimation's texture, the first level (0: unused) */
@@ -3974,6 +3978,7 @@ my_glVertexAttribPointer(void *context, GLuint index, GLint size, GLenum type, G
 #define GL_COLOR_WRITEMASK_Q            0x0c23
 #define SOLID_PROGRAMS                  65536
 static uint8_t solid_program[SOLID_PROGRAMS / 8];
+static uint8_t span_program[SOLID_PROGRAMS / 8];  /* fix39: CoreAnimation's span programs (solid_note_program) */
 static int solid_on = 1;
 
 static void
@@ -3986,13 +3991,33 @@ solid_note_program(GLuint program)
 		return;
 	}
 	solid_program[program >> 3] &= (uint8_t)~(1u << (program & 7));
+	span_program[program >> 3] &= (uint8_t)~(1u << (program & 7));
 	glGetAttachedShaders(program, 4, &n, shaders);
+	/*
+	 * fix39: also whether this is CoreAnimation's program for its spans (the battery ring, the charging symbol, glyphs
+	 * drawn row by row): a vertex shader that hands the vertex colour on as it is, and a fragment shader that writes it
+	 * premultiplied -- what the span mask (span_mask()) works out on the processor, pixel for pixel.
+	 */
+	bool colour_as_given = false, premultiplied = false;
+
 	for (GLsizei i = 0; i < n; i++) {
 		GLint type = 0, length = 0;
 		char *source;
 
 		glGetShaderiv(shaders[i], GL_SHADER_TYPE, &type);
 		if (type != GL_FRAGMENT_SHADER) {
+			if (type == GL_VERTEX_SHADER) {
+				glGetShaderiv(shaders[i], 0x8b88 /* GL_SHADER_SOURCE_LENGTH */, &length);
+				if (length > 0 && length <= 65536 && (source = malloc((size_t)length + 1)) != NULL) {
+					const char *at;
+
+					glGetShaderSource(shaders[i], length + 1, NULL, source);
+					at = strstr(source, "color =");
+					colour_as_given = at != NULL && strncmp(at, "color = vertex_color;\n", 22) == 0 &&
+					    strstr(at + 7, "color =") == NULL;
+					free(source);
+				}
+			}
 			continue;
 		}
 		glGetShaderiv(shaders[i], 0x8b88 /* GL_SHADER_SOURCE_LENGTH */, &length);
@@ -4011,6 +4036,8 @@ solid_note_program(GLuint program)
 		if (plain) {
 			solid_program[program >> 3] |= (uint8_t)(1u << (program & 7));
 		}
+		premultiplied = premultiplied || (body != NULL &&
+		    strncmp(body, "void main(void) {\n  gl_FragData[0] = vec4(color.rgb * color.a, color.a);\n}", 74) == 0);
 		if (told++ < 80) {
 			const char *main_at = strstr(source, "void main");
 			char line[200];
@@ -4024,6 +4051,10 @@ solid_note_program(GLuint program)
 			say("redwood-gl: program %u: %s; %s\n", program, plain ? "ONE COLOUR" : "other", line);
 		}
 		free(source);
+	}
+	if (colour_as_given && premultiplied) {
+		span_program[program >> 3] |= (uint8_t)(1u << (program & 7));
+		say("redwood-gl: fix39: program %u draws CoreAnimation's spans: they go as one mask a draw\n", program);
 	}
 }
 
@@ -4289,6 +4320,14 @@ scissor_unfit(void)
 #define LINE_QUADS_ATTRIBS      8
 #define LINE_QUADS_MAX          65536
 
+struct attrib_view {
+	bool on;
+	const uint8_t *pointer;
+	GLint size, stride, normalized;
+	GLenum type;
+	size_t bytes, step;
+};
+
 static int line_quads_on = 1;
 static unsigned long line_quads_draws, line_quads_lines, line_quads_refused[5];
 static float line_quads_widths[4];
@@ -4309,18 +4348,321 @@ attrib_type_bytes(GLenum type)
 	}
 }
 
+/*
+ * fix39: CoreAnimation's spans as one mask a draw. fix38 drew each span as two triangles; the batches carrying them
+ * still cost ~14.5 ms (9 draws, 6 of them spans, into textures of 213x454 and 796x902 alike: the cost goes with the
+ * primitives, not the pixels). Where the result can be worked out exactly, the spans are not sent at all: their
+ * pixels are added up on the processor into a texture the size of the box they cover, and that texture is drawn once,
+ * one quad, with CoreAnimation's blending as it is. Exact when: the program is CoreAnimation's span program (colour
+ * passed on as given, written premultiplied: solid_note_program), blending is ONE, ONE with FUNC_ADD for colour and
+ * alpha (each span's pixels added, as the GPU would, each quantized to 8 bits first), the line width 1, the target 8
+ * bits a channel, and every line a row's span with both ends on pixel centres. Otherwise fix38's quads.
+ * glspanmask=0: off.
+ */
+#define GL_CURRENT_PROGRAM                      0x8b8d
+#define GL_BLEND_EQUATION_RGB                   0x8009
+#define GL_BLEND_EQUATION_ALPHA                 0x883d
+#define GL_BLEND_SRC_ALPHA_Q                    0x80cb
+#define GL_BLEND_DST_ALPHA_Q                    0x80ca
+#define GL_FUNC_ADD_Q                           0x8006
+#define GL_CURRENT_VERTEX_ATTRIB                0x8626
+#define GL_PIXEL_UNPACK_BUFFER_BINDING          0x88ef
+#define GL_ACTIVE_TEXTURE_Q                     0x84e0
+#define GL_TEXTURE_MIN_FILTER_Q                 0x2801
+#define GL_CLAMP_TO_EDGE_Q                      0x812f
+#define GL_FRAMEBUFFER_ATTACHMENT_RED_SIZE      0x8212
+#define GL_FRAMEBUFFER_ATTACHMENT_GREEN_SIZE    0x8213
+#define GL_FRAMEBUFFER_ATTACHMENT_BLUE_SIZE     0x8214
+#define GL_FRAMEBUFFER_ATTACHMENT_ALPHA_SIZE    0x8215
+#define GL_TRIANGLE_STRIP_Q                     0x0005
+#define SPAN_MASK_PIXELS                        (1u << 20)
+
+static int span_mask_on = 1;
+static unsigned long span_mask_draws, span_mask_spans, span_mask_refused[8];
+
+static const char span_mask_vertex[] =
+    "#version 300 es\n"
+    "uniform highp vec4 box;\n"
+    "in highp vec2 vertex_position;\n"
+    "out highp vec2 place;\n"
+    "void main() {\n"
+    "  place = vertex_position;\n"
+    "  gl_Position = vec4(mix(box.xy, box.zw, vertex_position), 0.0, 1.0);\n"
+    "}\n";
+static const char span_mask_fragment[] =
+    "#version 300 es\n"
+    "uniform lowp sampler2D mask;\n"
+    "in highp vec2 place;\n"
+    "out lowp vec4 colour;\n"
+    "void main() {\n"
+    "  colour = texture(mask, place);\n"
+    "}\n";
+
+static float
+attrib_component(const struct attrib_view *a, const uint8_t *at, GLint c)
+{
+	if (c >= a->size) {
+		return c == 3 ? 1.0f : 0.0f;
+	}
+	switch (a->type) {
+	case GL_FLOAT: {
+		float value;
+
+		memcpy(&value, at + 4 * c, 4);
+		return value;
+	}
+	case GL_HALF_FLOAT: {
+		uint16_t half;
+
+		memcpy(&half, at + 2 * c, 2);
+		return half_float(half);
+	}
+	case GL_UNSIGNED_BYTE:
+		return a->normalized ? (float)at[c] / 255.0f : (float)at[c];
+	default:
+		return 0;
+	}
+}
+
+static uint8_t
+unorm8(float value)
+{
+	value = value < 0 ? 0 : value > 1 ? 1 : value;
+	return (uint8_t)(value * 255.0f + 0.5f);
+}
+
+static bool
+span_mask(struct eagl *e, const struct attrib_view *a, GLenum type, const void *indices, GLint first, GLsizei lines,
+    const GLint view[4], const GLfloat *m, float w, GLfloat width)
+{
+	static __thread uint16_t *sum;
+	static __thread uint8_t *bytes;
+	static __thread size_t sum_room;
+	static const GLfloat corners[8] = { 0, 0, 1, 0, 0, 1, 1, 1 };
+	GLint program = 0, value = 0, colour_at, bits[4], unit = 0, bound = 0, row_length = 0, alignment = 4;
+	GLint x0 = 0x7fffffff, y0 = 0x7fffffff, x1 = -0x7fffffff, y1 = -0x7fffffff, boxw, boxh;
+	GLenum blend[6] = { GL_BLEND_SRC_RGB, GL_BLEND_DST_RGB, GL_BLEND_SRC_ALPHA_Q, GL_BLEND_DST_ALPHA_Q,
+	    GL_BLEND_EQUATION_RGB, GL_BLEND_EQUATION_ALPHA };
+	GLint wanted[6] = { 1, 1, 1, 1, GL_FUNC_ADD_Q, GL_FUNC_ADD_Q };
+	float constant[4] = { 0, 0, 0, 1 };
+	const struct attrib_view *colour;
+	GLuint texture;
+
+	if (!span_mask_on) {
+		return false;
+	}
+	glGetIntegerv(GL_CURRENT_PROGRAM, &program);
+	if (program <= 0 || program >= SOLID_PROGRAMS || !(span_program[program >> 3] & (1u << (program & 7)))) {
+		span_mask_refused[0]++;
+		return false;
+	}
+	if (width != 1 || !glIsEnabled(GL_BLEND) || e->framebuffer == 0) {
+		span_mask_refused[1]++;
+		return false;
+	}
+	for (unsigned k = 0; k < 6; k++) {
+		glGetIntegerv(blend[k], &value);
+		if (value != wanted[k]) {
+			span_mask_refused[1]++;
+			return false;
+		}
+	}
+	glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_FRAMEBUFFER_ATTACHMENT_RED_SIZE, &bits[0]);
+	glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_FRAMEBUFFER_ATTACHMENT_GREEN_SIZE, &bits[1]);
+	glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_FRAMEBUFFER_ATTACHMENT_BLUE_SIZE, &bits[2]);
+	glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_FRAMEBUFFER_ATTACHMENT_ALPHA_SIZE, &bits[3]);
+	if (bits[0] != 8 || bits[1] != 8 || bits[2] != 8 || bits[3] != 8) {
+		span_mask_refused[2]++;
+		return false;
+	}
+	glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &value);
+	if (value != 0) {
+		span_mask_refused[3]++;
+		return false;
+	}
+	colour_at = glGetAttribLocation((GLuint)program, "vertex_color");
+	if (colour_at < 0 || colour_at >= LINE_QUADS_ATTRIBS) {
+		span_mask_refused[3]++;
+		return false;
+	}
+	colour = &a[colour_at];
+	if (colour->on) {
+		if (colour->type != GL_FLOAT && colour->type != GL_HALF_FLOAT && !(colour->type == GL_UNSIGNED_BYTE &&
+		    colour->normalized)) {
+			span_mask_refused[3]++;
+			return false;
+		}
+	} else {
+		glGetVertexAttribfv((GLuint)colour_at, GL_CURRENT_VERTEX_ATTRIB, constant);
+	}
+	/* first pass: every line a row's span with its ends on pixel centres; the box they cover */
+	for (int pass = 0; pass < 2; pass++) {
+		if (pass == 1) {
+			size_t need;
+
+			boxw = x1 - x0;
+			boxh = y1 - y0;
+			if (boxw <= 0 || boxh <= 0) {
+				span_mask_draws++;
+				return true;            /* (nothing to draw: spans of no length) */
+			}
+			if (boxw > 2048 || boxh > 2048 || (size_t)boxw * (size_t)boxh > SPAN_MASK_PIXELS) {
+				span_mask_refused[5]++;
+				return false;
+			}
+			need = (size_t)boxw * (size_t)boxh * 4;
+			if (sum_room < need) {
+				uint16_t *grown = realloc(sum, need * sizeof(uint16_t));
+				uint8_t *grown_bytes = realloc(bytes, need);
+
+				if (grown != NULL) {
+					sum = grown;
+				}
+				if (grown_bytes != NULL) {
+					bytes = grown_bytes;
+				}
+				if (grown == NULL || grown_bytes == NULL) {
+					return false;
+				}
+				sum_room = need;
+			}
+			memset(sum, 0, need * sizeof(uint16_t));
+		}
+		for (GLsizei l = 0; l < lines; l++) {
+			unsigned v[2];
+			float px[2], py[2], c[2][4];
+
+			for (unsigned k = 0; k < 2; k++) {
+				GLsizei at = 2 * l + (GLsizei)k;
+				float x, y;
+
+				v[k] = indices == NULL ? (unsigned)(first + at) : type == GL_UNSIGNED_SHORT ?
+				    ((const uint16_t *)indices)[at] : type == GL_UNSIGNED_BYTE ? ((const uint8_t *)indices)[at] :
+				    ((const uint32_t *)indices)[at];
+				memcpy(&x, a[0].pointer + (size_t)v[k] * a[0].step, 4);
+				memcpy(&y, a[0].pointer + (size_t)v[k] * a[0].step + 4, 4);
+				px[k] = (float)view[0] + ((m[0] * x + m[4] * y + m[12]) / w + 1) * (float)view[2] / 2;
+				py[k] = (float)view[1] + ((m[1] * x + m[5] * y + m[13]) / w + 1) * (float)view[3] / 2;
+				if (pass == 1) {
+					for (GLint ch = 0; ch < 4; ch++) {
+						c[k][ch] = colour->on ? attrib_component(colour, colour->pointer +
+						    (size_t)v[k] * colour->step, ch) : constant[ch];
+					}
+				}
+			}
+			{
+				float fy = py[0] - __builtin_floorf(py[0]);
+				float fx0 = px[0] - __builtin_floorf(px[0]), fx1 = px[1] - __builtin_floorf(px[1]);
+
+				if (__builtin_fabsf(py[0] - py[1]) > 0.01f || __builtin_fabsf(fy - 0.5f) > 0.01f ||
+				    __builtin_fabsf(fx0 - 0.5f) > 0.01f || __builtin_fabsf(fx1 - 0.5f) > 0.01f) {
+					span_mask_refused[4]++;
+					return false;
+				}
+			}
+			{
+				GLint row = (GLint)__builtin_floorf(py[0]);
+				float left = px[0] < px[1] ? px[0] : px[1], right = px[0] < px[1] ? px[1] : px[0];
+				GLint from = (GLint)__builtin_floorf(left + 0.01f), to = (GLint)__builtin_floorf(right + 0.01f);
+
+				if (to <= from) {
+					continue;       /* (no length: no pixel) */
+				}
+				if (pass == 0) {
+					x0 = from < x0 ? from : x0;
+					x1 = to > x1 ? to : x1;
+					y0 = row < y0 ? row : y0;
+					y1 = row + 1 > y1 ? row + 1 : y1;
+					continue;
+				}
+				for (GLint i = from; i < to; i++) {
+					float t = ((float)i + 0.5f - px[0]) / (px[1] - px[0]);
+					float r, g, b, al;
+					uint16_t *at = sum + ((size_t)(row - y0) * (size_t)boxw + (size_t)(i - x0)) * 4;
+
+					t = t < 0 ? 0 : t > 1 ? 1 : t;
+					r = c[0][0] + t * (c[1][0] - c[0][0]);
+					g = c[0][1] + t * (c[1][1] - c[0][1]);
+					b = c[0][2] + t * (c[1][2] - c[0][2]);
+					al = c[0][3] + t * (c[1][3] - c[0][3]);
+					at[0] += unorm8(r * al);
+					at[1] += unorm8(g * al);
+					at[2] += unorm8(b * al);
+					at[3] += unorm8(al);
+				}
+				if (pass == 1) {
+					span_mask_spans++;
+				}
+			}
+		}
+	}
+	for (size_t i = 0; i < (size_t)boxw * (size_t)boxh * 4; i++) {
+		bytes[i] = sum[i] > 255 ? 255 : (uint8_t)sum[i];
+	}
+	/* the mask, once: a texture of ours (a ring of them, so one the GPU may still read is not filled again) */
+	if (e->span_mask_program == 0) {
+		GLint was = 0;
+
+		e->span_mask_program = vblur_program(span_mask_vertex, span_mask_fragment, "fix39 span mask");
+		if (e->span_mask_program == 0) {
+			span_mask_on = 0;
+			return false;
+		}
+		e->span_mask_box = glGetUniformLocation(e->span_mask_program, "box");
+		glGetIntegerv(GL_CURRENT_PROGRAM, &was);
+		glUseProgram(e->span_mask_program);
+		glUniform1i(glGetUniformLocation(e->span_mask_program, "mask"), 0);
+		glUseProgram((GLuint)was);
+	}
+	glGetIntegerv(GL_ACTIVE_TEXTURE_Q, &unit);
+	glActiveTexture(GL_TEXTURE0);
+	glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
+	glGetIntegerv(GL_UNPACK_ROW_LENGTH, &row_length);
+	glGetIntegerv(GL_UNPACK_ALIGNMENT, &alignment);
+	texture = e->span_mask_textures[e->span_mask_next % 16];
+	if (texture == 0) {
+		glGenTextures(1, &texture);
+		e->span_mask_textures[e->span_mask_next % 16] = texture;
+		glBindTexture(GL_TEXTURE_2D, texture);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER_Q, GL_NEAREST);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE_Q);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE_Q);
+	}
+	e->span_mask_next++;
+	glBindTexture(GL_TEXTURE_2D, texture);
+	glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+	glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, boxw, boxh, 0, GL_RGBA, GL_UNSIGNED_BYTE, bytes);
+	glUseProgram(e->span_mask_program);
+	glUniform4f(e->span_mask_box, ((float)x0 - (float)view[0]) / ((float)view[2] / 2) - 1,
+	    ((float)y0 - (float)view[1]) / ((float)view[3] / 2) - 1, ((float)x1 - (float)view[0]) / ((float)view[2] / 2) - 1,
+	    ((float)y1 - (float)view[1]) / ((float)view[3] / 2) - 1);
+	glVertexAttribPointer(0, 2, GL_FLOAT, 0, 0, corners);
+	glDrawArrays(GL_TRIANGLE_STRIP_Q, 0, 4);
+	/* and everything as it was */
+	glVertexAttribPointer(0, a[0].size, a[0].type, (GLboolean)a[0].normalized, a[0].stride, a[0].pointer);
+	glUseProgram((GLuint)program);
+	glBindTexture(GL_TEXTURE_2D, (GLuint)bound);
+	glActiveTexture((GLenum)unit);
+	glPixelStorei(GL_UNPACK_ROW_LENGTH, row_length);
+	glPixelStorei(GL_UNPACK_ALIGNMENT, alignment);
+	span_mask_draws++;
+	if ((span_mask_draws & 1023) == 1) {
+		say("redwood-gl: fix39: %lu span draws as masks (%lu spans, last box %dx%d); refused: %lu program, %lu blend/width, "
+		    "%lu target, %lu colour/unpack, %lu not spans, %lu box\n", span_mask_draws, span_mask_spans, boxw, boxh,
+		    span_mask_refused[0], span_mask_refused[1], span_mask_refused[2], span_mask_refused[3], span_mask_refused[4],
+		    span_mask_refused[5]);
+	}
+	return true;
+}
+
 static bool
 line_quads(struct eagl *e, GLenum mode, GLenum type, const void *indices, GLint first, GLsizei count)
 {
 	static __thread uint8_t *out[LINE_QUADS_ATTRIBS];
 	static __thread size_t room[LINE_QUADS_ATTRIBS];
-	struct {
-		bool on;
-		const uint8_t *pointer;
-		GLint size, stride, normalized;
-		GLenum type;
-		size_t bytes, step;
-	} a[LINE_QUADS_ATTRIBS];
+	struct attrib_view a[LINE_QUADS_ATTRIBS];
 	const GLfloat *m = e->matrix;
 	GLint view[4], binding = 0;
 	GLfloat width = 1;
@@ -4397,6 +4739,9 @@ line_quads(struct eagl *e, GLenum mode, GLenum type, const void *indices, GLint 
 			say("redwood-gl: fix38: lines drawn as quads, line width %g (program %u, %d lines)\n", (double)width,
 			    e->program, (int)lines);
 		}
+	}
+	if (span_mask(e, a, type, indices, first, lines, view, m, w, width)) {
+		return true;            /* fix39: one mask for the draw's spans */
 	}
 	for (GLuint i = 0; i < LINE_QUADS_ATTRIBS; i++) {
 		size_t need = (size_t)lines * 6 * (a[i].on ? a[i].bytes : 0);
@@ -5789,6 +6134,7 @@ install(void)
 		share_surfaces = strstr(arguments, "glcopy=1") == NULL;
 		blit_targets = strstr(arguments, "glblit=0") == NULL;
 		line_quads_on = strstr(arguments, "gllinequads=0") == NULL;     /* fix38 */
+		span_mask_on = strstr(arguments, "glspanmask=0") == NULL;       /* fix39 */
 		wide_targets = strstr(arguments, "glwide=0") == NULL;
 		all_sums = strstr(arguments, "glsums=1") != NULL;
 		sync_frames = strstr(arguments, "glsync=0") == NULL;
