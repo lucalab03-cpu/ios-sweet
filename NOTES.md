@@ -2201,3 +2201,6 @@ turns out to be Metal's.
 - Checked locally with a fake GL (/tmp test): a span 312.5..349.5 at y 348.5 -> quad 348..349 (one pixel row), colours
   per end, pointers restored; indexed lines, a 2x matrix (0.25 units = 0.5 px), width 3.
 - `tools/drops/make-fix38.sh`, mesa-ios.yml's Drop step -> artifact `drop-fix38`. Kernel unchanged (payload-fix34).
+- Built: **mesa-ios 46525221844** (macos-15-intel: the arm64 run 46524868136 stayed queued, cancelled), artifact
+  `drop-fix38` (check: 1 x "lines drawn as quads"). User's rule: when the arm64 macOS runners queue, use
+  `inputs[runner]=macos-15-intel`.
