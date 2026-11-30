@@ -2127,3 +2127,15 @@ turns out to be Metal's.
   drop-fix34, one boot; widgets page in the first minutes; fetch + log-area.bin.
 - Built: **xnu 46515559559** (0172, 0173, 0174 applied; the usual 4 blacktop patches skipped), **mesa-ios
   46515565231** (artifact `drop-fix34`, shim check 1 x "sweetdrm-chains-%u.log"). Push runs cancelled.
+
+### 2026-11-30 22:55 — fix34 observed: the join works; the slow chains are small offscreen textures at a fixed cost
+- payload-fix34 + drop-fix34 (fetchult30, log-area 30/11 21:xx). 338 slow chains timed (0174), chain logs in 3 parts;
+  **291 named exactly by time**, 43 without tag. All 291 are **fragment chains on slot 0**.
+- Top targets (gpuprofile.py): CA offscreen textures, not the display: 796x902 (many, ~32-39 ms each), 379x813 (37 ms),
+  **174x174 (32.6 ms)**, 213x454, 420x902, 828x193, **828x61 (25 ms, 1 draw)**. The display surfaces are ~2 %.
+- **The cost does not follow the size**: the same 9-draw batch costs ~32.6 ms into 174x174 and into 796x902 (24x the
+  pixels); 13 draws ~39 ms; glbench (fix33) puts a whole-screen copy at ~2 ms. So not fill rate: a fixed cost per
+  batch/draw -- what each draw reads, not what it writes. Suspects (to verify in the source before fixing): our variable
+  blur (vrd/vrb in eagl.c: level chains of the *source* picture, sized by the backdrop, not by the target), sampling from
+  memory that is not cached for the GPU (imported IOSurface pages), or a full-screen read per draw.
+- Frames this boot, widget page: p50 18-29 ms, p90 63-77, p99 100.
