@@ -2225,3 +2225,14 @@ turns out to be Metal's.
   4x2 at the right place; program, texture unit, binding, unpack state and attribute 0 put back; a slanted line ->
   quads. `make-fix39.sh`; mesa-ios.yml Drop -> `drop-fix39`.
 - Built: **mesa-ios 46527947508** (macos-15-intel), artifact `drop-fix39` (check: 1 x "span draws as masks").
+
+### 2026-12-01 00:45 — fix39 observed: the GPU is free; the frames go with the processor (~0.28 ms a draw)
+- fix39 (payload-fix34 + drop-fix39, fetchult36): "fix39: program 48 draws CoreAnimation's spans" (program numbers
+  shift between boots); **1025 span draws as masks, 637615 spans**; 1737 refused for blend/width (other blending:
+  those go as fix38's quads). User: ring and symbol fine; App Library smooth "as at 60 fps", widgets page still lags.
+- Kernel (this boot): **1 window >= 90 % GPU busy** (fix38 21), ~20 slow chains in all; GL calls >= 20 ms 696 (fix33)
+  -> **15**.
+- tl lines: the frame interval follows the render thread's own time (began->ended) and that follows the draws:
+  **~0.28 ms a draw** (40-59 draws 12 ms, 80-99 20 ms, 100-119 21 ms, 120-139 40 ms, 140-159 47 ms). The App Library's
+  frames have fewer draws, the widgets page's 80-140. Next: where the 0.28 ms go -- fix40 = sweetstack prof of
+  backboardd's display thread and SpringBoard's main thread on fix39's libraries (`make-fix40.sh DROP-FIX39.zip`).
