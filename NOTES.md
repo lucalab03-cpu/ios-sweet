@@ -2091,3 +2091,21 @@ turns out to be Metal's.
   di mesa-ios: sweet-boot non cancella mai file installati, quindi gli strumenti dei drop precedenti restano.
 - Prossimo: avvio con `payload-fix31.bin` (0172+0173, nessun kernel nuovo) + drop-fix33, pagina widget, fetch dopo
   ~6 min + log-area.bin; poi `tools/gpuprofile.py` per dare un nome alle catene da 24-26 ms.
+
+### 2026-11-30 22:30 — fix33 observed (fetchult29 + log-area 30/11): the join failed by design; what it still says
+- Boot 2026-11-30 (log-area lines 1-4436; the rest of the ring is 27-28/11): payload with 0172+0173, ahead=32,
+  **823 MHz the whole boot** (the 299 MHz windows in the ring are from 27/11). glargs fix33 seen in sweetgl.log.
+- **Join: 8 of 264 slow chains named.** Cause (mine): 0172 logs only the first 200 slow chains of a boot (early),
+  while the outbox keeps only the last 1 MB of sweetdrm-chains.log (6.4 MB: 234-827 s). The two never overlap.
+  Also the shim (`now_us`, tl lines) and sweet.drm.c (`time_us`, jc lines) use clocks ~100338.83 s apart.
+- Kernel windows this boot: 119 of 281 at 90-100 % GPU busy; in those the longest chain is **39 ms** (110 windows).
+- `glslow=20000`: 790 GL calls >= 20 ms, **696 are glDrawElements, peak at 25-26 ms** = the length of one slow chain:
+  the draw thread blocks in SUBMIT on the ahead limit (queue full) until the GPU finishes one chain. CPU-side
+  symptom of the GPU saturation, not a separate cost.
+- `glbench=8` (828x1792): full-surface copy 2954-6757 MB/s (one copy ~1.7-3.8 ms); clear 74-93 GB/s (Mali clears
+  without reading/writing the whole surface). A 25-39 ms chain is therefore 7-20 full-screen copies of memory traffic:
+  heavy shaders (blur/vibrancy) or overdraw, not a single pass.
+- Named so far (few samples): fb 284 tex 1168 (CA offscreen texture, size unknown to eagl: "0x0") 3 x 39 ms.
+- Next (fix34, to make the join work in one boot): kernel slow-chain lines with a timestamp on the user-space clock
+  and no "first 200" cap (rate-limited instead); jc log kept small (fragment only, or a bounded window) so the outbox
+  holds it whole; eagl records the size of CA's offscreen textures (no more 0x0).
