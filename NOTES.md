@@ -2139,3 +2139,15 @@ turns out to be Metal's.
   blur (vrd/vrb in eagl.c: level chains of the *source* picture, sized by the backdrop, not by the target), sampling from
   memory that is not cached for the GPU (imported IOSurface pages), or a full-screen read per draw.
 - Frames this boot, widget page: p50 18-29 ms, p90 63-77, p99 100.
+
+### 2026-11-30 23:00 — fix35: glblit back to 1 (glargs only)
+- What the fix34-named batches draw (gltrace lines still in sweetgl.log, frame 553): the widget materials' draws into
+  CA's small textures read **texture 5 = the display surface's memory** (imported, linear; programs 3/32/70/22/72)
+  and copies of it. Since round af every drop had `glblit=0` (CA drawing straight into the surface's memory, to save
+  the 6 MB blit a frame). MEMATTR is 0x88 for every page (ARM's own default for normal memory), so "uncached imports"
+  is unlikely; linear layout / imported memory read by many draws is the suspect.
+- fix35 = drop-fix34's libraries with glargs `glwait=0 glstats=1 touch_lat=1 glslow=20000 glchain=1` (glblit default
+  1: the frame in a texture of the library's own, blitted into the surface at the frame's end, ~2 ms by fix33's
+  glbench). Kernel unchanged: payload-fix34. `tools/drops/make-fix35.sh DROP-FIX34.zip`.
+- Read: slow chains (gpuprofile) and widget-page frame times vs fix34 (p50 18-29, p90 63-77 ms). If the 32 ms
+  batches go, glblit=1 stays and the drops stop saying glblit=0.
