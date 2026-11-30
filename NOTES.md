@@ -2109,3 +2109,19 @@ turns out to be Metal's.
 - Next (fix34, to make the join work in one boot): kernel slow-chain lines with a timestamp on the user-space clock
   and no "first 200" cap (rate-limited instead); jc log kept small (fragment only, or a bounded window) so the outbox
   holds it whole; eagl records the size of CA's offscreen textures (no more 0x0).
+
+### 2026-11-30 22:20 — fix34 written: the join by time
+- **xnu 0174** (`0174-mt6768-mali-slow-chains-timed.patch`, on 0172): every slow chain, not the first 200, as
+  `SWEET MALI: chain ADDR on slot S took US us, from START to END us` (mach_absolute_time in us); threshold boot-arg
+  `sweetmalislow=US` (default 12000), at most 20 lines/s and 6000 a boot. Checked with `git apply --check` against
+  sweet_mali.c rebuilt from 0122..0173.
+- **shim** (sweet.drm.c): jc lines on mach_absolute_time (fix33 used CLOCK_MONOTONIC, ~100338 s apart from eagl's
+  tl lines and the kernel), in up to 8 files of 900 KB (`/var/tmp/sweetdrm-chains.log`, `-1.log` .. `-7.log`; the fetch
+  keeps every /var/tmp/sweet* file whole up to 1 MB); when full the log stops (the boot's beginning is kept).
+- **eagl**: chain tags give the size of CA's own textures (glGetTexLevelParameteriv, binding put back): no more "0x0".
+- **gpuprofile.py**: with 0174's times, each slow chain is named by the SUBMIT of the same address last sent before it
+  started (exact); without them, as before.
+- `tools/drops/make-fix34.sh` (glargs as fix33 without glbench; outbox.list without the duplicate chain log);
+  mesa-ios.yml's Drop step now makes `drop-fix34`.
+- Boot: payload-fix34 = `tools/repayload.py payload-fix31.bin KERNEL payload-fix34.bin --expect sweetmalislow` +
+  drop-fix34, one boot; widgets page in the first minutes; fetch + log-area.bin.

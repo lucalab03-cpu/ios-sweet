@@ -1,0 +1,50 @@
+Patch 0174: every slow GPU chain of a boot (not the first 200), with its start and end on the clock user space
+reads, so kernel times and libsweet-gl's jc lines join by time (fix34). Threshold boot-arg sweetmalislow=US (12000),
+at most 20 lines a second and 6000 a boot.
+
+diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
+index d84c33e..95da3ff 100644
+--- a/bsd/dev/sweet_mali.c
++++ b/bsd/dev/sweet_mali.c
+@@ -766,16 +766,34 @@ finish_job(uint32_t s, uint32_t status, uint64_t now)
+ 	uint64_t took = now - job->started;
+ 
+ 	/*
+-	 * Patch 0172: which chains are slow. fix25's widgets page had the GPU busy all the time with chains of up to 32 ms;
+-	 * the chain's address names it, and libsweet-gl's shim writes down, while a trace runs, which framebuffer each
+-	 * fragment chain it sends draws into (/var/tmp/sweetdrm-chains.log). 200 lines a boot.
++	 * Patch 0172: which chains are slow. Patch 0174: every slow chain of the boot instead of the first 200, with when it
++	 * started and ended on the clock user space reads (mach_absolute_time in us, the clock of libsweet-gl's "jc" lines
++	 * since fix34), so the two join by time and not only by an address that is reused. fix33 showed why: the first 200
++	 * were all in the first minutes, the shim's log kept the last ones, and nothing joined. Threshold: boot-arg
++	 * sweetmalislow=US (default 12000); at most 20 lines a second and 6000 a boot, so the log ring keeps the rest.
+ 	 */
+ 	{
+-		static uint32_t told;
++		static uint32_t told, this_second;
++		static uint64_t second_began, slow_us;
++		uint64_t took_us = abs_to_us(took);
+ 
+-		if (abs_to_us(took) >= 8000 && told < 200) {
+-			told++;
+-			printf("SWEET MALI: chain %#llx on slot %u took %llu us\n", job->chain, s, abs_to_us(took));
++		if (slow_us == 0) {
++			uint32_t arg = 12000;
++
++			(void)PE_parse_boot_argn("sweetmalislow", &arg, sizeof(arg));
++			slow_us = arg != 0 ? arg : 12000;
++		}
++		if (took_us >= slow_us && told < 6000) {
++			if (abs_to_us(now - second_began) >= 1000000) {
++				second_began = now;
++				this_second = 0;
++			}
++			if (this_second < 20) {
++				this_second++;
++				told++;
++				printf("SWEET MALI: chain %#llx on slot %u took %llu us, from %llu to %llu us\n", job->chain, s,
++				    took_us, abs_to_us(job->started), abs_to_us(now));
++			}
+ 		}
+ 	}
+ 	if (slots[s ^ 1].running && qstats.bothSince != 0) {

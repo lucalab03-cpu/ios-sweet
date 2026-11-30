@@ -14,6 +14,9 @@ They assume the layout of that session (`/home/claude/in`, `/home/claude/out`); 
   SUBMIT with its target, size and draws, which `tools/gpuprofile.py` joins with the kernel's slow chains) and
   `glbench=8` (8 full-surface copies and 8 clears, timed on the GPU: the memory ceiling to read the chain times against).
   Takes a bundle (has `drop/`) or the mesa-ios artifact alone (with PREV-DROP for the rest).
+- `make-fix34.sh ARTIFACT.zip [OUT] [PREV-DROP]`: fix33's join made to work: needs kernel 0174 (payload-fix34);
+  the shim's jc lines on the kernel's clock in up to 8 files of 900 KB (`/var/tmp/sweetdrm-chains*.log`), CA textures
+  with their size. Also run by mesa-ios.yml's "Drop" step (artifact `drop-fix34`).
 - `make-fix19.sh`: example of a root.cmd with `sweetjob remove` and two `sweetstack prof` runs.
 - `make-fix30.sh BUNDLE.zip [OUT] [PREV-DROP]`: 0172/`sweetdrm-time.log` checks, drop-fix30 (no census, no trace, the
   two render-thread profiles); works with or without `zip`/`strings` (falls back to python's zipfile and `grep -a`).

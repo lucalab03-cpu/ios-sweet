@@ -35,6 +35,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <mach/mach.h>
+#include <mach/mach_time.h>
 #include <sys/ioccom.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -63,12 +64,50 @@ sweet_drm_chain_tag(const char *tag)
  */
 static int chain_watch;
 static unsigned long chain_draws, chain_draws_logged;
+
+/*
+ * fix34: the jc lines on the kernel's clock (mach_absolute_time in us: 0174 writes its slow chains on it, and libsweet-gl's
+ * tl lines use it too; fix33's time_us() is CLOCK_MONOTONIC, which runs on while the phone sleeps: 100338 s apart), and
+ * in CHAIN_PARTS files of CHAIN_PART_BYTES each, because the fetch keeps the last 1 MB of a file and fix33's single
+ * 6.4 MB log lost its first 5 MB -- the minutes the kernel's slow chains were in. When the last part is full the log
+ * stops: the boot's beginning is kept whole.
+ */
+#define CHAIN_PARTS             8
+#define CHAIN_PART_BYTES        (900u << 10)
+
+static uint64_t
+chain_us(void)
+{
+	static mach_timebase_info_data_t base;
+
+	if (base.denom == 0) {
+		mach_timebase_info(&base);
+	}
+	return mach_absolute_time() * base.numer / base.denom / 1000;
+}
+
+static void
+chain_part_name(char *name, size_t size, unsigned part)
+{
+	if (part == 0) {
+		snprintf(name, size, "/var/tmp/sweetdrm-chains.log");
+	} else {
+		snprintf(name, size, "/var/tmp/sweetdrm-chains-%u.log", part);
+	}
+}
+
 __attribute__((visibility("default"))) void sweet_drm_chain_watch(int on);
 __attribute__((visibility("default"))) void
 sweet_drm_chain_watch(int on)
 {
 	if (on && !chain_watch) {
+		char name[64];
+
 		truncate("/var/tmp/sweetdrm-chains.log", 0);
+		for (unsigned part = 1; part < CHAIN_PARTS; part++) {
+			chain_part_name(name, sizeof(name), part);
+			unlink(name);
+		}
 	}
 	chain_watch = on;
 }
@@ -1079,20 +1118,35 @@ drmIoctl(int fd, unsigned long request, void *arg)
 	if (number == PANFROST_SUBMIT_NR && chain_tag[0] != 0) {
 		/* fix26: while libsweet-gl traces, which framebuffer each chain draws into (kernel 0172 names the slow ones) */
 		static FILE *chains;
+		static unsigned part;
+		static int full;
 		uint64_t jc;
 		uint32_t req;
 		unsigned long first;
 
 		memcpy(&jc, arg, sizeof(jc));
 		memcpy(&req, (const uint8_t *)arg + 36, sizeof(req));
-		if (chains == NULL) {
+		if (chains == NULL && !full) {
 			chains = fopen("/var/tmp/sweetdrm-chains.log", "a");
+		}
+		if (chains != NULL && chain_watch && ftell(chains) >= (long)CHAIN_PART_BYTES) {
+			char name[64];
+
+			fclose(chains);
+			chains = NULL;
+			if (part + 1 < CHAIN_PARTS) {
+				part++;
+				chain_part_name(name, sizeof(name), part);
+				chains = fopen(name, "w");
+			}
+			full = chains == NULL;
 		}
 		if (chains != NULL) {
 			if (chain_watch) {
 				first = chain_draws >= chain_draws_logged ? chain_draws_logged + 1 : chain_draws;
-				fprintf(chains, "jc %#llx %llu us %s draws %lu..%lu %s\n", (unsigned long long)jc, time_us(),
-				    (req & 1) ? "fragment" : "vertex/tiler", first, chain_draws, chain_tag);
+				fprintf(chains, "jc %#llx %llu us %s draws %lu..%lu %s\n", (unsigned long long)jc,
+				    (unsigned long long)chain_us(), (req & 1) ? "fragment" : "vertex/tiler", first, chain_draws,
+				    chain_tag);
 			} else {
 				fprintf(chains, "jc %#llx %s %s\n", (unsigned long long)jc,
 				    (req & 1) ? "fragment" : "vertex/tiler", chain_tag);

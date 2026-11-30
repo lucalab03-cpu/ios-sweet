@@ -1649,6 +1649,18 @@ chain_tag(struct eagl *e)
 			if (image != NULL) {
 				w = image->width;
 				h = image->height;
+			} else if (e->colour != 0 && glIsTexture(e->colour)) {
+				/*
+				 * fix34: CoreAnimation's own offscreen textures are not images of ours, and fix33 named them
+				 * "0x0": their size is asked of GL (bound, asked, the binding put back, as glshow does).
+				 */
+				GLint bound = 0;
+
+				glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
+				glBindTexture(GL_TEXTURE_2D, e->colour);
+				glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &w);
+				glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &h);
+				glBindTexture(GL_TEXTURE_2D, (GLuint)bound);
 			}
 			snprintf(tag, sizeof(tag), "frame %u fb %u tex %u %dx%d %s", e->frames + 1, e->framebuffer, e->colour,
 			    w, h, image != NULL && image->surface != NULL ? "surface" : "texture");

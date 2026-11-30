@@ -12,8 +12,8 @@ on:
       - 'tools/sweetgl/**'
       - '.github/workflows/mesa-ios.yml'
 env:
-  DROP_SCRIPT: make-fix33.sh
-  DROP_NAME: drop-fix33
+  DROP_SCRIPT: make-fix34.sh
+  DROP_NAME: drop-fix34
 jobs:
   build:
     runs-on: ${{ inputs.runner || 'macos-15' }}
