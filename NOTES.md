@@ -2163,3 +2163,15 @@ turns out to be Metal's.
   materials' blurs are made at full size. fix36 (glargs only, `make-fix36.sh DROP-FIX34.zip`): fix35 + gltrace of two
   frames with shaders from the first blur of the widgets page; in the same boot the user turns on Reduce Transparency
   and opens the page again (frame lines before/after = the share of the blurs).
+
+### 2026-11-30 23:25 — fix36 observed: the slow batches named draw by draw; fix37 = glskip=54
+- fix36 (payload-fix34 + drop-fix36, fetchult32): trace frames 273/274; the slow chains in them (35 ms, 43 ms) are
+  display batches of **9 draws**: program 7 (copy of a 379x813/796x902 texture, 142x145), program 9 (alpha, 160x44),
+  **six draws of program 54 = GL_LINES, 1536 vertices each, blend ONE/ONE, alpha 0.006-0.32, shader
+  `gl_FragData[0] = vec4(color.rgb * color.a, color.a)`**, and program 74 (the widget platter 338x338, texture +
+  supercircleImage). fix29's "program 48 lines + program 74 platter" is the same pair (program numbers shift with
+  glblit). All shaders cheap; trace corners are of the first 12 vertices only, so the lines' real extent is unknown.
+- Frames (fix36 boot, widget page): p50 16-22, p90 49-69 ms -- about fix35's.
+- User: Settings > Accessibility crashes Preferences (to look at: sweetcrash.Preferences in the fetch).
+- fix37 (glargs only, `make-fix37.sh DROP-FIX34.zip`): fix35 + `glskip=54`. If the 32-43 ms batches go, the lines
+  are the cost (fix: draw them another way); if not, program 74 next.
