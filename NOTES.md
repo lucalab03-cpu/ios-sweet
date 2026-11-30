@@ -2125,3 +2125,5 @@ turns out to be Metal's.
   mesa-ios.yml's Drop step now makes `drop-fix34`.
 - Boot: payload-fix34 = `tools/repayload.py payload-fix31.bin KERNEL payload-fix34.bin --expect sweetmalislow` +
   drop-fix34, one boot; widgets page in the first minutes; fetch + log-area.bin.
+- Built: **xnu 46515559559** (0172, 0173, 0174 applied; the usual 4 blacktop patches skipped), **mesa-ios
+  46515565231** (artifact `drop-fix34`, shim check 1 x "sweetdrm-chains-%u.log"). Push runs cancelled.
