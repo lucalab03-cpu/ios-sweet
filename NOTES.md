@@ -2175,3 +2175,16 @@ turns out to be Metal's.
 - User: Settings > Accessibility crashes Preferences (to look at: sweetcrash.Preferences in the fetch).
 - fix37 (glargs only, `make-fix37.sh DROP-FIX34.zip`): fix35 + `glskip=54`. If the 32-43 ms batches go, the lines
   are the cost (fix: draw them another way); if not, program 74 next.
+
+### 2026-11-30 23:40 — fix37 observed: program 54's lines are the widget page's GPU load
+- User: entering the widgets page smoother; **missing: the battery widget's green ring around "100 %" and the
+  charging symbol in the status bar** -> program 54's GL_LINES draws (additive, alpha 0.006-0.32, 768 lines a draw)
+  are CA's way of drawing those shapes here.
+- Kernel (this boot only: log-area lines 1-2352; the 2314-2324 s block in the ring is an older boot's, it was in
+  fix35's and fix36's logs too): **until 328 s (the widget page visits, covered by the fetch): 99 windows, 0 at >= 90 %
+  GPU, no chain >= 30 ms, longest chain 5 ms** (fix36: 37 saturated windows, chains 32-43 ms). After 328 s (after the
+  fetch was taken at ~312 s, nothing in the GL logs about it): 14 saturated windows, chains up to 49 ms -- unknown
+  activity. Widget page frames: p50 17 (= 60 Hz), p90 31, p99 97.
+- So the fix: draw what program 54 draws (the ring, the charging glyph) cheaply with the same look -- not skip it.
+  First what makes 768 additive lines cost ~30 ms of fragment work: glLineWidth, their real extent (the trace's
+  corners are the first 12 vertices only), overdraw. glskip=54 stays a diagnostic only.
