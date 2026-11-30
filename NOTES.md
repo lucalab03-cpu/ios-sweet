@@ -2224,3 +2224,4 @@ turns out to be Metal's.
 - Checked with a fake GL: two overlapping spans 0.5 + 0.25 -> 192; a gradient 255/191/128/64 at the pixel centres; box
   4x2 at the right place; program, texture unit, binding, unpack state and attribute 0 put back; a slanted line ->
   quads. `make-fix39.sh`; mesa-ios.yml Drop -> `drop-fix39`.
+- Built: **mesa-ios 46527947508** (macos-15-intel), artifact `drop-fix39` (check: 1 x "span draws as masks").
