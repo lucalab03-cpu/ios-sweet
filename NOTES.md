@@ -1660,8 +1660,8 @@ dropped or "good enough"; each item closes only with a log/photo showing it work
 turns out to be Metal's.
 | # | Item | Seen | Notes / references |
 |---|---|---|---|
-| M1 | Messages (MobileSMS) ObjC exception at launch | rounds ah-aj | sweetscan on in payload-af: reason text in the kernel log |
-| M2 | Photos (MobileSlideShow) ObjC exception | rounds ah-aj | same; also assetsd crash loop (sig 6, round av) |
+| M1 | Messages (MobileSMS) ObjC exception at launch | rounds ah-aj; **user 2026-11-30: opens** | not reproduced since payload-af; to close: a photo/log of a conversation drawn |
+| M2 | Photos (MobileSlideShow) ObjC exception | rounds ah-aj; **user 2026-11-30: opens** | app exception gone; assetsd crash loop (sig 6, round av) still to check in the next log |
 | M3 | Safari slow (WebKit GPU/WebContent) | user | per-frame profile of com.apple.WebKit.GPU |
 | M4 | Astronomy wallpaper (AegirPoster) | round av: "insertObject:atIndex: object cannot be nil" after PRPosterRootViewController, restarted ~1/1.5 s | likely no MTLDevice for it (metal.allow gate: tools/metal-allow/base vs apps); extensions/posters need the device |
 | M5 | Photo + Pride wallpapers (MPS) | not yet tried | guacamole: SIGSEGV 0x18 in MPSAutoCache (CIImageProcessorKernel); MPSDevice::GetMPSDevice by supportsFamily (Apple8..2; Apple6 only for "Apple A13 GPU"); missing heapTextureSizeAndAlignWithDescriptor:, makeAliasable; protocol conformance of command buffer/encoders (their 0206-0210, hotdogg NOTES 2026-11-09) |
