@@ -2188,3 +2188,16 @@ turns out to be Metal's.
 - So the fix: draw what program 54 draws (the ring, the charging glyph) cheaply with the same look -- not skip it.
   First what makes 768 additive lines cost ~30 ms of fragment work: glLineWidth, their real extent (the trace's
   corners are the first 12 vertices only), overdraw. glskip=54 stays a diagnostic only.
+
+### 2026-11-30 23:50 — fix38 written: CoreAnimation's lines drawn as quads
+- `eagl.c line_quads()` (called in the plain branch of my_glDrawArrays / my_glDrawElements, after scissor_fit):
+  a GL_LINES draw is redrawn as GL_TRIANGLES, two a line: the rectangle the line rasterizes to (end to end, across it
+  the line width -- glGetFloatv(GL_LINE_WIDTH) -- measured in pixels through CoreAnimation's matrix and the viewport).
+  For CA's spans (ends on pixel centres, one pixel high) the same pixels, colours, blending and program. The vertex
+  state is read from GL (enabled, size, type, stride, normalized, pointer, buffer binding), copied per corner into
+  per-thread arrays, drawn, and the pointers put back. Refused (drawn as before, counted): a buffer bound, an
+  attribute in a buffer, position not float >= 2, a matrix with perspective or not invertible, > 65536 lines.
+  Log: "fix38: lines drawn as quads, line width W" (first widths), and a count every 4096 draws. gllinequads=0: off.
+- Checked locally with a fake GL (/tmp test): a span 312.5..349.5 at y 348.5 -> quad 348..349 (one pixel row), colours
+  per end, pointers restored; indexed lines, a 2x matrix (0.25 units = 0.5 px), width 3.
+- `tools/drops/make-fix38.sh`, mesa-ios.yml's Drop step -> artifact `drop-fix38`. Kernel unchanged (payload-fix34).

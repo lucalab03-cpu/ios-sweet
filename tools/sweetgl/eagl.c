@@ -4263,6 +4263,223 @@ scissor_unfit(void)
 	}
 }
 
+/*
+ * fix38: CoreAnimation's lines as quads. Here CoreAnimation fills a shape -- the battery widget's ring, the charging
+ * symbol, glyphs -- span by span: it works out on the processor how much of each row of pixels the shape covers and
+ * draws every row as a GL_LINES segment one pixel high, the coverage in its alpha, added up (ONE, ONE). fix36's trace:
+ * six such draws of 768 lines in a 9-draw batch of 32-43 ms; fix37 (those draws left out, glskip=54): the widgets page
+ * no longer had a chain over 5 ms. The pixels are few; what costs is the GPU's handling of the lines themselves. So a
+ * line is drawn as the two triangles of the rectangle it rasterizes to: along it, from end to end, as wide as the line
+ * width across it (one pixel), the width measured in pixels through CoreAnimation's matrix and the viewport. For a
+ * row's span (both ends on pixel centres) that covers the very pixels the line did, with the same colours, blending and
+ * program. Only where it can be done exactly: GL_LINES, client-side arrays (no buffer bound), a flat 2D matrix, at most
+ * LINE_QUADS_MAX lines; anything else is drawn as it came. gllinequads=0: off.
+ */
+#define GL_LINE_WIDTH                           0x0b21
+#define GL_ARRAY_BUFFER_BINDING                 0x8894
+#ifndef GL_VERTEX_ATTRIB_ARRAY_ENABLED
+#define GL_VERTEX_ATTRIB_ARRAY_ENABLED          0x8622
+#endif
+#define GL_VERTEX_ATTRIB_ARRAY_SIZE             0x8623
+#define GL_VERTEX_ATTRIB_ARRAY_STRIDE           0x8624
+#define GL_VERTEX_ATTRIB_ARRAY_TYPE             0x8625
+#define GL_VERTEX_ATTRIB_ARRAY_NORMALIZED       0x886a
+#define GL_VERTEX_ATTRIB_ARRAY_POINTER          0x8645
+#define GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING   0x889f
+#define LINE_QUADS_ATTRIBS      8
+#define LINE_QUADS_MAX          65536
+
+static int line_quads_on = 1;
+static unsigned long line_quads_draws, line_quads_lines, line_quads_refused[5];
+static float line_quads_widths[4];
+static unsigned line_quads_width_count;
+
+static size_t
+attrib_type_bytes(GLenum type)
+{
+	switch (type) {
+	case 0x1400: case 0x1401:               /* GL_BYTE, GL_UNSIGNED_BYTE */
+		return 1;
+	case 0x1402: case 0x1403: case 0x140b:  /* GL_SHORT, GL_UNSIGNED_SHORT, GL_HALF_FLOAT */
+		return 2;
+	case 0x1404: case 0x1405: case 0x1406:  /* GL_INT, GL_UNSIGNED_INT, GL_FLOAT */
+		return 4;
+	default:
+		return 0;
+	}
+}
+
+static bool
+line_quads(struct eagl *e, GLenum mode, GLenum type, const void *indices, GLint first, GLsizei count)
+{
+	static __thread uint8_t *out[LINE_QUADS_ATTRIBS];
+	static __thread size_t room[LINE_QUADS_ATTRIBS];
+	struct {
+		bool on;
+		const uint8_t *pointer;
+		GLint size, stride, normalized;
+		GLenum type;
+		size_t bytes, step;
+	} a[LINE_QUADS_ATTRIBS];
+	const GLfloat *m = e->matrix;
+	GLint view[4], binding = 0;
+	GLfloat width = 1;
+	GLsizei lines = count / 2, made = 0;
+	float j00, j01, j10, j11, det, w;
+
+	if (!line_quads_on || mode != GL_LINES || lines < 1) {
+		return false;
+	}
+	if (lines > LINE_QUADS_MAX || m == NULL) {
+		line_quads_refused[0]++;
+		return false;
+	}
+	glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &binding);
+	if (binding != 0) {
+		line_quads_refused[1]++;
+		return false;
+	}
+	for (GLuint i = 0; i < LINE_QUADS_ATTRIBS; i++) {
+		GLint on = 0, buffer = 0, kind = 0;
+		void *pointer = NULL;
+
+		glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &on);
+		a[i].on = on != 0;
+		if (!a[i].on) {
+			continue;
+		}
+		glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING, &buffer);
+		glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_SIZE, &a[i].size);
+		glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_STRIDE, &a[i].stride);
+		glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_TYPE, &kind);
+		glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_NORMALIZED, &a[i].normalized);
+		glGetVertexAttribPointerv(i, GL_VERTEX_ATTRIB_ARRAY_POINTER, &pointer);
+		a[i].type = (GLenum)kind;
+		a[i].pointer = pointer;
+		a[i].bytes = (size_t)(a[i].size > 0 && a[i].size <= 4 ? a[i].size : 0) * attrib_type_bytes(a[i].type);
+		a[i].step = a[i].stride != 0 ? (size_t)a[i].stride : a[i].bytes;
+		if (buffer != 0 || a[i].pointer == NULL || a[i].bytes == 0) {
+			line_quads_refused[2]++;
+			return false;
+		}
+	}
+	/* the position: attribute 0, two floats at least (CoreAnimation's, as fix20 and fix25 read it) */
+	if (!a[0].on || a[0].type != GL_FLOAT || a[0].size < 2) {
+		line_quads_refused[3]++;
+		return false;
+	}
+	/* pixels per unit along x and y: CoreAnimation's matrix (column by column), flat, then the viewport */
+	if (__builtin_fabsf(m[3]) > 1e-6f || __builtin_fabsf(m[7]) > 1e-6f || (w = m[15]) == 0) {
+		line_quads_refused[4]++;
+		return false;
+	}
+	glGetIntegerv(GL_VIEWPORT, view);
+	j00 = m[0] / w * (float)view[2] / 2;
+	j01 = m[4] / w * (float)view[2] / 2;
+	j10 = m[1] / w * (float)view[3] / 2;
+	j11 = m[5] / w * (float)view[3] / 2;
+	det = j00 * j11 - j01 * j10;
+	if (__builtin_fabsf(det) < 1e-9f) {
+		line_quads_refused[4]++;
+		return false;
+	}
+	glGetFloatv(GL_LINE_WIDTH, &width);
+	if (width <= 0) {
+		width = 1;
+	}
+	{
+		unsigned k;
+
+		for (k = 0; k < line_quads_width_count && line_quads_widths[k] != width; k++) {
+		}
+		if (k == line_quads_width_count && k < 4) {
+			line_quads_widths[line_quads_width_count++] = width;
+			say("redwood-gl: fix38: lines drawn as quads, line width %g (program %u, %d lines)\n", (double)width,
+			    e->program, (int)lines);
+		}
+	}
+	for (GLuint i = 0; i < LINE_QUADS_ATTRIBS; i++) {
+		size_t need = (size_t)lines * 6 * (a[i].on ? a[i].bytes : 0);
+
+		if (a[i].on && room[i] < need) {
+			uint8_t *grown = realloc(out[i], need);
+
+			if (grown == NULL) {
+				return false;
+			}
+			out[i] = grown;
+			room[i] = need;
+		}
+	}
+	for (GLsizei l = 0; l < lines; l++) {
+		unsigned v[2];
+		float p[2][2], dx, dy, length, nx, ny, ux, uy;
+
+		for (unsigned k = 0; k < 2; k++) {
+			GLsizei at = 2 * l + (GLsizei)k;
+
+			v[k] = indices == NULL ? (unsigned)(first + at) : type == GL_UNSIGNED_SHORT ?
+			    ((const uint16_t *)indices)[at] : type == GL_UNSIGNED_BYTE ? ((const uint8_t *)indices)[at] :
+			    ((const uint32_t *)indices)[at];
+			memcpy(p[k], a[0].pointer + (size_t)v[k] * a[0].step, sizeof(p[k]));
+		}
+		/* the line in pixels; across it, half the width; that, back in CoreAnimation's units */
+		dx = j00 * (p[1][0] - p[0][0]) + j01 * (p[1][1] - p[0][1]);
+		dy = j10 * (p[1][0] - p[0][0]) + j11 * (p[1][1] - p[0][1]);
+		length = __builtin_sqrtf(dx * dx + dy * dy);
+		if (length < 1e-6f) {
+			continue;               /* (a line of no length draws nothing) */
+		}
+		nx = -dy / length * width / 2;
+		ny = dx / length * width / 2;
+		ux = (j11 * nx - j01 * ny) / det;
+		uy = (-j10 * nx + j00 * ny) / det;
+		/* the two triangles: (0+, 1+, 0-), (0-, 1+, 1-) */
+		{
+			static const unsigned end[6] = { 0, 1, 0, 0, 1, 1 };
+			static const float side[6] = { 1, 1, -1, -1, 1, -1 };
+
+			for (unsigned c = 0; c < 6; c++) {
+				GLsizei to = made * 6 + (GLsizei)c;
+
+				for (GLuint i = 0; i < LINE_QUADS_ATTRIBS; i++) {
+					if (a[i].on) {
+						memcpy(out[i] + (size_t)to * a[i].bytes, a[i].pointer + (size_t)v[end[c]] * a[i].step,
+						    a[i].bytes);
+					}
+				}
+				{
+					float corner[2] = { p[end[c]][0] + side[c] * ux, p[end[c]][1] + side[c] * uy };
+
+					memcpy(out[0] + (size_t)to * a[0].bytes, corner, sizeof(corner));
+				}
+			}
+		}
+		made++;
+	}
+	for (GLuint i = 0; i < LINE_QUADS_ATTRIBS; i++) {
+		if (a[i].on) {
+			glVertexAttribPointer(i, a[i].size, a[i].type, (GLboolean)a[i].normalized, 0, out[i]);
+		}
+	}
+	if (made != 0) {
+		glDrawArrays(GL_TRIANGLES, 0, made * 6);
+	}
+	for (GLuint i = 0; i < LINE_QUADS_ATTRIBS; i++) {
+		if (a[i].on) {
+			glVertexAttribPointer(i, a[i].size, a[i].type, (GLboolean)a[i].normalized, a[i].stride, a[i].pointer);
+		}
+	}
+	line_quads_draws++;
+	line_quads_lines += (unsigned long)made;
+	if ((line_quads_draws & 4095) == 1) {
+		say("redwood-gl: fix38: %lu line draws as quads (%lu lines); refused: %lu many/no matrix, %lu buffer bound, "
+		    "%lu array, %lu position, %lu matrix\n", line_quads_draws, line_quads_lines, line_quads_refused[0],
+		    line_quads_refused[1], line_quads_refused[2], line_quads_refused[3], line_quads_refused[4]);
+	}
+	return true;
+}
+
 static void
 my_glDrawArrays(void *context, GLenum mode, GLint first, GLsizei count)
 {
@@ -4301,7 +4518,9 @@ my_glDrawArrays(void *context, GLenum mode, GLint first, GLsizei count)
 		} else {
 			plain = plain_draw_begin(e, enabled);
 			fitted = scissor_fit(e, 0, NULL, first, count);
-			glDrawArrays(mode, first, count);
+			if (!line_quads(e, mode, 0, NULL, first, count)) {      /* fix38 */
+				glDrawArrays(mode, first, count);
+			}
 			if (fitted) {
 				scissor_unfit();
 			}
@@ -4357,7 +4576,9 @@ my_glDrawElements(void *context, GLenum mode, GLsizei count, GLenum type, const 
 		} else {
 			plain = plain_draw_begin(e, enabled);
 			fitted = scissor_fit(e, type, indices, 0, count);
-			glDrawElements(mode, count, type, indices);
+			if (!line_quads(e, mode, type, indices, 0, count)) {     /* fix38 */
+				glDrawElements(mode, count, type, indices);
+			}
 			if (fitted) {
 				scissor_unfit();
 			}
@@ -5567,6 +5788,7 @@ install(void)
 		}
 		share_surfaces = strstr(arguments, "glcopy=1") == NULL;
 		blit_targets = strstr(arguments, "glblit=0") == NULL;
+		line_quads_on = strstr(arguments, "gllinequads=0") == NULL;     /* fix38 */
 		wide_targets = strstr(arguments, "glwide=0") == NULL;
 		all_sums = strstr(arguments, "glsums=1") != NULL;
 		sync_frames = strstr(arguments, "glsync=0") == NULL;
