@@ -2151,3 +2151,15 @@ turns out to be Metal's.
   glbench). Kernel unchanged: payload-fix34. `tools/drops/make-fix35.sh DROP-FIX34.zip`.
 - Read: slow chains (gpuprofile) and widget-page frame times vs fix34 (p50 18-29, p90 63-77 ms). If the 32 ms
   batches go, glblit=1 stays and the drops stop saying glblit=0.
+
+### 2026-11-30 23:10 — fix35 observed (glblit=1 helps by half); fix36 = trace of what is left + Reduce Transparency
+- fix35 (payload-fix34 + drop-fix35, fetchult31): kernel windows >= 90 % GPU busy 53/116 -> **27/135**; windows with a
+  chain >= 30 ms 89 -> **44**; slow-chain time 11.3 -> **5.9 s**; widget page best window p50 18 -> **15**, p90 63 ->
+  **23** ms (p99 62). User: going back to the home screen from the widgets page is smoother; going in still stutters.
+  **glblit=1 stays** (drops no longer say glblit=0).
+- Left: 9-draw batches into CA's 796x902 textures at ~32 ms each (also 109x230, 828x1792 textures). The fetch's chain
+  log ended at 558 s; the user opened the widgets page again at ~2310 s: those 113 slow chains are untagged.
+- CA's blur program seen in older traces (e.g. program 107): 14 texture reads a pixel. Guess (not yet checked): the
+  materials' blurs are made at full size. fix36 (glargs only, `make-fix36.sh DROP-FIX34.zip`): fix35 + gltrace of two
+  frames with shaders from the first blur of the widgets page; in the same boot the user turns on Reduce Transparency
+  and opens the page again (frame lines before/after = the share of the blurs).
