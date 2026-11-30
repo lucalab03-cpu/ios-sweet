@@ -2077,3 +2077,17 @@ turns out to be Metal's.
   glFinish, a 828x1792 o alla dimensione del primo framebuffer di display visto: il tetto di banda contro cui leggere
   "1,24 ms a catena".
 - `payload-fix31-lat.bin` (ahead=8 invece di 32, solo latenza percepita) costruito in `C:\Users\lucal\Downloads`.
+
+### 2026-11-30 21:55 — fix33 costruito: drop-fix33 pronto come artefatto CI
+- La build mesa-ios di fix33 falliva per due motivi (run 46168025701 e successivi): `GL_VIEWPORT` usato in
+  `gpu_benchmark()` (eagl.c) prima della sua `#define`, e `u_endian.h` di Mesa che non riconosceva l'endianness con
+  l'SDK del runner (problema nuovo, non legato a fix33). Corretti dall'utente il 2026-11-29: `0x0BA2` al posto di
+  `GL_VIEWPORT`; in mesa-ios.yml un fallback su `__BYTE_ORDER__` dopo patch-mesa.py, errori come annotazioni, e un passo
+  "Drop" che esegue `tools/drops/$DROP_SCRIPT` sull'output e carica l'artefatto `$DROP_NAME` (ora make-fix33.sh /
+  drop-fix33). Ricontrollato il resto del codice fix33 (eagl.c, sweet.drm.c): nessun altro simbolo usato prima della
+  definizione.
+- **mesa-ios 46285337997: verde.** Artefatto `drop-fix33` (libOSMesa + libsweet-gl con glchain/glbench, gltest,
+  drawtest, backboardd-wrap, sweetinject, var/sweet/{gl,glargs,outbox.list,root.cmd}). Il drop contiene solo i file
+  di mesa-ios: sweet-boot non cancella mai file installati, quindi gli strumenti dei drop precedenti restano.
+- Prossimo: avvio con `payload-fix31.bin` (0172+0173, nessun kernel nuovo) + drop-fix33, pagina widget, fetch dopo
+  ~6 min + log-area.bin; poi `tools/gpuprofile.py` per dare un nome alle catene da 24-26 ms.
