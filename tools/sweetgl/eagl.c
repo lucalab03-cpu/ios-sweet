@@ -697,19 +697,50 @@ surface_shared(struct eagl *e, struct image *image)
  * anyway). A change in a big surface is seen within eight frames; small ones are still looked at whole, every frame.
  * glsums=1 in /var/sweet/glargs: every byte every frame, as before.
  */
+/*
+ * fix42: the same sums, four at a time. fix41's kernel profile put surface_changed at ~8 % of backboardd's CPU on the
+ * widgets page (49 copied surfaces a frame, two of them wallpapers of 5 and 9 MB, an eighth of their rows a frame): one
+ * multiply waited for the one before, 8 bytes at a time. Four lanes that do not wait for each other, folded at the
+ * end; what is looked at, and when, is as before (a change is seen as before, the sums are only other numbers).
+ */
+static inline uint64_t
+sum_mix(uint64_t sum, uint64_t word)
+{
+	sum = (sum ^ word) * 0x9e3779b97f4a7c15ull;
+	return sum ^ (sum >> 29);
+}
+
+static uint64_t
+bytes_sum(const uint8_t *at, size_t length, uint64_t seed)
+{
+	uint64_t s0 = seed, s1 = seed ^ 0x243f6a8885a308d3ull, s2 = seed ^ 0x13198a2e03707344ull, s3 = seed ^ 0xa4093822299f31d0ull;
+	uint64_t w0, w1, w2, w3;
+	size_t i = 0;
+
+	for (; i + 32 <= length; i += 32) {
+		memcpy(&w0, at + i, 8);
+		memcpy(&w1, at + i + 8, 8);
+		memcpy(&w2, at + i + 16, 8);
+		memcpy(&w3, at + i + 24, 8);
+		s0 = sum_mix(s0, w0);
+		s1 = sum_mix(s1, w1);
+		s2 = sum_mix(s2, w2);
+		s3 = sum_mix(s3, w3);
+	}
+	for (; i + 8 <= length; i += 8) {
+		memcpy(&w0, at + i, 8);
+		s0 = sum_mix(s0, w0);
+	}
+	return sum_mix(sum_mix(sum_mix(s0, s1), s2), s3);
+}
+
 static uint64_t
 rows_sum(const uint8_t *base, size_t row, size_t used, GLsizei height, unsigned phase)
 {
-	uint64_t sum = used ^ phase, word;
+	uint64_t sum = used ^ phase;
 
 	for (GLsizei y = (GLsizei)phase; y < height; y += 8) {
-		const uint8_t *line = base + row * (size_t)y;
-
-		for (size_t at = 0; at + 8 <= used; at += 8) {
-			memcpy(&word, line + at, 8);
-			sum = (sum ^ word) * 0x9e3779b97f4a7c15ull;
-			sum ^= sum >> 29;
-		}
+		sum = bytes_sum(base + row * (size_t)y, used, sum);
 	}
 	return sum;
 }
@@ -722,7 +753,7 @@ surface_changed(struct eagl *e, struct image *image)
 	size_t size = row * (size_t)(image->height - 1) + (size_t)image->width * bytes_a_pixel(image->format, image->type);
 	size_t used = (size_t)image->width * bytes_a_pixel(image->format, image->type);
 	const uint8_t *base = IOSurfaceGetBaseAddress(surface);
-	uint64_t sum = size, word;
+	uint64_t sum = size;
 
 	if (image->looked == e->frames + 1 || base == NULL || IOSurfaceGetPlaneCount(surface) > 0 || image->height <= 0) {
 		return false;
@@ -743,11 +774,7 @@ surface_changed(struct eagl *e, struct image *image)
 		image->sums_known = true;
 		return true;
 	}
-	for (size_t at = 0; at + 8 <= size; at += 8) {
-		memcpy(&word, base + at, 8);
-		sum = (sum ^ word) * 0x9e3779b97f4a7c15ull;
-		sum ^= sum >> 29;
-	}
+	sum = bytes_sum(base, size, sum);       /* fix42 */
 	if (sum == image->sum) {
 		return false;
 	}

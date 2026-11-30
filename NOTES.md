@@ -2237,3 +2237,28 @@ turns out to be Metal's.
   frames have fewer draws, the widgets page's 80-140. Next: where the 0.28 ms go -- fix40 = sweetstack prof of
   backboardd's display thread and SpringBoard's main thread on fix39's libraries (`make-fix40.sh DROP-FIX39.zip`).
 - fix40 boots (fetchult37/38): both profiles started ("sampling now, 4800 tries") and were not done at the fetches (4800 tries take > 2 min). fix41 = same with `prof 60 1500 25` / `prof 61 1500 25` (`make-fix41.sh DROP-FIX39.zip`), fetch at 6+ minutes.
+
+### 2026-12-01 01:15 — fix41's kernel profile; fix42 written (kernel 0175 SHA-256 in hardware, eagl sums 4 lanes)
+- sweetstack prof never finished in fix40/fix41 (both sweetstack alive at 0-1 % CPU in PRF S: its 25 ms usleeps
+  stretched -- timer coalescing of a background process is the likely cause; to fix later). **The kernel's sweetprof
+  (boot-arg sweetprof=backboardd.orig) already has the profile**: PRF T/L/C/I/KT/KC every 10 s.
+- backboardd on the widgets page (fix41 boot, fetchult39 + log-area): up to **87 % of one CPU**, ~all on CPU 6 (0170);
+  user:kernel ~2:1. Leaves with an address (top lists): shared cache 78 %, libsweet-gl 18.5 %, libOSMesa 3 %.
+  libsweet-gl: **surface_changed** (from my_glBindTexture) 2425 of 31003 samples (~8 % of backboardd), scissor_fit,
+  span_mask small. Mesa callers: u_vbuf_draw_vbo (client arrays uploaded per draw), panfrost_batch_submit, jm_submit_jc.
+- Kernel time (symbols from the 0174 kernel, slide 0): ml_set_interrupts_enabled 47 % (time with interrupts off),
+  **ccsha256_ltc_compress 18 %** (callers ikm_sign / ikm_validate_sig: every Mach message is signed with SHA-256; CA
+  gets many a frame), memcmp_zero_ptr_aligned 6 %; callers mach_msg2_trap, VNOP_WRITE/hfs_vnop_write (our logs:
+  glchain's line a SUBMIT), SweetMaliUserClient::submit.
+- The open-source XNU corecrypto has only the C rounds (`ccsha256_di` -> ltc unless CC_USE_ASM, off with
+  XNU_KERNEL_PRIVATE); patch 0023 routes libkern's SHA-256 (code signing) to the same. CPU: "aes pmull sha1 sha2".
+- **0175** (`0175-sweet-sha256-armv8.patch`): ccsha256_ltc_compress -> ARMv8 SHA2 instructions (top-level asm
+  `_sweet_sha256_ce`, v0-v6 + v16-v19) after a self-test at the first call (3 blocks vs the C rounds); no SHA2 in
+  ID_AA64ISAR0_EL1 or any difference -> C rounds. Boot log: "SWEET SHA: SHA-256 with the ARMv8 SHA2 instructions
+  (self-test passed)" (printed next to SWEET MALI's GPU clock line). Checked: the instruction sequence run by a Python
+  model of SHA256H/H2/SU0/SU1 (ARM pseudocode) = hashlib.sha256 for 0..4096-byte messages; the patched file compiles
+  for arm64 with -Wall -Wextra -Wmissing-prototypes -Werror (XNU_KERNEL_PRIVATE, CC_KERNEL); git apply --check on
+  both files.
+- eagl (fix42): bytes_sum(), the same mix in four independent lanes (rows_sum and the whole-surface sum): every
+  single-byte change of a 9 MB buffer seen (2000/2000), ~3x faster on x86. glargs without glchain/glslow.
+- Round: xnu (0175) + mesa-ios (drop-fix42); payload-fix42 = repayload payload-fix34 + the new kernel.

@@ -1,0 +1,158 @@
+Patch 0175: SHA-256 with the ARMv8 SHA2 instructions (fix42). SWEET has only corecrypto's C rounds, and every Mach
+message is signed with SHA-256: fix41's profile had ccsha256_ltc_compress at 18 % of backboardd's kernel time on the
+widgets page. Self-test at the first call against the C rounds; any difference or no SHA2 and the C rounds stay.
+The boot log says which: "SWEET SHA: SHA-256 with the ARMv8 SHA2 instructions (self-test passed)".
+
+diff --git a/osfmk/corecrypto/ccsha256_ltc_compress.c b/osfmk/corecrypto/ccsha256_ltc_compress.c
+index 162c289..b4f8d7e 100644
+--- a/osfmk/corecrypto/ccsha256_ltc_compress.c
++++ b/osfmk/corecrypto/ccsha256_ltc_compress.c
+@@ -78,6 +78,12 @@
+     d += t0;                                        \
+     h = t0 + t1;
+ 
++#if defined(ARM64_BOARD_CONFIG_SWEET) && defined(__arm64__)
++/* ios-sweet 0175: the C rounds below are the fallback of the SHA2 instructions (sweet_sha256_ce) */
++#define ccsha256_ltc_compress sweet_sha256_sw_compress
++void sweet_sha256_sw_compress(ccdigest_state_t state, size_t nblocks, const void *in);
++#endif
++
+ // compress 512-bits
+ void
+ ccsha256_ltc_compress(ccdigest_state_t state, size_t nblocks, const void *in)
+@@ -150,4 +156,116 @@ ccsha256_ltc_compress(ccdigest_state_t state, size_t nblocks, const void *in)
+ 	}
+ }
+ 
++#if defined(ARM64_BOARD_CONFIG_SWEET) && defined(__arm64__)
++#undef ccsha256_ltc_compress
++/*
++ * ios-sweet 0175: SHA-256 with the ARMv8 SHA2 instructions. SWEET's kernel has only corecrypto's C rounds (no vng
++ * assembly in the open sources; patch 0023 routes libkern's SHA-256 here too), and every Mach message is signed with
++ * SHA-256 (ikm_sign / ikm_validate_sig): fix41's kernel profile of backboardd on the widgets page had
++ * ccsha256_ltc_compress at 18 % of its kernel time. The MT6768's Cortex-A75/A55 have the SHA2 instructions
++ * (ID_AA64ISAR0_EL1.SHA2, Linux: "sha1 sha2"). They are used only after a self-test at the first call (three blocks
++ * against the C rounds); any difference, or no SHA2 in ID_AA64ISAR0_EL1, and the C rounds stay. The vector registers
++ * are the kernel's to use, as lz4 and WKdm use them. sweet_sha256_mode(): 1 instructions, -1 C rounds (and why: -2 no
++ * SHA2, -3 self-test failed), for the boot log.
++ */
++__asm__(
++	".text\n"
++	".p2align 2\n"
++	".globl _sweet_sha256_ce\n"
++	"_sweet_sha256_ce:\n"
++	".arch_extension sha2\n"
++	"	ld1	{v0.4s, v1.4s}, [x0]\n"
++	"1:	ld1	{v16.16b, v17.16b, v18.16b, v19.16b}, [x2], #64\n"
++	"	rev32	v16.16b, v16.16b\n"
++	"	rev32	v17.16b, v17.16b\n"
++	"	rev32	v18.16b, v18.16b\n"
++	"	rev32	v19.16b, v19.16b\n"
++	"	mov	v2.16b, v0.16b\n"
++	"	mov	v3.16b, v1.16b\n"
++	"	mov	x4, x3\n"
++#define SWEET_QR(w, w1, w2, w3) \
++	"	ld1	{v4.4s}, [x4], #16\n" \
++	"	add	v5.4s, " w ".4s, v4.4s\n" \
++	"	sha256su0	" w ".4s, " w1 ".4s\n" \
++	"	mov	v6.16b, v0.16b\n" \
++	"	sha256h	q0, q1, v5.4s\n" \
++	"	sha256h2	q1, q6, v5.4s\n" \
++	"	sha256su1	" w ".4s, " w2 ".4s, " w3 ".4s\n"
++#define SWEET_QL(w) \
++	"	ld1	{v4.4s}, [x4], #16\n" \
++	"	add	v5.4s, " w ".4s, v4.4s\n" \
++	"	mov	v6.16b, v0.16b\n" \
++	"	sha256h	q0, q1, v5.4s\n" \
++	"	sha256h2	q1, q6, v5.4s\n"
++	SWEET_QR("v16", "v17", "v18", "v19") SWEET_QR("v17", "v18", "v19", "v16")
++	SWEET_QR("v18", "v19", "v16", "v17") SWEET_QR("v19", "v16", "v17", "v18")
++	SWEET_QR("v16", "v17", "v18", "v19") SWEET_QR("v17", "v18", "v19", "v16")
++	SWEET_QR("v18", "v19", "v16", "v17") SWEET_QR("v19", "v16", "v17", "v18")
++	SWEET_QR("v16", "v17", "v18", "v19") SWEET_QR("v17", "v18", "v19", "v16")
++	SWEET_QR("v18", "v19", "v16", "v17") SWEET_QR("v19", "v16", "v17", "v18")
++	SWEET_QL("v16") SWEET_QL("v17") SWEET_QL("v18") SWEET_QL("v19")
++	"	add	v0.4s, v0.4s, v2.4s\n"
++	"	add	v1.4s, v1.4s, v3.4s\n"
++	"	subs	x1, x1, #1\n"
++	"	b.ne	1b\n"
++	"	st1	{v0.4s, v1.4s}, [x0]\n"
++	"	ret\n");
++#undef SWEET_QR
++#undef SWEET_QL
++
++void sweet_sha256_ce(uint32_t *state, size_t nblocks, const void *in, const uint32_t *k);
++int sweet_sha256_mode(void);
++void ccsha256_ltc_compress(ccdigest_state_t state, size_t nblocks, const void *in);
++
++static uint32_t sweet_sha256_k[64];
++static int sweet_sha256_state;          /* 0 not decided; 1 instructions; -2 no SHA2; -3 self-test failed */
++
++int
++sweet_sha256_mode(void)
++{
++	int mode = __atomic_load_n(&sweet_sha256_state, __ATOMIC_ACQUIRE);
++	uint64_t isar0;
++	uint32_t a[8], b[8];
++	uint8_t data[3 * CCSHA256_BLOCK_SIZE];
++
++	if (mode != 0) {
++		return mode;
++	}
++	__asm__ volatile ("mrs %0, ID_AA64ISAR0_EL1" : "=r"(isar0));
++	if (((isar0 >> 12) & 0xf) == 0) {
++		mode = -2;
++	} else {
++		for (int i = 0; i < 64; i++) {
++			sweet_sha256_k[i] = K(i);
++		}
++		for (size_t i = 0; i < sizeof(data); i++) {
++			data[i] = (uint8_t)(i * 31 + 7);
++		}
++		for (int i = 0; i < 8; i++) {
++			a[i] = b[i] = 0x6a09e667u * (uint32_t)(i + 1) + 0x5be0cd19u;
++		}
++		sweet_sha256_sw_compress((ccdigest_state_t)a, 3, data);
++		sweet_sha256_ce(b, 3, data, sweet_sha256_k);
++		mode = 1;
++		for (int i = 0; i < 8; i++) {
++			if (a[i] != b[i]) {
++				mode = -3;
++			}
++		}
++	}
++	__atomic_store_n(&sweet_sha256_state, mode, __ATOMIC_RELEASE);
++	return mode;
++}
++
++void
++ccsha256_ltc_compress(ccdigest_state_t state, size_t nblocks, const void *in)
++{
++	if (nblocks != 0 && sweet_sha256_mode() == 1) {
++		sweet_sha256_ce(ccdigest_u32(state), nblocks, in, sweet_sha256_k);
++	} else {
++		sweet_sha256_sw_compress(state, nblocks, in);
++	}
++}
++#endif /* ARM64_BOARD_CONFIG_SWEET */
++
+ #endif
+diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
+index 95da3ff..a17ea85 100644
+--- a/bsd/dev/sweet_mali.c
++++ b/bsd/dev/sweet_mali.c
+@@ -1344,6 +1344,14 @@ mali_up(int mode)
+ 		printf("SWEET MALI: GPU clock %u MHz (%s; CLK_CFG_1 was %#x)\n", gpu_clock_mhz,
+ 		    kept ? "Android's mfgpll, kept" : "syspll_d3", clk);
+ 	}
++	{
++		/* ios-sweet 0175: which SHA-256 the kernel uses (osfmk/corecrypto/ccsha256_ltc_compress.c) */
++		extern int sweet_sha256_mode(void);
++		int sha = sweet_sha256_mode();
++
++		printf("SWEET SHA: SHA-256 %s\n", sha == 1 ? "with the ARMv8 SHA2 instructions (self-test passed)" :
++		    sha == -2 ? "in C (no SHA2 in ID_AA64ISAR0_EL1)" : sha == -3 ? "in C (the SHA2 self-test FAILED)" : "in C");
++	}
+ 	if (mode < 2) {
+ 		return;
+ 	}
