@@ -2236,3 +2236,4 @@ turns out to be Metal's.
   **~0.28 ms a draw** (40-59 draws 12 ms, 80-99 20 ms, 100-119 21 ms, 120-139 40 ms, 140-159 47 ms). The App Library's
   frames have fewer draws, the widgets page's 80-140. Next: where the 0.28 ms go -- fix40 = sweetstack prof of
   backboardd's display thread and SpringBoard's main thread on fix39's libraries (`make-fix40.sh DROP-FIX39.zip`).
+- fix40 boots (fetchult37/38): both profiles started ("sampling now, 4800 tries") and were not done at the fetches (4800 tries take > 2 min). fix41 = same with `prof 60 1500 25` / `prof 61 1500 25` (`make-fix41.sh DROP-FIX39.zip`), fetch at 6+ minutes.
