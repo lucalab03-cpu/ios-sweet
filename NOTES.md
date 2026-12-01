@@ -1688,7 +1688,23 @@ turns out to be Metal's.
 - Seen in the photos (GL list): stripes on the left edge of the battery widgets (same as the wake strip), CC sliders
   too light with stripes.
 
-## GPU PLAN, ORDER BY IMPORTANCE (agreed with the user 2026-11-27)
+## GPU PLAN, IN PHASES (user, 2026-12-01: "finish one thing fully, then the next: first OpenGL 100 %, then Metal")
+A phase is done before the next starts; an item is closed only with evidence (log numbers, or the user's photo /
+confirmation that it matches a real iPhone).
+**Phase 1 -- OpenGL 100 % (what iOS draws itself through libsweet-gl, then GL ES in apps):**
+1. Fluidity: 99 % of animation frames < 16.7 ms (widgets page: 120-140-draw frames at ~30 ms after fix42); includes the
+   home-screen swipe that stops halfway until touched again (touch-up or vsync).
+2. Visual defects: Control Center (vibrancy, slider stripes, sb3 shadow / CA function 40), purple aura in the
+   switcher, red gradient on the lock screen, left-edge strip (wake, battery widgets), black previews/snapshots
+   (wallpaper gallery/editor, switcher snapshots).
+3. Automatic GPU frequency (no fix_target_opp_index each boot).
+4. OpenGL ES in apps (EAGL for third-party apps and games).
+**Phase 2 -- Metal 100 %:** M1-M12 (Messages, Photos + assetsd, Safari, every stock app, camera preview, video,
+Maps/Weather/Wallet, MPS / Core Image wallpapers and photo editing, Astronomy, Metal 2/3 games, frame times and
+shader-compile stutter).
+**Phase 3 -- finish:** 90 Hz, boot screen (the thin green/yellow line of the verbose boot).
+
+## GPU PLAN, ORDER BY IMPORTANCE (agreed with the user 2026-11-27; superseded by the phases above)
 1. Black previews/snapshots (wallpaper gallery and editor, app-switcher snapshots): 0164, then guacamole's CPU
    AppleM2ScalerCSCDriver if the IOKit trace asks for it.
 2. Left-edge glitch strip (wake, battery widgets): reproducible on the widgets page now.
