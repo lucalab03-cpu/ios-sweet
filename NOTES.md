@@ -2525,3 +2525,6 @@ shader-compile stutter).
   xnu run 46721400535 (Intel).
 - GPU per frame (~36 ms) is the next limit after 0176: next round also A/B with Settings > Accessibility > Reduce
   Transparency (blurs/vibrancy off) to see how much of the main passes is materials.
+- Built: **xnu 46721400535** (Intel, success, no warnings in SweetFramebuffer.cpp). Needs the user's download of its
+  xnu-kernel artifact -> payload-metal4 = repayload payload-fix42 + that kernel + sweetmalislow=1000, --expect
+  "shown while a newer one was drawn (0176)". drop-metal3 stays on the phone.
