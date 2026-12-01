@@ -1,0 +1,80 @@
+name: drop-metal
+# A Metal drop for the phone from two finished runs: SweetMTLDriver (metal2 run) and libvulkan_panfrost (panvk-ios run),
+# with a root.cmd that keeps backboardd on Metal. Only these files: the phone's metal.allow, sweet-boot.list and the rest
+# stay as they are (sweet-boot never deletes; the metal2 artifact's own lists would replace newer ones on the phone).
+on:
+  workflow_dispatch:
+    inputs:
+      metal2_run:
+        description: metal2 run whose artifact "metal2" holds the driver bundle
+        required: true
+      panvk_run:
+        description: panvk-ios run whose artifact "panvk-ios" holds libvulkan_panfrost.dylib (empty = driver only)
+        required: false
+        default: ''
+      name:
+        description: drop name (new every time)
+        required: true
+        default: drop-metal2
+      checks:
+        description: strings that must be in the driver bundle (|-separated)
+        required: false
+        default: ''
+      panvk_checks:
+        description: strings that must be in libvulkan_panfrost.dylib (|-separated)
+        required: false
+        default: ''
+jobs:
+  drop:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: metal2
+          run-id: ${{ inputs.metal2_run }}
+          github-token: ${{ github.token }}
+          path: art/metal2
+      - uses: actions/download-artifact@v4
+        if: inputs.panvk_run != ''
+        with:
+          name: panvk-ios
+          run-id: ${{ inputs.panvk_run }}
+          github-token: ${{ github.token }}
+          path: art/panvk
+      - name: Assemble
+        env:
+          NAME: ${{ inputs.name }}
+          CHECKS: ${{ inputs.checks }}
+          PANVK_CHECKS: ${{ inputs.panvk_checks }}
+          PANVK_RUN: ${{ inputs.panvk_run }}
+        run: |
+          set -e
+          D=out/$NAME
+          B=System/Library/Extensions/SweetMTLDriver.bundle
+          mkdir -p "$D/$B" "$D/var/sweet"
+          cp "art/metal2/$B/SweetMTLDriver" "$D/$B/"
+          if [ -n "$PANVK_RUN" ]; then
+            mkdir -p "$D/usr/local/lib"
+            cp art/panvk/usr/local/lib/libvulkan_panfrost.dylib "$D/usr/local/lib/"
+          fi
+          check() {   # FILE "a|b|c": each string present
+            [ -z "$2" ] && return 0
+            echo "$2" | tr '|' '\n' | while IFS= read -r s; do
+              [ -z "$s" ] && continue
+              n=$(grep -a -c -F -- "$s" "$1" || true)
+              echo "$(basename "$1"): $n x \"$s\""
+              [ "$n" != 0 ] || { echo "::error::$(basename "$1") lacks \"$s\""; exit 1; }
+            done
+          }
+          check "$D/$B/SweetMTLDriver" "$CHECKS"
+          [ -z "$PANVK_RUN" ] || check "$D/usr/local/lib/libvulkan_panfrost.dylib" "$PANVK_CHECKS"
+          # Metal for backboardd: /var/sweet/gl goes. Where it was there (an OpenGL drop came last), the copy made now
+          # restarts backboardd once (its mtime is this boot's); where it was not, the copy fails and nothing restarts
+          # (backboardd started on Metal already). sweetroot's cp/rm/restart: tools/sweetroot/sweetroot.c.
+          printf 'apply\ncp /var/sweet/gl /var/sweet/gl.was\nrm /var/sweet/gl\nrestart backboardd.orig /var/sweet/gl.was\n' > "$D/var/sweet/root.cmd"
+          cat "$D/var/sweet/root.cmd"
+          find "$D" -type f -exec ls -l {} \;
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.name }}
+          path: out/${{ inputs.name }}

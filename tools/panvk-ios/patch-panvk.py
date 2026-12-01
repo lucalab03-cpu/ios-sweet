@@ -329,6 +329,33 @@ sub_once('src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c',
    assert(batch);
 """)
 
+# 3i. metal2 (2026-12-01): a linear image asks for 64-byte alignment of its memory, not 4096. metal2vulkan makes a
+#     texture over a buffer (CoreAnimation's images in MTLBuffers) a linear image bound to the buffer's memory only
+#     where the texels' offset in that memory is a multiple of the image's alignment (linear_plan::aliases); 4096 put
+#     every texture not at the start of a page in a shadow image, copied in before each use (metal1: 4978 copies,
+#     ~10 a queue submission, the GPU saturated). Mali reads and writes a linear surface from any 64-byte boundary:
+#     planes' offsets are 64-aligned (pan_image_slice_align) and the rows 64 apart (pan_linear_or_tiled_row_align_req,
+#     v7+). Optimal (tiled, AFBC) and sparse images keep their alignment. SWEET_IMAGE_ALIGN4K=1: 4096 again.
+sub_once('src/panfrost/vulkan/panvk_image.c',
+"""   const uint64_t alignment =
+      image->vk.create_flags & VK_IMAGE_CREATE_SPARSE_BINDING_BIT
+         ? panvk_image_get_sparse_binding_granularity(image)
+         : 4096;
+""",
+"""#ifdef SWEET_IOS
+   const uint64_t alignment =
+      image->vk.create_flags & VK_IMAGE_CREATE_SPARSE_BINDING_BIT
+         ? panvk_image_get_sparse_binding_granularity(image)
+         : (image->vk.tiling == VK_IMAGE_TILING_LINEAR && !is_disjoint(image) &&
+            !getenv("SWEET_IMAGE_ALIGN4K")) ? 64 : 4096;
+#else
+   const uint64_t alignment =
+      image->vk.create_flags & VK_IMAGE_CREATE_SPARSE_BINDING_BIT
+         ? panvk_image_get_sparse_binding_granularity(image)
+         : 4096;
+#endif
+""")
+
 # 4. iOS has no Vulkan loader: the driver itself exports vkGetInstanceProcAddr (the metal2vulkan bridge opens
 #    the driver as its loader, as ios-flame does with Turnip).
 s = rd('src/panfrost/vulkan/panvk_instance.c')

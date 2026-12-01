@@ -291,6 +291,16 @@ static void start_telemetry(void)
 		if (access("/var/sweet/mali-kernel-clean", F_OK) != 0) {
 			setenv("SWEET_MALI_SELF_COHERENT", "1", 0);
 		}
+		/* metal2 (2026-12-01): every shadowed texture named, with why no linear image aliases it (the bridge's
+		 * SWEET_M2V_MESSAGES: distinct messages, at most 400 a process), in a file of this process's own (the tests
+		 * run as root, backboardd does not). /var/sweet/no-m2v-messages turns it off. */
+		if (access("/var/sweet/no-m2v-messages", F_OK) != 0) {
+			char messages[300];
+			snprintf(messages, sizeof(messages), "/var/tmp/sweetm2v-messages.%s.log", getprogname());
+			setenv("SWEET_M2V_MESSAGES", messages, 0);
+		}
+		/* The shim's WAIT_BO table (fix44) was made for the OpenGL ES library's buffers: off under PanVK. */
+		setenv("bo_idle", "0", 0);
 		uint64_t registryID = 0;
 		IORegistryEntryGetRegistryEntryID(port, &registryID);
 		CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();

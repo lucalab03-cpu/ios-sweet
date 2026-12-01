@@ -18,7 +18,7 @@ use metal2vulkan::pipeline::{
 };
 use metal2vulkan_runtime::{
     BinaryArchive, BinaryArchiveDescriptor, BlitCommandEncoder, FamilyRow, FeatureRow, GpuFamily, RowState, BlitOption, Buffer, ClearColor, CommandBuffer, CommandQueue, ComputeCommandEncoder,
-    ComputePipelineState, DebugMessage, DepthStencilState, Device, DeviceOptions, MessageSeverity, MessageSink, Event, EventRef, Fence, Function, Heap, HeapDescriptor, HeapType, HostMemory, IoSurfacePlane, Library, LoadAction,
+    ComputePipelineState, DebugMessage, Degradation, DepthStencilState, Device, DeviceOptions, MessageSeverity, MessageSink, Event, EventRef, Fence, Function, Heap, HeapDescriptor, HeapType, HostMemory, IoSurfacePlane, Library, LoadAction,
     MetalLevel, Origin, PipelineOption, PipelineOptions, PurgeableState, PrivateCount, PrivateFlag, PrivateProperties, MAX_COLOR_ATTACHMENTS, Region, RenderCommandEncoder, RenderPassDescriptor, RenderPipelineState, ResourceOptions,
     SamplerState, ScissorRect, SharedEvent, SharedEventListener, Size, StoreAction, Texture, TextureDescriptor, Viewport, VisibilityResultMode,
 };
@@ -164,6 +164,16 @@ pub unsafe extern "C" fn nmb_device_open(loader: *const c_char, cache: *const c_
         options.metal_level = Some(MetalLevel::NEWEST);
         options.shader_cache = metal2vulkan_runtime::ShaderCacheOptions::in_directory(cache.to_string_lossy().into_owned());
         options.messages = Some(MessageSink::new(observe_message));
+        // ios-sweet (metal2, 2026-12-01): with SWEET_M2V_MESSAGES (the driver sets it), every shadowed texture is announced, not
+        // only the first: the log names each one's size, offset, rows and why no linear image aliases it.
+        if std::env::var_os("SWEET_M2V_MESSAGES").is_some() {
+            options.announce_each.extend([
+                Degradation::ShadowedTexture,
+                Degradation::StagedTextureBuffer,
+                Degradation::ShadowMerge,
+                Degradation::ShadowedTextureView,
+            ]);
+        }
         Ok(boxed(NmbDevice(Device::system_default_with(&options).map_err(e("device"))?, std::sync::OnceLock::new(), std::sync::Mutex::new(()))))
     })
 }
@@ -461,7 +471,33 @@ pub extern "C" fn nmb_device_family_waivers(device: *const NmbDevice, out: *mut 
     })
 }
 
+/// ios-sweet (metal2, 2026-12-01): the linear alignment the device answers, at least 64 bytes. PanVK lays a linear image's
+/// rows 64 bytes apart on Bifrost and later (Mesa's pan_linear_or_tiled_row_align_req), and the runtime makes a texture over a
+/// buffer an image aliasing its bytes only where that image's rows lie exactly where Metal's do (linear_plan::aliases); else
+/// it is a shadow image copied in before each use. QuartzCore lays its images out in buffers at the alignment the device
+/// answers (pixel3-ios am-0004 on Turnip: 142 shadowed textures -> 6). metal1 (2026-12-01): 248 shadowed textures, 4978
+/// copies, the GPU saturated. SWEET_LINEAR16=1: Metal's own 16 again.
+fn sweet_linear_alignment(answer: u64) -> u64 {
+    static OLD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if answer == 0 || *OLD.get_or_init(|| std::env::var_os("SWEET_LINEAR16").is_some()) {
+        answer
+    } else {
+        answer.max(64)
+    }
+}
+
 fn device_answer(device: &NmbDevice, selector: &str, arg: u64) -> Result<u64, String> {
+    let answer = device_answer_runtime(device, selector, arg)?;
+    Ok(match selector {
+        "minimumLinearTextureAlignmentForPixelFormat:"
+        | "deviceLinearReadOnlyTextureAlignmentBytes"
+        | "deviceLinearTextureAlignmentBytes"
+        | "linearTextureAlignmentBytes" => sweet_linear_alignment(answer),
+        _ => answer,
+    })
+}
+
+fn device_answer_runtime(device: &NmbDevice, selector: &str, arg: u64) -> Result<u64, String> {
     let d = &device.0;
     let p = d.properties();
     let none = || format!("the device has no answer for {selector}");
@@ -542,10 +578,11 @@ pub unsafe extern "C" fn nmb_device_answer(device: *const NmbDevice, selector: *
 pub extern "C" fn nmb_device_linear_bytes_per_row(device: *const NmbDevice, format: u64, width: u64) -> u64 {
     guard(0, || {
         let d = &get(device)?.0;
-        let alignment = d
-            .properties()
-            .minimum_linear_texture_alignment_for_pixel_format(raw::<PixelFormat>(format, "pixel format")?)
-            .map_err(e("linear texture"))?;
+        let alignment = sweet_linear_alignment(
+            d.properties()
+                .minimum_linear_texture_alignment_for_pixel_format(raw::<PixelFormat>(format, "pixel format")?)
+                .map_err(e("linear texture"))?,
+        );
         let info = d.pixel_format_info(format);
         // Flags bit 0x400: a format of blocks, which the alignment query has refused already.
         if info.flags & 0x400 != 0 || info.words[0] == 0 {
