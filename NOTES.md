@@ -2306,3 +2306,22 @@ shader-compile stutter).
   fix42. Libraries stay fix42's (drops never remove files). Boot: payload-fix42 + drop-fix42 already applied, then
   drop-fix43; widgets page from the Home's arrival for ~3 minutes; fetch at 8+ minutes.
 - Built: **pbwrap 46667631246** (macos-15-intel), artifact `drop-fix43` (sweetstack with the deadline string).
+
+### 2026-12-01 16:20 — fix43 observed (named profile); fix44 written (quiet surfaces, WAIT_BO without the kernel)
+- fix43 (payload-fix42 + drop-fix43, fetchult41): sweetstack prof finished: **60000 ms as planned** (backboardd), so the
+  stretched sleeps were the cause. QuartzCore's own functions come out `<redacted>` (local symbols stripped from the
+  shared cache), ours by offset. Display thread, 235 running samples of 2400: ~19 % Mesa's kernel calls
+  (IOConnectCallStructMethod: SUBMIT, WAIT_BO), ~19 % QuartzCore, **~9 % one loop of libsweet-gl** (my_glBindTexture ->
+  surface_changed -> the sums), the rest Mesa, malloc, memmove, line_quads/span_mask.
+- Shim log (12.8 s, display thread): **SUBMIT 14058 calls 487 ms, WAIT_BO 17332 calls 542 ms** (~31 us each: an IOKit
+  call is a Mach message), syncobj create/destroy/query 3 x 1496 (~93 ms), CREATE_BO 77 (45 ms), GEM_CLOSE 38 (40 ms).
+  SweetMaliUserClient::submit itself ~1 % of kernel callers: the cost is the number of calls.
+- fix44, eagl: a surface whose sums found no change 64 looks in a row is looked at every 4th frame (its rows still all
+  looked at, the phase turning per look: within 32 frames for a quiet big one); any change (sum or seed) -> every frame.
+- fix44, shim (sweet.drm.c, in call(): every kernel call passes there): a buffer table -- own (made by CREATE_BO here),
+  last SUBMIT listing it, idle as of which SUBMIT (from the kernel's answer, kept only when no SUBMIT was in flight
+  before and after). WAIT_BO of an own buffer with no SUBMIT since it was idle -> 0 without the kernel. Imports and
+  reused handles always ask the kernel (GEM_CLOSE clears; no PRIME export of buffers exists). Env bo_idle=0: off. Log
+  line in sweetdrm-time.log: "fix44: WAIT_BO answered here N, asked of the kernel N". Checked with a model of the
+  kernel (fresh, submitted, done, resubmitted, closed+import, idle seen with a SUBMIT in flight): all as expected.
+- Round: mesa-ios (drop-fix44) on payload-fix42.

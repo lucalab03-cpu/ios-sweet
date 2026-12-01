@@ -254,6 +254,7 @@ struct image {
 	uint64_t sum;                   /* ... and what it added up to */
 	uint64_t sums[8];               /* ios-sweet: big surfaces, rows y with y % 8 == i (see surface_changed) */
 	bool sums_known;
+	unsigned quiet, checks;         /* fix44: looks in a row that found no change; looks made (the rows' phase) */
 	GLenum to, internal, format, type;
 	uint32_t plane, seed;
 	GLsizei width, height;
@@ -758,27 +759,42 @@ surface_changed(struct eagl *e, struct image *image)
 	if (image->looked == e->frames + 1 || base == NULL || IOSurfaceGetPlaneCount(surface) > 0 || image->height <= 0) {
 		return false;
 	}
+	/*
+	 * fix44: a surface that has not changed for a while is looked at every fourth frame. fix43's profile (the
+	 * display thread, named): surface_changed's sums were still ~9 % of its running time on the widgets page -- the
+	 * wallpapers of 5 and 9 MB and ~50 small surfaces, unchanged frame after frame. After 64 looks without a change
+	 * (~1 s), every fourth frame only; any change, and it is every frame again. Big surfaces keep their eighth of the
+	 * rows a look, the phase turning with the looks, so every row is still looked at (within 32 frames for a quiet one,
+	 * 8 for a busy one); a seed that moves is seen at once, as before (the caller). all_sums: as before.
+	 */
+	if (!all_sums && image->quiet >= 64 && (e->frames & 3) != 0) {
+		return false;
+	}
 	image->looked = e->frames + 1;
 	if (!all_sums && size > (256u << 10)) {
-		unsigned phase = e->frames % 8;
+		unsigned phase = image->checks++ % 8;
 
 		if (used > row) {
 			used = row;
 		}
 		if (image->sums_known && rows_sum(base, row, used, image->height, phase) == image->sums[phase]) {
+			image->quiet += image->quiet < 64;
 			return false;
 		}
 		for (unsigned i = 0; i < 8; i++) {
 			image->sums[i] = rows_sum(base, row, used, image->height, i);
 		}
 		image->sums_known = true;
+		image->quiet = 0;
 		return true;
 	}
 	sum = bytes_sum(base, size, sum);       /* fix42 */
 	if (sum == image->sum) {
+		image->quiet += image->quiet < 64;
 		return false;
 	}
 	image->sum = sum;
+	image->quiet = 0;
 	return true;
 }
 
@@ -1788,6 +1804,7 @@ my_glBindTexture(void *context, GLenum target, GLuint texture)
 	if (texture != 0 && e->image_count != 0 && (image = image_of(e, texture)) != NULL && !image->shared &&
 	    (!image->target ? IOSurfaceGetSeed(image->surface) != image->seed || surface_changed(e, image) :
 	    image->wrapped && !image->painted && surface_changed(e, image))) {
+		image->quiet = 0;       /* fix44: changed (seed or sum): looked at every frame again */
 		surface_to_texture(e, image);
 	}
 	EAGL_LEAVE(e, 0x30);

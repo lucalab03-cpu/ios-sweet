@@ -438,6 +438,71 @@ time_stack_note(uint64_t us)
 	}
 }
 
+/*
+ * fix44: WAIT_BO answered here when the answer is known. fix43's shim log: on the widgets page the display thread made
+ * ~1350 WAIT_BOs a second at ~31 us each (an IOKit call is a whole Mach message here; Linux's ioctl is ~1 us), most of
+ * them Mesa asking "is this buffer still the GPU's?" about a buffer it made. The GPU only touches a buffer through the
+ * SUBMITs that list it (Mesa lists every buffer of a batch, as Linux needs). So for a buffer this process made
+ * (CREATE_BO), with no SUBMIT listing it since the kernel last said it was idle (or none ever), "idle" is certain and
+ * no kernel call is made. Imported buffers (surfaces, which the kernel itself may read) always ask the kernel. The
+ * kernel's "idle" is kept only when no SUBMIT was on its way in, before or after the call (another thread's SUBMIT
+ * could list the buffer before reaching the kernel). bo_idle=0 in the environment: off.
+ */
+#define BO_TABLE 65536
+static _Atomic uint32_t bo_submit_seq, bo_submits_in_flight;
+static _Atomic uint32_t bo_last_submit[BO_TABLE], bo_idle_upto[BO_TABLE];
+static _Atomic uint8_t bo_own[BO_TABLE];
+static _Atomic unsigned long bo_answered, bo_asked;
+static int bo_cache_on = -1;
+
+static bool
+bo_cache(void)
+{
+	if (bo_cache_on < 0) {
+		const char *off = getenv("bo_idle");
+
+		bo_cache_on = !(off != NULL && strcmp(off, "0") == 0);
+	}
+	return bo_cache_on;
+}
+
+static void
+bo_made(uint32_t handle, bool own)
+{
+	if (handle < BO_TABLE) {
+		atomic_store(&bo_last_submit[handle], 0);
+		atomic_store(&bo_idle_upto[handle], 0);
+		atomic_store(&bo_own[handle], own);
+	}
+}
+
+static void
+bo_submit_begin(const void *arg)
+{
+	/* struct drm_panfrost_submit: u64 bo_handles at 24, u32 bo_handle_count at 32 */
+	uint64_t list;
+	uint32_t count, seq;
+
+	memcpy(&list, (const uint8_t *)arg + 24, sizeof(list));
+	memcpy(&count, (const uint8_t *)arg + 32, sizeof(count));
+	atomic_fetch_add(&bo_submits_in_flight, 1);
+	seq = atomic_fetch_add(&bo_submit_seq, 1) + 1;
+	for (uint32_t i = 0; i < count && list != 0; i++) {
+		uint32_t handle = ((const uint32_t *)(uintptr_t)list)[i];
+
+		if (handle < BO_TABLE) {
+			atomic_store(&bo_last_submit[handle], seq);
+		}
+	}
+}
+
+static bool
+bo_known_idle(uint32_t handle)
+{
+	return handle < BO_TABLE && atomic_load(&bo_own[handle]) &&
+	    atomic_load(&bo_last_submit[handle]) <= atomic_load(&bo_idle_upto[handle]);
+}
+
 static void
 time_report(uint64_t now)
 {
@@ -447,6 +512,8 @@ time_report(uint64_t now)
 		return;
 	}
 	fprintf(f, "=== kernel calls in %llu ms (pid %d)\n", (unsigned long long)(now - time_last_us) / 1000, getpid());
+	fprintf(f, "fix44: WAIT_BO answered here %lu, asked of the kernel %lu (since the start)\n",
+	    atomic_load(&bo_answered), atomic_load(&bo_asked));
 	for (int r = 0; r < 2; r++) {
 		for (int i = 0; i < 256; i++) {
 			struct time_stat *t = &time_calls[r][i];
@@ -490,7 +557,22 @@ static int
 call(unsigned number, void *data, size_t size)
 {
 	uint64_t began = time_us();
-	int error = call_raw(number, data, size);
+	int error;
+
+	/* fix44: every kernel call passes here; the buffer table follows SUBMITs, buffers made and closed */
+	if (number == PANFROST_SUBMIT_NR && bo_cache()) {
+		bo_submit_begin(data);          /* the buffers it lists are the GPU's from now */
+	}
+	if (number == 0x09 && bo_cache() && size >= 4) {
+		bo_made(*(const uint32_t *)data, false);
+	}
+	error = call_raw(number, data, size);
+	if (number == PANFROST_SUBMIT_NR && bo_cache()) {
+		atomic_fetch_sub(&bo_submits_in_flight, 1);
+	}
+	if (number == 0x42 && error == 0 && bo_cache() && size >= 12) {
+		bo_made(((const uint32_t *)data)[2], true);     /* made here, never submitted: idle */
+	}
 	uint64_t now = time_us(), us = now - began;
 	int render = time_is_render();
 
@@ -1172,7 +1254,17 @@ drmIoctl(int fd, unsigned long request, void *arg)
 		/* struct drm_panfrost_wait_bo: u32 handle, pad; s64 timeout_ns, absolute -- SweetMali takes a time from now */
 		struct { uint32_t handle, pad; int64_t timeout_ns; } *w = arg, k;
 		int64_t deadline = w->timeout_ns;
+		uint32_t seq_before = 0, in_flight_before = 1;
 
+		if (bo_cache()) {
+			if (bo_known_idle(w->handle)) {
+				atomic_fetch_add_explicit(&bo_answered, 1, memory_order_relaxed);
+				return 0;       /* fix44 */
+			}
+			atomic_fetch_add_explicit(&bo_asked, 1, memory_order_relaxed);
+			in_flight_before = atomic_load(&bo_submits_in_flight);
+			seq_before = atomic_load(&bo_submit_seq);
+		}
 		for (;;) {
 			k = *w;
 			k.timeout_ns = time_left(deadline);
@@ -1183,6 +1275,14 @@ drmIoctl(int fd, unsigned long request, void *arg)
 		}
 		if (error == ETIMEDOUT && k.timeout_ns == 0) {
 			error = EBUSY;                  /* Linux: EBUSY for a look that does not wait */
+		}
+		if (error == 0 && bo_cache() && in_flight_before == 0 && atomic_load(&bo_submits_in_flight) == 0 &&
+		    w->handle < BO_TABLE) {
+			uint32_t upto = atomic_load(&bo_idle_upto[w->handle]);
+
+			if (seq_before > upto) {
+				atomic_store(&bo_idle_upto[w->handle], seq_before);     /* fix44: idle as of seq_before */
+			}
 		}
 		return error == 0 ? 0 : fail(error);
 	}
