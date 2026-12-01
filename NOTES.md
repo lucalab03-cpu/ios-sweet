@@ -2355,3 +2355,10 @@ shader-compile stutter).
 - Reading: the fastest Mali-G52 claims put CoreAnimation on Metal (PanVK), not on CA's OpenGL renderer (ours; our
   profile: the per-draw cost is inside CA's GL renderer, e.g. shapes drawn span by span). Kept in mind for the plan:
   if the GL path tops out below 60 fps on the widgets page, CA on Metal (phase 2's metal2vulkan) is the known road.
+- Correction to the entry above: CA on Metal is not a new road for us -- it was our path until round v (10-20 fps,
+  heavy frames 70-100 ms), and its main cost was metal2vulkan's shadow copies (round u: 501 copies over 512 passes,
+  CmdCopyBufferToImage2 from shadow.rs, reason not logged). pixel-3's am-0004 (64-byte linear texture alignment ->
+  CA's buffer images import without per-row shadow copies, 142 -> 6) names the likely same cause. Also on our SoC:
+  0xBEEBAD/hakios-mt6768 (CA on Metal through AIR -> NIR -> Gallium panfrost, no Vulkan) claims 92-96 % of frames
+  within 18 ms. Candidate comparison round: backboardd back on Metal (no /var/sweet/gl) with the alignment fix,
+  same widgets page, against the GL numbers.
