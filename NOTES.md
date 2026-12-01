@@ -2337,3 +2337,21 @@ shader-compile stutter).
   draws: 12.5 ms). Something per frame -- a wait or a big upload -- to be named.
 - fix45: glargs `glwait=0 glstats=1 touch_lat=1 glslow=2000` on fix44's libraries (every GL call over 2 ms: tl slow
   lines with the frame), payload-fix42.
+
+### 2026-12-01 17:10 — research: the iOSOnAnd tracker (hackios.appaiproxy.com, public read API /api/devices)
+- 302 phones, 608 repos, 87 with a GPU path recorded. Moto G05 is listed (in-progress) with no GPU entry.
+- Mali-G52 / MediaTek ones (claims from READMEs/Reddit, not measured by us):
+  - **a21s** (Exynos 850, Mali-G52 MP1, iOS 27, Scion; ElfariaKensington/a21s-ios27): CoreAnimation on **Metal** ->
+    StarbiteMetal plug-in -> steelbrain/metal2vulkan -> **Mesa 26.2.6 PanVK** (Bifrost v7) -> StarbiteMali; README
+    "up to 60 FPS (60 swaps/s) with transparency"; keeps an OpenGL ES path (Panfrost + sbgl EAGL bridge) as fallback.
+  - **a32** (Helio G80 MT6768, Mali-G52 MC2 = our SoC, HackiOS; Luminous418/hakios-a32, stormtroopxyz/y2sios):
+    Panfrost + CA on GL "21-31 fps peaks"; CA on Metal (y2sios RedwoodMetal + libredwoodair) ~26 fps, widgets missing.
+  - **redmi-note-9** (Helio G85 MT6769, Mali-G52 MC2, UniXNU): MaliMetal (port of UniXNU AdrenoMetal), Reddit claim
+    40-50 fps average on Metal/Panfrost (another build, unverified).
+  - a22-5g (MT6833 Mali-G57, HackiOS): OpenGL ES on Panfrost 43-52 fps, "GPU mostly idle, CPU in the framebuffer path
+    is the limit". pixel-6a (Mali-G78): OpenGL ES 48-51 fps.
+  - pixel-3 (ios-sweet family) open issue: slow frames with backboardd compositing on Metal; 64-byte linear texture
+    alignment so CA's buffer images import without per-row shadow copies (142 -> 6).
+- Reading: the fastest Mali-G52 claims put CoreAnimation on Metal (PanVK), not on CA's OpenGL renderer (ours; our
+  profile: the per-draw cost is inside CA's GL renderer, e.g. shapes drawn span by span). Kept in mind for the plan:
+  if the GL path tops out below 60 fps on the widgets page, CA on Metal (phase 2's metal2vulkan) is the known road.
