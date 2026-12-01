@@ -1638,8 +1638,25 @@ static char sweetMemoryOwnerKey;
 // and installed only where the device has an answer of its own; one with an argument asks the runtime each call, and a refusal answers 0/NO
 // with the reason logged.
 static std::unordered_map<SEL,uint64_t> gAnswers;
-static NSUInteger countAnswer(id,SEL cmd) {return (NSUInteger)gAnswers.at(cmd);}
-static BOOL flagAnswer(id,SEL cmd) {return gAnswers.at(cmd)!=0;}
+// metal6 (2026-12-01): which device queries a process asks, each the first time, with the answer it got, into
+// /var/tmp/sweetmtl2-asks.<process>.log (whether QuartzCore reads supportsMemorylessRenderTargets, which families...).
+static std::unordered_map<SEL,size_t> gAnswerSlot;
+static std::atomic<bool> gAnswerAsked[256];
+static void noteAsk(SEL cmd,bool withArg,NSUInteger arg,uint64_t value) {
+ char path[300],line[300];
+ snprintf(path,sizeof(path),"/var/tmp/sweetmtl2-asks.%s.log",getprogname());
+ int n=withArg?snprintf(line,sizeof(line),"%s(%lu) = %llu\n",sel_getName(cmd),(unsigned long)arg,(unsigned long long)value)
+              :snprintf(line,sizeof(line),"%s = %llu\n",sel_getName(cmd),(unsigned long long)value);
+ if(FILE *f=fopen(path,"a")){fwrite(line,1,(size_t)n,f);fclose(f);}
+}
+static uint64_t readAnswer(SEL cmd) {
+ uint64_t value=gAnswers.at(cmd);
+ size_t slot=gAnswerSlot.at(cmd);
+ if(slot<256&&!gAnswerAsked[slot].exchange(true))noteAsk(cmd,false,0,value);
+ return value;
+}
+static NSUInteger countAnswer(id,SEL cmd) {return (NSUInteger)readAnswer(cmd);}
+static BOOL flagAnswer(id,SEL cmd) {return readAnswer(cmd)!=0;}
 // 2026-11-25: Metal asks these for every texture it makes (MTLPixelFormatGetInfoForDevice,
 // MTLGetTextureLevelInfoForDeviceWithOptions -> supportsFamily:, pixel format queries), and the runtime rebuilt its
 // family audit and format table for each: ~20% of backboardd's user time while animating. The device's answers never
@@ -1656,6 +1673,7 @@ static uint64_t askAnswer(SEL cmd,NSUInteger arg) {
  }
  uint64_t value=0;
  if(!nmb_device_answer(gDevice,sel_getName(cmd),arg,&value)){NBLOG(@"native-metal: %s(%lu): %@",sel_getName(cmd),(unsigned long)arg,lastError());value=0;}
+ noteAsk(cmd,true,arg,value);
  std::lock_guard<std::mutex> lock(gArgAnswerLock);
  gArgAnswers[AnswerKey{cmd,arg}]=value;
  return value;
@@ -1673,6 +1691,10 @@ static void installAnswers(Class cls) {
    // wide-gamut 64-bit (and Apple-compressed) framebuffer when a device offers them, and the display driver could not show it (int-089: the
    // swap's surface was '&w4a', 8 bytes per pixel, and every swap was refused).
    if(!strcmp(name,"supportsExtendedXR10Formats"))value=0;
+   // metal6: SWEET_NO_MEMORYLESS (SweetMTLDriver's abtest phase "nomemless"): no memoryless render targets, so a client that
+   // asks may keep its scratch layers in memory or do without them (QuartzCore pairs every target with a memoryless one).
+   if(!strcmp(name,"supportsMemorylessRenderTargets")&&getenv("SWEET_NO_MEMORYLESS"))value=0;
+   gAnswerSlot[sel]=gAnswers.size();
    gAnswers[sel]=value;
    class_addMethod(cls,sel,kind==NMB_ANSWER_COUNT?(IMP)countAnswer:(IMP)flagAnswer,kind==NMB_ANSWER_COUNT?"Q16@0:8":"B16@0:8");
    break;

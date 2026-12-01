@@ -20,6 +20,8 @@
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <mach/mach.h>
+#include <signal.h>
+#include <time.h>
 #include <stdarg.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -184,6 +186,92 @@ static void answer_gaps(id device)
 }
 
 /*
+ * metal6 (2026-12-01): several configurations in one boot, one after another, for backboardd only. /var/sweet/abtest
+ * holds one phase a line, "SECONDS NAME" (NAME: base, or switches joined by '+': nomemless = the device answers
+ * supportsMemorylessRenderTargets NO, so QuartzCore may leave its memoryless tile scratch; nofbfetch = PanVK offers no
+ * rasterization-order attachment access, so metal2vulkan makes no pass an input-attachment one and refuses the
+ * framebuffer-fetch pipelines). /var/tmp/sweetab.state keeps "HASH INDEX START": the file's hash (a new file starts
+ * again at phase 0), the phase and when it began (wall clock, so a crash loop moves on too). A phase with SECONDS > 0
+ * ends with SIGTERM to backboardd once they have passed (launchd starts it again, in the next phase); the last line
+ * should have 0: it stays. Every switch is logged, and the telemetry rows carry the phase's name.
+ */
+static char g_ab_name[64] = "";
+
+static unsigned long ab_hash(const char *s)
+{
+	unsigned long h = 5381;
+	for (; *s; s++)
+		h = h * 33 + (unsigned char)*s;
+	return h;
+}
+
+static void ab_apply(void)
+{
+	if (strncmp(getprogname(), "backboardd", 10) != 0)
+		return;
+	char text[1024] = "";
+	int fd = open("/var/sweet/abtest", O_RDONLY);
+	if (fd < 0)
+		return;
+	ssize_t n = read(fd, text, sizeof(text) - 1);
+	close(fd);
+	if (n <= 0)
+		return;
+	text[n] = 0;
+	unsigned long hash = ab_hash(text);
+	int secs[16];
+	char names[16][64];
+	int count = 0;
+	for (char *line = strtok(text, "\n"); line && count < 16; line = strtok(NULL, "\n")) {
+		if (sscanf(line, "%d %63s", &secs[count], names[count]) == 2)
+			count++;
+	}
+	if (count == 0)
+		return;
+	unsigned long was_hash = 0;
+	int index = 0;
+	long start = 0;
+	long now = (long)time(NULL);
+	FILE *f = fopen("/var/tmp/sweetab.state", "r");
+	if (f) {
+		if (fscanf(f, "%lu %d %ld", &was_hash, &index, &start) != 3)
+			was_hash = 0;
+		fclose(f);
+	}
+	if (was_hash != hash || index < 0 || index >= count) {
+		index = 0;
+		start = now;
+	} else if (secs[index] > 0 && now >= start + secs[index] && index + 1 < count) {
+		index++;
+		start = now;
+	}
+	f = fopen("/var/tmp/sweetab.state", "w");
+	if (f) {
+		fprintf(f, "%lu %d %ld\n", hash, index, start);
+		fclose(f);
+	}
+	chmod("/var/tmp/sweetab.state", 0666);
+	const char *name = names[index];
+	snprintf(g_ab_name, sizeof(g_ab_name), "%d:%s", index, name);
+	if (strstr(name, "nomemless"))
+		setenv("SWEET_NO_MEMORYLESS", "1", 1);
+	if (strstr(name, "nofbfetch"))
+		setenv("SWEET_NO_FBFETCH", "1", 1);
+	long left = secs[index] > 0 ? start + secs[index] - now : 0;
+	sm2_log("abtest: phase %d of %d \"%s\" since %ld s ago, %s%ld s left (memoryless %s, framebuffer fetch %s)", index + 1, count, name,
+		now - start, secs[index] > 0 ? "" : "the last, stays; ", left, getenv("SWEET_NO_MEMORYLESS") ? "off" : "on",
+		getenv("SWEET_NO_FBFETCH") ? "off" : "on");
+	if (secs[index] > 0 && index + 1 < count) {
+		if (left < 1)
+			left = 1;
+		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)left * NSEC_PER_SEC), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+			sm2_log("abtest: phase \"%s\" over, backboardd ends (SIGTERM) for the next", g_ab_name);
+			kill(getpid(), SIGTERM);
+		});
+	}
+}
+
+/*
  * backboardd's work, every 10 s into /var/tmp/sweetmtl2-telemetry.log (in the outbox), for the first 10 minutes:
  * passes, draws, pipelines made and refused, commits and their times (native_bridge_metal_telemetry).
  */
@@ -201,7 +289,7 @@ static void start_telemetry(void)
 			native_bridge_metal_status(status, sizeof(status));
 			int fd = open("/var/tmp/sweetmtl2-telemetry.log", O_WRONLY | O_CREAT | O_APPEND, 0666);
 			if (fd >= 0) {
-				dprintf(fd, "MTL2[%d %s] +%d s: %s\n%s\n", getpid(), getprogname(), (i + 1) * 10, status, text);
+				dprintf(fd, "MTL2[%d %s%s%s] +%d s: %s\n%s\n", getpid(), getprogname(), g_ab_name[0] ? " ab=" : "", g_ab_name, (i + 1) * 10, status, text);
 				close(fd);
 			}
 		}
@@ -252,6 +340,7 @@ static void start_telemetry(void)
 	static id device;
 	static dispatch_once_t once;
 	dispatch_once(&once, ^{
+		ab_apply();     /* metal6: this phase's switches, before anything reads them */
 		/* PanVK on Bifrost v7 (tools/panvk-ios/vktest.c): accept the GPU, and claim Vulkan 1.2 (metal2vulkan needs it) */
 		setenv("PAN_I_WANT_A_BROKEN_VULKAN_DRIVER", "1", 1);
 		setenv("MESA_VK_VERSION_OVERRIDE", "1.2", 0);
