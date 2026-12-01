@@ -2383,3 +2383,28 @@ shader-compile stutter).
   GL calls; span masks are named "span-mask". The shim (sweet_drm_waits: WAIT_BO and syncobj waits that reach the
   kernel, with their time) writes on every jc line "by <GL call>" (sweet_gl_call_name from libsweet-gl via dlsym).
   tools/drops/make-fix46.sh; mesa-ios.yml Drop step -> artifact drop-fix46. Kernel unchanged: payload-fix42.
+
+### 2026-12-01 18:50 — fix46 observed: the page's extra time goes with SUBMITs (~0.29 ms each); metal1 = CA on Metal
+- **Correction to fix45's entry**: the chain logs in fetchult43 (and 44) are stale -- the same lines as an older boot
+  (first jc at 212316791 us in both): drop-fix44/45/46's glargs had no `glchain=1`, so no jc lines were written. The
+  "42 SUBMITs a heavy frame, one-draw runs" figures come from an older boot (fix39-fix41 era). make-fix46 also lacked
+  glchain=1, so its "by <call>" tags did not appear. Next GL drops: glchain=1 again.
+- fix46 (payload-fix42 + drop-fix46, fetchult44), `glcause=1` worked ("fix46: GL calls' submits and waits counted").
+  Over the boot: 44409 SUBMITs, 50848 waits (1.9 s, ~37 us each: the ioctl, not the GPU). **Draws send 3/4 of the
+  SUBMITs** (glDrawElements 97180 calls -> 33277 submits, glDrawArrays 2684 -> 2432), then glFlush (frame end) 5176,
+  glFenceSync 2558, glFinishObjectAPPLE 624 (and 498 ms of real waiting in 113 calls), glBindFramebuffer 170,
+  glTexImage2D 168; outside GL calls ~4. A draw that submits = Panfrost ending another target's batch because this
+  draw reads its texture (CA's offscreen passes: backdrops, blurs), plus one BO-cache WAIT_BO per new batch.
+- Per 200-frame block: frame time follows the SUBMITs, not the draws: 89 draws + 46 submits = **15.3 ms**, 95 draws +
+  25 submits = **9.1 ms** -> ~**0.29 ms a SUBMIT** on the render thread, of which ~0.07 ms the two ioctls; the rest is
+  Mesa's work per batch (descriptors, preload, pools) and the shim. A heavy widgets-page frame with ~40 SUBMITs ->
+  ~12 ms: the "extra 10 ms".
+- Kernel windows (this boot): GPU busy 78-88 % in the widgets page's windows (0 windows >= 90 %), ~350 us of GPU a
+  chain there (~210 elsewhere). So the page is near both limits on the GL path: ~29 ms of CPU and ~25 ms of GPU a
+  heavy frame.
+- GL options left (not done yet): fewer SUBMITs (CA's pass structure: hard from outside), cheaper SUBMITs (Mesa batch
+  CPU -- needs a named profile of libOSMesa; one IOKit call for several SUBMITs saves only ~1.4 ms a frame).
+- **metal1** (`tools/drops/make-metal1.sh`, drop without libraries, payload-fix42): root.cmd `rm /var/sweet/gl`,
+  `cp -n` a stamp, `restart backboardd.orig` the stamp -> backboardd on Metal (metal2vulkan + PanVK) with today's
+  kernel, restarted once on the first boot only. Read: sweetmtl2-telemetry (K rows), sweetm2v-counts (shadow copies),
+  kernel GPU windows, user's impression on the widgets page. The next GL drop restores /var/sweet/gl.
