@@ -2551,3 +2551,4 @@ shader-compile stutter).
   /var/tmp/sweetmtl2-passes.<process>.log (80 commonest, rewritten every 2048 passes): why every PanVK pass has two
   colour targets. metal2 run 46732811249 (Intel), drop-metal 46735343475 -> artifact drop-metal5 (PanVK from
   46697629191, pass log kept). Boot with payload-metal4.
+- User (23:15): with drop-metal4b the blurs looked as always -> the plist route to Reduce Transparency did not take (wrong key/domain, or cfprefsd ignored a root-owned XML file); metal4b says nothing about the blurs' cost.
