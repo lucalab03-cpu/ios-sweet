@@ -68,3 +68,19 @@ jobs:
         with:
           name: pbwrap
           path: drop
+      # fix43: the profile drop on its own (the libraries of the drop before stay on the phone: sweet-boot never removes
+      # files): the new sweetstack (real-time sampling, a deadline, its real duration logged) and two profiles of the
+      # widgets page, 90 s after root.cmd runs, 2400 tries every 25 ms.
+      - name: Profile drop (drop-fix43)
+        run: |
+          mkdir -p drop-fix43/usr/local/bin drop-fix43/var/sweet
+          cp sweetstack drop-fix43/usr/local/bin/
+          printf 'apply\nrun /usr/local/bin/sweetstack prof 90 2400 25 backboardd.orig com.apple.coreanimation.display.primary\nrun /usr/local/bin/sweetstack prof 91 2400 25 SpringBoard #0\n' > drop-fix43/var/sweet/root.cmd
+          printf 'glwait=0 glstats=1 touch_lat=1\n' > drop-fix43/var/sweet/glargs
+          grep -a -c 'stopped at its deadline' drop-fix43/usr/local/bin/sweetstack
+          find drop-fix43 -type f -exec shasum -a 256 {} +
+          echo "::notice::drop drop-fix43 ready: download the artifact drop-fix43 (payload-fix42)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: drop-fix43
+          path: drop-fix43

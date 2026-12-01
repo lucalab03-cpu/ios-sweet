@@ -16,6 +16,10 @@
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <mach/mach.h>
+#include <mach/mach_time.h>
+#include <mach/thread_policy.h>
+#include <pthread.h>
+#include <pthread/qos.h>
 #include <mach-o/dyld_images.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -304,8 +308,45 @@ prof(int delay, int samples, int interval_ms, const char *process, const char *t
 		return 1;
 	}
 	load_target_images(task);
+	/*
+	 * fix43: fix40 and fix41 never got past "sampling now": both sweetstacks alive at 0-1 % CPU minutes later (the
+	 * kernel's PRF S lines). The 25 ms usleeps of a process started in the background were stretched by timer
+	 * coalescing. The sampling thread is made a time-constraint (real-time) thread at the user-interactive QoS, the
+	 * sleeps are to absolute deadlines, and the sampling stops at twice its planned time whatever happens, so the
+	 * names are always written; how long it really took is logged.
+	 */
+	{
+		mach_timebase_info_data_t base;
+		thread_time_constraint_policy_data_t policy;
+
+		mach_timebase_info(&base);
+		policy.period = (uint32_t)((uint64_t)interval_ms * 1000000ull * base.denom / base.numer);
+		policy.computation = (uint32_t)(1000000ull * base.denom / base.numer);         /* 1 ms */
+		policy.constraint = (uint32_t)(2000000ull * base.denom / base.numer);          /* 2 ms */
+		policy.preemptible = TRUE;
+		(void)pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+		if (thread_policy_set(mach_thread_self(), THREAD_TIME_CONSTRAINT_POLICY, (thread_policy_t)&policy,
+		    THREAD_TIME_CONSTRAINT_POLICY_COUNT) != KERN_SUCCESS) {
+			say("sweetstack prof: no time-constraint policy (sleeps may stretch)\n");
+		}
+	}
+	uint64_t prof_began = mach_absolute_time(), prof_next = prof_began, prof_step, prof_stop;
+	int tried = 0;
+
+	{
+		mach_timebase_info_data_t base;
+
+		mach_timebase_info(&base);
+		prof_step = (uint64_t)interval_ms * 1000000ull * base.denom / base.numer;
+		prof_stop = prof_began + 2 * (uint64_t)samples * prof_step;
+	}
 	say("sweetstack prof: sampling now, %d tries every %d ms\n", samples, interval_ms);
 	for (int s = 0; s < samples; s++) {
+		if (mach_absolute_time() > prof_stop) {
+			say("sweetstack prof: stopped at its deadline after %d tries\n", s);
+			break;
+		}
+		tried++;
 		if (target == MACH_PORT_NULL) {
 			thread_act_array_t threads;
 			mach_msg_type_number_t n = 0;
@@ -341,9 +382,21 @@ prof(int delay, int samples, int interval_ms, const char *process, const char *t
 			prof_sample(task, target);
 			taken += basic.run_state == TH_STATE_RUNNING;
 		}
-		usleep((useconds_t)interval_ms * 1000);
+		prof_next += prof_step;
+		if (mach_absolute_time() < prof_next) {
+			mach_wait_until(prof_next);
+		} else {
+			prof_next = mach_absolute_time();
+		}
 	}
-	say("sweetstack prof: %d samples taken, naming them\n", taken);
+	{
+		mach_timebase_info_data_t base;
+
+		mach_timebase_info(&base);
+		say("sweetstack prof: %d samples taken in %d tries over %llu ms (planned %d ms), naming them\n", taken, tried,
+		    (unsigned long long)((mach_absolute_time() - prof_began) * base.numer / base.denom / 1000000),
+		    samples * interval_ms);
+	}
 	prof_name_all();
 	qsort(leaves, nleaves, sizeof(leaves[0]), by_count);
 	qsort(callers, ncallers, sizeof(callers[0]), by_count);
