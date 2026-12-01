@@ -2619,3 +2619,24 @@ shader-compile stutter).
   sweetmalislow=1000, --expect "SWEET TOUCH: replay".
 - payload-metal6b.bin built (/home/claude/k6b, sha256 353befddf4b9d3f6...): payload-fix42 + xnu 46765879028 kernel
   (0176+0177) + sweetmalislow=1000; the user has drop-metal6b. Next: fetch + log-area of that boot.
+
+### 2026-12-02 01:00 — metal6b observed (fetchult52): nomemless halves the GPU's fragment time; nofbfetch impossible
+- Boot of payload-metal6b + drop-metal6b. Replays ran (79.1 s each, 10 rounds) in phase 1 base, 2 nomemless,
+  3 nofbfetch, 4 nomemless+nofbfetch; the user fetched during phase 4.
+- **Same workload, base vs nomemless** (slow-chain lines >1 ms inside the replay window): fragment slot 13.8 s vs
+  6.3 s (17.4 % vs 8.0 % of the window), chains >5 ms average 30.0 vs 11.5 ms; frames shown per 10 s window 33-42
+  (some replaced) vs 65-109 (none replaced). During animation bursts the GPU is still the limit ("256 chains in
+  375 ms: GPU 330 ms" in nomemless; base ~530 ms / 400 ms). CPU: backboardd ~24 % of one CPU, not the limit.
+- **nofbfetch**: every backboardd aborts at start, "Metal failed to build render pipeline" (sig 6, 25 crashes in
+  phases 3-4): QuartzCore needs framebuffer fetch pipelines. That lever is closed; the fetch stays.
+- No SIGSEGV like fetchult51's in base/nomemless this time (load addresses now logged per process).
+- PanVK facts (mesa-src runs 46771668078 and after): input attachments are read from the tile buffer
+  (nir_load_tile_pan, panvk_vX_nir_lower_input_attachment_loads.c) — no memory traffic; shaderFloat16 only v10+
+  (so metal2vulkan widens Metal's half to float); AFBC refused for STORAGE / HOST_TRANSFER usage, MUTABLE_FORMAT on
+  v7, linear tiling, or when pan_query_afbc says the GPU has none.
+- metal7 (commit after the NOTES above): SWEET_NO_MEMORYLESS by default for every Metal process
+  (/var/sweet/memoryless reverts); abtest tokens memless / nomemless / nofbfetch / fp16; PanVK 3k shaderFloat16 on
+  v7 under SWEET_FP16 (metal2vulkan then answers supportsNativeHardwareFP16 and keeps half), 3l image log
+  /var/tmp/sweetpanvk-images.<proc>[.ab<phase>].log (size, VkFormat, tiling, usage, flags, modifier: is anything
+  AFBC?). Builds: metal2 46772132488, panvk-ios 46772136777 (Intel). Next round abtest:
+  "150 base;150 fp16;150 base;150 fp16;0 base;replay 45 10" on payload-metal6b (kernel unchanged).
