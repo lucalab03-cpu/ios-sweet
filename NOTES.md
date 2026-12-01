@@ -2529,3 +2529,14 @@ shader-compile stutter).
   xnu-kernel artifact -> payload-metal4 = repayload payload-fix42 + that kernel + sweetmalislow=1000, --expect
   "shown while a newer one was drawn (0176)". drop-metal3 stays on the phone.
 - payload-metal4.bin built (sha256 0ba343352dbf2216...): payload-fix42 + xnu 46721400535 kernel (0176) + sweetmalislow=1000.
+
+### 2026-12-01 21:55 — metal4 observed (0176 works: frames shown ~= swaps); metal4b = Reduce Transparency A/B
+- payload-metal4 + drop-metal3 (fetchult48). "SWEET FB: ... 0176: yes"; windows: 141 swaps / 128 shown, 86 / 72,
+  27 / 24 (was 269 / 21): the panel now shows what CA swaps. User: all animations there now, still very laggy;
+  Settings > Accessibility crashes Settings (as on GL).
+- GPU: busy median 0.69 (4 windows >= 0.8); main 828x1792 passes 14.6 ms average (322 logged), their vertex/tiler
+  3.2 ms; swaps ~14/s on the heavy screens. Telemetry: commit interval median 27 ms, p90 202 ms; commit-to-complete
+  mean 63 ms. CPU: coreduetd 75 % and biomed ~30 % of a CPU all the time (PRF S), backboardd 1-7 %.
+- metal4b (`tools/drops/make-metal4b.sh`, no libraries): /var/mobile/Library/Preferences/com.apple.Accessibility.plist
+  = { EnhancedBackgroundContrastEnabled: true } (Reduce Transparency without Settings). Compare the main passes'
+  GPU time and the swaps with metal4.
