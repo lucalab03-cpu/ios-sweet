@@ -2505,3 +2505,23 @@ shader-compile stutter).
 - Built: **panvk-ios 46697629191** (Intel), **drop-metal 46700328603** -> artifact `drop-metal3` (driver from metal2
   46689781060; PanVK has "sweetpanvk-passes"). Boot: payload-metal3 + drop-metal3; widgets page and app openings for
   ~3 minutes right after boot; then `python3 tools/passprofile.py klog.txt fetch.txt`.
+
+### 2026-12-01 21:10 — metal3 observed: two full-screen passes of ~18 ms a frame; the panel shows 2-6 frames/s; 0176
+- payload-metal3 + drop-metal3 (fetchult47, log-area). tools/passprofile.py: 748 slow chains (>= 1 ms), all named.
+  **Main passes 828x1792** (2 colour targets, first BGRA8 = pipe_format 105, LOAD, 16x16 tiles -- Bifrost's maximum,
+  pan_max_effective_tile_size): 417 fragment chains logged at **18.1 ms average** (7.5 s of GPU), their vertex/tiler
+  chains 2.1 ms (~49 draws); everything else small (209x450 / 416x898 blur levels ~1.7-2.3 ms, a few 828x1792 clears
+  12.8 ms). 1250 of the boot's ~4900 passes are 828x1792 -> ~2 a commit -> ~36 ms of GPU a frame. Kernel: GPU busy
+  median 0.74, fragment 91 % of it, vertex/tiler 9 %, "both slots at once 0 ms" (chains never overlap), 822 MHz.
+  Every pass has 2 colour targets (QuartzCore's descriptors; metal2vulkan drops trailing empty ones), cause unknown.
+- **The display**: "SWEET FB: in 10032 ms: 269 swaps, 21 frames shown (106 replaced by a newer one), copy 13337 us,
+  GPU wait 67148 us average; GPU-scaled 0, scaled here 21" (other windows: 80 swaps 53 shown, 96 swaps 61 shown). The
+  presenter (0141/0140) waits up to 100 ms for the chains queued before the newest swap, then drops that frame when a
+  newer swap came meanwhile and is not drawn yet: with Metal's queue deeper than the swaps are apart it starves --
+  this, more than the GPU, is "everything lags". GL had GPU-scaled shadows (0156) and less queue depth.
+- **0176** (SweetFramebuffer presenterLoop): the swap record is kept before the wait; a drawn frame is shown even when
+  a newer one is still being drawn (the newer one stays pending, shown next); a newer one already drawn still
+  replaces it; boot-arg sweetfb_keep=0 = old behaviour; stats line adds "N shown while a newer one was drawn (0176)".
+  xnu run 46721400535 (Intel).
+- GPU per frame (~36 ms) is the next limit after 0176: next round also A/B with Settings > Accessibility > Reduce
+  Transparency (blurs/vibrancy off) to see how much of the main passes is materials.
