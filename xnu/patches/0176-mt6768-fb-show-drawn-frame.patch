@@ -1,0 +1,117 @@
+Patch 0176: the presenter shows a drawn frame even when a newer one is still being drawn (metal3). Under Metal the
+GPU's queue is deeper than CoreAnimation's swaps are apart, so every wait for a swapped frame's chains ended with a
+newer swap pending and not drawn, which replaced it: the panel showed 2-6 frames a second of 9-27 swaps ("269 swaps,
+21 frames shown (106 replaced by a newer one)", GPU wait 48-67 ms). Now the frame waited for is shown from its own
+swap record (kept before the wait) and the newer one stays pending; a newer one already drawn still replaces it.
+Boot-arg sweetfb_keep=0: as before. The stats line adds "N shown while a newer one was drawn (0176)".
+
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index 09eb7aa..d2c9105 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -50,6 +50,7 @@ extern "C" bool sweet_mali_fences_wait(const uint64_t *fences, uint32_t count, b
+ extern "C" void sweet_fb_shadow_dims(uint32_t pw, uint32_t ph, uint32_t lw, uint32_t lh);
+ extern "C" uint32_t sweet_fb_shadow_take(uint32_t src);
+ static uint32_t sweet_fb_shadow_used, sweet_fb_shadow_scaled;
++static int sweet_fb_keep_older = 1;     /* 0176: boot-arg sweetfb_keep=0 = the presenter as before */
+ 
+ #if defined(SWEET)
+ #include <IOKit/IOService.h>
+@@ -252,6 +253,7 @@ public:
+ 	bool          fAsync;         /* copy on the presenter thread as soon as the GPU is done (sweetfb_sync=2, 0141) */
+ 	uint64_t      fStatT0, fStatSwaps, fStatCopies, fStatDropped, fStatCopyUs, fStatCopyMax, fStatWaitUs;
+ 	uint64_t      fStatSync, fStatWaited, fStatWaitMax, fStatSkipped;
++	uint64_t      fStatKept;      /* 0176: frames shown while a newer one was still being drawn */
+ 	/* 0169: the copy into the panel after the overlay engine's frame done, not at any point of the scan */
+ 	IOMemoryMap  *fOvlMap;
+ 	volatile uint32_t *fOvl;        /* disp_ovl0's registers */
+@@ -668,8 +670,9 @@ void
+ AppleCLCD::presenterLoop(void)
+ {
+ 	uint8_t *rec = (uint8_t *)IOMallocData(SWEET_FB_SWAP_REC_SIZE);
++	uint8_t *waited = (uint8_t *)IOMallocData(SWEET_FB_SWAP_REC_SIZE);      /* 0176 */
+ 
+-	if (rec == NULL) {
++	if (rec == NULL || waited == NULL) {
+ 		return;
+ 	}
+ 	/*
+@@ -679,6 +682,9 @@ AppleCLCD::presenterLoop(void)
+ 	 */
+ 	int cpu = 7;
+ 	PE_parse_boot_argn("sweetfb_cpu", &cpu, sizeof(cpu));
++	PE_parse_boot_argn("sweetfb_keep", &sweet_fb_keep_older, sizeof(sweet_fb_keep_older));     /* 0176 */
++	IOLog("SWEET FB: a drawn frame is shown even when a newer one is still being drawn: %s (0176)\n",
++	    sweet_fb_keep_older ? "yes" : "no (sweetfb_keep=0)");
+ 	if (cpu >= 0 && cpu <= ml_get_max_cpu_number()) {
+ 		processor_t p = cpu_to_processor(cpu);
+ 		if (p != NULL) {
+@@ -692,6 +698,7 @@ AppleCLCD::presenterLoop(void)
+ 			IOLockSleep(fLock, &fPendingGPU, THREAD_UNINT);
+ 		}
+ 		uint64_t gpu[2] = { fPendingGPU[0], fPendingGPU[1] };
++		memcpy(waited, fPending, SWEET_FB_SWAP_REC_SIZE);     /* 0176: the swap this wait is for */
+ 		IOLockUnlock(fLock);
+ 
+ 		uint64_t t0 = mach_absolute_time(), deadline, ns;
+@@ -704,14 +711,39 @@ AppleCLCD::presenterLoop(void)
+ 		IOLockLock(fPresentLock);
+ 		IOLockLock(fLock);
+ 		bool newer = fPendingGPU[0] != gpu[0] || fPendingGPU[1] != gpu[1];
+-		if (newer && (!sweet_mali_fence_done(fPendingGPU[0]) || !sweet_mali_fence_done(fPendingGPU[1]))) {
+-			/* a newer frame came while this one waited, and is not drawn yet: wait for it instead */
++		/*
++		 * Patch 0176: a newer frame that came while this one waited, and is not drawn yet, no longer replaces it. Under
++		 * Metal the GPU's queue is deeper than the swaps are apart (commit to completion ~45-100 ms, a swap every ~37 ms):
++		 * each wait ended with a newer frame still in the queue, which replaced the one just drawn, so the panel showed
++		 * 2-6 frames a second out of 9-27 swaps (metal3: "269 swaps, 21 frames shown (106 replaced by a newer one)").
++		 * Now the drawn frame is shown (its own swap record, kept before the wait) and the newer one stays pending, to be
++		 * shown in turn: frames reach the panel as fast as the GPU finishes them, one queue's depth late. Where the newer
++		 * one is drawn already it is shown instead (the older is replaced, as before); where the wait timed out and the
++		 * newer one is not drawn either, the presenter waits for the newer one (as before).
++		 */
++		bool waited_done = sweet_mali_fence_done(gpu[0]) && sweet_mali_fence_done(gpu[1]);
++		bool newer_done = sweet_mali_fence_done(fPendingGPU[0]) && sweet_mali_fence_done(fPendingGPU[1]);
++		if (newer && !newer_done && !waited_done) {
++			/* the wait timed out and the newer frame is not drawn yet either: wait for it instead */
+ 			fStatDropped++;
+ 			IOLockUnlock(fPresentLock);
+ 			continue;
+ 		}
+-		memcpy(rec, fPending, SWEET_FB_SWAP_REC_SIZE);
+-		fDirty = false;
++		if (newer && !newer_done && sweet_fb_keep_older) {
++			memcpy(rec, waited, SWEET_FB_SWAP_REC_SIZE);  /* fDirty stays: the newer frame comes next */
++			fStatKept++;
++		} else if (newer && !newer_done) {
++			/* (sweetfb_keep=0: as before 0176) */
++			fStatDropped++;
++			IOLockUnlock(fPresentLock);
++			continue;
++		} else {
++			if (newer) {
++				fStatDropped++;          /* the newer one is drawn too: it replaces the older */
++			}
++			memcpy(rec, fPending, SWEET_FB_SWAP_REC_SIZE);
++			fDirty = false;
++		}
+ 		IOLockUnlock(fLock);
+ 		waitScanout();          /* 0169 */
+ 		uint64_t t15 = mach_absolute_time();
+@@ -747,13 +779,14 @@ AppleCLCD::stats(void)
+ 	}
+ 	IOLog("SWEET FB: in %llu ms: %llu swaps, %llu frames shown (%llu replaced by a newer one), copy %llu us average "
+ 	    "%llu longest (source rows read %llu us), GPU wait %llu us average; GPU-scaled %u, scaled here %u; scan wait %llu us "
+-	    "average %llu longest, %llu missed (0169 %s)\n", ns / 1000000,
++	    "average %llu longest, %llu missed (0169 %s); %llu shown while a newer one was drawn (0176)\n", ns / 1000000,
+ 	    fStatSwaps, fStatCopies,
+ 	    fStatDropped, fStatCopies ? fStatCopyUs / fStatCopies : 0, fStatCopyMax,
+ 	    fStatCopies ? sweet_fb_rowread_us / fStatCopies : 0, fStatCopies ? fStatWaitUs / fStatCopies : 0,
+ 	    sweet_fb_shadow_used, sweet_fb_shadow_scaled, fStatCopies ? fStatTearUs / fStatCopies : 0, fStatTearMax,
+-	    fStatTearMissed, fTearFree ? "on" : "off");
++	    fStatTearMissed, fTearFree ? "on" : "off", fStatKept);
+ 	fStatTearUs = fStatTearMax = fStatTearMissed = 0;
++	fStatKept = 0;
+ 	sweet_fb_rowread_us = 0;
+ 	sweet_fb_shadow_used = sweet_fb_shadow_scaled = 0;
+ 	fStatT0 = now;
