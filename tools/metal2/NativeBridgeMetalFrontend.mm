@@ -102,6 +102,53 @@ static void journal(const std::string &line) {
  if(FILE *f=fopen(gJournalPath.c_str(),"a")){fwrite(line.data(),1,line.size(),f);fputc('\n',f);fclose(f);}
 }
 
+// metal5 (2026-12-01): every render pass's attachments, counted by shape: index, size, pixel format, storage mode,
+// usage, load and store action, IOSurface or not (metal3: every pass PanVK draws has two colour targets). The counts are
+// written to /var/tmp/sweetmtl2-passes.<process>.log every 2048 passes, the 80 commonest shapes.
+static std::mutex gPassShapesLock;
+static std::unordered_map<std::string,uint64_t> gPassShapes;
+static uint64_t gPassShapesSeen;
+static void notePassShape(MTLRenderPassDescriptor *d) {
+ std::string shape;
+ char part[200];
+ for(unsigned i=0;i<8;i++) {
+  MTLRenderPassColorAttachmentDescriptor *c=d.colorAttachments[i];
+  id<MTLTexture> t=c.texture;
+  if(!t)continue;
+  snprintf(part,sizeof(part),"c%u %lux%lu f%lu s%lu u%lu l%lu st%lu%s%s | ",i,(unsigned long)t.width,(unsigned long)t.height,
+   (unsigned long)t.pixelFormat,(unsigned long)t.storageMode,(unsigned long)t.usage,(unsigned long)c.loadAction,(unsigned long)c.storeAction,
+   t.iosurface?" surf":"",c.resolveTexture?" resolve":"");
+  shape+=part;
+ }
+ if(id<MTLTexture> t=d.depthAttachment.texture){
+  snprintf(part,sizeof(part),"z %lux%lu f%lu s%lu l%lu st%lu | ",(unsigned long)t.width,(unsigned long)t.height,(unsigned long)t.pixelFormat,
+   (unsigned long)t.storageMode,(unsigned long)d.depthAttachment.loadAction,(unsigned long)d.depthAttachment.storeAction);
+  shape+=part;
+ }
+ if(id<MTLTexture> t=d.stencilAttachment.texture){
+  snprintf(part,sizeof(part),"s %lux%lu f%lu l%lu st%lu | ",(unsigned long)t.width,(unsigned long)t.height,(unsigned long)t.pixelFormat,
+   (unsigned long)d.stencilAttachment.loadAction,(unsigned long)d.stencilAttachment.storeAction);
+  shape+=part;
+ }
+ if(d.renderTargetWidth||d.renderTargetHeight){snprintf(part,sizeof(part),"rt %lux%lu ",(unsigned long)d.renderTargetWidth,(unsigned long)d.renderTargetHeight);shape+=part;}
+ if(d.imageblockSampleLength||d.threadgroupMemoryLength||d.tileWidth){snprintf(part,sizeof(part),"tile %lux%lu ib%lu tg%lu ",(unsigned long)d.tileWidth,(unsigned long)d.tileHeight,(unsigned long)d.imageblockSampleLength,(unsigned long)d.threadgroupMemoryLength);shape+=part;}
+ std::vector<std::pair<uint64_t,std::string>> top;
+ {
+  std::lock_guard<std::mutex> lock(gPassShapesLock);
+  if(gPassShapes.size()<4096||gPassShapes.count(shape))gPassShapes[shape]++;
+  if((++gPassShapesSeen&2047)!=0)return;
+  for(auto &kv:gPassShapes)top.push_back({kv.second,kv.first});
+ }
+ std::sort(top.begin(),top.end(),[](const auto &a,const auto &b){return a.first>b.first;});
+ char path[300];
+ snprintf(path,sizeof(path),"/var/tmp/sweetmtl2-passes.%s.log",getprogname());
+ if(FILE *f=fopen(path,"w")){
+  fprintf(f,"%llu passes, %zu shapes (index size format storage usage load store)\n",(unsigned long long)gPassShapesSeen,top.size());
+  for(size_t i=0;i<top.size()&&i<80;i++)fprintf(f,"%8llu  %s\n",(unsigned long long)top[i].first,top[i].second.c_str());
+  fclose(f);
+ }
+}
+
 @interface NBObject : NSObject
 @property(atomic,copy) NSString *label;
 @end
@@ -882,6 +929,7 @@ static void scheduled(void *context);
 }
 - (id<MTLRenderCommandEncoder>)renderCommandEncoderWithDescriptor:(MTLRenderPassDescriptor *)d {
  NmbRenderPassDescriptor pass={};
+ notePassShape(d);      // metal5
  {
   id<MTLTexture> first=d.colorAttachments[0].texture;
   if(first) {
