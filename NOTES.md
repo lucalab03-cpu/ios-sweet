@@ -2325,3 +2325,4 @@ shader-compile stutter).
   line in sweetdrm-time.log: "fix44: WAIT_BO answered here N, asked of the kernel N". Checked with a model of the
   kernel (fresh, submitted, done, resubmitted, closed+import, idle seen with a SUBMIT in flight): all as expected.
 - Round: mesa-ios (drop-fix44) on payload-fix42.
+- Built: **mesa-ios 46669928914** (macos-15-intel), artifact `drop-fix44` (check: "fix44: WAIT_BO answered here" in libOSMesa).
