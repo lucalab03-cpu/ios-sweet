@@ -2470,3 +2470,8 @@ shader-compile stutter).
   /var/sweet/gl.was`, `rm /var/sweet/gl`, `restart backboardd.orig /var/sweet/gl.was` (restarts only when an OpenGL
   drop came last).
 - CI: metal2 46689781060 (Intel), panvk-ios 46689531868 (Intel); arm runs queued and cancelled.
+- Built: **metal2 46689781060** and **panvk-ios 46689531868** (both macos-15-intel, success); **drop-metal 46692971154**
+  -> artifact `drop-metal2` (driver 21.7 MB, libvulkan_panfrost 18.2 MB, root.cmd; checks: driver has
+  "sweetm2v-messages"/"linear16"/"align4k", PanVK has "SWEET_IMAGE_ALIGN4K"/"sweet_drm_waits"). Boot: payload-fix42 +
+  drop-metal2; read sweetmtl2.log ("metal2: linear alignment 64 ..."), sweetm2v-messages.backboardd.orig.log,
+  m2v counts (shadowed_textures, shadow_copies vs metal1's 248 / 4978), Y rows, K rows, kernel GPU windows.
