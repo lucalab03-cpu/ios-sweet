@@ -2263,3 +2263,4 @@ turns out to be Metal's.
   single-byte change of a 9 MB buffer seen (2000/2000), ~3x faster on x86. glargs without glchain/glslow.
 - Round: xnu (0175) + mesa-ios (drop-fix42); payload-fix42 = repayload payload-fix34 + the new kernel.
 - Built: **xnu 46534032698** (0173, 0174, 0175 applied; 4 blacktop patches skipped as always), **mesa-ios 46534036248** (drop-fix42). Both on macos-15-intel.
+- payload-fix42.bin = repayload payload-fix34.bin + kernel of xnu 46534032698 (sha256 0df8029882e82d3c...; ADT, boot-args unchanged: sweetmaliahead=32, sweetprof=backboardd.orig). Boot: payload-fix42 + drop-fix42.
