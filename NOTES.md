@@ -2588,3 +2588,28 @@ shader-compile stutter).
   screens ~8 minutes through three resprings. Read: commit rate per phase (telemetry c counts), the presenter's
   shown frames per phase (klog), the asks log (does QuartzCore read supportsMemorylessRenderTargets?), the pass
   shapes (does c1 go in phase 2?).
+
+### 2026-12-02 00:15 — metal6 observed (fetchult51); metal6b = the same scripted touches in every phase
+- Phases run: 1 base (150 s, phone almost idle: 44 commits), 2 nomemless; the user sent the fetch during phase 2
+  (state "… 1 …"), so nofbfetch never ran.
+- **QuartzCore asks supportsMemorylessRenderTargets** (asks log: =1 in base, =0 in nomemless) and with NO it drops
+  its memoryless scratch entirely: sweetmtl2-passes.…ab2-nomemless.log has `c0 828x1792 … surf | rt 828x1792`, no
+  c1, on every pass; PanVK pass lines all rts 1. Families asked: Apple1-3 (1001-1003) true, 1004/1005/1008 false;
+  also supportsTileShaders, supportsRasterOrderGroups, supportsNativeHardwareFP16 (all 0).
+- Speed: not comparable yet (different content). Main-pass fragment chains in nomemless: 296 named, 7.6 ms average
+  at 57 draws (fetchult49, 2 targets: 16.7 ms at 127 draws); by draw-count band no clean difference. Frames shown
+  112-131 per 10 s while used (fetchult48: 128). Hence metal6b: same workload per phase.
+- **Crash in nomemless**: backboardd[277] SIGSEGV 85 s into the phase, far 0x10dc94800 just past an IOKit mapping
+  (tag 21) of 0x5B0000 bytes = 3328 x 1792 (the 828x1792 surface, rows of 832 px); pc 0x105f2d8f8 and bt outside the
+  shared cache (driver or PanVK; load addresses were not logged -> metal6b logs them). The next process (315) ran
+  the rest of the phase without crashing. Not seen in fetchult48/49 (base).
+- metal6b (commit after c743c79): xnu **0177** sysctl sweettouch.replay=N (CTLFLAG_ANYBODY): the touch thread plays
+  a swipe up from the bottom, then N rounds of home page left/right + notification centre down/away (~7.9 s a
+  round), "SWEET TOUCH: replay start/end … us". SweetMTLDriver: abtest line "replay DELAY ROUNDS" asks it DELAY s
+  into each phase (not again after a crash restart past it); "abtest: phase N … process start at … us (mach)";
+  "image …SweetMTLDriver / libvulkan_panfrost at 0x…" lines. Runs: xnu 46765879028, metal2 46765883146 (Intel).
+- Round plan: abtest "150 base;150 nomemless;150 nofbfetch;150 nomemless+nofbfetch;0 base;replay 45 10"; payload =
+  payload-fix42 + the 0177 kernel + sweetmalislow=1000 (as metal4). The user boots and does not touch the phone for
+  ~13 minutes (no passcode needed: the replay's first swipe unlocks).
+- The user re-sent round-33 files (fetch33/log-area33 identical to the 2026-11-30 uploads; k33/f33 = GL-era decoded
+  chain logs at 299 MHz): nothing new for the Metal work.
