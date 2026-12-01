@@ -2617,3 +2617,5 @@ shader-compile stutter).
   warnings); metal2 46765883146 success; drop-metal **46768790134** -> artifact drop-metal6b (abtest above, checks
   passed). Waiting for the user's xnu-kernel zip -> payload-metal6b = repayload payload-fix42 + that kernel +
   sweetmalislow=1000, --expect "SWEET TOUCH: replay".
+- payload-metal6b.bin built (/home/claude/k6b, sha256 353befddf4b9d3f6...): payload-fix42 + xnu 46765879028 kernel
+  (0176+0177) + sweetmalislow=1000; the user has drop-metal6b. Next: fetch + log-area of that boot.
