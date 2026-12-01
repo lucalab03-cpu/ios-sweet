@@ -2475,3 +2475,17 @@ shader-compile stutter).
   "sweetm2v-messages"/"linear16"/"align4k", PanVK has "SWEET_IMAGE_ALIGN4K"/"sweet_drm_waits"). Boot: payload-fix42 +
   drop-metal2; read sweetmtl2.log ("metal2: linear alignment 64 ..."), sweetm2v-messages.backboardd.orig.log,
   m2v counts (shadowed_textures, shadow_copies vs metal1's 248 / 4978), Y rows, K rows, kernel GPU windows.
+
+### 2026-12-01 20:10 — metal2 observed: shadow copies gone (4978 -> 151); ~25 commits/s; each pass ~1.7 ms of GPU
+- payload-fix42 + drop-metal2 (fetchult46 + log-area). sweetmtl2.log: "metal2: linear alignment 64, PanVK linear images
+  aligned to 64, shadow log ...". User: no visual defects; touch responsive; every animation (drags, app opening) laggy.
+- m2v counts: **shadowed_textures 248 -> 12, shadow_copies 4978 -> 151** (367 queue submissions). The 12 left (messages
+  log): small no-copy A8/RG8/BGRA textures (16x88, 162x126, 380x41 at offset 64...). Y rows: copy_draw batches 3920 ->
+  138; real passes (end_subpass <- CmdEndRenderPass) 2873 = ~7.9 a commit.
+- Telemetry: commit interval median **40 ms** (metal1 61), p90 138; commit-to-callback median 45 ms. Kernel: GPU busy
+  median 0.77, 6 windows >= 90 %, **~1.76 ms of GPU a chain** (GL: 0.2-0.35).
+- Why a pass costs so much (Mesa 26.2.7 read through mesa-src.yml): PanVK bounds a pass's fragment job by
+  VkRenderingInfo.renderArea only (panvk_vX_cmd_draw.c:648), no per-draw bounding box; metal2vulkan passes the whole
+  attachment, so each of CA's ~8 passes a commit loads and stores all 828x1792 (as GL did before fix25's scissor_fit).
+- Next (step 2): bound each pass to what its draws touch (scissor/viewport union, or the draws' extent), where every
+  attachment loads (LOAD/DONT_CARE) -- in PanVK or in metal2vulkan's render pass; measure CA's scissors first if needed.
