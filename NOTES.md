@@ -2502,3 +2502,6 @@ shader-compile stutter).
   render area, tile size, vtc jobs, targets, first format, load/store, spill, layers, on the kernel's clock.
   payload-metal3.bin = payload-fix42 + `sweetmalislow=1000` (kernel 0174 names chains >= 1 ms, <= 20/s, <= 6000/boot;
   sha256 07ee7888...). tools/passprofile.py KLOG FETCH: joins chains to passes by first job and time, GPU ms by shape.
+- Built: **panvk-ios 46697629191** (Intel), **drop-metal 46700328603** -> artifact `drop-metal3` (driver from metal2
+  46689781060; PanVK has "sweetpanvk-passes"). Boot: payload-metal3 + drop-metal3; widgets page and app openings for
+  ~3 minutes right after boot; then `python3 tools/passprofile.py klog.txt fetch.txt`.
