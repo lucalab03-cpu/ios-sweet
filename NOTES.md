@@ -2264,3 +2264,4 @@ turns out to be Metal's.
 - Round: xnu (0175) + mesa-ios (drop-fix42); payload-fix42 = repayload payload-fix34 + the new kernel.
 - Built: **xnu 46534032698** (0173, 0174, 0175 applied; 4 blacktop patches skipped as always), **mesa-ios 46534036248** (drop-fix42). Both on macos-15-intel.
 - payload-fix42.bin = repayload payload-fix34.bin + kernel of xnu 46534032698 (sha256 0df8029882e82d3c...; ADT, boot-args unchanged: sweetmaliahead=32, sweetprof=backboardd.orig). Boot: payload-fix42 + drop-fix42.
+- User (2026-12-01): during the verbose boot a thin green and yellow line in the middle of the screen's bottom edge, "there since always" (not from fix42). Cosmetic, the kernel's framebuffer console phase; low priority, to look at with the boot screen.
