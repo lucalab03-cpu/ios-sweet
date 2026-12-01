@@ -301,6 +301,18 @@ static void start_telemetry(void)
 		}
 		/* The shim's WAIT_BO table (fix44) was made for the OpenGL ES library's buffers: off under PanVK. */
 		setenv("bo_idle", "0", 0);
+		/* metal2's two changes, each with a file that takes it back (a drop of one empty file, no rebuild): the
+		 * device's linear alignment 64 (bridge, sweet_linear_alignment) and PanVK's linear images 64-byte aligned in
+		 * their memory (patch-panvk.py 3i). */
+		if (access("/var/sweet/linear16", F_OK) == 0) {
+			setenv("SWEET_LINEAR16", "1", 1);
+		}
+		if (access("/var/sweet/align4k", F_OK) == 0) {
+			setenv("SWEET_IMAGE_ALIGN4K", "1", 1);
+		}
+		sm2_log("metal2: linear alignment %s, PanVK linear images aligned to %s, shadow log %s",
+			getenv("SWEET_LINEAR16") ? "16 (linear16)" : "64", getenv("SWEET_IMAGE_ALIGN4K") ? "4096 (align4k)" : "64",
+			getenv("SWEET_M2V_MESSAGES") ? getenv("SWEET_M2V_MESSAGES") : "off");
 		uint64_t registryID = 0;
 		IORegistryEntryGetRegistryEntryID(port, &registryID);
 		CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
