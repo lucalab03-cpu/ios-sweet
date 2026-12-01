@@ -2552,3 +2552,17 @@ shader-compile stutter).
   colour targets. metal2 run 46732811249 (Intel), drop-metal 46735343475 -> artifact drop-metal5 (PanVK from
   46697629191, pass log kept). Boot with payload-metal4.
 - User (23:15): with drop-metal4b the blurs looked as always -> the plist route to Reduce Transparency did not take (wrong key/domain, or cfprefsd ignored a root-owned XML file); metal4b says nothing about the blurs' cost.
+
+### 2026-12-01 23:30 — metal5 observed: the second colour target is QuartzCore's memoryless tile scratch -> back to GL
+- fetchult50 (no log-area sent): /var/tmp/sweetmtl2-passes.backboardd.orig.log, 2048 passes, 159 shapes. **Every pass:
+  c0 = the target (BGRA8, f80; the 828x1792 IOSurface for the main passes, load Load/DontCare, store Store) and c1 =
+  same size BGRA8, storage 3 = MTLStorageModeMemoryless, load DontCare, store DontCare.** QuartzCore's Metal renderer
+  keeps a scratch layer in tile memory beside every target (Apple-GPU tile-memory compositing with framebuffer
+  fetch), not a copy: no memory traffic, but every pass is laid out for 2 targets and its shaders use tile reads,
+  emulated on Mali through PanVK input attachments in rasterization order.
+- Checkpoint (plan of 2026-12-01 17:00): after removing shadow copies (metal2) and the presenter's starvation (0176),
+  Metal shows ~10-14 frames/s on the heavy screens against GL's ~30-35; its main passes (14.6-18 ms each, 2 a frame)
+  cost more than GL's because CA's Metal renderer is written for Apple GPUs' tile memory. No cheap lever left on the
+  Metal side -> recommendation to the user: CoreAnimation back on GL (drop-fix47 restores /var/sweet/gl and
+  profiles; payload-metal4 keeps 0176, harmless for GL), Metal stays for apps; next work helps both (e.g. CA at the
+  panel's own 720x1612).
