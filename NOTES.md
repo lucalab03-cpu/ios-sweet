@@ -1688,7 +1688,16 @@ turns out to be Metal's.
 - Seen in the photos (GL list): stripes on the left edge of the battery widgets (same as the wake strip), CC sliders
   too light with stripes.
 
-## GPU PLAN, IN PHASES (user, 2026-12-01: "finish one thing fully, then the next: first OpenGL 100 %, then Metal")
+## GPU PLAN, NOW (user, 2026-12-01 17:00: "passiamo a metal, e sospendiamo per ora opengl")
+CoreAnimation goes back on **Metal** (SweetMTLDriver -> metal2vulkan -> PanVK) and the work goes there; OpenGL ES
+(libsweet-gl) is suspended, kept as the fallback (a drop with /var/sweet/gl brings it back). Reason (metal1 vs fix46):
+GL's widgets page is near its ceiling (~29 ms CPU, GPU 80-88 % a heavy frame: CA's GL renderer splits the work into
+~40 batches); Metal ran at ~11 commits/s but with named waste (shadow copies ~10 a submission, ~60 % of PanVK's
+batches; a pass per draw). Steps: (1) no shadow copies (metal2: linear alignment 64); (2) fewer batches/passes (CA's
+framebuffer-fetch path vs PanVK); (3) the kernel-side work done for GL. Checkpoint after (1)+(2): if Metal does not beat
+GL's 30-35 fps on the widgets page, back to GL. The phases below stay the list of what "done" means.
+
+## GPU PLAN, IN PHASES (user, 2026-12-01: "finish one thing fully, then the next: first OpenGL 100 %, then Metal"; superseded in order by the plan above)
 A phase is done before the next starts; an item is closed only with evidence (log numbers, or the user's photo /
 confirmation that it matches a real iPhone).
 **Phase 1 -- OpenGL 100 % (what iOS draws itself through libsweet-gl, then GL ES in apps):**
@@ -2430,3 +2439,34 @@ shader-compile stutter).
 - fix47 (`tools/drops/make-fix47.sh`, no libraries: fix46's stay): /var/sweet/gl back, glargs `glcause=1 glchain=1`,
   root.cmd `sweetstack prof 90 2400 25 backboardd.orig com.apple.coreanimation.display.primary`; then symbolize.yml
   on the profile's libOSMesa offsets (run 46678969814).
+
+### 2026-12-01 19:40 — user: Metal now, OpenGL suspended; metal2 = shadow copies (linear alignment 64)
+- Why the textures are shadows (metal2vulkan 720ef1ce + our patches, read locally): a texture over a buffer is a linear
+  image bound to the buffer's memory only where (linear_plan::aliases) the image's row pitch equals Metal's and the
+  texels' offset in the memory is a multiple of the image's alignment; otherwise a shadow image copied in before each
+  use (shadow.rs). PanVK (Mesa 26.2.7, read through mesa-src.yml): linear rows 64 bytes apart on v7+
+  (pan_linear_or_tiled_row_align_req: default 64), and **every image asks for 4096-byte memory alignment**
+  (panvk_GetImageMemoryRequirements2). The bridge answered Metal's 16 for minimumLinearTextureAlignmentForPixelFormat:,
+  requiredLinearTextureBytesPerRowForDescriptor:, (device)linearTextureAlignmentBytes, so QuartzCore laid its images
+  in buffers at 16-byte rows -> no alias. pixel3-ios am-0004 (frontend answers >= 64 on Turnip): 142 shadowed -> 6.
+- metal1's PanVK batch sites (telemetry Y rows, symbolized with symbolize.yml on panvk run 45701349534):
+  CmdEndRendering <- copy_draw <- vk_meta_copy_buffer_to_image <- CmdCopyBufferToImage2 **3920** batches (shadow
+  copy-ins drawn), end_subpass <- CmdEndRenderPass (CA's real passes) 3410, cmd_dispatch <-
+  vk_meta_copy_buffer_to_image (compute copy-ins) 1464, update_buffer 411, clear_color_image 308, copy_image_to_buffer
+  53, copy_image 54, blit 19 -- per commit ~10.7 copy batches against ~6.8 real passes.
+- Also seen (not changed yet): the frontend's flushSurfaces cleans every IOSurface a command uses, whole, at each commit:
+  "J surface cache n=16404 bytes=13.5 GB us=1.4 s" in 50 s (display surfaces included; GL's fix14 skips GPU-only ones).
+- metal2 changes: bridge `sweet_linear_alignment` (>= 64 for those four answers; SWEET_LINEAR16=1 / file
+  /var/sweet/linear16: 16), patch-panvk.py 3i (linear non-sparse non-disjoint images ask 64-byte alignment;
+  SWEET_IMAGE_ALIGN4K=1 / file /var/sweet/align4k: 4096), bridge announces every ShadowedTexture/StagedTextureBuffer/
+  ShadowMerge/ShadowedTextureView when SWEET_M2V_MESSAGES is set; SweetMTLDriver sets it to
+  /var/tmp/sweetm2v-messages.<process>.log (off with /var/sweet/no-m2v-messages), sets bo_idle=0 (fix44's WAIT_BO table
+  off under PanVK), logs "metal2: linear alignment ..., PanVK linear images aligned to ..., shadow log ...".
+- New PanVK build = the whole current shim (fix30-fix46 code: time log every 10 s per process, chain log only with
+  libsweet-gl's tag, MADVISE answered locally, BO table off by bo_idle=0); the Intel build of that shim (run
+  46682818393) compiled fine.
+- .github/workflows/drop-metal.yml: drop from a metal2 run (driver executable only, not its metal.allow/sweet-boot.list)
+  + a panvk-ios run (libvulkan_panfrost.dylib), with string checks, root.cmd `apply`, `cp /var/sweet/gl
+  /var/sweet/gl.was`, `rm /var/sweet/gl`, `restart backboardd.orig /var/sweet/gl.was` (restarts only when an OpenGL
+  drop came last).
+- CI: metal2 46689781060 (Intel), panvk-ios 46689531868 (Intel); arm runs queued and cancelled.
