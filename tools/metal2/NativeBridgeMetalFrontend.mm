@@ -141,7 +141,9 @@ static void notePassShape(MTLRenderPassDescriptor *d) {
  }
  std::sort(top.begin(),top.end(),[](const auto &a,const auto &b){return a.first>b.first;});
  char path[300];
- snprintf(path,sizeof(path),"/var/tmp/sweetmtl2-passes.%s.log",getprogname());
+ // metal6: one file per abtest phase (SWEET_AB_PHASE, SweetMTLDriver), so a later phase does not overwrite an earlier one.
+ const char *phase=getenv("SWEET_AB_PHASE");
+ snprintf(path,sizeof(path),"/var/tmp/sweetmtl2-passes.%s%s%s.log",getprogname(),phase?".ab":"",phase?phase:"");
  if(FILE *f=fopen(path,"w")){
   fprintf(f,"%llu passes, %zu shapes (index size format storage usage load store)\n",(unsigned long long)gPassShapesSeen,top.size());
   for(size_t i=0;i<top.size()&&i<80;i++)fprintf(f,"%8llu  %s\n",(unsigned long long)top[i].first,top[i].second.c_str());

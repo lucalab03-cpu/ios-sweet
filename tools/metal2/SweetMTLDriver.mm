@@ -253,6 +253,9 @@ static void ab_apply(void)
 	chmod("/var/tmp/sweetab.state", 0666);
 	const char *name = names[index];
 	snprintf(g_ab_name, sizeof(g_ab_name), "%d:%s", index, name);
+	char phase[80];
+	snprintf(phase, sizeof(phase), "%d-%s", index + 1, name);
+	setenv("SWEET_AB_PHASE", phase, 1);
 	if (strstr(name, "nomemless"))
 		setenv("SWEET_NO_MEMORYLESS", "1", 1);
 	if (strstr(name, "nofbfetch"))
