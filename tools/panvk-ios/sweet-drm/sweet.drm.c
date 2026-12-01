@@ -153,6 +153,69 @@ sweet_drm_note_pass(uint64_t vtc, uint64_t frag, unsigned jobs, unsigned w, unsi
 	pthread_mutex_unlock(&pass_lock);
 }
 
+/*
+ * metal7 (2026-12-02): which layout PanVK gives each image (patch-panvk.py 3l, after panvk_image_get_mod): size, VkFormat,
+ * tiling, usage, create flags and the DRM modifier (0x08 in the top byte = ARM: AFBC has type 0 in bits 52-55 and its
+ * flags below, 16x16 u-interleaved is 0x0810000000000001; linear 0). Counted by shape, the window server only, rewritten every 64 new images to
+ * /var/tmp/sweetpanvk-images.<process>[.ab<phase>].log: whether CoreAnimation's render targets are AFBC-compressed.
+ */
+#define IMAGE_SHAPES 512
+static struct {
+	unsigned w, h, fmt, tiling, usage, flags, n;
+	uint64_t mod;
+} image_shapes[IMAGE_SHAPES];
+static unsigned image_nshapes, image_seen;
+static pthread_mutex_t image_lock = PTHREAD_MUTEX_INITIALIZER;
+
+__attribute__((visibility("default"))) void sweet_drm_note_image(unsigned w, unsigned h, unsigned fmt, unsigned tiling,
+    unsigned usage, unsigned flags, uint64_t mod);
+__attribute__((visibility("default"))) void
+sweet_drm_note_image(unsigned w, unsigned h, unsigned fmt, unsigned tiling, unsigned usage, unsigned flags, uint64_t mod)
+{
+	if (strncmp(getprogname(), "backboardd", 10) != 0) {
+		return;
+	}
+	pthread_mutex_lock(&image_lock);
+	unsigned i;
+	for (i = 0; i < image_nshapes; i++) {
+		if (image_shapes[i].w == w && image_shapes[i].h == h && image_shapes[i].fmt == fmt &&
+		    image_shapes[i].tiling == tiling && image_shapes[i].usage == usage && image_shapes[i].flags == flags &&
+		    image_shapes[i].mod == mod) {
+			break;
+		}
+	}
+	if (i == image_nshapes && image_nshapes < IMAGE_SHAPES) {
+		image_shapes[image_nshapes].w = w;
+		image_shapes[image_nshapes].h = h;
+		image_shapes[image_nshapes].fmt = fmt;
+		image_shapes[image_nshapes].tiling = tiling;
+		image_shapes[image_nshapes].usage = usage;
+		image_shapes[image_nshapes].flags = flags;
+		image_shapes[image_nshapes].mod = mod;
+		image_shapes[image_nshapes].n = 0;
+		image_nshapes++;
+	}
+	if (i < IMAGE_SHAPES) {
+		image_shapes[i].n++;
+	}
+	if ((++image_seen & 63) == 1) {
+		char name[160];
+		const char *phase = getenv("SWEET_AB_PHASE");
+		snprintf(name, sizeof(name), "/var/tmp/sweetpanvk-images.%s%s%s.log", getprogname(), phase ? ".ab" : "", phase ? phase : "");
+		FILE *f = fopen(name, "w");
+		if (f != NULL) {
+			fprintf(f, "%u images, %u shapes (w h vkformat tiling usage flags modifier count)\n", image_seen, image_nshapes);
+			for (unsigned k = 0; k < image_nshapes; k++) {
+				fprintf(f, "%ux%u fmt %u tiling %u usage %#x flags %#x mod %#llx  x%u\n", image_shapes[k].w, image_shapes[k].h,
+				    image_shapes[k].fmt, image_shapes[k].tiling, image_shapes[k].usage, image_shapes[k].flags,
+				    (unsigned long long)image_shapes[k].mod, image_shapes[k].n);
+			}
+			fclose(f);
+		}
+	}
+	pthread_mutex_unlock(&image_lock);
+}
+
 __attribute__((visibility("default"))) void sweet_drm_chain_watch(int on);
 __attribute__((visibility("default"))) void
 sweet_drm_chain_watch(int on)

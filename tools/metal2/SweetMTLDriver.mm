@@ -264,14 +264,23 @@ static void ab_apply(void)
 	char phase[80];
 	snprintf(phase, sizeof(phase), "%d-%s", index + 1, name);
 	setenv("SWEET_AB_PHASE", phase, 1);
-	if (strstr(name, "nomemless"))
-		setenv("SWEET_NO_MEMORYLESS", "1", 1);
-	if (strstr(name, "nofbfetch"))
-		setenv("SWEET_NO_FBFETCH", "1", 1);
+	/* the name's '+'-joined switches (metal7: nomemless is the default now, "memless" turns memoryless back on) */
+	char tokens[64];
+	snprintf(tokens, sizeof(tokens), "%s", name);
+	for (char *save = NULL, *t = strtok_r(tokens, "+", &save); t; t = strtok_r(NULL, "+", &save)) {
+		if (!strcmp(t, "nomemless"))
+			setenv("SWEET_NO_MEMORYLESS", "1", 1);
+		else if (!strcmp(t, "memless"))
+			unsetenv("SWEET_NO_MEMORYLESS");
+		else if (!strcmp(t, "nofbfetch"))
+			setenv("SWEET_NO_FBFETCH", "1", 1);
+		else if (!strcmp(t, "fp16"))
+			setenv("SWEET_FP16", "1", 1);
+	}
 	long left = secs[index] > 0 ? start + secs[index] - now : 0;
-	sm2_log("abtest: phase %d of %d \"%s\" since %ld s ago, %s%ld s left (memoryless %s, framebuffer fetch %s)", index + 1, count, name,
-		now - start, secs[index] > 0 ? "" : "the last, stays; ", left, getenv("SWEET_NO_MEMORYLESS") ? "off" : "on",
-		getenv("SWEET_NO_FBFETCH") ? "off" : "on");
+	sm2_log("abtest: phase %d of %d \"%s\" since %ld s ago, %s%ld s left (memoryless %s, framebuffer fetch %s, fp16 %s)", index + 1, count,
+		name, now - start, secs[index] > 0 ? "" : "the last, stays; ", left, getenv("SWEET_NO_MEMORYLESS") ? "off" : "on",
+		getenv("SWEET_NO_FBFETCH") ? "off" : "on", getenv("SWEET_FP16") ? "on" : "off");
 	/* the mach clock in us, as the kernel's Mali and touch lines: where this phase begins on their time line */
 	mach_timebase_info_data_t tb;
 	mach_timebase_info(&tb);
@@ -369,6 +378,11 @@ static void start_telemetry(void)
 	static id device;
 	static dispatch_once_t once;
 	dispatch_once(&once, ^{
+		/* metal7 (2026-12-02): no memoryless render targets by default. fetchult52, the same scripted touches: QuartzCore
+		 * then drops its memoryless scratch target from every pass, and the GPU's fragment time fell from 13.8 s to
+		 * 6.3 s in 79 s of replay, frames shown from ~37 to ~70 per 10 s. /var/sweet/memoryless gives it back. */
+		if (access("/var/sweet/memoryless", F_OK) != 0)
+			setenv("SWEET_NO_MEMORYLESS", "1", 1);
 		ab_apply();     /* metal6: this phase's switches, before anything reads them */
 		/* PanVK on Bifrost v7 (tools/panvk-ios/vktest.c): accept the GPU, and claim Vulkan 1.2 (metal2vulkan needs it) */
 		setenv("PAN_I_WANT_A_BROKEN_VULKAN_DRIVER", "1", 1);

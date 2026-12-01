@@ -383,6 +383,36 @@ sub_once('src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c',
       /* We've now done the load.  Everything from now on should spill */
 """)
 
+# 3k. metal7 (2026-12-02): shaderFloat16 on Bifrost v7 with SWEET_FP16=1 (SweetMTLDriver's abtest phase "fp16"). PanVK
+#     offers it only on v10+; Bifrost has fp16 arithmetic (two lanes a register), and metal2vulkan then answers
+#     supportsNativeHardwareFP16 and keeps Metal's half types instead of widening them to float.
+sub_once('src/panfrost/vulkan/panvk_vX_physical_device.c',
+"""      .shaderFloat16 = PAN_ARCH >= 10,
+""",
+"""#ifdef SWEET_IOS
+      .shaderFloat16 = PAN_ARCH >= 10 || (PAN_ARCH >= 7 && getenv("SWEET_FP16")),
+#else
+      .shaderFloat16 = PAN_ARCH >= 10,
+#endif
+""")
+
+# 3l. metal7: every image's layout to the shim's image log (sweet.drm.c, sweet_drm_note_image): AFBC or not, and why
+#     not (usage STORAGE / HOST_TRANSFER, MUTABLE_FORMAT on v7, linear tiling).
+sub_once('src/panfrost/vulkan/panvk_image.c',
+"""   image->vk.drm_format_mod = panvk_image_get_mod(image, pCreateInfo);
+""",
+"""   image->vk.drm_format_mod = panvk_image_get_mod(image, pCreateInfo);
+#ifdef SWEET_IOS
+   {
+      extern void sweet_drm_note_image(unsigned w, unsigned h, unsigned fmt, unsigned tiling, unsigned usage,
+                                       unsigned flags, uint64_t mod);
+      sweet_drm_note_image(image->vk.extent.width, image->vk.extent.height, (unsigned)image->vk.format,
+                           (unsigned)image->vk.tiling, (unsigned)image->vk.usage, (unsigned)image->vk.create_flags,
+                           image->vk.drm_format_mod);
+   }
+#endif
+""")
+
 # 4. iOS has no Vulkan loader: the driver itself exports vkGetInstanceProcAddr (the metal2vulkan bridge opens
 #    the driver as its loader, as ios-flame does with Turnip).
 s = rd('src/panfrost/vulkan/panvk_instance.c')
