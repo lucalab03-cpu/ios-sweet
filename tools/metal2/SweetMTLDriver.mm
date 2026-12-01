@@ -18,10 +18,14 @@
 #import <Metal/Metal.h>
 #import <objc/runtime.h>
 #include <dlfcn.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <mach/mach.h>
 #include <signal.h>
 #include <time.h>
+#include <mach/mach_time.h>
+#include <mach-o/dyld.h>
+#include <sys/sysctl.h>
 #include <stdarg.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -222,7 +226,11 @@ static void ab_apply(void)
 	int secs[16];
 	char names[16][64];
 	int count = 0;
+	int replay_delay = 0, replay_rounds = 0;
 	for (char *line = strtok(text, "\n"); line && count < 16; line = strtok(NULL, "\n")) {
+		/* metal6b: "replay DELAY ROUNDS": DELAY s into each phase, the kernel's scripted touches (0177) */
+		if (sscanf(line, "replay %d %d", &replay_delay, &replay_rounds) == 2)
+			continue;
 		if (sscanf(line, "%d %63s", &secs[count], names[count]) == 2)
 			count++;
 	}
@@ -264,6 +272,24 @@ static void ab_apply(void)
 	sm2_log("abtest: phase %d of %d \"%s\" since %ld s ago, %s%ld s left (memoryless %s, framebuffer fetch %s)", index + 1, count, name,
 		now - start, secs[index] > 0 ? "" : "the last, stays; ", left, getenv("SWEET_NO_MEMORYLESS") ? "off" : "on",
 		getenv("SWEET_NO_FBFETCH") ? "off" : "on");
+	/* the mach clock in us, as the kernel's Mali and touch lines: where this phase begins on their time line */
+	mach_timebase_info_data_t tb;
+	mach_timebase_info(&tb);
+	unsigned long long us = mach_absolute_time() * tb.numer / tb.denom / 1000;
+	sm2_log("abtest: phase %d \"%s\" process start at %llu us (mach)", index + 1, name, us);
+	long replay_at = start + replay_delay - now;
+	if (replay_rounds > 0 && replay_at >= -5 && (secs[index] == 0 || replay_delay < secs[index])) {
+		if (replay_at < 0)
+			replay_at = 0;
+		int rounds = replay_rounds;
+		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)replay_at * NSEC_PER_SEC), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+			int r = rounds;
+			int rc = sysctlbyname("sweettouch.replay", NULL, NULL, &r, sizeof(r));
+			sm2_log("abtest: phase \"%s\": touch replay of %d rounds asked: %s", g_ab_name, r, rc == 0 ? "ok" : strerror(errno));
+		});
+	} else if (replay_rounds > 0) {
+		sm2_log("abtest: phase \"%s\": its touch replay was due %ld s ago, not again", name, -replay_at);
+	}
 	if (secs[index] > 0 && index + 1 < count) {
 		if (left < 1)
 			left = 1;
@@ -416,6 +442,12 @@ static void start_telemetry(void)
 		}
 		sm2_log("device %s in %.0f ms (cache %s)%s%s", device ? [[device name] UTF8String] : "refused",
 			(CFAbsoluteTimeGetCurrent() - t0) * 1000, cache, device ? "" : ": ", device ? "" : nmb_last_error());
+		/* metal6b: where the driver and PanVK are in this process, for naming a crash's addresses (symbolize.yml) */
+		for (uint32_t i = 0; i < _dyld_image_count(); i++) {
+			const char *path = _dyld_get_image_name(i);
+			if (path && (strstr(path, "SweetMTLDriver") || strstr(path, "libvulkan_panfrost")))
+				sm2_log("image %s at %p (slide 0x%lx)", path, (const void *)_dyld_get_image_header(i), (unsigned long)_dyld_get_image_vmaddr_slide(i));
+		}
 		if (device) {
 			answer_gaps(device);
 			start_telemetry();

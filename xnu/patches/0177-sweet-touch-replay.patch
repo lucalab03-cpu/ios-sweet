@@ -1,0 +1,86 @@
+Patch 0177: a scripted touch replay (sysctl sweettouch.replay=N, any user) for measuring the GPU path with one
+workload: N rounds of home page left/right and notification centre down/away on finger 0, after a swipe up from the
+bottom; "SWEET TOUCH: replay start/end" lines with mach microseconds.
+
+diff --git a/bsd/dev/sweet_touch.c b/bsd/dev/sweet_touch.c
+index d95c672..77e514d 100644
+--- a/bsd/dev/sweet_touch.c
++++ b/bsd/dev/sweet_touch.c
+@@ -31,6 +31,7 @@
+ #include <machine/machine_routines.h>
+ #include <arm/caches_internal.h>
+ #include <pexpert/pexpert.h>
++#include <sys/sysctl.h>
+ 
+ extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
+ extern kern_return_t thread_terminate(thread_t);
+@@ -176,6 +177,57 @@ touch_gesture(bool down, int x, int y)
+ 	}
+ }
+ 
++/*
++ * 0177 (2026-12-02): the same finger movements every time, for measuring the GPU path with one workload. A write of N
++ * to sysctl sweettouch.replay (any user: SweetMTLDriver in backboardd asks for it) makes the touch thread, between two
++ * polls, play N rounds of a script on finger 0 in panel pixels (720x1604), one sample every 8 ms like the IC's
++ * reports: first a swipe up from the bottom (lock screen -> home), then each round: home page to the left and back,
++ * notification centre down from the top and away with a swipe up from the bottom. "SWEET TOUCH: replay" lines mark
++ * its start and end in microseconds of mach_absolute_time (as the Mali slow-chain lines, 0174).
++ */
++static int replay_req;
++SYSCTL_NODE(, OID_AUTO, sweettouch, CTLFLAG_RW | CTLFLAG_LOCKED, 0, "SWEET touch");
++SYSCTL_INT(_sweettouch, OID_AUTO, replay, CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, &replay_req, 0,
++    "rounds of the scripted touch replay to play");
++
++static uint64_t
++touch_us_now(void)
++{
++	uint64_t ns;
++	absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
++	return ns / NSEC_PER_USEC;
++}
++
++static void
++replay_swipe(int x0, int y0, int x1, int y1, unsigned ms, unsigned rest_ms)
++{
++	unsigned steps = ms / 8 ? ms / 8 : 1;
++	for (unsigned i = 0; i <= steps; i++) {
++		int x = x0 + (int)(((int64_t)(x1 - x0) * i) / steps);
++		int y = y0 + (int)(((int64_t)(y1 - y0) * i) / steps);
++		sweet_hid_touch(0, 1, x, y);
++		touch_wait(8);
++	}
++	sweet_hid_touch(0, 0, 0, 0);
++	touch_wait(rest_ms);
++}
++
++static void
++touch_replay(int rounds)
++{
++	uint64_t t0 = touch_us_now();
++	printf("SWEET TOUCH: replay start, %d rounds, at %llu us\n", rounds, t0);
++	replay_swipe(360, 1598, 360, 700, 200, 2500);          /* lock screen -> home (no passcode) */
++	for (int r = 0; r < rounds; r++) {
++		replay_swipe(620, 820, 100, 820, 250, 1500);   /* next home page */
++		replay_swipe(100, 820, 620, 820, 250, 1500);   /* back */
++		replay_swipe(200, 2, 200, 1000, 300, 1800);    /* notification centre */
++		replay_swipe(360, 1598, 360, 700, 200, 1800);  /* away again */
++	}
++	uint64_t t1 = touch_us_now();
++	printf("SWEET TOUCH: replay end, %d rounds, from %llu to %llu us (%llu ms)\n", rounds, t0, t1, (t1 - t0) / 1000);
++}
++
+ /* One full-duplex DMA transfer of len bytes (touch_tx -> IC, IC -> touch_rx). */
+ static int
+ touch_xfer(unsigned len)
+@@ -413,6 +465,11 @@ touch_thread(void *arg, wait_result_t result)
+ 	    spi_rd(SPI_PAD_SEL), spi_rd(SPI_STATUS0));
+ 	unsigned errors = 0;
+ 	for (;;) {
++		int rounds = replay_req;
++		if (rounds > 0) {
++			replay_req = 0;
++			touch_replay(rounds > 50 ? 50 : rounds);
++		}
+ 		int err = touch_poll();
+ 		if (err == ETIMEDOUT) {
+ 			if ((errors++ % 200) == 0) {
