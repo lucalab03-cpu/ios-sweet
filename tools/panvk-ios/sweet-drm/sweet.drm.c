@@ -96,6 +96,63 @@ chain_part_name(char *name, size_t size, unsigned part)
 	}
 }
 
+/*
+ * metal3 (2026-12-01): PanVK's passes (patch-panvk.py 3j), a line each, on the kernel's clock like the jc lines: the first
+ * jobs of the pass's vertex/tiler and fragment chains (what the kernel's slow-chain lines, patch 0174, name), the
+ * framebuffer, render area, tile size, vertex/tiler jobs, colour targets, the first one's format, load and store, and
+ * whether the pass is a spill (the second or later batch of a split pass). In parts of 900 KB like the chain log (the
+ * fetch keeps a file's last 1 MB); the log stops when the last part is full, so the boot's first minutes are kept.
+ */
+#define PASS_PARTS 8
+static pthread_mutex_t pass_lock = PTHREAD_MUTEX_INITIALIZER;
+__attribute__((visibility("default"))) void sweet_drm_note_pass(uint64_t vtc, uint64_t frag, unsigned jobs, unsigned w,
+    unsigned h, unsigned aw, unsigned ah, unsigned tile, unsigned rts, unsigned fmt0, int load0, int store0, int spill,
+    unsigned layers);
+__attribute__((visibility("default"))) void
+sweet_drm_note_pass(uint64_t vtc, uint64_t frag, unsigned jobs, unsigned w, unsigned h, unsigned aw, unsigned ah,
+    unsigned tile, unsigned rts, unsigned fmt0, int load0, int store0, int spill, unsigned layers)
+{
+	static FILE *log;
+	static unsigned part;
+	static int full, opened;
+
+	pthread_mutex_lock(&pass_lock);
+	if (!opened) {
+		/* the window server only (other processes' passes would clobber its parts) */
+		opened = 1;
+		if (strncmp(getprogname(), "backboardd", 10) != 0) {
+			full = 1;
+		} else {
+			for (unsigned i = 0; i < PASS_PARTS; i++) {
+				char name[64];
+
+				snprintf(name, sizeof(name), i ? "/var/tmp/sweetpanvk-passes-%u.log" : "/var/tmp/sweetpanvk-passes.log", i);
+				unlink(name);
+			}
+			log = fopen("/var/tmp/sweetpanvk-passes.log", "w");
+			full = log == NULL;
+		}
+	}
+	if (log != NULL && ftell(log) >= (long)CHAIN_PART_BYTES) {
+		fclose(log);
+		log = NULL;
+		if (++part < PASS_PARTS) {
+			char name[64];
+
+			snprintf(name, sizeof(name), "/var/tmp/sweetpanvk-passes-%u.log", part);
+			log = fopen(name, "w");
+		}
+		full = log == NULL;
+	}
+	if (!full && log != NULL) {
+		fprintf(log, "pass %llu us vtc %#llx frag %#llx jobs %u fb %ux%u area %ux%u tile %u rts %u fmt %u load %d store %d spill %d layers %u\n",
+		    (unsigned long long)chain_us(), (unsigned long long)vtc, (unsigned long long)frag, jobs, w, h, aw, ah, tile,
+		    rts, fmt0, load0, store0, spill, layers);
+		fflush(log);
+	}
+	pthread_mutex_unlock(&pass_lock);
+}
+
 __attribute__((visibility("default"))) void sweet_drm_chain_watch(int on);
 __attribute__((visibility("default"))) void
 sweet_drm_chain_watch(int on)

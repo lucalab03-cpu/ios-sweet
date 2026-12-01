@@ -356,6 +356,33 @@ sub_once('src/panfrost/vulkan/panvk_image.c',
 #endif
 """)
 
+# 3j. metal3 (2026-12-01): every pass with a framebuffer, one line in the shim's pass log (sweet.drm.c,
+#     sweet_drm_note_pass): its chains' first jobs (what the kernel's slow-chain lines, patch 0174, name), the
+#     framebuffer and render area, tile size, vertex/tiler jobs, colour targets and the first one's format, load
+#     and store, and whether it is a spill (a pass split in batches). metal2: ~1.76 ms of GPU a chain, and PanVK
+#     already skips untouched tiles (INTERSECT preloads, clean tiles not written back), so which passes cost it.
+sub_once('src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c',
+"""      /* We've now done the load.  Everything from now on should spill */
+""",
+"""#ifdef SWEET_IOS
+      {
+         extern void sweet_drm_note_pass(uint64_t vtc, uint64_t frag, unsigned jobs, unsigned w, unsigned h,
+                                         unsigned aw, unsigned ah, unsigned tile, unsigned rts, unsigned fmt0,
+                                         int load0, int store0, int spill, unsigned layers);
+         const struct pan_fb_layout *l = &render->fb.layout;
+
+         sweet_drm_note_pass(batch->vtc_jc.first_job, batch->frag_jc.first_job, batch->vtc_jc.job_index,
+                             l->width_px, l->height_px,
+                             (unsigned)(l->render_area_px.max_x - l->render_area_px.min_x + 1),
+                             (unsigned)(l->render_area_px.max_y - l->render_area_px.min_y + 1),
+                             l->tile_size_px, l->rt_count, (unsigned)l->rt_formats[0],
+                             (int)fbd_info.load->rts[0].in_bounds_load, (int)fbd_info.store->rts[0].store,
+                             fbd_info.load == &render->fb.spill.load, enabled_layer_count);
+      }
+#endif
+      /* We've now done the load.  Everything from now on should spill */
+""")
+
 # 4. iOS has no Vulkan loader: the driver itself exports vkGetInstanceProcAddr (the metal2vulkan bridge opens
 #    the driver as its loader, as ios-flame does with Turnip).
 s = rd('src/panfrost/vulkan/panvk_instance.c')
