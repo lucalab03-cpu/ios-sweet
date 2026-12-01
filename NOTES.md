@@ -2266,3 +2266,15 @@ turns out to be Metal's.
 - payload-fix42.bin = repayload payload-fix34.bin + kernel of xnu 46534032698 (sha256 0df8029882e82d3c...; ADT, boot-args unchanged: sweetmaliahead=32, sweetprof=backboardd.orig). Boot: payload-fix42 + drop-fix42.
 - User (2026-12-01): during the verbose boot a thin green and yellow line in the middle of the screen's bottom edge, "there since always" (not from fix42). Cosmetic, the kernel's framebuffer console phase; low priority, to look at with the boot screen.
 - User (2026-12-01): sometimes a home-screen page swipe stops halfway and stays until the screen is touched again ("also before", not a crash or freeze). Suspects: a lost touch-up (SpringBoard keeps the finger down) or a vsync/display-link stall (CA's animation waits for a frame); to tell apart from the kernel log (touch events) and tl frame lines at the moment. Asked the user to reproduce it in the fix42 boot and hold still 3-4 s.
+
+### 2026-12-01 15:40 — fix42 observed: -27 % CPU a draw; widgets page still lags in its heaviest frames
+- payload-fix42 + drop-fix42 (fetchult40 + log-area): boot log **"SWEET SHA: SHA-256 with the ARMv8 SHA2 instructions
+  (self-test passed)"**. User: App switcher smooth (inside and opening from the bottom); widgets page still stutters
+  and skips animation frames; verbose-boot line and halfway-stopping swipes are older issues.
+- Render thread (tl lines, frames with >= 20 draws): **0.277 -> 0.203 ms a draw**. Median frame by draws: 40-59
+  12.2 -> 7.6 ms, 60-79 18.0 -> 9.7, 80-99 19.5 -> 12.0, 100-119 21.1 -> 12.6, **120-139 40.0 -> 30.1** (the widgets
+  page's animation frames). glstats windows on the page: p50 8-13, p90 13-30, p99 34-56 ms.
+- Kernel (sweetprof, this boot): backboardd kernel share 33 % -> 31 %; SHA-256 518 samples (C) -> ~180 (instructions);
+  callers now mostly mach_msg (send/receive, ipc_kmsg_send, ipc_kobject_server) and io_connect_method (our SUBMITs).
+- Next: the cost of a draw itself (Mesa u_vbuf uploading CA's client arrays a draw, a SUBMIT a framebuffer change,
+  QuartzCore) and why the page's frames reach 120-140 draws.
