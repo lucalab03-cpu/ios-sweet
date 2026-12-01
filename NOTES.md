@@ -2613,3 +2613,7 @@ shader-compile stutter).
   ~13 minutes (no passcode needed: the replay's first swipe unlocks).
 - The user re-sent round-33 files (fetch33/log-area33 identical to the 2026-11-30 uploads; k33/f33 = GL-era decoded
   chain logs at 299 MHz): nothing new for the Metal work.
+- Built (00:50): xnu **46765879028** success (sweet_touch.c: only the usual sysctl-cast and declaration-after-statement
+  warnings); metal2 46765883146 success; drop-metal **46768790134** -> artifact drop-metal6b (abtest above, checks
+  passed). Waiting for the user's xnu-kernel zip -> payload-metal6b = repayload payload-fix42 + that kernel +
+  sweetmalislow=1000, --expect "SWEET TOUCH: replay".
