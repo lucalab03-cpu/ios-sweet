@@ -2305,3 +2305,4 @@ shader-compile stutter).
   2400 25 on backboardd.orig "com.apple.coreanimation.display.primary", prof 91 2400 25 on SpringBoard #0) + glargs as
   fix42. Libraries stay fix42's (drops never remove files). Boot: payload-fix42 + drop-fix42 already applied, then
   drop-fix43; widgets page from the Home's arrival for ~3 minutes; fetch at 8+ minutes.
+- Built: **pbwrap 46667631246** (macos-15-intel), artifact `drop-fix43` (sweetstack with the deadline string).
