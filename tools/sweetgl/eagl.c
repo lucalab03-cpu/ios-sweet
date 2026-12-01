@@ -157,6 +157,16 @@ static int frame_stats;
 static int latency_lines;               /* boot-arg touch_lat=1: when every frame began and ended (see frame_end()) */
 static uint64_t slow_calls_us;          /* boot-arg glslow=US: a line for every call that takes longer (eagl_leave()) */
 static uint64_t call_began_us;          /* (when the call in progress began) */
+/*
+ * fix46 (glargs glcause=1): which GL calls make the shim send work to the GPU (SUBMIT) or wait for it (WAIT_BO,
+ * syncobj waits), counted per call in the summary; the shim also writes the call's name on each SUBMIT's jc line
+ * (sweet_gl_call_name()). cause_phase names our own steps inside a call (span masks).
+ */
+static int cause_on, cause_tried;
+static unsigned long long (*cause_submits)(void);
+static void (*cause_waits)(unsigned long long out[3]);
+static unsigned long long cause_submits0, cause_waits0[3];
+static const char *volatile cause_phase;
 static uint64_t now_us(void);
 static void eagl_trace(const char *format, ...) __attribute__((format(printf, 1, 2)));
 static void eagl_trace_floats(const float *values, int count);
@@ -366,6 +376,8 @@ static struct group_texture *group_of(struct eagl *e, GLuint texture);
 static __thread struct eagl *current;
 static struct eagl *contexts[8];
 static uint32_t slot_calls[SLOTS];
+static uint32_t slot_submits[SLOTS], slot_waits[SLOTS];  /* fix46 */
+static uint64_t slot_wait_us[SLOTS];
 static int check_errors = 1;            /* ask the library for an error after every call (the first frames) */
 static int share_surfaces = 1;          /* boot-arg glcopy=1: 0 */
 /*
@@ -432,6 +444,20 @@ eagl_enter(struct eagl *e, unsigned offset)
 	if (slow_calls_us != 0) {
 		call_began_us = now_us();
 	}
+	if (cause_on && !cause_tried) {
+		cause_tried = 1;
+		/* once, from the first call (the library and its shim are loaded by now) */
+		cause_waits = (void (*)(unsigned long long *))dlsym(RTLD_DEFAULT, "sweet_drm_waits");
+		if (cause_waits != NULL) {
+			cause_submits = (unsigned long long (*)(void))dlsym(RTLD_DEFAULT, "sweet_drm_submits");
+		}
+		say("redwood-gl: fix46: GL calls' submits and waits %s\n", cause_submits != NULL ? "counted" :
+		    "not counted (the shim has no sweet_drm_waits)");
+	}
+	if (cause_on && cause_submits != NULL) {
+		cause_submits0 = cause_submits();
+		cause_waits(cause_waits0);
+	}
 }
 
 static void
@@ -440,6 +466,14 @@ eagl_leave(struct eagl *e, unsigned offset)
 	GLenum error;
 
 	in_call = 0;
+	if (cause_on && cause_submits != NULL) {
+		unsigned long long waits[3];
+
+		cause_waits(waits);
+		slot_submits[offset / 8] += (uint32_t)(cause_submits() - cause_submits0);
+		slot_waits[offset / 8] += (uint32_t)(waits[0] + waits[1] - cause_waits0[0] - cause_waits0[1]);
+		slot_wait_us[offset / 8] += waits[2] - cause_waits0[2];
+	}
 	if (check_errors && offset != 0x338 && (error = glGetError()) != 0) {
 		if (e->errors++ < 60) {
 			say("redwood-gl: %s: error %#x\n", eagl_slot_name(offset), error);
@@ -454,6 +488,20 @@ eagl_leave(struct eagl *e, unsigned offset)
 			    e->in_frame ? "" : " (before its first draw)");
 		}
 	}
+}
+
+/* fix46: the GL call in progress, for the shim's jc lines (looked up with dlsym) */
+__attribute__((visibility("default"))) const char *sweet_gl_call_name(void);
+__attribute__((visibility("default"))) const char *
+sweet_gl_call_name(void)
+{
+	const char *phase = cause_phase;
+	unsigned offset = in_call;
+
+	if (phase != NULL) {
+		return phase;
+	}
+	return offset != 0 ? eagl_slot_name(offset) : "between-calls";
 }
 
 /* An entry the library has no function for: say so, once an entry. */
@@ -544,9 +592,24 @@ summary(struct eagl *e)
 		    formats[i].format, formats[i].type, formats[i].count, formats[i].widest, formats[i].tallest);
 	}
 	for (unsigned offset = 8; offset < SLOTS * 8; offset += 8) {
-		if (slot_calls[offset / 8]) {
+		if (slot_calls[offset / 8] && cause_on && (slot_submits[offset / 8] || slot_waits[offset / 8])) {
+			say("redwood-gl:   %-28s %u (fix46: %u submits, %u waits, %llu us waiting)\n", eagl_slot_name(offset),
+			    slot_calls[offset / 8], slot_submits[offset / 8], slot_waits[offset / 8],
+			    (unsigned long long)slot_wait_us[offset / 8]);
+		} else if (slot_calls[offset / 8]) {
 			say("redwood-gl:   %-28s %u\n", eagl_slot_name(offset), slot_calls[offset / 8]);
 		}
+	}
+	if (cause_on && cause_submits != NULL) {
+		unsigned long long waits[3], submits = cause_submits(), in_calls = 0, waited = 0;
+
+		cause_waits(waits);
+		for (unsigned i = 0; i < SLOTS; i++) {
+			in_calls += slot_submits[i];
+			waited += slot_waits[i];
+		}
+		say("redwood-gl:   fix46: in all %llu submits and %llu waits (%llu us), of them outside GL calls %llu submits, "
+		    "%llu waits\n", submits, waits[0] + waits[1], waits[2], submits - in_calls, waits[0] + waits[1] - waited);
 	}
 }
 
@@ -4674,6 +4737,7 @@ span_mask(struct eagl *e, const struct attrib_view *a, GLenum type, const void *
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE_Q);
 	}
 	e->span_mask_next++;
+	cause_phase = "span-mask";
 	glBindTexture(GL_TEXTURE_2D, texture);
 	glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
 	glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
@@ -4691,6 +4755,7 @@ span_mask(struct eagl *e, const struct attrib_view *a, GLenum type, const void *
 	glActiveTexture((GLenum)unit);
 	glPixelStorei(GL_UNPACK_ROW_LENGTH, row_length);
 	glPixelStorei(GL_UNPACK_ALIGNMENT, alignment);
+	cause_phase = NULL;
 	span_mask_draws++;
 	if ((span_mask_draws & 1023) == 1) {
 		say("redwood-gl: fix39: %lu span draws as masks (%lu spans, last box %dx%d); refused: %lu program, %lu blend/width, "
@@ -6138,6 +6203,7 @@ install(void)
 			bench_times = (unsigned)strtoul(argument + 8, NULL, 10);
 		}
 		latency_lines = strstr(arguments, "touch_lat=1") != NULL;
+		cause_on = strstr(arguments, "glcause=1") != NULL;
 		if ((argument = strstr(arguments, "glslow=")) != NULL) {
 			slow_calls_us = strtoull(argument + 7, NULL, 10);
 		}

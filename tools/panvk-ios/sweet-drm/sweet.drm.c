@@ -167,6 +167,17 @@ sweet_drm_submits(void)
 	return atomic_load_explicit(&sweet_submits, memory_order_relaxed);
 }
 
+/* fix46: waits for the GPU asked of the kernel (WAIT_BO, syncobj waits) and their time, for libsweet-gl's glcause=1 */
+static atomic_ullong sweet_waits_bo, sweet_waits_sync, sweet_waits_us;
+__attribute__((visibility("default"))) void sweet_drm_waits(unsigned long long out[3]);
+__attribute__((visibility("default"))) void
+sweet_drm_waits(unsigned long long out[3])
+{
+	out[0] = atomic_load_explicit(&sweet_waits_bo, memory_order_relaxed);
+	out[1] = atomic_load_explicit(&sweet_waits_sync, memory_order_relaxed);
+	out[2] = atomic_load_explicit(&sweet_waits_us, memory_order_relaxed);
+}
+
 /*
  * PanVK's closed batches by call site (patch-panvk.py 3h): (caller, caller's caller) -> batches, with a fragment
  * job, with vertex/tiler jobs. sweet_drm_batch_sites writes up to `max` sites, busiest first, five words each:
@@ -575,6 +586,12 @@ call(unsigned number, void *data, size_t size)
 	}
 	uint64_t now = time_us(), us = now - began;
 	int render = time_is_render();
+
+	if (number == PANFROST_WAIT_BO_NR || number == SYNCOBJ_WAIT_NR) {
+		atomic_fetch_add_explicit(number == PANFROST_WAIT_BO_NR ? &sweet_waits_bo : &sweet_waits_sync, 1,
+		    memory_order_relaxed);
+		atomic_fetch_add_explicit(&sweet_waits_us, us, memory_order_relaxed);
+	}
 
 	pthread_mutex_lock(&time_lock);
 	struct time_stat *t = &time_calls[render ? 0 : 1][number & 0xff];
@@ -1225,10 +1242,18 @@ drmIoctl(int fd, unsigned long request, void *arg)
 		}
 		if (chains != NULL) {
 			if (chain_watch) {
+				/* fix46: and the GL call that sent it (libsweet-gl's sweet_gl_call_name, when it has one) */
+				static const char *(*call_name)(void);
+				static int call_name_tried;
+
+				if (!call_name_tried) {
+					call_name_tried = 1;
+					call_name = (const char *(*)(void))dlsym(RTLD_DEFAULT, "sweet_gl_call_name");
+				}
 				first = chain_draws >= chain_draws_logged ? chain_draws_logged + 1 : chain_draws;
-				fprintf(chains, "jc %#llx %llu us %s draws %lu..%lu %s\n", (unsigned long long)jc,
+				fprintf(chains, "jc %#llx %llu us %s draws %lu..%lu %s by %s\n", (unsigned long long)jc,
 				    (unsigned long long)chain_us(), (req & 1) ? "fragment" : "vertex/tiler", first, chain_draws,
-				    chain_tag);
+				    chain_tag, call_name != NULL ? call_name() : "-");
 			} else {
 				fprintf(chains, "jc %#llx %s %s\n", (unsigned long long)jc,
 				    (req & 1) ? "fragment" : "vertex/tiler", chain_tag);

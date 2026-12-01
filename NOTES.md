@@ -2362,3 +2362,24 @@ shader-compile stutter).
   0xBEEBAD/hakios-mt6768 (CA on Metal through AIR -> NIR -> Gallium panfrost, no Vulkan) claims 92-96 % of frames
   within 18 ms. Candidate comparison round: backboardd back on Metal (no /var/sweet/gl) with the alignment fix,
   same widgets page, against the GL numbers.
+
+### 2026-12-01 18:30 — fix45 observed; fix46 = which GL calls submit and wait (glcause=1)
+- fix45 (payload-fix42 + drop-fix45, fetchult43): glslow=2000 caught 603 calls in the whole boot (glFinishObjectAPPLE
+  186 x ~5.3 ms, glDrawElements 85 x 7.8, glTexImage2D 81 x 7.2, glLinkProgram 53, ...), but the widgets page's heavy
+  frames (121-135 draws, median **29 ms**) have almost none: mean 2.7 ms of slow calls a frame, 72 of 129 none at all,
+  and they wait little for the picture (683-712 us). Frames of 116-117 draws elsewhere take **10 ms**. So the extra is
+  not one call: it is spread over the page's calls.
+- Chain log (fix34 jc lines, all 8 parts, 1775 frames): heavy frames send **~42 SUBMITs** (38 median for 120-140 draws,
+  10 for 20-59), ~21 of them into offscreen textures (796x902 twice, 520x290, 109x230, 884x884, small ones) and runs of
+  consecutive one-draw SUBMITs into the **same** framebuffer (the surface: draws 98..105 one chain each, ~1.1-1.4 ms
+  apart; 796x902 texture: draws 107..110 likewise). One draw per chain on one target = something flushes the batch per
+  draw (a read of the target -- copy/backdrop -- or an upload into a texture the batch uses); ~1.1-1.4 ms apart = the CPU
+  waits about one GPU chain each time.
+- Shim time (10 s, display thread): SUBMIT 14295 calls 472 ms, WAIT_BO 16792 457 ms, syncobj wait (0xc3) 388 calls
+  **548 ms** (one stack: libsweet-gl+0x1510c from QuartzCore = glFinishObjectAPPLE/fence waits), syncobj
+  create/reset/transfer 3 x 1552 ~95 ms.
+- fix46 (measure only): glargs `glcause=1`. libsweet-gl reads the shim's counters around every GL call and prints, in
+  the summary lines, per call "(fix46: N submits, N waits, N us waiting)" and a total line with what happened outside
+  GL calls; span masks are named "span-mask". The shim (sweet_drm_waits: WAIT_BO and syncobj waits that reach the
+  kernel, with their time) writes on every jc line "by <GL call>" (sweet_gl_call_name from libsweet-gl via dlsym).
+  tools/drops/make-fix46.sh; mesa-ios.yml Drop step -> artifact drop-fix46. Kernel unchanged: payload-fix42.
