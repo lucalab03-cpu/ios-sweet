@@ -2640,3 +2640,7 @@ shader-compile stutter).
   /var/tmp/sweetpanvk-images.<proc>[.ab<phase>].log (size, VkFormat, tiling, usage, flags, modifier: is anything
   AFBC?). Builds: metal2 46772132488, panvk-ios 46772136777 (Intel). Next round abtest:
   "150 base;150 fp16;150 base;150 fp16;0 base;replay 45 10" on payload-metal6b (kernel unchanged).
+- Built: metal2 46772132488, panvk-ios 46772136777 (both success), drop-metal **46774081837** -> artifact
+  drop-metal7 (abtest "150 base;150 fp16;150 base;150 fp16;0 base;replay 45 10"; base = nomemless now). Boot with
+  payload-metal6b. Read: frames shown / fragment GPU time per replay (fp16 vs base, twice each), crashes in fp16,
+  sweetpanvk-images.backboardd.orig.ab*.log (modifiers).
