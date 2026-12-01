@@ -2528,3 +2528,4 @@ shader-compile stutter).
 - Built: **xnu 46721400535** (Intel, success, no warnings in SweetFramebuffer.cpp). Needs the user's download of its
   xnu-kernel artifact -> payload-metal4 = repayload payload-fix42 + that kernel + sweetmalislow=1000, --expect
   "shown while a newer one was drawn (0176)". drop-metal3 stays on the phone.
+- payload-metal4.bin built (sha256 0ba343352dbf2216...): payload-fix42 + xnu 46721400535 kernel (0176) + sweetmalislow=1000.
