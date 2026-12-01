@@ -2540,3 +2540,14 @@ shader-compile stutter).
 - metal4b (`tools/drops/make-metal4b.sh`, no libraries): /var/mobile/Library/Preferences/com.apple.Accessibility.plist
   = { EnhancedBackgroundContrastEnabled: true } (Reduce Transparency without Settings). Compare the main passes'
   GPU time and the swaps with metal4.
+
+### 2026-12-01 22:40 — metal4b observed (no change); metal5 = QuartzCore's render pass shapes
+- metal4b (fetchult49): the plist was installed ("SWEETBOOT: installed /var/mobile/Library/Preferences/
+  com.apple.Accessibility.plist"), but blur-level passes (109x230, 107x228, 209x450) are still there and the main
+  828x1792 passes average 16.7 ms (241 logged): Reduce Transparency through the file apparently not taken (asked the
+  user whether the blurs looked different). Frames shown ~= swaps (0176), 69-106 per 10 s on the heavy screens.
+- metal5: SweetMTLDriver counts every render pass's attachments by shape (index, size, pixel format, storage mode,
+  usage, load/store, IOSurface, resolve; depth/stencil; tile/imageblock sizes) into
+  /var/tmp/sweetmtl2-passes.<process>.log (80 commonest, rewritten every 2048 passes): why every PanVK pass has two
+  colour targets. metal2 run 46732811249 (Intel), drop-metal 46735343475 -> artifact drop-metal5 (PanVK from
+  46697629191, pass log kept). Boot with payload-metal4.
