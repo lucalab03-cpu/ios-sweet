@@ -2583,7 +2583,7 @@ shader-compile stutter).
   "MTL2[pid backboardd.orig ab=N:name]". The frontend logs each device query once with its answer:
   /var/tmp/sweetmtl2-asks.<process>.log. drop-metal.yml has an `abtest` input (';'-separated lines) and adds
   `cp -n /var/sweet/abtest /var/sweet/abtest.<name>` + `restart backboardd.orig /var/sweet/abtest.<name>`.
-- Round plan: metal2 run 46760807872 (Intel; pass-shape log per phase: sweetmtl2-passes.<proc>.ab<N-name>.log) + PanVK 46697629191 -> drop-metal6 with abtest
+- Built: drop-metal 46763638367 -> artifact drop-metal6 (checks passed; root.cmd ends with cp -n abtest + restart). Round plan: metal2 run 46760807872 (Intel; pass-shape log per phase: sweetmtl2-passes.<proc>.ab<N-name>.log) + PanVK 46697629191 -> drop-metal6 with abtest
   "150 base;150 nomemless;150 nofbfetch;0 base"; boot payload-metal4 (/home/claude/k46). The user uses heavy
   screens ~8 minutes through three resprings. Read: commit rate per phase (telemetry c counts), the presenter's
   shown frames per phase (klog), the asks log (does QuartzCore read supportsMemorylessRenderTargets?), the pass
