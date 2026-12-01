@@ -2566,3 +2566,25 @@ shader-compile stutter).
   Metal side -> recommendation to the user: CoreAnimation back on GL (drop-fix47 restores /var/sweet/gl and
   profiles; payload-metal4 keeps 0176, harmless for GL), Metal stays for apps; next work helps both (e.g. CA at the
   panel's own 720x1612).
+
+### 2026-12-01 23:35 — user: stay on Metal, adapt everything to the GPU; metal6 = three configurations in one boot
+- User (correcting me): Metal is not dropped because it is slower than GL today; the goal stays "fluid on Metal".
+  The 23:30 recommendation (CA back on GL) is withdrawn.
+- What CA's Metal passes cost on this device (reading metal2vulkan's framebuffer_fetch.rs): with PanVK's
+  rasterizationOrderColorAttachmentAccess (patch-panvk 3g, forced on for v7) the runtime makes **every** colour
+  target an input attachment and every pass's subpass reads every attachment in rasterization order (GENERAL
+  layout), whether a draw fetches or not; QuartzCore pairs each target with a memoryless BGRA8 scratch (c1). No
+  stand-in copies were announced in fetchult50 (none of the attachment_stand_in kinds).
+- metal6 (commit after 856a3e4): SweetMTLDriver `ab_apply` — /var/sweet/abtest, lines "SECONDS NAME", backboardd
+  only; phase kept in /var/tmp/sweetab.state ("HASH INDEX START", wall clock, so a crash loop moves on too); a phase
+  ends with SIGTERM to backboardd. Names: `base`, `nomemless` (frontend answers supportsMemorylessRenderTargets NO),
+  `nofbfetch` (SWEET_NO_FBFETCH=1: PanVK offers no ROA, no input-attachment passes, framebuffer-fetch pipelines
+  refused -> some content may be missing; this phase measures what the fetch form costs). Telemetry rows read
+  "MTL2[pid backboardd.orig ab=N:name]". The frontend logs each device query once with its answer:
+  /var/tmp/sweetmtl2-asks.<process>.log. drop-metal.yml has an `abtest` input (';'-separated lines) and adds
+  `cp -n /var/sweet/abtest /var/sweet/abtest.<name>` + `restart backboardd.orig /var/sweet/abtest.<name>`.
+- Round plan: metal2 run 46760641052 (Intel) + PanVK 46697629191 -> drop-metal6 with abtest
+  "150 base;150 nomemless;150 nofbfetch;0 base"; boot payload-metal4 (/home/claude/k46). The user uses heavy
+  screens ~8 minutes through three resprings. Read: commit rate per phase (telemetry c counts), the presenter's
+  shown frames per phase (klog), the asks log (does QuartzCore read supportsMemorylessRenderTargets?), the pass
+  shapes (does c1 go in phase 2?).
