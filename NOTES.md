@@ -2326,3 +2326,14 @@ shader-compile stutter).
   kernel (fresh, submitted, done, resubmitted, closed+import, idle seen with a SUBMIT in flight): all as expected.
 - Round: mesa-ios (drop-fix44) on payload-fix42.
 - Built: **mesa-ios 46669928914** (macos-15-intel), artifact `drop-fix44` (check: "fix44: WAIT_BO answered here" in libOSMesa).
+
+### 2026-12-01 16:45 — fix44 observed; fix45 = glslow=2000 (glargs only)
+- fix44 (payload-fix42 + drop-fix44, fetchult42): **"fix44: WAIT_BO answered here 0, asked of the kernel 43630"**:
+  the WAIT_BO cache never hits. My error: Mesa asks only about buffers it thinks may be busy, and once one is idle it
+  is reused and submitted again, so no buffer is asked "idle?" twice. Harmless, left in. What would remove them: the
+  kernel publishing, in shared memory, up to which SUBMIT the GPU has finished, so the shim answers busy and idle both.
+- Frames: per draw 0.203 -> 0.164 ms (fit), but the widgets page's heavy frames are a stable group: consecutive frames of
+  121-132 draws at **~30 ms each** (fix42 and fix44 alike), i.e. ~10 ms a frame beyond what their draws cost (100-119
+  draws: 12.5 ms). Something per frame -- a wait or a big upload -- to be named.
+- fix45: glargs `glwait=0 glstats=1 touch_lat=1 glslow=2000` on fix44's libraries (every GL call over 2 ms: tl slow
+  lines with the frame), payload-fix42.
