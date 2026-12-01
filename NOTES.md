@@ -2489,3 +2489,16 @@ shader-compile stutter).
   attachment, so each of CA's ~8 passes a commit loads and stores all 828x1792 (as GL did before fix25's scissor_fit).
 - Next (step 2): bound each pass to what its draws touch (scissor/viewport union, or the draws' extent), where every
   attachment loads (LOAD/DONT_CARE) -- in PanVK or in metal2vulkan's render pass; measure CA's scissors first if needed.
+
+### 2026-12-01 20:30 — step 2 hypothesis dropped after reading PanVK; metal3 = which passes cost the GPU
+- Checked before writing the "bound each pass" patch: PanVK JM already makes untouched tiles cheap. Colour preloads
+  use MALI_PRE_POST_FRAME_SHADER_MODE_INTERSECT unless the load is a CLEAR (panvk_vX_cmd_frame_shaders.c,
+  always_load), and clean tiles are written back only for clears, forced AFBC cases or store.always
+  (pan_fb_get_clean_tile): a LOAD pass's tiles without primitives are neither loaded nor stored. So metal2's ~1.76 ms
+  a chain is real work in the tiles drawn (shading, blending, blurs), not full-surface reloads. (GL's fix25 was for
+  Gallium Panfrost's own preload, a different path.)
+- metal3 (measure): patch-panvk.py 3j + shim sweet_drm_note_pass -> /var/tmp/sweetpanvk-passes.log (backboardd only,
+  8 parts x 900 KB): per pass with a framebuffer, the vertex/tiler and fragment chains' first jobs, framebuffer,
+  render area, tile size, vtc jobs, targets, first format, load/store, spill, layers, on the kernel's clock.
+  payload-metal3.bin = payload-fix42 + `sweetmalislow=1000` (kernel 0174 names chains >= 1 ms, <= 20/s, <= 6000/boot;
+  sha256 07ee7888...). tools/passprofile.py KLOG FETCH: joins chains to passes by first job and time, GPU ms by shape.
