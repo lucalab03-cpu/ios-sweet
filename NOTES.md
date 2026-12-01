@@ -2408,3 +2408,25 @@ shader-compile stutter).
   `cp -n` a stamp, `restart backboardd.orig` the stamp -> backboardd on Metal (metal2vulkan + PanVK) with today's
   kernel, restarted once on the first boot only. Read: sweetmtl2-telemetry (K rows), sweetm2v-counts (shadow copies),
   kernel GPU windows, user's impression on the widgets page. The next GL drop restores /var/sweet/gl.
+
+### 2026-12-01 19:10 — metal1 observed: CA on Metal today ~3x slower than on GL; fix47 = back to GL + named profile
+- metal1 (payload-fix42 + drop-metal1, fetchult45 + log-area + 3 photos). First boot: after sweetroot's backboardd
+  restart the unlock swipe did not work (as in round v); second boot started on Metal directly (sweetroot: gl absent,
+  stamp exists, backboardd left alone). Photos: home with wallpaper, widgets page (battery rings green, "100 %"),
+  App Library: drawn correctly; fine diagonal colour stripes over the blurred backgrounds in the photos (camera
+  moire or real: asked the user).
+- Telemetry (K rows, this boot): 504 commits in 44.6 s (**~11 a second**), interval median 61 ms (p90 143),
+  commit-to-callback 60-160 ms; commits of >= 80 draws: ~1 chain a draw (ch 81 median). m2v counts: 508 queue
+  submissions, **shadow_copies 4978** (~10 a submission), shadowed_textures 248, host_texel_copies 68.
+- Kernel: GPU **saturated** (13 windows >= 90 %, up to 99 %), 500-2900 us of GPU a chain (GL: 200-350).
+- So today: GL ~30-35 fps on the heavy widgets frames with GPU 80-88 %; Metal ~11 fps with GPU saturated. Metal for
+  CoreAnimation stays a phase-2 item (shadow copies / 64-byte alignment, a chain per draw); phase 1 goes on with GL.
+- symbolize.yml (ubuntu, dispatch: run_id, artifact, binary, offsets) names libOSMesa offsets from a run's artifact
+  (local symbols kept: 24131 text symbols). fix46's long waits (>= 1 ms, rare): SUBMIT blocking ~3.4 ms in
+  jm_submit_batch_v7 <- panfrost_batch_submit <- panfrost_update_shader_state <- panfrost_draw_vbo (the kernel's
+  queue ahead limit?), panfrost_bo_cache_fetch's WAIT_BO (timeout 0 should not block: check the kernel) from
+  pan_pool_alloc_backing / panfrost_pool_init <- panfrost_get_batch, glFenceSync -> panfrost_flush_all_batches,
+  glTexImage2D -> st_TexSubImage -> panfrost_ptr_unmap -> panfrost_flush_batches_accessing_rsrc.
+- fix47 (`tools/drops/make-fix47.sh`, no libraries: fix46's stay): /var/sweet/gl back, glargs `glcause=1 glchain=1`,
+  root.cmd `sweetstack prof 90 2400 25 backboardd.orig com.apple.coreanimation.display.primary`; then symbolize.yml
+  on the profile's libOSMesa offsets (run 46678969814).
