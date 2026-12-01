@@ -1,0 +1,46 @@
+name: symbolize
+# Names addresses of a profile (sweetstack prof: "LIB+0xOFFSET") from an earlier run's artifact, whose binaries keep
+# their local symbols (dladdr on the phone sees only exported ones). Output in the job log.
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: run whose artifact holds the binary (e.g. mesa-ios run of the drop on the phone)
+        required: true
+      artifact:
+        description: artifact name
+        required: true
+        default: mesa-ios
+      binary:
+        description: path of the binary inside the artifact
+        required: true
+        default: usr/local/lib/libOSMesa.8.dylib
+      offsets:
+        description: offsets, space separated (0x...); empty = only say how many symbols the binary has
+        required: false
+        default: ''
+jobs:
+  symbolize:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.artifact }}
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+          path: art
+      - name: Symbols
+        env:
+          BIN: art/${{ inputs.binary }}
+          OFFSETS: ${{ inputs.offsets }}
+        run: |
+          sudo apt-get install -y -qq llvm >/dev/null 2>&1 || true
+          NM=$(command -v llvm-nm || ls /usr/bin/llvm-nm-* | head -1)
+          SYM=$(command -v llvm-symbolizer || ls /usr/bin/llvm-symbolizer-* | head -1)
+          ls -l "$BIN"
+          echo "symbols: $($NM -n --defined-only "$BIN" | wc -l) defined, $($NM -n --defined-only "$BIN" | grep -c ' [tT] ') text"
+          $NM -n --defined-only "$BIN" | grep ' [tT] ' > text.txt
+          for o in $OFFSETS; do
+            # Mach-O dylibs load at 0: the offset is the address. Nearest text symbol at or below it:
+            awk -v a=$((o)) 'BEGIN{best=""} {v=strtonum("0x"$1); if (v<=a) {best=$3; bv=v} else exit} END{printf "%s %s+0x%x\n", "'$o'", best, a-bv}' text.txt
+          done
