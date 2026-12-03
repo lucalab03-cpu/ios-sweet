@@ -27,6 +27,7 @@
 #include <mach-o/dyld.h>
 #include <sys/sysctl.h>
 #include <stdarg.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -209,6 +210,36 @@ static unsigned long ab_hash(const char *s)
 	return h;
 }
 
+/*
+ * metal9 (2026-12-03): SpringBoard ends with backboardd. A backboardd started again under a SpringBoard that kept running
+ * leaves SpringBoard's system gestures registered with the old one: the swipe up from the bottom (unlock, home) did
+ * nothing while every other touch worked, in both boots of drop-metal9 (sweetroot's restart, then the phase change; the
+ * second boot came 156 s into phase 1). As on an iPhone, where SpringBoard exits when backboardd dies: launchd starts
+ * both again and SpringBoard registers with the new backboardd.
+ */
+static void
+ab_end_springboard(void)
+{
+	int mib[3] = { CTL_KERN, KERN_PROC, KERN_PROC_ALL };
+	size_t size = 0;
+
+	if (sysctl(mib, 3, NULL, &size, NULL, 0) != 0 || size == 0)
+		return;
+	size += size / 4;
+	struct kinfo_proc *procs = (struct kinfo_proc *)malloc(size);
+	if (!procs)
+		return;
+	if (sysctl(mib, 3, procs, &size, NULL, 0) == 0) {
+		for (size_t i = 0; i < size / sizeof(struct kinfo_proc); i++) {
+			if (strcmp(procs[i].kp_proc.p_comm, "SpringBoard") == 0) {
+				int rc = kill(procs[i].kp_proc.p_pid, SIGTERM);
+				sm2_log("abtest: SpringBoard[%d] ends too (SIGTERM): %s", procs[i].kp_proc.p_pid, rc == 0 ? "ok" : strerror(errno));
+			}
+		}
+	}
+	free(procs);
+}
+
 static void ab_apply(void)
 {
 	if (strncmp(getprogname(), "backboardd", 10) != 0)
@@ -305,7 +336,8 @@ static void ab_apply(void)
 		if (left < 1)
 			left = 1;
 		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)left * NSEC_PER_SEC), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-			sm2_log("abtest: phase \"%s\" over, backboardd ends (SIGTERM) for the next", g_ab_name);
+			sm2_log("abtest: phase \"%s\" over, backboardd ends (SIGTERM) for the next, SpringBoard with it", g_ab_name);
+			ab_end_springboard();
 			kill(getpid(), SIGTERM);
 		});
 	}
