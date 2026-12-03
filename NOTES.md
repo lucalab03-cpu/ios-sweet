@@ -2644,3 +2644,35 @@ shader-compile stutter).
   drop-metal7 (abtest "150 base;150 fp16;150 base;150 fp16;0 base;replay 45 10"; base = nomemless now). Boot with
   payload-metal6b. Read: frames shown / fragment GPU time per replay (fp16 vs base, twice each), crashes in fp16,
   sweetpanvk-images.backboardd.orig.ab*.log (modifiers).
+
+### 2026-12-03 22:30 — metal7 observed (fetchult53): fp16 halves the GPU time again; metal8 = fp16 default + 0178
+- Boot of payload-metal6b + drop-metal7, abtest "150 base;150 fp16;150 base;150 fp16;0 base;replay 45 10" (base =
+  nomemless). All five phases ran, one backboardd each (211, 282, 316, 350, 383), **no crash in fp16**; asks log:
+  supportsNativeHardwareFP16 = 1 only in the fp16 phases. User: blurs and everything else looked right, nothing odd.
+- Same scripted touches (79.1 s each), slow chains (>1 ms) from the kernel log, replays 3/5 (base) vs 2/4 (fp16):
+  | | base (3, 5) | fp16 (2, 4) |
+  |---|---|---|
+  | slow fragment time | 6.12 / 6.10 s (7.7 %) | 2.63 / 2.48 s (3.1-3.3 %) |
+  | fragment chains > 5 ms | 453 / 457, avg 11.6 ms, p90 21 ms | 289 / 261, avg 6.0 ms, p90 8.5 ms |
+  | frames shown per 10 s | 64-75 | 90-104 (one 141) |
+  | presenter's GPU wait | 35-40 ms | 12-15 ms |
+  | GPU per chain (256-chain windows) | 1.4 ms | 0.73 ms |
+  | commits per 140 s phase | 739 / 772 | 859 / 935 |
+  Replay 1 (base, right after boot) was slower still (8.3 s, avg 17.6 ms): first-boot warm-up, not counted.
+- Images (sweetpanvk-images): the 828x1792 targets and most CA layers (780x208 ...) are LINEAR (tiling 1, usage with
+  input attachment, MUTABLE_FORMAT) = IOSurface-backed; most textures U-interleaved (mod 0x0810000000000001); AFBC only
+  on 2-4 images (blur levels 416x899, 0x...351/0x...51). AFBC is not a lever for the big targets (linear surfaces).
+- **The limit has moved**: with fp16 the GPU is busy only ~50 % of every 256-chain window although chains wait ~14 ms
+  each in the queue: ~0.6 ms of idle GPU a chain, and "both slots at once 0 ms" always. "Waiting in the queue" counts
+  waits on dependencies too, so it does not tell whether a chain was free to start: 0178 measures it.
+- Other crashes this boot: assetsd x10 (sig 6, the M2 loop), contextstored, siriactionsd.
+- metal8: SweetMTLDriver keeps half precision by default (SWEET_FP16; /var/sweet/nofp16 or abtest token "nofp16"
+  turns it off; PanVK 46772136777 unchanged). Kernel **0178** (sweet_mali.c queue_account): after each 256-chain
+  line, "SWEET MALI: idle in those chains (0178): nothing runs X ms (nothing queued, ready, held, waiting); one slot
+  runs Y ms (other empty, other waits for it, other ready or held)". Reading: "nothing queued" large = user space
+  sends late (CPU/encoding, metal2vulkan's queue thread) -> profile the render thread; "other waits for it" large =
+  the slots take turns (each program's chains in order) -> let a pass's vertex/tiler chain run beside the previous
+  pass's fragment chain when it does not read it; "ready" large = the queue thread's own latency.
+- Round plan: metal2 build (Intel) -> drop-metal8 (PanVK 46772136777, abtest "150 base;0 base;replay 45 10");
+  xnu build with 0178 -> payload-metal8 = repayload payload-metal6b + kernel, --expect "idle in those chains (0178)".
+  Boot, no touching for ~6 minutes (two replays), then fetch + log-area.
