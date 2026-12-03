@@ -2727,3 +2727,20 @@ shader-compile stutter).
   `run /usr/local/bin/sweetstack prof 90 1300 25 backboardd.orig metal2vulkan-scheduler` (the first replay, 45-124 s:
   why the GPU waits for user space 59 % of the time), `run /usr/local/bin/sweetstack 130 coreduetd biomed` (the Biome
   loop). Then Settings -> app switcher a few times (the crash must be gone).
+
+### 2026-12-03 23:40 — metal9 observed (fetchult55): no swipe up after backboardd restarts; SpringBoard now restarts with it
+- Two boots of payload-metal8 + drop-metal9. Everything moved but the swipe up from the bottom (unlock, home) did
+  nothing, the replay's too (replay ran 150-229 s in boot 2). Boot 1: sweetroot restarted backboardd, then the phase
+  change at 160 s; boot 2 came 156 s into phase 1, so backboardd[55] got SIGTERM 4 s after start. SpringBoard[26]
+  (spawned before backboardd) kept running each time: its system gestures stay registered with the dead backboardd
+  (the old note "restart di backboardd rompe il gesto home"). No backboardd crash in boot 2 (only assetsd x2).
+- Fix (general): when we end backboardd on purpose, SpringBoard ends too, as on an iPhone. SweetMTLDriver
+  ab_end_springboard() at a phase change (KERN_PROC_ALL, SIGTERM to SpringBoard, logged); drop-metal.yml root.cmd adds
+  `restart SpringBoard <stamp>` after each `restart backboardd.orig <stamp>`.
+- The shim's "mapping of buffer ... shared" lines are missing because trace() stops after 600 lines per process and
+  backboardd's CREATE_BO lines use them up: no evidence either way yet (to do: a counter line every N maps instead).
+- Profile of backboardd's display thread (boot 2, 48-88 s, lock screen being swiped, not the replay): 311 of 1600
+  samples running; 1270 waiting in mach_msg (idle for the next frame). Running: QuartzCore 37, malloc 36, a tight loop
+  at SweetMTLDriver+0x80e0..0x80ec (~25 samples running + waits: a spin in our driver), __write_nocancel/_swrite/lseek/
+  ftello ~20 (log files written on the render thread). metal2vulkan-scheduler: 5 samples running in 32 s (not busy).
+  To symbolize on the metal8b metal2 run: 0x80e0 0x80ec 0x11fc4 0x27bdec 0x263c24.
