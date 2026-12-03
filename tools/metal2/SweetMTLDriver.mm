@@ -388,8 +388,12 @@ static void start_telemetry(void)
 		/* metal8 (2026-12-03): half precision kept (PanVK 3k shaderFloat16 on v7) by default. fetchult53, the same scripted
 		 * touches twice each: fragment time of the slow chains 6.1 s -> 2.5 s in 79 s of replay, chains > 5 ms 11.5 ->
 		 * 6.0 ms on average, frames shown ~66-70 -> ~90-100 per 10 s, the presenter's GPU wait 35 -> 14 ms; no crash, the
-		 * user saw no difference in blurs or colours. /var/sweet/nofp16 turns it off. */
-		if (access("/var/sweet/nofp16", F_OK) != 0)
+		 * user saw no difference in blurs or colours. /var/sweet/nofp16 turns it off.
+		 * metal8b (2026-12-03): backboardd only. With fp16 in every Metal process (metal8) SpringBoard crashed each time the
+		 * app switcher opened after Settings (respring), never seen before; metal7 had it in backboardd only (abtest).
+		 * /var/sweet/fp16all gives it to every process again. */
+		if (access("/var/sweet/nofp16", F_OK) != 0 &&
+		    (strncmp(getprogname(), "backboardd", 10) == 0 || access("/var/sweet/fp16all", F_OK) == 0))
 			setenv("SWEET_FP16", "1", 1);
 		ab_apply();     /* metal6: this phase's switches, before anything reads them */
 		/* PanVK on Bifrost v7 (tools/panvk-ios/vktest.c): accept the GPU, and claim Vulkan 1.2 (metal2vulkan needs it) */
