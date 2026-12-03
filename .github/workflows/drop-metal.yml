@@ -76,14 +76,16 @@ jobs:
           # Metal for backboardd: /var/sweet/gl goes. Where it was there (an OpenGL drop came last), the copy made now
           # restarts backboardd once (its mtime is this boot's); where it was not, the copy fails and nothing restarts
           # (backboardd started on Metal already). sweetroot's cp/rm/restart: tools/sweetroot/sweetroot.c.
-          printf 'apply\ncp /var/sweet/gl /var/sweet/gl.was\nrm /var/sweet/gl\nrestart backboardd.orig /var/sweet/gl.was\n' > "$D/var/sweet/root.cmd"
+          # metal9: SpringBoard restarts with backboardd, or its system gestures (the swipe up: unlock, home) stay registered
+          # with the old backboardd and do nothing (both boots of drop-metal9)
+          printf 'apply\ncp /var/sweet/gl /var/sweet/gl.was\nrm /var/sweet/gl\nrestart backboardd.orig /var/sweet/gl.was\nrestart SpringBoard /var/sweet/gl.was\n' > "$D/var/sweet/root.cmd"
           # abtest (metal6): the phases file, and a copy made once at the first boot after the drop (cp -n), whose fresh
           # mtime restarts backboardd so phase 1 counts from there; later boots leave both alone (the driver goes on
           # with the phase /var/tmp/sweetab.state names).
           if [ -n "$ABTEST" ]; then
             echo "$ABTEST" | tr ';' '\n' | sed 's/^ *//' > "$D/var/sweet/abtest"
             cat "$D/var/sweet/abtest"
-            printf 'cp -n /var/sweet/abtest /var/sweet/abtest.%s\nrestart backboardd.orig /var/sweet/abtest.%s\n' "$NAME" "$NAME" >> "$D/var/sweet/root.cmd"
+            printf 'cp -n /var/sweet/abtest /var/sweet/abtest.%s\nrestart backboardd.orig /var/sweet/abtest.%s\nrestart SpringBoard /var/sweet/abtest.%s\n' "$NAME" "$NAME" "$NAME" >> "$D/var/sweet/root.cmd"
           fi
           cat "$D/var/sweet/root.cmd"
           find "$D" -type f -exec ls -l {} \;
