@@ -2676,3 +2676,54 @@ shader-compile stutter).
 - Round plan: metal2 build (Intel) -> drop-metal8 (PanVK 46772136777, abtest "150 base;0 base;replay 45 10");
   xnu build with 0178 -> payload-metal8 = repayload payload-metal6b + kernel, --expect "idle in those chains (0178)".
   Boot, no touching for ~6 minutes (two replays), then fetch + log-area.
+
+### 2026-12-03 23:00 — metal8 observed (fetchult54): the GPU waits for user space; the "SpringBoard crash" is backboardd in PanVK
+- Two boots of payload-metal8 + drop-metal8 (abtest "150 base;0 base;replay 45 10"). First boot: replays ran; user saw a
+  short glitch in the app switcher, then "fluid, like 60 fps". Second boot (log-area is this one only, no replay: the
+  abtest state carried over): Settings, then the app switcher -> lock screen with SpringBoard's spinner. Not SpringBoard:
+  **backboardd.orig[55] SIGSEGV**, far 0x110404c00 in a hole 0x54c00 past a 16 KB MALLOC_TINY region (tag 7); pc
+  libvulkan_panfrost+0x37529c (lr +0x3749a0), bt panvk +0xca2c +0xc83c +0xb2f8 <- SweetMTLDriver +0x4ce4fc +0x13a094
+  +0x19e4b4 +0x19a294 +0x19c600 +0x4032c +0x15354 (images: driver 0x107f0c000, PanVK 0x1093c4000). No ReportCrash file
+  (it was still writing). Same class as metal6's nomemless SIGSEGV (no fp16 there), so fp16 is not shown to be the cause;
+  metal8b (fp16 backboardd-only) is harmless but does not address it. To do: symbolize.yml on panvk 46772136777
+  (panvk-ios-symbols, libvulkan_panfrost.dylib) and on the metal8 metal2 run (metal2-symbols, SweetMTLDriver.unstripped).
+- **0178 answers**: in the 33 windows with animation (median 287 ms for 256 chains): GPU busy 40 %, **nothing queued
+  59 %**, chain ready but not started 0.4 % (1-2 ms a window), held 0, "one slot runs while the other's next chain waits
+  for it" ~100 ms a window (the serial order: vertex/tiler waits for the previous fragment). So the GPU is not slowed by
+  the kernel's queue: it waits for backboardd/metal2vulkan/PanVK to send the next frame's chains. Next: where the render
+  thread and metal2vulkan's scheduler spend a frame (sweetstack prof of both during a replay). Overlapping the slots
+  stays closed (shared tiler heap, see SweetMali submit) and would save at most the vertex/tiler share (~30 % of GPU
+  time), which is not the limit now.
+- Presenter: best 10 s window 170 frames shown (metal7 best 141); fp16 in backboardd stays.
+- CPU (PRF S, end of boot): coreduetd 75 %, biomed 27 %, ReportCrash 31 % (the crash). sweetstack round 1 (130 s):
+  coreduetd thread 1 running in ProtocolBuffer PBReaderPlaceMark <- BiomeStorage (reading Biome streams), the others
+  waiting; biomed both threads waiting. One sample: a Biome stream being re-read in a loop is the lead (store in
+  /var/mobile/Library/Biome). sweetstack itself aborted (sig 6) after SpringBoard's stacks in round 1: list only
+  coreduetd and biomed next time.
+- Symbolized (symbolize.yml): PanVK +0x37529c pan_access_tiled_image_generic+0x194 <- pan_store_tiled_image+0x1d8 <-
+  panvk_copy_image_to_from_memory+0x1d8 <- img_to_from_mem_with_ds_split+0x11c <- panvk_CopyMemoryToImage+0x17c <-
+  driver: metal2vulkan_runtime::texture::host_copy::start+0xfc <- Device::new_image_starting+0xd74 <-
+  new_texture_image <- texture_as <- new_texture <- nmb_texture_new <- -[NBDeviceMethods ...]. So it is the **zeroing of
+  a new Shared/Managed texture on the host** (metal2vulkan writes zeros over every texel of a new host-transfer image:
+  zero_copies with tight rows, buffer_row_length 0, from one `vec![0; length]`), and PanVK's tiled store reads/writes
+  ~0x54c00 past a mapping. Host-transfer images seen (sweetpanvk-images): U-interleaved odd sizes (87x39 R8, 7x5
+  A1R5G5B5, 10x38 RG8, 131x61 R8 ...), 828x1792 ASTC 4x4 (fmt 157, flags MUTABLE|BLOCK_TEXEL_VIEW_COMPATIBLE: likely
+  the app snapshots). Opening the switcher after Settings makes a new snapshot texture. Mesa source not reachable
+  from the session (gitlab/archive blocked): mesa-src.yml run asked for panvk's host copy file and pan_tiling.c.
+- **Cause found (mesa-src run, panvk_host_copy.c read)**: PanVK's host copies map the image's buffer
+  (`mmap_plane` -> pan_kmod_bo_mmap -> our sweet_os_mmap -> IOConnectMapMemory64) and unmap it after every copy
+  (`munmap_planes` -> IOConnectUnmapMemory64). metal2vulkan maps every host-visible block whole once and keeps it
+  (memory.rs: map_memory WHOLE_SIZE at allocation; images are pooled in such blocks). IOConnectMapMemory64 of memory the
+  task already maps answers the same IOMemoryMap (IOMemoryDescriptor::makeMapping reuses a compatible mapping), so the
+  copy's unmap took the block's pages away under metal2vulkan, and a later copy into the same block got the dead
+  mapping back: the write into a hole. Not fp16 (metal8b stays, harmless), not PanVK's stride arithmetic.
+- **metal8c (shim, tools/panvk-ios/sweet-drm/sweet.drm.c)**: one mapping per buffer, counted: a second mmap of a mapped
+  buffer answers its address with no kernel call, munmap only counts down, the pages go at GEM_CLOSE (map_forget, before
+  the kernel's close). Also saves two IOKit calls per host copy. Log: "sweetdrm: mapping of buffer N shared (...)" in
+  sweetdrm.log (first 8, then powers of two) confirms the double mapping; "closed while N users still map it" if any.
+- Round metal9 (one boot, payload-metal8 unchanged): panvk-ios build (shim) + metal2 (metal8b) -> drop-metal9 with abtest
+  "160 base;0 base;replay 45 10" (new text = new phases, so the replays run again). root.cmd lines added by hand:
+  `run /usr/local/bin/sweetstack prof 48 1600 25 backboardd.orig com.apple.coreanimation.display.primary`,
+  `run /usr/local/bin/sweetstack prof 90 1300 25 backboardd.orig metal2vulkan-scheduler` (the first replay, 45-124 s:
+  why the GPU waits for user space 59 % of the time), `run /usr/local/bin/sweetstack 130 coreduetd biomed` (the Biome
+  loop). Then Settings -> app switcher a few times (the crash must be gone).
