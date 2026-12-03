@@ -264,7 +264,7 @@ static void ab_apply(void)
 	char phase[80];
 	snprintf(phase, sizeof(phase), "%d-%s", index + 1, name);
 	setenv("SWEET_AB_PHASE", phase, 1);
-	/* the name's '+'-joined switches (metal7: nomemless is the default now, "memless" turns memoryless back on) */
+	/* the name's '+'-joined switches (metal7: nomemless is the default now, "memless" turns memoryless back on; metal8: fp16 too, "nofp16") */
 	char tokens[64];
 	snprintf(tokens, sizeof(tokens), "%s", name);
 	for (char *save = NULL, *t = strtok_r(tokens, "+", &save); t; t = strtok_r(NULL, "+", &save)) {
@@ -276,6 +276,8 @@ static void ab_apply(void)
 			setenv("SWEET_NO_FBFETCH", "1", 1);
 		else if (!strcmp(t, "fp16"))
 			setenv("SWEET_FP16", "1", 1);
+		else if (!strcmp(t, "nofp16"))
+			unsetenv("SWEET_FP16");
 	}
 	long left = secs[index] > 0 ? start + secs[index] - now : 0;
 	sm2_log("abtest: phase %d of %d \"%s\" since %ld s ago, %s%ld s left (memoryless %s, framebuffer fetch %s, fp16 %s)", index + 1, count,
@@ -383,6 +385,12 @@ static void start_telemetry(void)
 		 * 6.3 s in 79 s of replay, frames shown from ~37 to ~70 per 10 s. /var/sweet/memoryless gives it back. */
 		if (access("/var/sweet/memoryless", F_OK) != 0)
 			setenv("SWEET_NO_MEMORYLESS", "1", 1);
+		/* metal8 (2026-12-03): half precision kept (PanVK 3k shaderFloat16 on v7) by default. fetchult53, the same scripted
+		 * touches twice each: fragment time of the slow chains 6.1 s -> 2.5 s in 79 s of replay, chains > 5 ms 11.5 ->
+		 * 6.0 ms on average, frames shown ~66-70 -> ~90-100 per 10 s, the presenter's GPU wait 35 -> 14 ms; no crash, the
+		 * user saw no difference in blurs or colours. /var/sweet/nofp16 turns it off. */
+		if (access("/var/sweet/nofp16", F_OK) != 0)
+			setenv("SWEET_FP16", "1", 1);
 		ab_apply();     /* metal6: this phase's switches, before anything reads them */
 		/* PanVK on Bifrost v7 (tools/panvk-ios/vktest.c): accept the GPU, and claim Vulkan 1.2 (metal2vulkan needs it) */
 		setenv("PAN_I_WANT_A_BROKEN_VULKAN_DRIVER", "1", 1);
