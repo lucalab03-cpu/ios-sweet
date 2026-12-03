@@ -1,0 +1,133 @@
+diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
+index a17ea85..b546d32 100644
+--- a/bsd/dev/sweet_mali.c
++++ b/bsd/dev/sweet_mali.c
+@@ -687,6 +687,7 @@ static uint32_t queue_spin_us = 2000;       /* sweetmalispin (0142) */
+ /* what the queue did, logged every 256 chains (with the GPU time of each slot, and how long the two overlapped) */
+ static struct {
+ 	uint64_t chains, busy[2], both, waitQueue, longest, faults, resets, first, last, bothSince;
++	uint64_t idle[4], one[3], stamp;        /* 0178: see queue_account() */
+ } qstats;
+ 
+ static bool
+@@ -730,6 +731,56 @@ abs_to_us(uint64_t abs)
+ 	return ns / 1000;
+ }
+ 
++/*
++ * Patch 0178 (metal7, fetchult53): with fp16 the GPU worked only ~50 % of each 256-chain window although chains waited
++ * ~14 ms each in the queue: ~0.6 ms of idle GPU a chain, and the two slots never at once. Where that time goes, by the
++ * queue's state, from one change of it to the next (with queue_lock held, called before every change):
++ *   idle[0] nothing runs, nothing queued (user space has not sent the next chain yet)
++ *   idle[1] nothing runs, a chain queued and free to start (the queue's own latency)
++ *   idle[2] nothing runs, a chain queued but held (sweet_mali_mapped's hold, a reset wanted)
++ *   idle[3] nothing runs, a chain queued whose dependency has not finished (should not happen)
++ *   one[0]  one slot runs, the other has nothing queued
++ *   one[1]  one slot runs, the other's next chain waits for a dependency (the slots taking turns: lost overlap)
++ *   one[2]  one slot runs, the other's next chain is free or held (latency or hold)
++ * Printed after the 256-chain line's figures.
++ */
++static void
++queue_account(void)
++{
++	uint64_t now = mach_absolute_time(), d = qstats.stamp != 0 ? now - qstats.stamp : 0;
++	uint32_t running = (slots[0].running ? 1 : 0) + (slots[1].running ? 1 : 0);
++
++	qstats.stamp = now;
++	if (d == 0 || running == 2) {
++		return;
++	}
++	if (running == 0) {
++		int k = 0;
++
++		for (uint32_t s = 0; s < 2; s++) {
++			const struct queue_slot *q = &slots[s];
++			int here;
++
++			if (q->count == 0) {
++				continue;
++			}
++			here = (queue_holds != 0 || queue_reset_wanted) ? 2 : deps_finished(&q->jobs[q->head]) ? 1 : 3;
++			k = k == 0 ? here : MIN(k, here);
++		}
++		qstats.idle[k] += d;
++	} else {
++		const struct queue_slot *o = slots[0].running ? &slots[1] : &slots[0];
++
++		if (o->count == 0) {
++			qstats.one[0] += d;
++		} else if (queue_holds == 0 && !queue_reset_wanted && !deps_finished(&o->jobs[o->head])) {
++			qstats.one[1] += d;
++		} else {
++			qstats.one[2] += d;
++		}
++	}
++}
++
+ /* With queue_lock held: the oldest chain of `slot` is started. */
+ static void
+ start_job(uint32_t s)
+@@ -737,8 +788,10 @@ start_job(uint32_t s)
+ 	struct queue_slot *q = &slots[s];
+ 	struct queued_job *job = &q->jobs[q->head];
+ 	uint32_t js = q->js, bits = (1u << s) | (1u << (s + 16));
+-	uint64_t now = mach_absolute_time();
++	uint64_t now;
+ 
++	queue_account();
++	now = mach_absolute_time();
+ 	wr(mali, JOB_INT_CLEAR, bits);
+ 	wr(mali, js + JS_HEAD_NEXT_LO, (uint32_t)job->chain);
+ 	wr(mali, js + JS_HEAD_NEXT_HI, (uint32_t)(job->chain >> 32));
+@@ -796,6 +849,7 @@ finish_job(uint32_t s, uint32_t status, uint64_t now)
+ 			}
+ 		}
+ 	}
++	queue_account();
+ 	if (slots[s ^ 1].running && qstats.bothSince != 0) {
+ 		qstats.both += now - MAX(qstats.bothSince, job->started);
+ 		qstats.bothSince = 0;
+@@ -819,7 +873,18 @@ finish_job(uint32_t s, uint32_t status, uint64_t now)
+ 		    abs_to_us(qstats.busy[0]) / 1000, abs_to_us(qstats.busy[1]) / 1000, abs_to_us(qstats.both) / 1000,
+ 		    abs_to_us(qstats.longest) / 1000, abs_to_us(qstats.waitQueue) / 1000, qstats.faults, qstats.resets,
+ 		    gpu_clock_mhz);
+-		bzero(&qstats, sizeof(qstats));
++		printf("SWEET MALI: idle in those chains (0178): nothing runs %llu ms (nothing queued %llu, ready %llu, held %llu, "
++		    "waiting %llu); one slot runs %llu ms (other empty %llu, other waits for it %llu, other ready or held %llu)\n",
++		    abs_to_us(qstats.idle[0] + qstats.idle[1] + qstats.idle[2] + qstats.idle[3]) / 1000,
++		    abs_to_us(qstats.idle[0]) / 1000, abs_to_us(qstats.idle[1]) / 1000, abs_to_us(qstats.idle[2]) / 1000,
++		    abs_to_us(qstats.idle[3]) / 1000, abs_to_us(qstats.one[0] + qstats.one[1] + qstats.one[2]) / 1000,
++		    abs_to_us(qstats.one[0]) / 1000, abs_to_us(qstats.one[1]) / 1000, abs_to_us(qstats.one[2]) / 1000);
++		{
++			uint64_t keep = qstats.stamp;
++
++			bzero(&qstats, sizeof(qstats));
++			qstats.stamp = keep;
++		}
+ 	}
+ 	thread_wakeup((event_t)&queue_done_chan);
+ }
+@@ -1027,6 +1092,7 @@ queue_submit(uint64_t chain, bool fragment, const uint64_t *deps, uint32_t ndeps
+ 			job->deps[job->ndeps++] = deps[i];
+ 		}
+ 	}
++	queue_account();
+ 	q->count++;
+ 	q->status[job->seq % QUEUE_JOBS] = 0;
+ 	fence = fence_of(s, job->seq);
+@@ -1087,6 +1153,7 @@ static void
+ queue_hold_idle(void)
+ {
+ 	lck_mtx_lock(&queue_lock);
++	queue_account();
+ 	queue_holds++;
+ 	while (slots[0].running || slots[1].running) {
+ 		(void)lck_mtx_sleep(&queue_lock, LCK_SLEEP_DEFAULT, (event_t)&queue_done_chan, THREAD_UNINT);
+@@ -1098,6 +1165,7 @@ static void
+ queue_release(void)
+ {
+ 	lck_mtx_lock(&queue_lock);
++	queue_account();
+ 	queue_holds--;
+ 	start_ready();
+ 	thread_wakeup((event_t)&queue_thread_chan);
