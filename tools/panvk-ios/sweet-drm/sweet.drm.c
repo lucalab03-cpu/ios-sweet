@@ -1311,6 +1311,8 @@ local_ioctl(unsigned long request, void *arg)
 	}
 }
 
+static void map_forget(uint32_t handle);     /* metal8c, below */
+
 int
 drmIoctl(int fd, unsigned long request, void *arg)
 {
@@ -1391,6 +1393,9 @@ drmIoctl(int fd, unsigned long request, void *arg)
 		memcpy(&list, submit + 24, sizeof(list));
 		memcpy(&count, submit + 32, sizeof(count));
 		hosts_flush((const uint32_t *)(uintptr_t)list, count);
+	}
+	if (number == 0x09) {
+		map_forget(*(const uint32_t *)arg);     /* metal8c */
 	}
 	if (gl_self_coherent && number == 0x09) {
 		host_forget(*(const uint32_t *)arg);
@@ -1924,9 +1929,19 @@ drmPrimeFDToHandle(int fd, int prime_fd, uint32_t *handle)
 
 /* ---- buffer mappings ---- */
 
+/*
+ * metal8c (2026-12-03): one mapping per buffer, shared, counted, kept until the buffer is closed. metal2vulkan maps every
+ * host-visible block whole once and keeps it; PanVK's host image copies (panvk_host_copy.c mmap_plane/munmap_planes) map
+ * the same buffer again and unmap it after each copy. IOConnectMapMemory64 of memory the task already maps answers the
+ * same IOMemoryMap (IOMemoryDescriptor::makeMapping reuses a compatible mapping), so the copy's unmap took the block's
+ * pages away under metal2vulkan, and a later copy was handed that dead mapping again: backboardd SIGSEGV in
+ * pan_store_tiled_image writing into a hole (fetchult54, Settings then the app switcher). Now a second mmap of a mapped
+ * buffer answers its address without a kernel call, munmap only counts down, and the pages go at GEM_CLOSE.
+ */
 #define MAP_TABLE 16384
-static struct { uint64_t address; uint32_t type; } map_table[MAP_TABLE];
+static struct { uint64_t address; uint32_t type, refs; } map_table[MAP_TABLE];
 static pthread_mutex_t map_lock = PTHREAD_MUTEX_INITIALIZER;
+static unsigned long map_shared_count, map_kernel_count;
 
 /* Is fd one of the device's descriptors, i.e. one of /dev/null? */
 static int
@@ -1981,8 +1996,22 @@ map_buffer(size_t size, uint64_t offset)
 	if (connection == 0) {
 		return MAP_FAILED;
 	}
+	pthread_mutex_lock(&map_lock);
+	for (int i = 0; i < MAP_TABLE; i++) {
+		if (map_table[i].address != 0 && map_table[i].type == type) {
+			map_table[i].refs++;
+			address = map_table[i].address;
+			if (++map_shared_count <= 8 || (map_shared_count & (map_shared_count - 1)) == 0) {
+				trace("sweetdrm: mapping of buffer %u shared (%u users; %lu shared, %lu kernel mappings so far)", type,
+				    map_table[i].refs, map_shared_count, map_kernel_count);
+			}
+			pthread_mutex_unlock(&map_lock);
+			return (void *)(uintptr_t)address;
+		}
+	}
 	kr = IOConnectMapMemory64(connection, type, mach_task_self(), &address, &mapped, map_options());
 	if (kr != 0 || mapped < size) {
+		pthread_mutex_unlock(&map_lock);
 		trace("sweetdrm: MMAP handle %u size %#zx -> %#x (mapped %#llx)", type, size, kr,
 		    (unsigned long long)mapped);
 		if (kr == 0) {
@@ -1991,11 +2020,12 @@ map_buffer(size_t size, uint64_t offset)
 		errno = ENOMEM;
 		return MAP_FAILED;
 	}
-	pthread_mutex_lock(&map_lock);
+	map_kernel_count++;
 	for (int i = 0; i < MAP_TABLE; i++) {
 		if (map_table[i].address == 0) {
 			map_table[i].address = address;
 			map_table[i].type = type;
+			map_table[i].refs = 1;
 			break;
 		}
 	}
@@ -2023,11 +2053,14 @@ sweet_os_munmap(void *address, size_t size)
 	uint32_t type = 0;
 	int found = 0;
 
+	(void)type;
 	pthread_mutex_lock(&map_lock);
 	for (int i = 0; i < MAP_TABLE; i++) {
 		if (map_table[i].address == (uint64_t)(uintptr_t)address) {
-			type = map_table[i].type;
-			map_table[i].address = 0;
+			/* metal8c: the pages stay until GEM_CLOSE (map_forget), whoever else maps the buffer */
+			if (map_table[i].refs > 0) {
+				map_table[i].refs--;
+			}
 			found = 1;
 			break;
 		}
@@ -2036,6 +2069,29 @@ sweet_os_munmap(void *address, size_t size)
 	if (!found) {
 		return munmap(address, size);
 	}
-	kern_return_t kr = IOConnectUnmapMemory64(connection, type, mach_task_self(), (mach_vm_address_t)(uintptr_t)address);
-	return kr == 0 ? 0 : fail(EINVAL);
+	return 0;
+}
+
+/* metal8c: the buffer `handle` is being closed: its mapping goes now (its users have unmapped it, or never will). */
+static void
+map_forget(uint32_t handle)
+{
+	mach_vm_address_t address = 0;
+
+	pthread_mutex_lock(&map_lock);
+	for (int i = 0; i < MAP_TABLE; i++) {
+		if (map_table[i].address != 0 && map_table[i].type == handle) {
+			address = map_table[i].address;
+			if (map_table[i].refs != 0) {
+				trace("sweetdrm: buffer %u closed while %u users still map it", handle, map_table[i].refs);
+			}
+			map_table[i].address = 0;
+			map_table[i].refs = 0;
+			break;
+		}
+	}
+	pthread_mutex_unlock(&map_lock);
+	if (address != 0 && connection != 0) {
+		IOConnectUnmapMemory64(connection, handle, mach_task_self(), address);
+	}
 }
