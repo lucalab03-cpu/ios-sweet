@@ -115,6 +115,7 @@ sweet_drm_note_pass(uint64_t vtc, uint64_t frag, unsigned jobs, unsigned w, unsi
 	static FILE *log;
 	static unsigned part;
 	static int full, opened;
+	static long written;    /* metal10: counted here, not ftell (an lseek each pass) */
 
 	pthread_mutex_lock(&pass_lock);
 	if (!opened) {
@@ -130,10 +131,14 @@ sweet_drm_note_pass(uint64_t vtc, uint64_t frag, unsigned jobs, unsigned w, unsi
 				unlink(name);
 			}
 			log = fopen("/var/tmp/sweetpanvk-passes.log", "w");
+			if (log != NULL) {
+				setvbuf(log, NULL, _IOFBF, 1 << 16);
+			}
+			written = 0;
 			full = log == NULL;
 		}
 	}
-	if (log != NULL && ftell(log) >= (long)CHAIN_PART_BYTES) {
+	if (log != NULL && written >= (long)CHAIN_PART_BYTES) {
 		fclose(log);
 		log = NULL;
 		if (++part < PASS_PARTS) {
@@ -141,14 +146,25 @@ sweet_drm_note_pass(uint64_t vtc, uint64_t frag, unsigned jobs, unsigned w, unsi
 
 			snprintf(name, sizeof(name), "/var/tmp/sweetpanvk-passes-%u.log", part);
 			log = fopen(name, "w");
+			if (log != NULL) {
+				setvbuf(log, NULL, _IOFBF, 1 << 16);
+			}
+			written = 0;
 		}
 		full = log == NULL;
 	}
 	if (!full && log != NULL) {
-		fprintf(log, "pass %llu us vtc %#llx frag %#llx jobs %u fb %ux%u area %ux%u tile %u rts %u fmt %u load %d store %d spill %d layers %u\n",
+		/*
+		 * metal10: no fflush a line. fetchult56's profile of backboardd's display thread: fflush/write/lseek of this log
+		 * in ~1.5 % of its samples, every pass, on the thread that draws. Written in 64 KB blocks now (a crash loses the
+		 * last block at most).
+		 */
+		int n = fprintf(log, "pass %llu us vtc %#llx frag %#llx jobs %u fb %ux%u area %ux%u tile %u rts %u fmt %u load %d store %d spill %d layers %u\n",
 		    (unsigned long long)chain_us(), (unsigned long long)vtc, (unsigned long long)frag, jobs, w, h, aw, ah, tile,
 		    rts, fmt0, load0, store0, spill, layers);
-		fflush(log);
+		if (n > 0) {
+			written += n;
+		}
 	}
 	pthread_mutex_unlock(&pass_lock);
 }
