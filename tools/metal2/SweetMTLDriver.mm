@@ -25,6 +25,8 @@
 #include <time.h>
 #include <mach/mach_time.h>
 #include <mach-o/dyld.h>
+#include <mach-o/loader.h>
+#include <sys/mman.h>
 #include <sys/sysctl.h>
 #include <stdarg.h>
 #include <stdlib.h>
@@ -169,6 +171,98 @@ static double ms_since_exec(void)
 		}
 	}
 	return g_exec_ms > 0 ? CFAbsoluteTimeGetCurrent() * 1000.0 - g_exec_ms : -1;
+}
+
+/*
+ * metal15 (fetchult63): "PanVK loaded in" 1.8-2.2 s in backboardd, 2.4-3.8 s in AegirPoster, 4.9 s in Settings, 5.5-7.8 s
+ * in PosterBoard, while the device itself opened in ~0.2 s: the load is most of a Metal app's start. What it waits on:
+ * this thread's CPU time (dyld and the library's initializers), the task's page faults and page-ins (reads from the
+ * disk), and how much of the library's file was in memory before (mincore).
+ */
+static void task_events(int *faults, int *pageins, int *cow)
+{
+	task_events_info_data_t ev;
+	mach_msg_type_number_t n = TASK_EVENTS_INFO_COUNT;
+	*faults = *pageins = *cow = 0;
+	if (task_info(mach_task_self(), TASK_EVENTS_INFO, (task_info_t)&ev, &n) == KERN_SUCCESS) {
+		*faults = ev.faults;
+		*pageins = ev.pageins;
+		*cow = ev.cow_faults;
+	}
+}
+
+static double thread_cpu_ms(void)
+{
+	thread_basic_info_data_t ti;
+	mach_msg_type_number_t n = THREAD_BASIC_INFO_COUNT;
+	mach_port_t self = mach_thread_self();
+	double ms = 0;
+	if (thread_info(self, THREAD_BASIC_INFO, (thread_info_t)&ti, &n) == KERN_SUCCESS)
+		ms = (ti.user_time.seconds + ti.system_time.seconds) * 1000.0 +
+		     (ti.user_time.microseconds + ti.system_time.microseconds) / 1000.0;
+	mach_port_deallocate(mach_task_self(), self);
+	return ms;
+}
+
+/* percent of the file's pages in memory (-1: unknown), and its size */
+static int resident_percent(const char *path, size_t *kb)
+{
+	*kb = 0;
+	int fd = open(path, O_RDONLY);
+	if (fd < 0)
+		return -1;
+	struct stat st;
+	if (fstat(fd, &st) != 0 || st.st_size <= 0) {
+		close(fd);
+		return -1;
+	}
+	*kb = (size_t)st.st_size / 1024;
+	void *map = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+	close(fd);
+	if (map == MAP_FAILED)
+		return -1;
+	size_t page = (size_t)getpagesize(), pages = ((size_t)st.st_size + page - 1) / page, in = 0;
+	char *vec = (char *)malloc(pages);
+	int pct = -1;
+	if (vec && mincore((caddr_t)map, (size_t)st.st_size, vec) == 0) {
+		for (size_t i = 0; i < pages; i++)
+			in += (vec[i] & 1) ? 1 : 0;
+		pct = pages ? (int)(in * 100 / pages) : -1;
+	}
+	free(vec);
+	munmap(map, (size_t)st.st_size);
+	return pct;
+}
+
+/*
+ * metal15: PanVK's and this driver's code held in memory (mlock of their __TEXT in backboardd, which lives as long as
+ * the system), so a process that loads them later finds every page there instead of reading it again. The abtest
+ * token "nopin" (SWEET_NOPIN) or /var/sweet/nopin: not held.
+ */
+static void pin_images(void)
+{
+	if (strncmp(getprogname(), "backboardd", 10) != 0 || getenv("SWEET_NOPIN") || access("/var/sweet/nopin", F_OK) == 0) {
+		if (strncmp(getprogname(), "backboardd", 10) == 0)
+			sm2_log("metal15: libraries not held in memory (nopin)");
+		return;
+	}
+	for (uint32_t i = 0; i < _dyld_image_count(); i++) {
+		const char *path = _dyld_get_image_name(i);
+		if (!path || !(strstr(path, "SweetMTLDriver") || strstr(path, "libvulkan_panfrost")))
+			continue;
+		const struct mach_header_64 *mh = (const struct mach_header_64 *)_dyld_get_image_header(i);
+		uint64_t text = 0;
+		const struct load_command *lc = (const struct load_command *)(mh + 1);
+		for (uint32_t k = 0; k < mh->ncmds; k++) {
+			if (lc->cmd == LC_SEGMENT_64 && strcmp(((const struct segment_command_64 *)lc)->segname, "__TEXT") == 0)
+				text = ((const struct segment_command_64 *)lc)->vmsize;
+			lc = (const struct load_command *)((const char *)lc + lc->cmdsize);
+		}
+		int rc = text ? mlock(mh, (size_t)text) : -1;
+		const char *name = strrchr(path, '/');
+		sm2_log("metal15: %s: %llu KB of code held in memory: %s", name ? name + 1 : path, (unsigned long long)(text / 1024),
+			rc == 0 ? "ok" : strerror(errno));
+	}
 }
 
 /* Metal validation failures abort by default; in allowed processes they are logged (5 = NSLog), as in ios-flame. */
@@ -371,6 +465,8 @@ static void ab_apply(void)
 			want_rt = true;
 		else if (!strcmp(t, "wait"))
 			no_replay = true;
+		else if (!strcmp(t, "nopin"))
+			setenv("SWEET_NOPIN", "1", 1);  /* metal15: PanVK and the driver not held in memory this phase */
 		else if (!strcmp(t, "nomemless"))
 			setenv("SWEET_NO_MEMORYLESS", "1", 1);
 		else if (!strcmp(t, "memless"))
@@ -587,10 +683,21 @@ static void start_telemetry(void)
 			getenv("SWEET_M2V_MESSAGES") ? getenv("SWEET_M2V_MESSAGES") : "off");
 		uint64_t registryID = 0;
 		IORegistryEntryGetRegistryEntryID(port, &registryID);
-		/* metal14: PanVK loaded here first, timed apart from the runtime's open (which then finds it loaded) */
+		/* metal14: PanVK loaded here first, timed apart from the runtime's open (which then finds it loaded);
+		 * metal15: and what that load waited on */
+		size_t panvk_kb = 0;
+		const int resident = resident_percent(DRIVER, &panvk_kb);
+		int f0, p0, c0, f1, p1, c1;
+		task_events(&f0, &p0, &c0);
+		const double cpu0 = thread_cpu_ms();
 		CFAbsoluteTime tl = CFAbsoluteTimeGetCurrent();
 		void *panvk = dlopen(DRIVER, RTLD_NOW | RTLD_GLOBAL);
 		const double load_ms = (CFAbsoluteTimeGetCurrent() - tl) * 1000;
+		const double cpu1 = thread_cpu_ms();
+		task_events(&f1, &p1, &c1);
+		sm2_log("metal15: PanVK load %.0f ms: this thread's CPU %.0f ms; the task's page faults %d, page-ins %d, "
+			"copy-on-write %d; the file %zu KB, %d%% of it in memory before", load_ms, cpu1 - cpu0, f1 - f0, p1 - p0,
+			c1 - c0, panvk_kb, resident);
 		CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
 		@try {
 			device = native_bridge_metal_open(DRIVER, cache, registryID, missing);
@@ -608,6 +715,8 @@ static void start_telemetry(void)
 			if (path && (strstr(path, "SweetMTLDriver") || strstr(path, "libvulkan_panfrost")))
 				sm2_log("image %s at %p (slide 0x%lx)", path, (const void *)_dyld_get_image_header(i), (unsigned long)_dyld_get_image_vmaddr_slide(i));
 		}
+		if (device)
+			pin_images();   /* metal15 */
 		if (device) {
 			answer_gaps(device);
 			start_telemetry();

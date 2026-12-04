@@ -2020,12 +2020,14 @@ static BOOL flagArgAnswer(id,SEL cmd,NSUInteger arg) {return askAnswer(cmd,arg)!
  * where the device says supportsExtendedXR10Formats = NO. metal2vulkan makes XR10 textures; only backboardd must not
  * see them offered (its framebuffer would become XR, which the display cannot show, int-089). /var/sweet/xr10.allow
  * (one process name a line) replaces the default list, AegirPoster.
+ * metal15: and PridePosterExtension (the Pride wallpapers, the only poster with Metal shaders of its own: the user saw
+ * every wallpaper but those two; it was not in metal.allow, so no device). Its formats are held as AegirPoster's.
  */
 static bool xr10Allowed() {
  const char *me=getprogname();
  if(!me || !strncmp(me,"backboardd",10))return false;
  FILE *f=fopen("/var/sweet/xr10.allow","r");
- if(!f)return !strcmp(me,"AegirPoster");
+ if(!f)return !strcmp(me,"AegirPoster") || !strcmp(me,"PridePosterExtension");
  char line[128];bool yes=false;
  while(!yes && fgets(line,sizeof line,f)){line[strcspn(line,"\r\n")]=0;yes=line[0] && !strcmp(line,me);}
  fclose(f);
