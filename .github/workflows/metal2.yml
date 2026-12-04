@@ -92,11 +92,15 @@ jobs:
           BRIDGE=m2v-bridge/target/aarch64-apple-ios/release/libnative_metal_bridge.a
           B=SweetMTLDriver.bundle
           mkdir -p "$B"
+          # metal10: the shadow shader (GPU-scaled panel frames) goes into the driver's __DATA,__sweetshadow section
+          xcrun -sdk iphoneos metal -std=ios-metal2.4 -mios-version-min=16.0 -c tools/metal2/shadow.metal -o shadow.air
+          xcrun -sdk iphoneos metallib shadow.air -o shadow.metallib
+          ls -l shadow.metallib
           # _MTLDevice is Metal's private class: its symbols are looked up when the bundle loads (-U)
           $C -O2 -x objective-c++ -std=c++17 -fobjc-arc -Wno-deprecated-declarations -bundle -Itools/metal2 \
             tools/metal2/SweetMTLDriver.mm tools/metal2/NativeBridgeMetalFrontend.mm -x none "$BRIDGE" -Wl,-dead_strip -lc++ \
             -framework Foundation -framework Metal -framework IOSurface -framework IOKit -framework CoreFoundation \
-            '-Wl,-U,_OBJC_CLASS_$__MTLDevice' '-Wl,-U,_OBJC_METACLASS_$__MTLDevice' -o "$B/SweetMTLDriver" > bundle.log 2>&1 \
+            '-Wl,-U,_OBJC_CLASS_$__MTLDevice' '-Wl,-U,_OBJC_METACLASS_$__MTLDevice' -Wl,-sectcreate,__DATA,__sweetshadow,shadow.metallib -o "$B/SweetMTLDriver" > bundle.log 2>&1 \
             || { grep -E "error" bundle.log | sort -u | head -30 | sed 's/^/::error::bundle: /'; head -80 bundle.log; exit 1; }
           grep -v "was built for newer" bundle.log || true
           # before strip, for naming the profiler's addresses (kernel 0144); not for the phone
