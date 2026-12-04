@@ -2744,3 +2744,34 @@ shader-compile stutter).
   at SweetMTLDriver+0x80e0..0x80ec (~25 samples running + waits: a spin in our driver), __write_nocancel/_swrite/lseek/
   ftello ~20 (log files written on the render thread). metal2vulkan-scheduler: 5 samples running in 32 s (not busy).
   To symbolize on the metal8b metal2 run: 0x80e0 0x80ec 0x11fc4 0x27bdec 0x263c24.
+- 23:35 user, third boot of payload-metal8 + drop-metal9 (no repack; abtest in its last phase, no restart): the swipe up
+  works again, and **Settings -> app switcher no longer crashes** (tried several times): metal8c's shim fix (one counted
+  mapping per buffer) is confirmed. Next: drop-metal9b (driver with ab_end_springboard, PanVK of metal9, abtest
+  "170 base;0 base;replay 45 10", the three sweetstack lines in root.cmd).
+
+### 2026-12-04 10:40 — metal9b observed (fetchult56); metal10 = GPU-scaled panel frames for Metal
+- payload-metal8 + drop-metal9b (driver with ab_end_springboard; PanVK of metal9 = shim fix), abtest
+  "170 base;0 base;replay 45 10". sweetroot restarted SpringBoard[26] at the drop; at 170 s backboardd ended with
+  SpringBoard[204] (logged "ends too: ok"); **both replays ran the same** (frag 2.58 / 2.52 s, 718 / 711 slow chains,
+  frames shown 59-147 per 10 s): the unlock swipe works after the phase change. No backboardd crash (assetsd x4 only).
+- K rows after the replays (user moving): light frames every ~21 ms (rp5 dr37 ch16, commit-to-callback ~11 ms) =
+  ~47 fps; heavy ones (rp11 ch33) ctc 26 ms. 0178 in the replays: the GPU still waits for user space (nothing queued).
+- **The presenter is the ceiling**: per shown frame "GPU wait" ~13 ms + **CPU copy and scale 828x1792 -> 720x1604
+  13.4 ms** ("GPU-scaled 0, scaled here 117") + scan wait ~7.5 ms. With OpenGL, 0156's shadows made the copy 1.4 ms.
+- Display thread profile during replay 1 (1600 tries / 40 s): 586 running; 874 waiting in its run loop (CFRunLoopRun:
+  nothing to do); 90+18 waiting + ~30 running in IOConnectCallStructMethod from PanVK (+0x408240 <- +0x409eec <-
+  +0x61de4 / +0x61d64: a blocking kernel call on the drawing thread, ~8 %); QuartzCore 72+; malloc 40; PanVK's pass log
+  fflush/write/lseek ~25 (+0x406974 <- +0x5b2ac <- +0x5da28); SweetMTLDriver +0x40e0..+0x40ec ~35 (<- +0xdc08 <- +0xe128
+  <- +0xbe80 <- QuartzCore, with vm_region_64 from +0xdbbc: the surfaces' cache maintenance loop, flushSurfaces).
+  metal2vulkan-scheduler: 7 samples running in 32 s.
+- **metal10** (NativeBridgeMetalFrontend.mm + shadow.metal + metal2.yml): a command buffer that drew into a surface of
+  the presented size the display swaps (sweetmali.fbshadow's last four, or one that already has a shadow; 8-bit BGRA
+  only) gets one more pass at its end, before its commit (same submission as the frame): the frame sampled with a
+  linear filter into a panel-sized IOSurface of ours (two a surface, in turn); after the commit {src, shadow} goes to
+  the kernel, which copies it one to one at the next swap. Shader compiled in CI into the driver's
+  __DATA,__sweetshadow section (newLibraryWithData). Logs: "GPU-scaled panel frames (metal10): on", "surface N
+  (828x1792) gets a panel-sized shadow ...", "N panel-sized shadows drawn" (powers of two); kernel line "GPU-scaled N".
+  Off: /var/sweet/noshadow, abtest token "noshadow". metal2vulkan gives sampled usage to textures without ShaderRead.
+- Shim: PanVK's pass log no longer fflush()es a line (64 KB buffer, bytes counted instead of ftell).
+- Round metal10: panvk-ios + metal2 builds, drop-metal10 abtest "170 shadow;170 noshadow;0 shadow;replay 45 10"
+  (A/B in one boot, three replays), payload-metal8, the sweetstack lines as before.
