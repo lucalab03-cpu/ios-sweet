@@ -1,0 +1,130 @@
+diff --git a/iokit/Kernel/arm/SweetMali.cpp b/iokit/Kernel/arm/SweetMali.cpp
+index 6ea00b2..1075eca 100644
+--- a/iokit/Kernel/arm/SweetMali.cpp
++++ b/iokit/Kernel/arm/SweetMali.cpp
+@@ -175,6 +175,7 @@ struct sweet_mali_buffer {
+ 	bool readOnly;                          /* imported pages the caller may only read */
+ 	bool freeing;                           /* GEM_CLOSE waits for the chains that may use it (job queue) */
+ 	bool heap;                              /* 0180: made with PANFROST_BO_HEAP (Mesa's "allocate on fault") */
++	uint64_t backing;                       /* 0181: the bytes of memory behind it (a heap buffer: maybe less than size) */
+ 	uint64_t used[2];                       /* the newest chain on each slot that named it, or 0 */
+ };
+ 
+@@ -342,7 +343,7 @@ sweet_mali_heap_scan(const struct sweet_mali_buffer * b, const char * who)
+ 	if (base == NULL) {
+ 		return;
+ 	}
+-	uint64_t pages = b->size / 4096, written = 0, top = 0, t0 = mach_absolute_time();
++	uint64_t pages = (b->backing ? b->backing : b->size) / 4096, written = 0, top = 0, t0 = mach_absolute_time();
+ 
+ 	for (uint64_t p = 0; p < pages; p++) {
+ 		const uint64_t * w = (const uint64_t *)(base + p * 4096);
+@@ -550,6 +551,33 @@ SweetMaliUserClient::importHost(struct sweet_import_host * request)
+ }
+ 
+ /* With the lock held. */
++/*
++ * Patch 0181 (metal15, fetchult63): the 0180 lines measured what the GPU writes of PanVK's two heap buffers before they
++ * go: backboardd 816 KB of the 128 MB tiler heap and 68 KB of the 137 MB buffer, after ten minutes of scripted touches;
++ * AegirPoster 196 KB and 0. Yet each was made whole (pages, GPU tables, cleaning: 130-150 ms a process) and wired:
++ * 265 MB in every Metal process. A heap buffer is now backed only up to boot-arg sweetmaliheap MB (default 32, forty
++ * times what was seen; 0 = all of it, as before); the rest of its range stays reserved in the GPU's address space, not
++ * backed, so a GPU access there faults as at any unmapped address (the chain fails, the GPU is reset). Linux's
++ * panfrost backs such buffers 2 MB at a time on the GPU's faults instead; that is for later.
++ */
++static uint64_t
++sweet_mali_heap_backing(uint64_t size)
++{
++	static int cap = -1;
++
++	if (cap < 0) {
++		int v = 32;
++
++		PE_parse_boot_argn("sweetmaliheap", &v, sizeof(v));
++		cap = v < 0 ? 0 : v;
++		IOLog("SweetMali: heap buffers backed up to %d MB (0181)\n", cap);
++	}
++	if (cap == 0 || ((uint64_t)cap << 20) >= size) {
++		return size;
++	}
++	return (uint64_t)cap << 20;
++}
++
+ IOReturn
+ SweetMaliUserClient::createBO(struct sweet_panfrost_create_bo * request)
+ {
+@@ -558,10 +586,12 @@ SweetMaliUserClient::createBO(struct sweet_panfrost_create_bo * request)
+ 	struct sweet_mali_buffer * b = NULL;
+ 	bool mapped = true, reused;
+ 	uint64_t t0 = mach_absolute_time(), tPages = 0, tTables = 0;     /* 0180 */
++	uint64_t backing;
+ 
+ 	if (size == 0 || size > SWEET_MALI_BUFFER_MAX) {
+ 		return kIOReturnBadArgument;
+ 	}
++	backing = (request->flags & 2) != 0 ? sweet_mali_heap_backing(size) : size;     /* 0181 */
+ 	b = freeSlot(&request->handle);
+ 	if (b == NULL) {
+ 		return kIOReturnNoResources;
+@@ -580,7 +610,7 @@ SweetMaliUserClient::createBO(struct sweet_panfrost_create_bo * request)
+ 	 */
+ 	reused = false;
+ 	memory = NULL;
+-	for (uint32_t k = 0; k < SWEET_MALI_FREE; k++) {
++	for (uint32_t k = 0; backing == size && k < SWEET_MALI_FREE; k++) {
+ 		if (fFree[k].memory != NULL && fFree[k].size == size) {
+ 			memory = fFree[k].memory;
+ 			b->address = fFree[k].address;
+@@ -592,7 +622,7 @@ SweetMaliUserClient::createBO(struct sweet_panfrost_create_bo * request)
+ 	}
+ 	if (memory == NULL) {
+ 		memory = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, kIODirectionInOut | kIOMemoryKernelUserShared,
+-		    (vm_size_t) size, PAGE_SIZE);
++		    (vm_size_t) backing, PAGE_SIZE);
+ 	}
+ 	if (memory == NULL) {
+ 		IOLog("SweetMali: no memory for a buffer of %llu bytes\n", size);
+@@ -605,7 +635,7 @@ SweetMaliUserClient::createBO(struct sweet_panfrost_create_bo * request)
+ 		 * Patch 0173: a whole physical run at a time. getPhysicalSegment says how long the run at this offset is (the
+ 		 * kernel's pages are 16 KB, the GPU's 4 KB), so a 6 MB buffer is a handful of calls into the tables, not 1536.
+ 		 */
+-		for (uint64_t offset = 0; offset < size && mapped && b->address != 0; ) {
++		for (uint64_t offset = 0; offset < backing && mapped && b->address != 0; ) {
+ 			IOByteCount length = 0;
+ 			addr64_t phys = memory->getPhysicalSegment(offset, &length, kIOMemoryMapperNone);
+ 
+@@ -614,8 +644,8 @@ SweetMaliUserClient::createBO(struct sweet_panfrost_create_bo * request)
+ 				break;
+ 			}
+ 			length &= ~(IOByteCount) PAGE_MASK;
+-			if (length > size - offset) {
+-				length = (IOByteCount)(size - offset);
++			if (length > backing - offset) {
++				length = (IOByteCount)(backing - offset);
+ 			}
+ 			if (length == 0) {
+ 				mapped = false;
+@@ -644,9 +674,10 @@ SweetMaliUserClient::createBO(struct sweet_panfrost_create_bo * request)
+ 	 * write-combined mappings (the default) the program's writes reach memory directly, so nothing is cleaned around
+ 	 * each job.
+ 	 */
+-	sweet_mali_to_memory(memory->getBytesNoCopy(), size);
++	sweet_mali_to_memory(memory->getBytesNoCopy(), backing);
+ 	b->memory = memory;
+ 	b->size = size;
++	b->backing = backing;
+ 	b->heap = (request->flags & 2) != 0;    /* 0180: PANFROST_BO_HEAP */
+ 	request->offset = b->address;
+ 	if (size >= (32ull << 20) && gSweetBigBuffers < 32) {
+@@ -654,8 +685,9 @@ SweetMaliUserClient::createBO(struct sweet_panfrost_create_bo * request)
+ 
+ 		gSweetBigBuffers++;
+ 		IOLog("SweetMali: a buffer of %llu MB (flags %#x%s) for %s made in %llu ms: pages %llu ms, GPU tables %llu ms, "
+-		    "cleaning %llu ms (0180)\n", size >> 20, request->flags, reused ? ", reused" : "", fName,
+-		    sweet_mali_ms(t0, t1), sweet_mali_ms(t0, tPages), sweet_mali_ms(tPages, tTables), sweet_mali_ms(tTables, t1));
++		    "cleaning %llu ms (0180); backed %llu MB, GPU 0x%llx-0x%llx (0181)\n", size >> 20, request->flags,
++		    reused ? ", reused" : "", fName, sweet_mali_ms(t0, t1), sweet_mali_ms(t0, tPages), sweet_mali_ms(tPages, tTables),
++		    sweet_mali_ms(tTables, t1), backing >> 20, b->address, b->address + size);
+ 	}
+ 	return kIOReturnSuccess;
+ }
