@@ -295,7 +295,7 @@ static void ab_apply(void)
 	char phase[80];
 	snprintf(phase, sizeof(phase), "%d-%s", index + 1, name);
 	setenv("SWEET_AB_PHASE", phase, 1);
-	/* the name's '+'-joined switches (metal7: nomemless is the default now, "memless" turns memoryless back on; metal8: fp16 too, "nofp16") */
+	/* the name's '+'-joined switches (metal7: nomemless is the default now, "memless" turns memoryless back on; metal8: fp16 too, "nofp16"; metal10: "noshadow" turns the GPU-scaled panel frames off) */
 	char tokens[64];
 	snprintf(tokens, sizeof(tokens), "%s", name);
 	for (char *save = NULL, *t = strtok_r(tokens, "+", &save); t; t = strtok_r(NULL, "+", &save)) {
@@ -309,6 +309,10 @@ static void ab_apply(void)
 			setenv("SWEET_FP16", "1", 1);
 		else if (!strcmp(t, "nofp16"))
 			unsetenv("SWEET_FP16");
+		else if (!strcmp(t, "noshadow"))
+			setenv("SWEET_NO_SHADOW", "1", 1);
+		else if (!strcmp(t, "shadow"))
+			unsetenv("SWEET_NO_SHADOW");
 	}
 	long left = secs[index] > 0 ? start + secs[index] - now : 0;
 	sm2_log("abtest: phase %d of %d \"%s\" since %ld s ago, %s%ld s left (memoryless %s, framebuffer fetch %s, fp16 %s)", index + 1, count,

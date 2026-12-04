@@ -23,6 +23,9 @@
 #include <dlfcn.h>
 #include <execinfo.h>
 #include <mach/mach.h>
+#include <mach-o/getsect.h>
+#include <unistd.h>
+#include <mach-o/loader.h>
 #include "bridge/NativeMetalObjects.h"
 #include "NativeBridgeMetalFrontend.h"
 
@@ -598,6 +601,8 @@ static void notified(void *context,uint64_t value) {
 @public
  EncodedWork encodedWork;   // the command buffer's single encoder thread, not global counter deltas
  uint64_t createdUs;
+ NSMutableArray *shadowSources;   // metal10: surface-backed targets of the presented size drawn by this command buffer
+ std::vector<uint32_t> shadowPairs;   // metal10: {src, shadow} surface ids to name to the kernel once committed
 }
 @property(nonatomic) NmbCommandBuffer *handle;
 @property(nonatomic,strong) NBQueue *queue;
@@ -876,7 +881,138 @@ static void waitForResource(id resource) {
 
 static void completed(void *context);
 static void scheduled(void *context);
+/*
+ * metal10 (2026-12-04): GPU-scaled panel frames for Metal (kernel 0156, as eagl.c's shadow_draw did for OpenGL).
+ * fetchult56: the display's presenter took 13.4 ms of CPU a frame to scale every 828x1792 frame down to the 720x1604
+ * panel ("GPU-scaled 0, scaled here 117"), on top of waiting ~13 ms for the GPU and ~7.5 ms for the scan: ~34 ms a frame.
+ * With OpenGL the GPU drew a panel-sized copy (the shadow) and the kernel copied it one to one in ~1.4 ms. Here a command
+ * buffer that drew into a surface the display swaps (the kernel's sysctl sweetmali.fbshadow names the last four, and the
+ * sizes) gets one more pass at its end, before it is committed: the frame sampled with a linear filter into a panel-sized
+ * surface of ours, so it goes to the GPU in the same submission as the frame itself. Two shadows a surface, drawn into in
+ * turn (fix14: the kernel may still be copying the other). After the commit the pair is named to the kernel. The shader
+ * (shadow.metal) is in this binary's __DATA,__sweetshadow section. Off: /var/sweet/noshadow, env SWEET_NO_SHADOW (abtest
+ * token "noshadow"), boot-arg sweetfbshadow=0 (the kernel then answers no sizes).
+ */
+namespace {
+struct ShadowEntry {uint32_t src=0;IOSurfaceRef surface[2]={};id<MTLTexture> texture[2]={nil,nil};unsigned next=0;uint64_t usedUs=0;};
+std::mutex gShadowLock;
+int gShadowOn=-1;
+uint32_t gShadowInfo[8];          // panel w, h, presented w, h, the last four surfaces swapped (the kernel's)
+uint64_t gShadowInfoUs;
+id<MTLRenderPipelineState> gShadowPipeline[2];   // [0] BGRA8Unorm, [1] BGRA8Unorm_sRGB
+id<MTLSamplerState> gShadowSampler;
+ShadowEntry gShadowEntries[4];
+std::atomic<uint64_t> gShadowsDrawn{0},gShadowsMade{0};
+}
+static void shadowSay(NSString *text) {sm2_logs(text.UTF8String);}
+// With gShadowLock held. False: no shadows (off, no kernel answer, no pipeline).
+static bool shadowReady() {
+ if(gShadowOn<0) {
+  gShadowOn=getenv("SWEET_NO_SHADOW")==nullptr && access("/var/sweet/noshadow",F_OK)!=0;
+  if(gShadowOn) {
+   Dl_info info={};unsigned long size=0;const uint8_t *bytes=nullptr;
+   if(dladdr((const void *)&shadowReady,&info) && info.dli_fbase)
+    bytes=getsectiondata((const struct mach_header_64 *)info.dli_fbase,"__DATA","__sweetshadow",&size);
+   NSError *error=nil;id<MTLLibrary> library=nil;
+   if(bytes && size) {
+    dispatch_data_t data=dispatch_data_create(bytes,size,nullptr,DISPATCH_DATA_DESTRUCTOR_DEFAULT);
+    library=[(id<MTLDevice>)gDeviceObject newLibraryWithData:data error:&error];
+   }
+   id<MTLFunction> v=[library newFunctionWithName:@"sweet_shadow_vertex"],f=[library newFunctionWithName:@"sweet_shadow_fragment"];
+   MTLSamplerDescriptor *sd=[MTLSamplerDescriptor new];
+   sd.minFilter=MTLSamplerMinMagFilterLinear;sd.magFilter=MTLSamplerMinMagFilterLinear;
+   sd.sAddressMode=MTLSamplerAddressModeClampToEdge;sd.tAddressMode=MTLSamplerAddressModeClampToEdge;
+   gShadowSampler=v&&f?[(id<MTLDevice>)gDeviceObject newSamplerStateWithDescriptor:sd]:nil;
+   const MTLPixelFormat formats[2]={MTLPixelFormatBGRA8Unorm,MTLPixelFormatBGRA8Unorm_sRGB};
+   for(int i=0;i<2 && gShadowSampler;i++) {
+    MTLRenderPipelineDescriptor *pd=[MTLRenderPipelineDescriptor new];
+    pd.vertexFunction=v;pd.fragmentFunction=f;pd.colorAttachments[0].pixelFormat=formats[i];
+    gShadowPipeline[i]=[(id<MTLDevice>)gDeviceObject newRenderPipelineStateWithDescriptor:pd error:&error];
+   }
+   gShadowOn=gShadowPipeline[0]!=nil && gShadowPipeline[1]!=nil;
+   shadowSay([NSString stringWithFormat:@"native-metal: GPU-scaled panel frames (metal10): %s (shader %lu bytes%s%@)",
+              gShadowOn?"on":"OFF",size,error?": ":"",error?error.localizedDescription:@""]);
+  } else shadowSay(@"native-metal: GPU-scaled panel frames (metal10): off (noshadow)");
+ }
+ if(!gShadowOn)return false;
+ const uint64_t now=nowUs();
+ if(now-gShadowInfoUs>50000) {
+  size_t size=sizeof(gShadowInfo);
+  if(sysctlbyname("sweetmali.fbshadow",gShadowInfo,&size,nullptr,0)!=0 || size<sizeof(gShadowInfo))gShadowInfo[0]=0;
+  gShadowInfoUs=now;
+ }
+ return gShadowInfo[0]!=0 && gShadowInfo[2]!=0;
+}
+static IOSurfaceRef shadowSurface(uint32_t width,uint32_t height) {
+ int32_t w=(int32_t)width,h=(int32_t)height,bpe=4,row=(int32_t)width*4,format=0x42475241;   // 'BGRA'
+ NSDictionary *properties=@{(__bridge NSString *)kIOSurfaceWidth:@(w),(__bridge NSString *)kIOSurfaceHeight:@(h),
+                            (__bridge NSString *)kIOSurfaceBytesPerElement:@(bpe),(__bridge NSString *)kIOSurfaceBytesPerRow:@(row),
+                            (__bridge NSString *)kIOSurfacePixelFormat:@(format)};
+ return IOSurfaceCreate((__bridge CFDictionaryRef)properties);
+}
+// Is `texture` a frame the display may show: a surface's 2D texture of the presented size, 8-bit BGRA?
+static bool shadowCandidate(NBTexture *texture) {
+ if(!texture.surface || texture.textureType!=MTLTextureType2D || texture.sampleCount!=1)return false;
+ if(texture.pixelFormat!=MTLPixelFormatBGRA8Unorm && texture.pixelFormat!=MTLPixelFormatBGRA8Unorm_sRGB)return false;
+ std::lock_guard<std::mutex> lock(gShadowLock);
+ return shadowReady() && texture.width==gShadowInfo[2] && texture.height==gShadowInfo[3];
+}
+
 @implementation NBCommandBuffer
+- (void)drawShadows {
+ for(NBTexture *src in shadowSources) {
+  const uint32_t srcId=IOSurfaceGetID(src.surface);
+  id<MTLTexture> target=nil;id<MTLRenderPipelineState> pipeline=nil;uint32_t shadowId=0;
+  {
+   std::lock_guard<std::mutex> lock(gShadowLock);
+   if(!shadowReady())return;
+   const uint32_t pw=gShadowInfo[0],ph=gShadowInfo[1];
+   bool swapped=false;for(int i=4;i<8;i++)swapped|=gShadowInfo[i]==srcId;
+   ShadowEntry *entry=nullptr,*oldest=&gShadowEntries[0];
+   for(ShadowEntry &e:gShadowEntries){if(e.src==srcId)entry=&e;if(e.usedUs<oldest->usedUs)oldest=&e;}
+   // fix12: a surface with a shadow has it drawn every time; the kernel's list only decides who gets one
+   if(!entry && !swapped)continue;
+   if(!entry) {
+    entry=oldest;
+    if(entry->src) {
+     const uint32_t forget[2]={entry->src,0};(void)sysctlbyname("sweetmali.fbshadow",nullptr,nullptr,(void *)forget,sizeof(forget));
+     for(int k=0;k<2;k++){entry->texture[k]=nil;if(entry->surface[k])CFRelease(entry->surface[k]);entry->surface[k]=nullptr;}
+    }
+    entry->src=srcId;entry->next=0;
+   }
+   const unsigned k=entry->next;entry->next^=1;entry->usedUs=nowUs();
+   if(!entry->texture[k] || entry->texture[k].pixelFormat!=src.pixelFormat) {
+    entry->texture[k]=nil;if(entry->surface[k])CFRelease(entry->surface[k]);
+    entry->surface[k]=shadowSurface(pw,ph);
+    if(entry->surface[k]) {
+     MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:src.pixelFormat width:pw height:ph mipmapped:NO];
+     d.usage=MTLTextureUsageRenderTarget|MTLTextureUsageShaderRead;d.storageMode=MTLStorageModeShared;
+     entry->texture[k]=[(id<MTLDevice>)gDeviceObject newTextureWithDescriptor:d iosurface:entry->surface[k] plane:0];
+    }
+    const uint64_t made=++gShadowsMade;
+    if(made<=8)shadowSay([NSString stringWithFormat:@"native-metal: surface %u (%lux%lu) gets a panel-sized shadow, surface %u (%ux%u)%s",
+                          srcId,(unsigned long)src.width,(unsigned long)src.height,entry->surface[k]?IOSurfaceGetID(entry->surface[k]):0,
+                          pw,ph,entry->texture[k]?"":": NOT a texture"]);
+   }
+   target=entry->texture[k];shadowId=entry->surface[k]?IOSurfaceGetID(entry->surface[k]):0;
+   pipeline=gShadowPipeline[src.pixelFormat==MTLPixelFormatBGRA8Unorm_sRGB?1:0];
+  }
+  if(!target || !shadowId || !pipeline)continue;
+  MTLRenderPassDescriptor *pass=[MTLRenderPassDescriptor renderPassDescriptor];
+  pass.colorAttachments[0].texture=target;pass.colorAttachments[0].loadAction=MTLLoadActionDontCare;
+  pass.colorAttachments[0].storeAction=MTLStoreActionStore;
+  id<MTLRenderCommandEncoder> encoder=[self renderCommandEncoderWithDescriptor:pass];
+  if(!encoder)return;
+  [encoder setRenderPipelineState:pipeline];
+  [encoder setFragmentTexture:(id<MTLTexture>)src atIndex:0];
+  [encoder setFragmentSamplerState:gShadowSampler atIndex:0];
+  [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+  [encoder endEncoding];
+  shadowPairs.push_back(srcId);shadowPairs.push_back(shadowId);
+  const uint64_t drawn=++gShadowsDrawn;
+  if((drawn&(drawn-1))==0 || drawn%1024==0)shadowSay([NSString stringWithFormat:@"native-metal: %llu panel-sized shadows drawn",drawn]);
+ }
+}
 - (instancetype)init {
  if((self=[super init])){_scheduledHandlers=[NSMutableArray array];_completedHandlers=[NSMutableArray array];_surfaces=[NSMutableSet set];_resourceOwners=[NSMutableSet set];_handlers=dispatch_group_create();_schedulingHandlers=dispatch_group_create();}
  if(self)createdUs=nowUs();
@@ -957,6 +1093,13 @@ static void scheduled(void *context);
  if(!attachment(d.depthAttachment,pass.depth) || !attachment(d.stencilAttachment,pass.stencil)){[self refuse:@"foreign depth/stencil attachment"];return nil;}
  pass.depth.clear[0]=d.depthAttachment.clearDepth;pass.stencil.clear[0]=d.stencilAttachment.clearStencil;
  pass.width=d.renderTargetWidth;pass.height=d.renderTargetHeight;pass.array_length=d.renderTargetArrayLength;pass.samples=d.defaultRasterSampleCount;
+ {   // metal10: a frame the display may show gets its shadow drawn at the end of this command buffer
+  id first=d.colorAttachments[0].texture;
+  if(first && !self.committed && shadowCandidate((NBTexture *)first)) {
+   if(!shadowSources)shadowSources=[NSMutableArray array];
+   if(![shadowSources containsObject:first])[shadowSources addObject:first];
+  }
+ }
  if(d.visibilityResultBuffer) {
   if(![(id)d.visibilityResultBuffer isKindOfClass:[NBBuffer class]]){[self refuse:@"foreign visibility result buffer"];return nil;}
   [_resourceOwners addObject:d.visibilityResultBuffer];
@@ -1018,6 +1161,7 @@ static void scheduled(void *context);
 }
 - (void)commit {
  if(self.committed){NBLOG(@"native-metal: commit twice");return;}
+ if(shadowSources.count && !self.encodeFailure)[self drawShadows];   // metal10, before the commit: same submission
  self.committed=YES;
  self.committedUs=nowUs();
  {
@@ -1035,7 +1179,14 @@ static void scheduled(void *context);
   // Completion owns this reference; the runtime orders the non-owning scheduled callback before it.
   void *context=(__bridge_retained void *)self;
   if(nmb_command_buffer_on_completed(_handle,completed,context) &&
-     nmb_command_buffer_on_scheduled(_handle,scheduled,context) && nmb_command_buffer_commit(_handle))return;
+     nmb_command_buffer_on_scheduled(_handle,scheduled,context) && nmb_command_buffer_commit(_handle)) {
+   for(size_t i=0;i+1<shadowPairs.size();i+=2) {   // metal10: the kernel copies the shadow one to one at the src's next swap
+    const uint32_t pair[2]={shadowPairs[i],shadowPairs[i+1]};
+    (void)sysctlbyname("sweetmali.fbshadow",nullptr,nullptr,(void *)pair,sizeof(pair));
+   }
+   shadowPairs.clear();
+   return;
+  }
   (void)CFBridgingRelease(context);   // refused registration/commit cannot call the registered handlers
   [self refuse:[@"commit: " stringByAppendingString:lastError()]];
  }
