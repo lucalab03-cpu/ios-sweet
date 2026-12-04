@@ -925,7 +925,7 @@ static bool shadowInfo() {
  */
 namespace {
 std::mutex gPaceLock;
-uint64_t gPaceLastUs,gPaceWindowUs,gPaceBands[6],gPaceAnimatedUs,gPaceAnimated,gPaceFrames;
+uint64_t gPaceLastUs,gPaceWindowUs,gPaceBands[7],gPaceAnimatedUs,gPaceAnimated,gPaceFrames;
 }
 static void paceFrame() {
  std::lock_guard<std::mutex> lock(gPaceLock);
@@ -933,15 +933,16 @@ static void paceFrame() {
  if(!gPaceWindowUs)gPaceWindowUs=now;
  if(gPaceLastUs) {
   const uint64_t gap=now-gPaceLastUs;
-  const int band=gap<=17500?0:gap<=20500?1:gap<=25500?2:gap<=34000?3:gap<=50000?4:5;
+  // metal13: one band more, and "moving" = up to 200 ms apart (metal11's 50 ms left the stutters out of the figure)
+  const int band=gap<=17500?0:gap<=34000?1:gap<=50000?2:gap<=67000?3:gap<=100000?4:gap<=200000?5:6;
   gPaceBands[band]++;
-  if(band<5){gPaceAnimated++;gPaceAnimatedUs+=gap;}
+  if(band<6){gPaceAnimated++;gPaceAnimatedUs+=gap;}
  }
  gPaceLastUs=now;gPaceFrames++;
  if(now-gPaceWindowUs>=10000000) {
   char line[300];
-  snprintf(line,sizeof line,"native-metal: pace (metal11): %llu frames in %llu ms; apart <=17 ms %llu, <=20 %llu, <=25 %llu, <=34 %llu, <=50 %llu, more %llu; animating %.1f fps (%llu frames over %llu ms)",
-           gPaceFrames,(now-gPaceWindowUs)/1000,gPaceBands[0],gPaceBands[1],gPaceBands[2],gPaceBands[3],gPaceBands[4],gPaceBands[5],
+  snprintf(line,sizeof line,"native-metal: pace (metal13): %llu frames in %llu ms; apart <=17 ms %llu, <=34 %llu, <=50 %llu, <=67 %llu, <=100 %llu, <=200 %llu, idle %llu; moving %.1f fps (%llu frames over %llu ms)",
+           gPaceFrames,(now-gPaceWindowUs)/1000,gPaceBands[0],gPaceBands[1],gPaceBands[2],gPaceBands[3],gPaceBands[4],gPaceBands[5],gPaceBands[6],
            gPaceAnimatedUs?gPaceAnimated*1e6/(double)gPaceAnimatedUs:0.0,gPaceAnimated,gPaceAnimatedUs/1000);
   sm2_logs(line);
   gPaceWindowUs=now;gPaceFrames=0;gPaceAnimated=0;gPaceAnimatedUs=0;for(auto &b:gPaceBands)b=0;
@@ -1872,6 +1873,24 @@ static uint64_t askAnswer(SEL cmd,NSUInteger arg) {
 }
 static NSUInteger countArgAnswer(id,SEL cmd,NSUInteger arg) {return (NSUInteger)askAnswer(cmd,arg);}
 static BOOL flagArgAnswer(id,SEL cmd,NSUInteger arg) {return askAnswer(cmd,arg)!=0;}
+/*
+ * metal13 (2026-12-04): XR10 for the processes that need it, never for the render server. fetchult60: AegirPoster (the
+ * Astronomy wallpaper, M4) got its Metal device (metal.allow) and then died 13 times with 'CAMetalLayerInvalid',
+ * 'unsupported extended range format': its CAMetalLayer asks for an XR10 pixel format and CoreAnimation refuses it
+ * where the device says supportsExtendedXR10Formats = NO. metal2vulkan makes XR10 textures; only backboardd must not
+ * see them offered (its framebuffer would become XR, which the display cannot show, int-089). /var/sweet/xr10.allow
+ * (one process name a line) replaces the default list, AegirPoster.
+ */
+static bool xr10Allowed() {
+ const char *me=getprogname();
+ if(!me || !strncmp(me,"backboardd",10))return false;
+ FILE *f=fopen("/var/sweet/xr10.allow","r");
+ if(!f)return !strcmp(me,"AegirPoster");
+ char line[128];bool yes=false;
+ while(!yes && fgets(line,sizeof line,f)){line[strcspn(line,"\r\n")]=0;yes=line[0] && !strcmp(line,me);}
+ fclose(f);
+ return yes;
+}
 static void installAnswers(Class cls) {
  uint32_t kind=0;
  for(size_t i=0;const char *name=nmb_device_answer_selector(i,&kind);i++) {
@@ -1882,7 +1901,7 @@ static void installAnswers(Class cls) {
    // Extended-range 10-bit (XR10) framebuffers are withheld: this display chain presents 8-bit BGRX scanout only. The render server picks its
    // wide-gamut 64-bit (and Apple-compressed) framebuffer when a device offers them, and the display driver could not show it (int-089: the
    // swap's surface was '&w4a', 8 bytes per pixel, and every swap was refused).
-   if(!strcmp(name,"supportsExtendedXR10Formats"))value=0;
+   if(!strcmp(name,"supportsExtendedXR10Formats") && !xr10Allowed())value=0;   // metal13: AegirPoster may have them
    // metal6: SWEET_NO_MEMORYLESS (SweetMTLDriver's abtest phase "nomemless"): no memoryless render targets, so a client that
    // asks may keep its scratch layers in memory or do without them (QuartzCore pairs every target with a memoryless one).
    if(!strcmp(name,"supportsMemorylessRenderTargets")&&getenv("SWEET_NO_MEMORYLESS"))value=0;

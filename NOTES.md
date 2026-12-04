@@ -2809,3 +2809,58 @@ shader-compile stutter).
 - metal11 round: xnu (0179) + metal2 (pace line + aheadN) -> payload-metal11 (repayload payload-metal8 + kernel,
   --expect "(0179)"), drop-metal11 abtest "170 ahead32;170 ahead96;0 ahead32;replay 45 10" (A/B/A, shadows on in all),
   root.cmd by hand: the prof line for the display thread and the four Biome-reset lines.
+
+### 2026-12-04 11:40 — metal11 observed (fetchult58): ahead 96 = +25 % frames shown, +10 ms latency; Biome reset pending
+- payload-metal11 (0179) + drop-metal11 (abtest "170 ahead32;170 ahead96;0 ahead32;replay 45 10", root.cmd: display
+  thread prof, Biome reset). Kernel: "a client may now be 32 / 96 / 32 chains ahead (0179)"; three replays.
+  "SUBMITs now wait for the oldest" logged only in the 32 phases (96 was never reached). No backboardd crash.
+- Same scripted touches, 8 presenter windows each: **frames shown 741 (ahead32) / 932 (ahead96) / 759 (ahead32)**;
+  256-chain windows 112 / 142 / 122 (more GPU work done = more frames drawn); GPU busy median 0.54 / 0.72 / 0.56;
+  presenter GPU wait 14-19 / **20-28** / 15-18 ms (deeper queue = later frames). Slow fragment time equal (2.4-2.5 s).
+- Pace lines (frontend metal11), 10 s windows of the replays: gaps > 50 ms between frames 54-62 (32) vs **31-49 (96)**
+  vs 52-60 (32); 34-50 ms gaps 3-6 vs 33-49. The "animating fps" figure (frames <= 50 ms apart only) is misleading:
+  it drops at 96 (28-35 vs 35-43) because frames that were > 50 ms apart become 34-50 ms apart and enter it.
+  Bimodal: frames come 17 ms or 34 ms apart (vsync-locked), heavy ones later.
+- Display thread (phase 1, ahead32): 150 of 1600 samples in SUBMIT (~9 %), 904 idle in the run loop.
+- **Biome reset did nothing this boot**: the root.cmd moved /var/mobile/Library/Biome away, but coreduetd[95] and
+  biomed[40] ignored sweetroot's SIGTERM (same pids all boot; coreduetd 80-83 %, biomed 20-23 %). They start from an
+  empty Biome at the next boot. (sweetroot's restart could SIGKILL after a grace period: to do.)
+- Next boot (no new build): drop-metal11b made here from drop-metal11's binaries: abtest "170 ahead64;170 ahead128;0
+  ahead96;replay 45 10" (96 stays), three display-thread profiles (48, 218, 388 s), stamp abtest.drop-metal11b;
+  payload-metal11 as is. Shows coreduetd/biomed after the Biome reset too.
+
+### 2026-12-04 11:50 — metal11b observed (fetchult59): ahead 64 chosen; Biome reset took coreduetd off; AegirPoster loop (M4)
+- payload-metal11 + drop-metal11b (abtest "170 ahead64;170 ahead128;0 ahead96;replay 45 10", 3 display-thread profiles;
+  the fetch came before the third replay ended). Kernel: 64 / 128 / 96 set; "SUBMITs now wait" once at 64, once at 96.
+- Frames shown per 10 s in the replays: **64: 104-142 (~115), 128: 104-167 (~119)** (32: ~93, 96: ~117 last boot);
+  presenter GPU wait 26-31 ms at 64 and 128 (17 at 32). 256-chain windows 147 / 153, GPU busy median 0.76 / 0.77.
+- Display thread, SUBMIT samples of 1600: **32: 150, 64: 31, 128: 29**; running 538 / 670 / 662; run-loop idle
+  904 / 853 / 848. So 64 removes the blocking; more depth buys nothing. **Default 64**: payload-metal12 =
+  payload-metal11 with boot-arg sweetmaliahead=64 (repayload --set).
+- **Biome reset worked** (second boot after the move): coreduetd and biomed are gone from PRF S (were 80 % + 20 %).
+  But PosterBoard now runs AegirPoster again (its gallery work after the reset?): **AegirPoster SIGABRT x66** (the M4
+  "insertObject:atIndex: object cannot be nil" after PRPosterRootViewController, CoreUI in the strings), ReportCrash
+  47-56 %, CollectionsPoster up to 75 %, PosterBoard 26 % at times.
+- Pass log (last process): per frame ~3 passes at 828x1792 (plus 830x1794 / 834x1798 padded blur ones) and one
+  720x1604 (the shadow); load mostly don't-care/clear; 1 colour target now.
+- **metal12** (no build): payload-metal12 (ahead 64) + drop-metal12-ready (metal11 binaries; metal.allow = tools/
+  metal-allow/apps + **AegirPoster** (M4: likely no MTLDevice); abtest "0 base;replay 45 10"; restart backboardd,
+  SpringBoard, PosterBoard at the drop; display-thread profile 60 s for 60 s).
+
+### 2026-12-04 12:10 — metal12 observed (fetchult60): idle CPU quiet; AegirPoster now on Metal dies on XR10; metal13
+- payload-metal12 (boot-arg sweetmaliahead=64, confirmed in the log) + drop-metal12 (metal.allow apps + AegirPoster),
+  one phase, replay at 45 s. Replay: frames shown 104-113 per 10 s (~107), presenter GPU wait 28-31 ms, 256-chain
+  windows 140, GPU busy median 0.73; "SUBMITs now wait" once. User moving after: one window 243 frames in 10 s.
+- **Idle CPU after the poster loop stopped: kernel 6-9 %, every process 0-2 %** (coreduetd/biomed gone since the Biome
+  reset, AegirPoster loop gave up after 13 crashes). Early in the boot: CollectionsPoster 74 %, PosterBoard 34 %,
+  ReportCrash 48 %, AegirPoster instances 40-49 %.
+- **AegirPoster (M4) got the device** ("device Mali-G52 r1 MC2 in 2708 ms", cache m2v-cache/AegirPoster) and died 13 x
+  on `CAMetalLayerInvalid: unsupported extended range format`: its asks log shows supportsExtendedXR10Formats = 0
+  (the frontend withholds XR10 from every process for the render server's sake, int-089).
+- passprofile (slow chains, this boot): fragment 828x1792 **load** passes 642 x 4.7 ms = 3.0 s (64 jobs), 828x1792
+  clear 57 x 10.7 ms (178 jobs), **the 720x1604 shadow pass 189 x 2.26 ms** (more than expected: linear source),
+  vertex/tiler of the 828x1792 load passes 212 x 1.3 ms. GPU is the limit now (pace: most moving frames 34-50 ms apart).
+- **metal13** (frontend only; metal2 build): (1) XR10 offered to the processes in /var/sweet/xr10.allow (default
+  AegirPoster), never to backboardd; (2) pace bands <=17, <=34, <=50, <=67, <=100, <=200, idle, "moving fps" over gaps
+  <= 200 ms. Test: drop-metal13 abtest "170 base;170 noshadow;0 base;replay 45 10" (shadows again, now GPU-bound),
+  payload-metal12; then Settings -> Wallpaper -> Astronomy.
