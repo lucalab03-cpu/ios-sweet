@@ -2933,3 +2933,33 @@ shader-compile stutter).
     risk); **828x1792** fallback. All keep sweetmaliahead=64.
   - test: drop-metal14 abtest "120 wait;170 base;170 rt;0 base;replay 45 10" (the first 120 s to set a plain
     wallpaper), then Settings, Messages, Safari once each, then Astronomy for ~1 min, back to a plain wallpaper, fetch.
+- 2026-12-04 20:30: payloads from xnu-kernel 16 (kernel sha256 cc06555e..., all 0180 strings in it): payload-metal14-750
+  (394c9b41...), -720 (a0376ebd...), -828 (82261e59...), from payload-metal12's ADT and boot-args. The boot line is at
+  most 607 characters (mkpayload), 750's was 631: `sweetscan` now AegirPoster only, `sweetnull` AegirPoster and
+  CollectionsPoster (lskdd out), in all three.
+- **metal14 observed** (fetchult63, payload-metal14-750): the status bar is the red "rdar:45025538" one at 750x1624 @2
+  (UIKit has a status bar for 414x896 pt only at @2, i.e. 828x1792): 750 and 720 shelved, 828 stays. Fragment time
+  -44% at 750, but CoreAnimation's 750-wide swap surfaces have 3072-byte rows (128-aligned) and PanVK's linear rows
+  are 3008: every one shadowed and copied back (3.37 G texels vs 1408 at 828, slot 1 x3.3), so no fps gained (27-29
+  moving). Reduce Transparency A/B: nothing measurable. AegirPoster: 4 of 8 launches survived and drew (555 held as
+  BGRA8_sRGB); the others still die at the 5 s extension check-in. Heap buffers really used: backboardd 816 KB of the
+  128 MB tiler heap and 68 KB of the 137 MB one, AegirPoster 196 KB and 0. Start: device open ~0.2 s, but "PanVK
+  loaded in" 1.8-2.2 s (backboardd), 2.4-3.8 s (AegirPoster), 4.9 s (Settings), 5.5-7.8 s (PosterBoard), and not
+  faster on later launches of the same app.
+- PanVK's two heap buffers (libvulkan_panfrost +0x21e78/+0x21e9c, again at +0x48288/+0x482ac): the same private-BO
+  call with flags 6 (ALLOC_ON_FAULT | NO_MMAP), 0x8000000 and 0x8954400 bytes: neither is mapped by the CPU.
+- **metal15**:
+  - kernel **0181**: a HEAP buffer keeps its full GPU range but has memory behind only its first `sweetmaliheap` MB
+    (default 32, 0 = whole, as before); the rest of the range has no page-table entries (unmap skips them). ~230 MB
+    less per Metal process, and the ~70 ms per buffer of making and cleaning it. Logged "heap buffers backed up to N MB
+    (0181)" and "backed N MB" on each big buffer.
+  - driver: what the PanVK load waits on ("metal15: PanVK load N ms: this thread's CPU, the task's page faults,
+    page-ins, copy-on-write, the file's size and how much was in memory before"); backboardd holds PanVK's and the
+    driver's __TEXT in memory (mlock), so later processes find the pages there; abtest token **nopin** (or
+    `/var/sweet/nopin`) to compare.
+  - payload from 828 with sweetprof=backboardd.orig,PosterBoard.
+- 2026-12-04 21:30: the user, on 828: every wallpaper shows but the two Pride ones. PridePoster.framework is the only
+  poster with its own Metal shaders (default.metallib 46 KB, particle.usdc); PridePosterExtension runs (exec, PRF) but
+  is not in metal.allow, so it has no device and no driver log. metal15 adds: drop-metal input **allow** (empty = the
+  phone's metal.allow stays; else tools/metal-allow/apps plus the names given), and PridePosterExtension in the default
+  XR10 list next to AegirPoster. Risk: the same 5 s extension check-in as AegirPoster (PanVK load 2-4 s).
