@@ -2798,3 +2798,14 @@ shader-compile stutter).
   `cp -n /var/sweet/root.cmd /var/sweet/biome.reset`, `mv /var/mobile/Library/Biome /var/mobile/Library/Biome.metal11`,
   `restart coreduetd /var/sweet/biome.reset`, `restart biomed /var/sweet/biome.reset` (first boot only; undo: mv back).
   Abtest again "170 shadow;170 noshadow;0 shadow;replay 45 10" (pace with and without shadows).
+- Symbolized (metal10 panvk run): the display thread's blocking call is **panvk_v7_gpu_queue_submit+0x5e0 / +0x560 ->
+  drmIoctl -> call -> IOConnectCallStructMethod = SUBMIT waiting on 0136's chains-ahead limit** (32, the old maximum,
+  with 16-33 chains a frame): CoreAnimation cannot start its next frame until the GPU catches up.
+- User: no difference on screen with the GPU-scaled shadows (phases 1/3 vs 2). Shadows stay on by default.
+- **Kernel 0179** (sweet_mali.c + SweetMali.cpp): sysctl sweetmali.ahead (anybody, 0..128; reads -1 until set),
+  SWEET_AHEAD_MAX 32 -> 128, one ring of 128 fences indexed by SUBMIT count (the limit may change at run time: the chain
+  sent `ahead` SUBMITs ago is waited for). Log "a client may now be N chains ahead of the GPU (0179)".
+  Driver abtest token "aheadN" sets it at the phase's start ("abtest: chains ahead N: set").
+- metal11 round: xnu (0179) + metal2 (pace line + aheadN) -> payload-metal11 (repayload payload-metal8 + kernel,
+  --expect "(0179)"), drop-metal11 abtest "170 ahead32;170 ahead96;0 ahead32;replay 45 10" (A/B/A, shadows on in all),
+  root.cmd by hand: the prof line for the display thread and the four Biome-reset lines.

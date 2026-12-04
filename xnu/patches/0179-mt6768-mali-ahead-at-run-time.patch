@@ -1,0 +1,94 @@
+diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
+index b546d32..706f4fa 100644
+--- a/bsd/dev/sweet_mali.c
++++ b/bsd/dev/sweet_mali.c
+@@ -1695,6 +1695,35 @@ sysctl_fbshadow SYSCTL_HANDLER_ARGS
+ 	lck_mtx_unlock(&fb_shadow_lock);
+ 	return 0;
+ }
++/*
++ * Patch 0179 (metal11, fetchult57): backboardd's drawing thread waited ~9 % of the time inside SUBMIT
++ * (panvk_v7_gpu_queue_submit <- drmIoctl), on SweetMali's chains-ahead limit (0136: boot-arg sweetmaliahead, 32 = the
++ * old maximum) with 16-33 chains a frame: CoreAnimation could not start the next frame until the GPU caught up. The limit
++ * can now be changed while running, by anybody (the driver's abtest phases, token "aheadN"): sysctl sweetmali.ahead,
++ * 0..128 (0 = no limit); reading answers -1 until it was set (the boot-arg rules then).
++ */
++int sweet_mali_ahead_override = -1;
++
++static int
++sysctl_ahead SYSCTL_HANDLER_ARGS
++{
++#pragma unused(arg1, arg2)
++	int v = sweet_mali_ahead_override, err;
++
++	err = sysctl_handle_int(oidp, &v, 0, req);
++	if (err != 0 || req->newptr == USER_ADDR_NULL) {
++		return err;
++	}
++	if (v < 0 || v > 128) {
++		return EINVAL;
++	}
++	sweet_mali_ahead_override = v;
++	printf("SWEET MALI: a client may now be %d chains ahead of the GPU (0179)\n", v);
++	return 0;
++}
++SYSCTL_PROC(_sweetmali, OID_AUTO, ahead, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, NULL, 0,
++    sysctl_ahead, "I", "chains a queued client may have ahead of the GPU (patch 0179)");
++
+ SYSCTL_PROC(_sweetmali, OID_AUTO, fbshadow, CTLTYPE_OPAQUE | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, NULL, 0,
+     sysctl_fbshadow, "S", "panel shadows of presented surfaces (patch 0156)");
+ 
+diff --git a/iokit/Kernel/arm/SweetMali.cpp b/iokit/Kernel/arm/SweetMali.cpp
+index 2c1a8b7..0e83f7b 100644
+--- a/iokit/Kernel/arm/SweetMali.cpp
++++ b/iokit/Kernel/arm/SweetMali.cpp
+@@ -49,6 +49,7 @@ uint32_t sweet_mali_submit(uint64_t chain, bool fragment);
+ bool sweet_mali_async(void);
+ uint64_t sweet_mali_queue(uint64_t chain, bool fragment, const uint64_t * deps, uint32_t ndeps);
+ bool sweet_mali_fence_done(uint64_t fence);
++extern int sweet_mali_ahead_override;  /* patch 0179: sysctl sweetmali.ahead, -1 = not set */
+ uint32_t sweet_mali_fence_status(uint64_t fence);
+ bool sweet_mali_fences_wait(const uint64_t * fences, uint32_t count, bool all, uint64_t deadline, uint32_t * first);
+ void sweet_mali_finished(uint64_t out[2]);
+@@ -144,7 +145,7 @@ struct sweet_mode {
+ 	uint32_t result;                        /* out: 1 when the client got them */
+ };
+ #define SWEET_SYNC_HANDLES_MAX  64
+-#define SWEET_AHEAD_MAX         32
++#define SWEET_AHEAD_MAX         128     /* 0179: was 32; sysctl sweetmali.ahead can go up to it */
+ #define SWEET_WAIT_MAX_NS       (10ull * NSEC_PER_SEC)
+ 
+ /* A syncobj of a client in queued mode: signalled by hand, or by the chain whose fence it holds. */
+@@ -773,7 +774,11 @@ static uint32_t
+ sweet_mali_ahead(void)
+ {
+ 	static int ahead = -1;
++	int set = sweet_mali_ahead_override;
+ 
++	if (set >= 0) {
++		return (uint32_t) set;     /* patch 0179 */
++	}
+ 	if (ahead < 0 && !PE_parse_boot_argn("sweetmaliahead", &ahead, sizeof(ahead))) {
+ 		ahead = 8;
+ 	}
+@@ -844,7 +849,8 @@ SweetMaliUserClient::submit(struct sweet_panfrost_submit * request)
+ 	 */
+ 	const uint32_t ahead = MIN(sweet_mali_ahead(), (uint32_t) SWEET_AHEAD_MAX);
+ 	if (fAsync && ahead != 0) {
+-		uint64_t oldest = fAhead[fAheadAt % ahead], deadline;
++		/* 0179: one ring of SWEET_AHEAD_MAX whatever the limit: the chain sent `ahead` SUBMITs ago (the limit may change) */
++		uint64_t oldest = fAheadAt >= ahead ? fAhead[(fAheadAt - ahead) % SWEET_AHEAD_MAX] : 0, deadline;
+ 
+ 		if (oldest != 0 && !sweet_mali_fence_done(oldest)) {
+ 			if (fAheadWaits++ == 0) {
+@@ -926,9 +932,7 @@ SweetMaliUserClient::submit(struct sweet_panfrost_submit * request)
+ 		return kIOReturnNoResources;
+ 	}
+ 	fLast[fragment ? 0 : 1] = fence;
+-	if (ahead != 0) {
+-		fAhead[fAheadAt++ % ahead] = fence;
+-	}
++	fAhead[fAheadAt++ % SWEET_AHEAD_MAX] = fence;     /* 0179: always, so a limit set later finds the past */
+ 	/* what the chain may use: the buffers it names, and every imported one (they are not always named) */
+ 	for (uint32_t i = 0; i < count; i++) {
+ 		struct sweet_mali_buffer * b = buffer(handles[i]);

@@ -295,7 +295,7 @@ static void ab_apply(void)
 	char phase[80];
 	snprintf(phase, sizeof(phase), "%d-%s", index + 1, name);
 	setenv("SWEET_AB_PHASE", phase, 1);
-	/* the name's '+'-joined switches (metal7: nomemless is the default now, "memless" turns memoryless back on; metal8: fp16 too, "nofp16"; metal10: "noshadow" turns the GPU-scaled panel frames off) */
+	/* the name's '+'-joined switches (metal7: nomemless is the default now, "memless" turns memoryless back on; metal8: fp16 too, "nofp16"; metal10: "noshadow" turns the GPU-scaled panel frames off; metal11: "aheadN" sets the kernel's chains-ahead limit) */
 	char tokens[64];
 	snprintf(tokens, sizeof(tokens), "%s", name);
 	for (char *save = NULL, *t = strtok_r(tokens, "+", &save); t; t = strtok_r(NULL, "+", &save)) {
@@ -311,6 +311,12 @@ static void ab_apply(void)
 			unsetenv("SWEET_FP16");
 		else if (!strcmp(t, "noshadow"))
 			setenv("SWEET_NO_SHADOW", "1", 1);
+		else if (!strncmp(t, "ahead", 5) && t[5] >= '0' && t[5] <= '9') {
+			/* metal11: kernel 0179's chains-ahead limit for this phase (sysctl sweetmali.ahead, 0..128) */
+			int n = atoi(t + 5);
+			int rc = sysctlbyname("sweetmali.ahead", NULL, NULL, &n, sizeof(n));
+			sm2_log("abtest: chains ahead %d: %s", n, rc == 0 ? "set" : strerror(errno));
+		}
 		else if (!strcmp(t, "shadow"))
 			unsetenv("SWEET_NO_SHADOW");
 	}
