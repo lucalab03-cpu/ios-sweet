@@ -149,12 +149,34 @@ static void ca_plain_framebuffer(void)
 		CFRelease(deep);
 }
 
+/*
+ * metal14 (fetchult62): where a Metal process's start goes. AegirPoster is killed 5 s after exec ("extension check-in
+ * timeout", 54 launches) and the Metal device took 2.7 s to open in it, 4-8 s in Settings, Messages and Safari; the GPU
+ * was opened ~3 s after exec. Milliseconds since the process's exec (kern.proc's start time) when the bundle loads, when
+ * the device is asked for, and how long loading PanVK takes before the runtime's own open.
+ */
+static double g_exec_ms = -1;           /* the process's exec, in CFAbsoluteTime milliseconds */
+static double ms_since_exec(void)
+{
+	if (g_exec_ms < 0) {
+		struct kinfo_proc kp;
+		size_t size = sizeof(kp);
+		int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid() };
+		g_exec_ms = 0;
+		if (sysctl(mib, 4, &kp, &size, NULL, 0) == 0 && size >= sizeof(kp)) {
+			struct timeval t = kp.kp_proc.p_starttime;
+			g_exec_ms = ((double)t.tv_sec - kCFAbsoluteTimeIntervalSince1970) * 1000.0 + t.tv_usec / 1000.0;
+		}
+	}
+	return g_exec_ms > 0 ? CFAbsoluteTimeGetCurrent() * 1000.0 - g_exec_ms : -1;
+}
+
 /* Metal validation failures abort by default; in allowed processes they are logged (5 = NSLog), as in ios-flame. */
 __attribute__((constructor)) static void sm2_loaded(void)
 {
 	if (!allowed())
 		return;
-	sm2_log("bundle loaded (allowed, uid %d)", getuid());
+	sm2_log("bundle loaded (allowed, uid %d), %.0f ms after exec", getuid(), ms_since_exec());
 	ca_plain_framebuffer();
 	void (*set)(unsigned, unsigned) = (void (*)(unsigned, unsigned))dlsym(RTLD_DEFAULT, "MTLFailureTypeSetErrorModeType");
 	for (unsigned t = 0; set && t < 5; t++)
@@ -240,6 +262,51 @@ ab_end_springboard(void)
 	free(procs);
 }
 
+/*
+ * metal14 (2026-12-04): Reduce Transparency (Settings > Accessibility > Display & Text Size) for one phase, token "rt".
+ * fetchult62: every frame of the home screen holds ~4 full-screen passes, one per blurred backdrop (CoreAnimation ends
+ * its pass at each one, samples what is under it and begins again, loading every tile), at ~4.5 ms each; with Reduce
+ * Transparency the backdrops are plain colours (a21s-ios27 forces it on for 60 fps on a G52 MP1). Set through
+ * libAccessibility here, as the switch in Settings does (its notification reaches SpringBoard and the apps); the
+ * user's own value is kept in /var/sweet/rt.orig the first time a phase changes it and put back by the first phase
+ * without the token, so a test leaves the setting as the user had it.
+ */
+static void ab_reduce_transparency(bool want)
+{
+	void *ax = dlopen("/usr/lib/libAccessibility.dylib", RTLD_LAZY);
+	void (*set)(unsigned char) = ax ? (void (*)(unsigned char))dlsym(ax, "_AXSSetEnhanceBackgroundContrastEnabled") : NULL;
+	unsigned char (*get)(void) = ax ? (unsigned char (*)(void))dlsym(ax, "_AXSEnhanceBackgroundContrastEnabled") : NULL;
+	int orig = -1;
+	FILE *f = fopen("/var/sweet/rt.orig", "r");
+	if (f) {
+		if (fscanf(f, "%d", &orig) != 1)
+			orig = -1;
+		fclose(f);
+	}
+	if (!want && orig < 0)
+		return;                 /* nothing was changed: the user's setting is untouched */
+	if (!set || !get) {
+		sm2_log("abtest: Reduce Transparency: libAccessibility has no setter (%p, %p)", (void *)set, (void *)get);
+		return;
+	}
+	int was = get();
+	if (want) {
+		if (orig < 0 && (f = fopen("/var/sweet/rt.orig", "w")) != NULL) {
+			fprintf(f, "%d\n", was);
+			fclose(f);
+			orig = was;
+		}
+		if (!was)
+			set(1);
+	} else {
+		if (was != orig)
+			set((unsigned char)orig);
+		unlink("/var/sweet/rt.orig");
+	}
+	sm2_log("abtest: Reduce Transparency %s: was %d, the user's %d, now %d", want ? "on for this phase" : "as the user had it",
+		was, orig, (int)get());
+}
+
 static void ab_apply(void)
 {
 	if (strncmp(getprogname(), "backboardd", 10) != 0)
@@ -297,9 +364,14 @@ static void ab_apply(void)
 	setenv("SWEET_AB_PHASE", phase, 1);
 	/* the name's '+'-joined switches (metal7: nomemless is the default now, "memless" turns memoryless back on; metal8: fp16 too, "nofp16"; metal10: "noshadow" turns the GPU-scaled panel frames off; metal11: "aheadN" sets the kernel's chains-ahead limit) */
 	char tokens[64];
+	bool want_rt = false, no_replay = false;        /* metal14: "rt" Reduce Transparency, "wait" no touch replay */
 	snprintf(tokens, sizeof(tokens), "%s", name);
 	for (char *save = NULL, *t = strtok_r(tokens, "+", &save); t; t = strtok_r(NULL, "+", &save)) {
-		if (!strcmp(t, "nomemless"))
+		if (!strcmp(t, "rt"))
+			want_rt = true;
+		else if (!strcmp(t, "wait"))
+			no_replay = true;
+		else if (!strcmp(t, "nomemless"))
 			setenv("SWEET_NO_MEMORYLESS", "1", 1);
 		else if (!strcmp(t, "memless"))
 			unsetenv("SWEET_NO_MEMORYLESS");
@@ -320,6 +392,7 @@ static void ab_apply(void)
 		else if (!strcmp(t, "shadow"))
 			unsetenv("SWEET_NO_SHADOW");
 	}
+	ab_reduce_transparency(want_rt);
 	long left = secs[index] > 0 ? start + secs[index] - now : 0;
 	sm2_log("abtest: phase %d of %d \"%s\" since %ld s ago, %s%ld s left (memoryless %s, framebuffer fetch %s, fp16 %s)", index + 1, count,
 		name, now - start, secs[index] > 0 ? "" : "the last, stays; ", left, getenv("SWEET_NO_MEMORYLESS") ? "off" : "on",
@@ -330,7 +403,9 @@ static void ab_apply(void)
 	unsigned long long us = mach_absolute_time() * tb.numer / tb.denom / 1000;
 	sm2_log("abtest: phase %d \"%s\" process start at %llu us (mach)", index + 1, name, us);
 	long replay_at = start + replay_delay - now;
-	if (replay_rounds > 0 && replay_at >= -5 && (secs[index] == 0 || replay_delay < secs[index])) {
+	if (no_replay && replay_rounds > 0) {
+		sm2_log("abtest: phase \"%s\" waits: no touch replay (token \"wait\")", name);
+	} else if (replay_rounds > 0 && replay_at >= -5 && (secs[index] == 0 || replay_delay < secs[index])) {
 		if (replay_at < 0)
 			replay_at = 0;
 		int rounds = replay_rounds;
@@ -422,6 +497,7 @@ static void start_telemetry(void)
 	static id device;
 	static dispatch_once_t once;
 	dispatch_once(&once, ^{
+		const double asked_ms = ms_since_exec();        /* metal14 */
 		/* metal7 (2026-12-02): no memoryless render targets by default. fetchult52, the same scripted touches: QuartzCore
 		 * then drops its memoryless scratch target from every pass, and the GPU's fragment time fell from 13.8 s to
 		 * 6.3 s in 79 s of replay, frames shown from ~37 to ~70 per 10 s. /var/sweet/memoryless gives it back. */
@@ -447,7 +523,17 @@ static void start_telemetry(void)
 		chmod("/var/sweet/m2v-cache", 0777);
 		snprintf(cache, sizeof(cache), "/var/sweet/m2v-cache/%s", getprogname());
 		mkdir(cache, 0777);
-		if (access(cache, W_OK) != 0) {
+		/* metal14: a sandboxed process may pass access(W_OK) and still be refused a new file (AegirPoster compiled the same
+		 * shaders at each of its 54 launches): a file made and removed is the test */
+		char probe[300];
+		snprintf(probe, sizeof(probe), "%s/.w%d", cache, getpid());
+		int pfd = open(probe, O_CREAT | O_WRONLY | O_TRUNC, 0666);
+		bool writable = pfd >= 0;
+		if (pfd >= 0) {
+			close(pfd);
+			unlink(probe);
+		}
+		if (!writable) {
 			char dir[256];
 			if (confstr(_CS_DARWIN_USER_CACHE_DIR, dir, sizeof(dir) - 8)) {
 				snprintf(cache, sizeof(cache), "%sm2v", dir);
@@ -501,6 +587,10 @@ static void start_telemetry(void)
 			getenv("SWEET_M2V_MESSAGES") ? getenv("SWEET_M2V_MESSAGES") : "off");
 		uint64_t registryID = 0;
 		IORegistryEntryGetRegistryEntryID(port, &registryID);
+		/* metal14: PanVK loaded here first, timed apart from the runtime's open (which then finds it loaded) */
+		CFAbsoluteTime tl = CFAbsoluteTimeGetCurrent();
+		void *panvk = dlopen(DRIVER, RTLD_NOW | RTLD_GLOBAL);
+		const double load_ms = (CFAbsoluteTimeGetCurrent() - tl) * 1000;
 		CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
 		@try {
 			device = native_bridge_metal_open(DRIVER, cache, registryID, missing);
@@ -510,6 +600,8 @@ static void start_telemetry(void)
 		}
 		sm2_log("device %s in %.0f ms (cache %s)%s%s", device ? [[device name] UTF8String] : "refused",
 			(CFAbsoluteTimeGetCurrent() - t0) * 1000, cache, device ? "" : ": ", device ? "" : nmb_last_error());
+		sm2_log("metal14: start: device asked %.0f ms after exec, PanVK loaded in %.0f ms%s, device open in %.0f ms, ready %.0f ms after exec",
+			asked_ms, load_ms, panvk ? "" : " (dlopen failed)", (CFAbsoluteTimeGetCurrent() - t0) * 1000, ms_since_exec());
 		/* metal6b: where the driver and PanVK are in this process, for naming a crash's addresses (symbolize.yml) */
 		for (uint32_t i = 0; i < _dyld_image_count(); i++) {
 			const char *path = _dyld_get_image_name(i);

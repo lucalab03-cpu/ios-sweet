@@ -54,6 +54,7 @@ static Timed gTimeResourceWait;
 static std::atomic<uint64_t> gResourceChecks,gResourceSkipped;
 static Timed gTimeSurfaceFlush;
 static std::atomic<uint64_t> gSurfaceFlushBytes,gSurfaceFlushDuplicates;
+static std::atomic<uint64_t> gSurfaceFlushSkipped,gSurfaceFlushSkippedBytes;   // metal14: display surfaces the display cleans itself
 struct EncodedWork {uint32_t passes,draws,dispatches,blits;uint64_t pixels;};
 struct CommitRecord {uint64_t committedUs=0,callbackUs=0,ageUs=0;int64_t scheduledUs=-1;uint32_t index=0;EncodedWork work={};
  uint64_t submitsAtCommit=0;uint32_t chains=0;};
@@ -255,9 +256,30 @@ static NBBuffer *surfaceBuffer(IOSurfaceRef surface,void *base,size_t bytes) {
  }
  return buffer;
 }
-static bool textureDescriptor(MTLTextureDescriptor *d,NmbTextureDescriptor *out) {
+/*
+ * metal14 (fetchult62): with XR10 (metal13, xr10.allow) AegirPoster gets past its abort and makes its pipelines, but metal2vulkan has
+ * no extended-range format (a21s-ios27, boot C: "NotImplemented(Format)"). As their SWEET_MTL2_DEXR=2: BGRA10_XR (552/553) and BGR10_XR
+ * (554/555) are held as BGRA8Unorm(_sRGB) in textures of device memory only (an IOSurface's or a buffer's layout is not ours to
+ * change), in views of them and in render pipelines' colour attachments; values past 1.0 are clamped (the panel shows 8 bits
+ * anyway). Only in a process given XR10; /var/sweet/nodexr turns it off.
+ */
+static bool xr10Allowed();
+static int gDexr=-1;
+static MTLPixelFormat dexr(MTLPixelFormat f) {
+ if(gDexr<0)gDexr=xr10Allowed() && access("/var/sweet/nodexr",F_OK)!=0;
+ if(!gDexr)return f;
+ switch((unsigned long)f){case 552:case 554:return MTLPixelFormatBGRA8Unorm;case 553:case 555:return MTLPixelFormatBGRA8Unorm_sRGB;default:return f;}
+}
+static bool textureDescriptor(MTLTextureDescriptor *d,NmbTextureDescriptor *out,bool deviceMemory=false) {
  if(!d)return false;
- *out={(uint64_t)d.textureType,(uint64_t)d.pixelFormat,d.width,d.height,d.depth,d.mipmapLevelCount,d.sampleCount,d.arrayLength,(uint64_t)d.usage,(uint64_t)d.resourceOptions};
+ const MTLPixelFormat held=deviceMemory?dexr(d.pixelFormat):d.pixelFormat;
+ if(held!=d.pixelFormat) {
+  static std::atomic<int> said{0};
+  if(said++<8){char line[160];snprintf(line,sizeof line,"metal14: a %lux%lu texture of format %lu is held as %lu (no XR format here)",
+   (unsigned long)d.width,(unsigned long)d.height,(unsigned long)d.pixelFormat,(unsigned long)held);sm2_logs(line);}
+ }
+ const uint64_t usage=(uint64_t)d.usage|(held!=d.pixelFormat?(uint64_t)MTLTextureUsagePixelFormatView:0ULL);
+ *out={(uint64_t)d.textureType,(uint64_t)held,d.width,d.height,d.depth,d.mipmapLevelCount,d.sampleCount,d.arrayLength,usage,(uint64_t)d.resourceOptions};
  return true;
 }
 @implementation NBTexture
@@ -296,10 +318,12 @@ NB_RESOURCE_SPI
  return (id<MTLTexture>)view;
 }
 - (id<MTLTexture>)newTextureViewWithPixelFormat:(MTLPixelFormat)format {
+ if(!_surface && !_buffer)format=dexr(format);   // metal14: an XR view of a held texture
  return [self view:nmb_texture_new_view(_handle,format,0,nullptr,nullptr,true)];
 }
 - (id<MTLTexture>)newTextureViewWithPixelFormat:(MTLPixelFormat)format textureType:(MTLTextureType)type levels:(NSRange)levels slices:(NSRange)slices {
  const uint64_t l[2]={levels.location,levels.length},s[2]={slices.location,slices.length};
+ if(!_surface && !_buffer)format=dexr(format);
  return [self view:nmb_texture_new_view(_handle,format,type,l,s,false)];
 }
 - (void)replaceRegion:(MTLRegion)r mipmapLevel:(NSUInteger)level slice:(NSUInteger)slice withBytes:(const void *)bytes bytesPerRow:(NSUInteger)row bytesPerImage:(NSUInteger)image {
@@ -351,12 +375,32 @@ static void flushMapped(uintptr_t start,size_t length) {
   at=stop;
  }
 }
-static void flushSurfaces(NSMutableSet *surfaces,NSMutableSet *owners) {
+/*
+ * metal14 (fetchult62: backboardd cleaned and invalidated ~45 MB of surfaces a frame, 56 GB in one run, 5.4 s of its CPU):
+ *  - at completion only what the GPU may have written is invalidated (render targets, blit textures, textures bound to a
+ *    compute encoder or made for shader writes): a surface the GPU only sampled is unchanged in memory, and the CPU's
+ *    view of it with it;
+ *  - the surfaces the display shows are left alone at commit and at completion, where the kernel says it cleans and
+ *    invalidates each row itself just before reading it (0180, sysctl sweetmali.fbcaps bit 0): a target of this command
+ *    buffer whose surface is one of the last four swapped (the kernel's list) or one of the panel-sized shadows drawn
+ *    here, and which has the display's size. The CPU never writes those, so it has nothing to clean in them.
+ * /var/sweet/flushall: every surface as before.
+ */
+static unsigned displaySurfaceIds(uint32_t *ids,unsigned max,uint32_t sizes[4]);
+static void flushSurfaces(NSSet *surfaces,NSSet *owners,NSSet *written) {
  if(!surfaces.count && !owners.count)return;
  std::vector<std::pair<uintptr_t,size_t>> ranges;
  ranges.reserve(surfaces.count+owners.count);
- for(NBTexture *texture in surfaces)if(texture.surface)
+ uint32_t shown[16],sizes[4]={};const unsigned nShown=written.count?displaySurfaceIds(shown,16,sizes):0;
+ for(NBTexture *texture in surfaces)if(texture.surface) {
+  if(nShown && [written containsObject:texture] &&
+     ((texture.width==sizes[2] && texture.height==sizes[3]) || (texture.width==sizes[0] && texture.height==sizes[1]))) {
+   const uint32_t sid=IOSurfaceGetID(texture.surface);bool isShown=false;
+   for(unsigned i=0;i<nShown;i++)isShown|=shown[i]==sid;
+   if(isShown){gSurfaceFlushSkipped++;gSurfaceFlushSkippedBytes+=IOSurfaceGetAllocSize(texture.surface);continue;}
+  }
   ranges.emplace_back(reinterpret_cast<uintptr_t>(IOSurfaceGetBaseAddress(texture.surface)),IOSurfaceGetAllocSize(texture.surface));
+ }
  for(id owner in owners) {
   if([owner isKindOfClass:[NBBuffer class]])hostBufferRange(ranges,(NBBuffer *)owner);
   else if([owner isKindOfClass:[NBTexture class]] && !((NBTexture *)owner).surface)hostBufferRange(ranges,((NBTexture *)owner).buffer);
@@ -404,6 +448,17 @@ static NBTexture *textureOnBuffer(NBBuffer *buffer,MTLTextureDescriptor *d,NSUIn
 @implementation NBFunction
 - (void)dealloc {nmb_function_release(_handle);}
 - (MTLFunctionOptions)options {return MTLFunctionOptionNone;}
+// metal14: the rest of MTLFunction, now that the class says it conforms (native_bridge_metal_open): Metal logged "vertexFunction is not
+// a MTLFunction." and "fragmentFunction is not a MTLFunction." (NSLog) at every pipeline descriptor (AegirPoster: 618 in 54 launches).
+- (MTLPatchType)patchType {return MTLPatchTypeNone;}
+- (NSInteger)patchControlPointCount {return -1;}
+- (NSArray *)vertexAttributes {return @[];}
+- (NSArray *)stageInputAttributes {return @[];}
+- (NSDictionary *)functionConstantsDictionary {return @{};}
+- (id<MTLArgumentEncoder>)newArgumentEncoderWithBufferIndex:(NSUInteger)index {(void)index;return nil;}
+- (id<MTLArgumentEncoder>)newArgumentEncoderWithBufferIndex:(NSUInteger)index reflection:(MTLAutoreleasedArgument *)reflection {
+ (void)index;if(reflection)*reflection=nil;return nil;
+}
 @end
 // The target's own accessors of MTLFunctionConstantValues (as the offline frontend reads them); their ABI is checked before any call.
 @interface MTLFunctionConstantValues (NBOriginalConstantAccess)
@@ -604,6 +659,7 @@ static void notified(void *context,uint64_t value) {
  NSMutableArray *shadowSources;   // metal10: surface-backed targets of the presented size drawn by this command buffer
  std::vector<uint32_t> shadowPairs;   // metal10: {src, shadow} surface ids to name to the kernel once committed
  bool displayFrame;   // metal11: drew into a surface of the presented size (paceFrame at commit)
+ NSMutableSet *writtenSurfaces;   // metal14: surfaces the GPU may write in this command buffer (invalidated at completion)
 }
 @property(nonatomic) NmbCommandBuffer *handle;
 @property(nonatomic,strong) NBQueue *queue;
@@ -662,7 +718,10 @@ static void waitForResource(id resource) {
 - (void)texture:(id<MTLTexture>)texture index:(NSUInteger)index stage:(uint32_t)stage {
  if(texture && ![(id)texture isKindOfClass:[NBTexture class]]){[_commandBuffer refuse:@"foreign texture"];return;}
  if(texture)[_commandBuffer.resourceOwners addObject:texture];
- if(texture && [(NBTexture *)texture surface])[_commandBuffer.surfaces addObject:texture];
+ if(texture && [(NBTexture *)texture surface]) {
+  [_commandBuffer.surfaces addObject:texture];
+  if(stage==0 || (texture.usage&MTLTextureUsageShaderWrite))[_commandBuffer->writtenSurfaces addObject:texture];   // metal14
+ }
  [self check:nmb_encoder_set_texture(_handle,stage,texture?[(NBTexture *)texture handle]:nullptr,(uint32_t)index) what:"setTexture"];
 }
 - (void)sampler:(id<MTLSamplerState>)sampler index:(NSUInteger)index stage:(uint32_t)stage {
@@ -833,7 +892,7 @@ static void waitForResource(id resource) {
   id o=objects[i];
   if(![o isKindOfClass:[NBTexture class]]){[self.commandBuffer refuse:@"missing or foreign blit texture"];return false;}
   [self.commandBuffer.resourceOwners addObject:o];
-  if([(NBTexture *)o surface])[self.commandBuffer.surfaces addObject:o];
+  if([(NBTexture *)o surface]){[self.commandBuffer.surfaces addObject:o];[self.commandBuffer->writtenSurfaces addObject:o];}   // metal14: either end
  }
  return true;
 }
@@ -948,6 +1007,30 @@ static void paceFrame() {
   gPaceWindowUs=now;gPaceFrames=0;gPaceAnimated=0;gPaceAnimatedUs=0;for(auto &b:gPaceBands)b=0;
  }
 }
+// metal14: whether the display cleans and invalidates what it shows itself (kernel 0180, sysctl sweetmali.fbcaps bit 0), once.
+static bool displayCleansItself() {
+ static int caps=-1;
+ if(caps<0) {
+  unsigned v=0;size_t n=sizeof v;
+  caps=(sysctlbyname("sweetmali.fbcaps",&v,&n,nullptr,0)==0 && n==sizeof v)?(int)v:0;
+  if(access("/var/sweet/flushall",F_OK)==0)caps=0;
+  char line[96];snprintf(line,sizeof line,"metal14: the display %s what it shows (fbcaps %d)",(caps&1)?"cleans":"does not clean",caps);
+  sm2_logs(line);
+ }
+ return (caps&1)!=0;
+}
+// metal14: the surfaces the display reads -- the kernel's last four swapped and the shadows drawn here -- and the sizes {panel w, h,
+// presented w, h}; 0 where the display does not clean them itself (flushSurfaces then does, as before).
+static unsigned displaySurfaceIds(uint32_t *ids,unsigned max,uint32_t sizes[4]) {
+ if(!displayCleansItself())return 0;
+ std::lock_guard<std::mutex> lock(gShadowLock);
+ if(!shadowInfo())return 0;
+ unsigned n=0;
+ for(int i=0;i<4;i++)sizes[i]=gShadowInfo[i];
+ for(int i=4;i<8 && n<max;i++)if(gShadowInfo[i])ids[n++]=gShadowInfo[i];
+ for(ShadowEntry &e:gShadowEntries)for(int k=0;k<2 && n<max;k++)if(e.surface[k])ids[n++]=IOSurfaceGetID(e.surface[k]);
+ return n;
+}
 // With gShadowLock held. False: no shadows (off, no kernel answer, no pipeline).
 static bool shadowReady() {
  if(gShadowOn<0) {
@@ -993,6 +1076,9 @@ static bool shadowCandidate(NBTexture *texture,bool *displayFrame) {
  std::lock_guard<std::mutex> lock(gShadowLock);
  if(!shadowInfo() || texture.width!=gShadowInfo[2] || texture.height!=gShadowInfo[3])return false;
  *displayFrame=true;   // metal11: a frame for the display, shadow or not
+ // metal14 (kernel 0180): one to one (720x1604) or the centred crop (750x1624): the kernel gives the panel as the presented size,
+ // there is nothing to scale and no shadow to draw.
+ if(gShadowInfo[0]==gShadowInfo[2] && gShadowInfo[1]==gShadowInfo[3])return false;
  if(texture.pixelFormat!=MTLPixelFormatBGRA8Unorm && texture.pixelFormat!=MTLPixelFormatBGRA8Unorm_sRGB)return false;
  return shadowReady();
 }
@@ -1053,7 +1139,7 @@ static bool shadowCandidate(NBTexture *texture,bool *displayFrame) {
  }
 }
 - (instancetype)init {
- if((self=[super init])){_scheduledHandlers=[NSMutableArray array];_completedHandlers=[NSMutableArray array];_surfaces=[NSMutableSet set];_resourceOwners=[NSMutableSet set];_handlers=dispatch_group_create();_schedulingHandlers=dispatch_group_create();}
+ if((self=[super init])){_scheduledHandlers=[NSMutableArray array];_completedHandlers=[NSMutableArray array];_surfaces=[NSMutableSet set];writtenSurfaces=[NSMutableSet set];_resourceOwners=[NSMutableSet set];_handlers=dispatch_group_create();_schedulingHandlers=dispatch_group_create();}
  if(self)createdUs=nowUs();
  return self;
 }
@@ -1119,7 +1205,7 @@ static bool shadowCandidate(NBTexture *texture,bool *displayFrame) {
  auto attachment=[&](MTLRenderPassAttachmentDescriptor *a,NmbPassAttachment &out)->bool {
   if(!a.texture)return true;
   if(![(id)a.texture isKindOfClass:[NBTexture class]])return false;
-  NBTexture *texture=(NBTexture *)a.texture;if(texture.surface)[_surfaces addObject:texture];
+  NBTexture *texture=(NBTexture *)a.texture;if(texture.surface){[_surfaces addObject:texture];[writtenSurfaces addObject:texture];}
   [_resourceOwners addObject:texture];
   out.texture=texture.handle;out.level=a.level;out.slice=a.slice;out.depth_plane=a.depthPlane;out.load=a.loadAction;out.store=a.storeAction;
   return true;
@@ -1180,10 +1266,10 @@ static bool shadowCandidate(NBTexture *texture,bool *displayFrame) {
 }
 // After completion (or a refusal): invalidate the CPU's view of imported surfaces, then completed handlers, once.
 - (void)finish {
- flushSurfaces(_surfaces,_resourceOwners);
+ flushSurfaces(writtenSurfaces,_resourceOwners,writtenSurfaces);   // metal14: what the GPU may have written
  // Actual GPU completion (or a local refusal that never submitted) is the
  // release point. A retained completed command must not pin every old frame.
- [_surfaces removeAllObjects];[_resourceOwners removeAllObjects];
+ [_surfaces removeAllObjects];[writtenSurfaces removeAllObjects];[_resourceOwners removeAllObjects];
  @synchronized(gInFlight){[gInFlight removeObject:self];}
  NSArray *completedHandlers;
  @synchronized(self){
@@ -1214,7 +1300,7 @@ static bool shadowCandidate(NBTexture *texture,bool *displayFrame) {
  dispatch_group_enter(_schedulingHandlers);
  @synchronized(gInFlight){[gInFlight addObject:self];}
  if(!self.encodeFailure) {
-  flushSurfaces(_surfaces,_resourceOwners);
+  flushSurfaces(_surfaces,_resourceOwners,writtenSurfaces);
   // Completion owns this reference; the runtime orders the non-owning scheduled callback before it.
   void *context=(__bridge_retained void *)self;
   if(nmb_command_buffer_on_completed(_handle,completed,context) &&
@@ -1285,6 +1371,10 @@ static void completed(void *context) {
 // ---- the device ----
 template <typename T> static T failWith(NSError **error,NSString *what,T value) {
  noteProblem([NSString stringWithFormat:@"%@: %@",what,lastError()]);
+ // metal14: said in the log too (AegirPoster's refusals left no line), the first 24 and every 100th after
+ static std::atomic<uint64_t> failures{0};
+ const uint64_t n=++failures;
+ if(n<=24 || n%100==0)sm2_logs([NSString stringWithFormat:@"native-metal: %@ refused (#%llu): %@",what,(unsigned long long)n,lastError()].UTF8String);
  if(error)*error=nbError([NSString stringWithFormat:@"%@: %@",what,lastError()]);
  return value;
 }
@@ -1369,7 +1459,7 @@ static bool renderDescriptor(MTLRenderPipelineDescriptor *d,NmbRenderPipelineDes
  p->vertex=[(NBFunction *)d.vertexFunction handle];p->fragment=d.fragmentFunction?[(NBFunction *)d.fragmentFunction handle]:nullptr;
  for(unsigned i=0;i<8;i++) {
   MTLRenderPipelineColorAttachmentDescriptor *a=d.colorAttachments[i];
-  p->colors[i]={(uint64_t)a.pixelFormat,(uint64_t)a.writeMask,(uint64_t)a.blendingEnabled,(uint64_t)a.sourceRGBBlendFactor,(uint64_t)a.destinationRGBBlendFactor,
+  p->colors[i]={(uint64_t)dexr(a.pixelFormat),(uint64_t)a.writeMask,(uint64_t)a.blendingEnabled,(uint64_t)a.sourceRGBBlendFactor,(uint64_t)a.destinationRGBBlendFactor,
       (uint64_t)a.rgbBlendOperation,(uint64_t)a.sourceAlphaBlendFactor,(uint64_t)a.destinationAlphaBlendFactor,(uint64_t)a.alphaBlendOperation};
  }
  p->depth_format=d.depthAttachmentPixelFormat;p->stencil_format=d.stencilAttachmentPixelFormat;p->samples=d.rasterSampleCount;
@@ -1420,7 +1510,7 @@ static bool renderDescriptor(MTLRenderPipelineDescriptor *d,NmbRenderPipelineDes
  return [self bufferWithLength:length options:options offset:offset];
 }
 - (id<MTLTexture>)textureWithDescriptor:(MTLTextureDescriptor *)d offset:(uint64_t)offset {
- NmbTextureDescriptor descriptor;if(!textureDescriptor(d,&descriptor))return nil;
+ NmbTextureDescriptor descriptor;if(!textureDescriptor(d,&descriptor,true))return nil;
  NmbTexture *handle=nmb_heap_new_texture(_handle,&descriptor,offset);
  if(!handle){NBLOG(@"native-metal: heap texture refused: %@",lastError());return nil;}
  NBTexture *texture=[NBTexture new];texture.handle=handle;nmb_texture_describe(handle,&descriptor);texture.descriptor=descriptor;
@@ -1715,7 +1805,7 @@ static char sweetMemoryOwnerKey;
  return (id<MTLBuffer>)buffer;
 }
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d {
- NmbTextureDescriptor descriptor;if(!textureDescriptor(d,&descriptor))return nil;
+ NmbTextureDescriptor descriptor;if(!textureDescriptor(d,&descriptor,true))return nil;
  NmbTexture *handle=nmb_texture_new(gDevice,&descriptor);noteFormat((uint32_t)descriptor.format,handle!=nullptr);
  if(!handle){NBLOG(@"native-metal: texture refused: %@",lastError());return nil;}
  NBTexture *texture=[NBTexture new];texture.handle=handle;nmb_texture_describe(handle,&descriptor);texture.descriptor=descriptor;return (id<MTLTexture>)texture;
@@ -1824,6 +1914,56 @@ static char sweetMemoryOwnerKey;
  NmbDepthStencil *handle=nmb_depth_stencil_new(gDevice,&s);
  if(!handle){NBLOG(@"native-metal: depth/stencil state refused: %@",lastError());return nil;}
  NBDepthStencil *state=[NBDepthStencil new];state.handle=handle;return (id<MTLDepthStencilState>)state;
+}
+// metal14 (fetchult62): the asynchronous forms. Without them _MTLDevice's own ran (made for Apple's GPUs), and AegirPoster drew with
+// pipelines that were not this driver's ("command buffer refused: foreign render pipeline", 52 of its 54 launches). Made on a queue
+// of their own as Metal does, so the caller's thread (an extension's main thread, which has 5 s to check in) goes on meanwhile.
+static dispatch_queue_t pipelineQueue() {
+ static dispatch_queue_t queue;static dispatch_once_t once;
+ dispatch_once(&once,^{queue=dispatch_queue_create("sweet.metal.pipelines",
+   dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_CONCURRENT,QOS_CLASS_USER_INITIATED,0));});
+ return queue;
+}
+- (void)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)d completionHandler:(MTLNewRenderPipelineStateCompletionHandler)handler {
+ MTLRenderPipelineDescriptor *copy=[d copy];id device=self;
+ dispatch_async(pipelineQueue(),^{
+  NSError *error=nil;id<MTLRenderPipelineState> state=[(id<MTLDevice>)device newRenderPipelineStateWithDescriptor:copy error:&error];
+  if(handler)handler(state,error);
+ });
+}
+- (void)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)d options:(MTLPipelineOption)options
+                           completionHandler:(MTLNewRenderPipelineStateWithReflectionCompletionHandler)handler {
+ MTLRenderPipelineDescriptor *copy=[d copy];id device=self;
+ dispatch_async(pipelineQueue(),^{
+  NSError *error=nil;
+  id<MTLRenderPipelineState> state=[(id<MTLDevice>)device newRenderPipelineStateWithDescriptor:copy options:options reflection:nil error:&error];
+  if(handler)handler(state,nil,error);
+ });
+}
+- (void)newComputePipelineStateWithFunction:(id<MTLFunction>)function completionHandler:(MTLNewComputePipelineStateCompletionHandler)handler {
+ id device=self;
+ dispatch_async(pipelineQueue(),^{
+  NSError *error=nil;id<MTLComputePipelineState> state=[(id<MTLDevice>)device newComputePipelineStateWithFunction:function error:&error];
+  if(handler)handler(state,error);
+ });
+}
+- (void)newComputePipelineStateWithFunction:(id<MTLFunction>)function options:(MTLPipelineOption)options
+                          completionHandler:(MTLNewComputePipelineStateWithReflectionCompletionHandler)handler {
+ id device=self;
+ dispatch_async(pipelineQueue(),^{
+  NSError *error=nil;
+  id<MTLComputePipelineState> state=[(id<MTLDevice>)device newComputePipelineStateWithFunction:function options:options reflection:nil error:&error];
+  if(handler)handler(state,nil,error);
+ });
+}
+- (void)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)d options:(MTLPipelineOption)options
+                            completionHandler:(MTLNewComputePipelineStateWithReflectionCompletionHandler)handler {
+ MTLComputePipelineDescriptor *copy=[d copy];id device=self;
+ dispatch_async(pipelineQueue(),^{
+  NSError *error=nil;
+  id<MTLComputePipelineState> state=[(id<MTLDevice>)device newComputePipelineStateWithDescriptor:copy options:options reflection:nil error:&error];
+  if(handler)handler(state,nil,error);
+ });
 }
 @end
 
@@ -1948,6 +2088,8 @@ extern "C" id native_bridge_metal_open(const char *loader,const char *cache,uint
  // MTLTextureImplementation." on every miss (~600 lines/s from backboardd while scrolling).
  {Protocol *tp=objc_getProtocol("MTLTextureImplementation");if(tp)class_addProtocol([NBTexture class],tp);
   NBLOG(@"native-metal: MTLTextureImplementation %s",tp?([NBTexture conformsToProtocol:tp]?"adopted":"not adopted"):"missing");}
+ // metal14: functions, the same way (Metal's descriptor setters check MTLFunction and NSLog every miss)
+ class_addProtocol([NBFunction class],@protocol(MTLFunction));
  objc_registerClassPair(cls);
  gDeviceObject=[cls new];
  return gDeviceObject;
@@ -2085,6 +2227,7 @@ extern "C" size_t native_bridge_metal_telemetry(char *out,size_t size) {
  row("J surface cache n=%llu bytes=%llu dup=%llu us=%llu max=%llu clamped=%llu",(unsigned long long)gTimeSurfaceFlush.count.load(),
   (unsigned long long)gSurfaceFlushBytes.load(),(unsigned long long)gSurfaceFlushDuplicates.load(),
   (unsigned long long)gTimeSurfaceFlush.total.load(),(unsigned long long)gTimeSurfaceFlush.slowest.load(),(unsigned long long)gFlushClamped.load());
+ row("J surface cache shown-left n=%llu bytes=%llu",(unsigned long long)gSurfaceFlushSkipped.load(),(unsigned long long)gSurfaceFlushSkippedBytes.load());
  // The runtime's VkPipeline makings (the creation log, METAL2VULKAN_LOG_PIPELINES; they happen at draws, not at the state's creation) and
  // its shader cache: where the driver's compile time goes.
  if(gDevice) {

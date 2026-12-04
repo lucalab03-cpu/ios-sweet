@@ -2864,3 +2864,72 @@ shader-compile stutter).
   AegirPoster), never to backboardd; (2) pace bands <=17, <=34, <=50, <=67, <=100, <=200, idle, "moving fps" over gaps
   <= 200 ms. Test: drop-metal13 abtest "170 base;170 noshadow;0 base;replay 45 10" (shadows again, now GPU-bound),
   payload-metal12; then Settings -> Wallpaper -> Astronomy.
+
+### 2026-12-04 19:50 — Research for the big round (hackios.appaiproxy.com tracker, a21s-ios27, viva-gpu, A32)
+- hackios.appaiproxy.com ("iOSOnAnd"): 305 phones, 619 repos; ios-sweet is the base of 35 phones (+11 as a second base);
+  this repo is listed as Moto G05 (Helio G81 Extreme, Mali-G52 MC2), GPU/Metal in progress. Same-GPU entries: Redmi
+  Note 9 (G85, G52 MC2) Dracen-W/MaliMetal = PanVK + metal2vulkan + AdrenoMetal frontend like ours, README still
+  "preparatory" (reddit: 40-50 fps); Galaxy A32 (G52 MC2) Luminous418/hakios-a32: other Metal runtime (y2sios),
+  ~26 fps home; Infinix HOT 20 (MT6768) oosexgang/hakios-mt6768 not readable (private).
+- **ElfariaKensington/a21s-ios27** (Exynos 850, Mali-G52 **MP1**, iOS 27): "up to 60 swaps/s" with: native canvas
+  720x1600 @2 (360x800 pt, `sweetfb_lw/lh`, 1:1 copy < 0.6 ms); CABackdropLayer `scale`/`setScale:`/default clamped
+  to 0.25 (hook in their Metal bundle's constructor and in an injected dylib); Reduce Transparency forced on in
+  SpringBoard (`_AXSSetEnhanceBackgroundContrastEnabled(1)`); XR formats held as BGRA8 (`SWEET_MTL2_DEXR=2`);
+  `SWEET_MTL2_FLUSH=2` (no user-space cache flush of swap surfaces; the presenter invalidates per band).
+- **Nik300/viva-gpu** (Redmi Note 11 Pro, Mali-G57 MC2, own Metal driver on Gallium Panfrost, docs in Italian):
+  home swipe 26.4-27.5 ms (~37 fps), GPU 90-93 % busy: **fill-rate bound** (~30 full-screen blended layers a frame;
+  a CA frame = 4 full-screen load+store segments, each closed by a background blur, + 8-9 blur passes; every draw has
+  a full-screen scissor). Their plan: P1 CPU boost on UI activity (Settings scroll 42.9 -> 32.7 ms; ours is pinned at
+  performance already), P2 contiguous pages for **direct scanout** (no CPU copy, a frame less latency), P4 **draw
+  bounds from the vertices -> smaller render areas**, P5 first constant draw -> clear, P6 pitch 64. Verdict: home with
+  blur ~45-48 fps at best on that GPU; 60 fps reachable in app scenes.
+- A32 notes: at 720x1600 @3 (240 pt) the status bar breaks (test carrier capsule); nearest-neighbour scaling doubled
+  their fps vs bilinear (scaling cost); command-mode DSI transfer 11 ms of 16.7.
+- Big-round plan (after metal13): native 720x1604 @2 (user chose native), backdrop clamp 0.25, flush skip for display
+  surfaces; next: draw bounds -> render area, direct scanout on the MT6768 OVL once the surfaces are panel-sized.
+
+### 2026-12-04 21:00 — metal13 observed (fetchult62); metal14 = the big round (kernel 0180 + driver)
+- Boot payload-metal12 + drop-metal13, abtest "170 base;170 noshadow;0 base;replay 45 10". Replay 1 (base, shadows):
+  frames shown 105-115 per 10 s (metal12: 104-113), presenter GPU wait ~30 ms, 256-chain windows GPU busy median 0.83;
+  pace while moving **25-28 fps** (most frames 17-67 ms apart). Replay 2 (noshadow): 100-113 shown, GPU wait ~20 ms.
+  **Shadows on or off: the same frames** (the GPU is the limit; the scale costs 2.26 ms of GPU or 13 ms of CPU).
+  Replays 2 and 3 are not clean: AegirPoster relaunched every 5 s meanwhile (PosterBoard 113 % of a CPU, AegirPoster 50 %).
+- passprofile: 828x1792 **load** passes 687 x 4.5 ms (3.1 s), the 720x1604 shadow pass 271 x 2.26 ms, 828x1792 clear
+  45 x 11.4 ms. Per shown frame ~4.2 full-screen load passes (one per backdrop segment).
+- **AegirPoster with XR10: no more abort**; it makes its pipelines, then every launch is **SIGKILLed 5.0 s after exec,
+  "extension check-in timeout" (ns 7 = LIBXPC, code 3), 54 times**: exec -> GPU opened ~3 s, "device in 2.6-3.3 s",
+  pipelines made, and at the kill its thread is in PanVK's compiler (SweetMTLDriver+0x4ca738 -> +0x3b1680 -> panvk
+  +0x35bd04/+0x362688 -> +0x51618 -> compiler). 52 launches also had "command buffer refused: foreign render pipeline"
+  (the asynchronous pipeline methods were not ours: _MTLDevice's ran). Metal NSLogged "vertexFunction is not a
+  MTLFunction." 618 times (our function class did not say it conforms; mtltest's stderr has the same).
+- **Metal device open: 4-8 s in apps** (Preferences 5.3-8.8 s, MobileSMS 4.7-5.9, MobileSafari 3.9-6.1, PosterBoard
+  4.3-8.5, backboardd ~2 s, mtltest 0.55). Every PanVK device makes two PANFROST_BO_HEAP buffers, 128 MB (tiler heap)
+  and 137 MB (144,000,000 B), which SweetMali makes, wires, maps and cleans whole at CREATE_BO (Linux grows them on
+  fault): 265 MB per Metal process.
+- **Surface cache maintenance**: backboardd's J row: 56 GB cleaned+invalidated in 39340 flushes, 5.4 s of CPU (~45 MB a
+  frame): every surface of a command buffer at commit and again at completion, the display's own included.
+- No new crashes (assetsd SIGABRT x8 and contextstored x1, as before).
+- History checked for native: 360x800 pt gave the red "rdar:45025538" status bar (0061, no visual provider); payload-u
+  (750x1624 crop, 2026-11-26) gave a black lock screen but kept the ADT canvas 828x1792 and subtype 1792 (inconsistent).
+- **metal14** (big round):
+  - kernel **0180**: SweetFramebuffer publishes the presented size in every mode (panel = presented when unscaled: no
+    shadows, the driver still counts display frames) and notes unscaled swaps in the shown list; the presenter cleans
+    and invalidates every source row (DC CIVAC) before reading it, scaled or not, and says so (sysctl
+    sweetmali.fbcaps = 1); SweetHID maps touches into a sweetfb_w/h crop (750x1624: +15, +10), sweetfb_w/h make the
+    touch non-native as in the framebuffer; SweetMali logs the cost of each buffer of >= 32 MB (pages, GPU tables,
+    cleaning) and, when a HEAP buffer goes, how much of it the GPU wrote (first 256 B of each 4 KB page); the
+    opening process's name on "a client opened the GPU".
+  - driver: no shadow when unscaled (pace still counted); at completion only written surfaces are invalidated (targets,
+    blits, compute/shader-write textures); display surfaces (kernel's shown list + our shadows, display-sized, targets)
+    skipped at commit and completion when fbcaps bit 0 (`/var/sweet/flushall` = as before); J row "shown-left".
+    abtest tokens **rt** (Reduce Transparency for the phase through libAccessibility, the user's value kept in
+    /var/sweet/rt.orig and put back) and **wait** (no touch replay). AegirPoster: async pipeline methods (render and
+    compute, on a queue of their own), XR formats 552-555 held as BGRA8Unorm(_sRGB) in device-memory textures, their
+    views and pipeline attachments (xr10.allow processes; `/var/sweet/nodexr`), NBFunction conforms to MTLFunction,
+    refused pipelines logged (24 + every 100th), start timings ("bundle loaded ... ms after exec", "metal14: start:
+    device asked / PanVK loaded / device open / ready ... ms after exec"), the cache dir tested by making a file.
+  - payloads from the 0180 kernel: **750x1624 @2 crop** (ADT canvas 750x1624, /product/artwork-device-subtype 2436,
+    sweetfb_crop=1, ppi 326) = recommended; **720x1604 @2 native** (canvas 720x1604, subtype 1792; red status bar
+    risk); **828x1792** fallback. All keep sweetmaliahead=64.
+  - test: drop-metal14 abtest "120 wait;170 base;170 rt;0 base;replay 45 10" (the first 120 s to set a plain
+    wallpaper), then Settings, Messages, Safari once each, then Astronomy for ~1 min, back to a plain wallpaper, fetch.

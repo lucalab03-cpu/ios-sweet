@@ -1,0 +1,276 @@
+diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
+index 706f4fa..525316b 100644
+--- a/bsd/dev/sweet_mali.c
++++ b/bsd/dev/sweet_mali.c
+@@ -1727,4 +1727,14 @@ SYSCTL_PROC(_sweetmali, OID_AUTO, ahead, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYB
+ SYSCTL_PROC(_sweetmali, OID_AUTO, fbshadow, CTLTYPE_OPAQUE | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, NULL, 0,
+     sysctl_fbshadow, "S", "panel shadows of presented surfaces (patch 0156)");
+ 
++/*
++ * Patch 0180 (metal14, fetchult62: backboardd cleaned and invalidated ~45 MB of surfaces a frame, 56 GB in one run):
++ * what the display does that a program need not, sysctl sweetmali.fbcaps (read-only). Bit 0: the presenter cleans and
++ * invalidates each source row (DC CIVAC) just before it reads it, so the GPU-drawn surfaces it shows need no cache
++ * maintenance in the program that drew them (SweetMTLDriver leaves them out at commit and at completion).
++ */
++static unsigned int sweet_fb_caps = 1;
++SYSCTL_UINT(_sweetmali, OID_AUTO, fbcaps, CTLFLAG_RD | CTLFLAG_LOCKED, &sweet_fb_caps, 0,
++    "the display's own cache maintenance of what it shows (patch 0180)");
++
+ #endif /* ARM64_BOARD_CONFIG_SWEET */
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index d2c9105..4a0d326 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -49,6 +49,8 @@ extern "C" bool sweet_mali_fences_wait(const uint64_t *fences, uint32_t count, b
+ /* bsd/dev/sweet_mali.c: panel-sized shadows of presented surfaces, drawn by the GPU (patch 0156) */
+ extern "C" void sweet_fb_shadow_dims(uint32_t pw, uint32_t ph, uint32_t lw, uint32_t lh);
+ extern "C" uint32_t sweet_fb_shadow_take(uint32_t src);
++/* bsd/dev/sweet_mali.c: DC CIVAC by address (patch 0180: a source row out of the caches before it is read) */
++extern "C" void sweet_mali_to_memory(const void *start, uint64_t size);
+ static uint32_t sweet_fb_shadow_used, sweet_fb_shadow_scaled;
+ static int sweet_fb_keep_older = 1;     /* 0176: boot-arg sweetfb_keep=0 = the presenter as before */
+ 
+@@ -368,6 +370,13 @@ AppleCLCD::start(IOService *provider)
+ 	fScale = (!native && !crop && (fLogicalW != fWidth || fLogicalH != fHeight) && fWidth <= 2048);
+ 	if (fScale) {
+ 		sweet_fb_shadow_dims(fWidth, fHeight, fLogicalW, fLogicalH);   /* 0156 */
++	} else {
++		/*
++		 * Patch 0180 (metal14): one to one (sweetfb_w/h = the panel's 720x1604) or the centred crop (750x1624,
++		 * sweetfb_crop=1): the driver still learns the presented size, which is how it counts display frames
++		 * (metal13's pacing line), with the panel given as that same size: nothing to scale, so no GPU shadows.
++		 */
++		sweet_fb_shadow_dims(fLogicalW, fLogicalH, fLogicalW, fLogicalH);
+ 	}
+ 	if (fScale) {
+ 		fOffX = fOffY = 0;
+@@ -924,6 +933,7 @@ sweet_fb_row_load(uintptr_t base, uint32_t bpr, int32_t r, uint32_t pixels, int3
+ 		}
+ 	}
+ 	int v = sweet_fb_row_y[0] == keep ? 1 : 0;
++	sweet_mali_to_memory((const void *)(base + (uint64_t)r * bpr), (uint64_t)pixels * 4);  /* 0180 */
+ 	memcpy(sweet_fb_row[v], (const void *)(base + (uint64_t)r * bpr), (size_t)pixels * 4);
+ 	sweet_fb_row_y[v] = r;
+ 	return sweet_fb_row[v];
+@@ -1133,8 +1143,10 @@ AppleCLCD::present(const uint8_t *rec)
+ 			    p->elementHeight == 1 && (p->bytesPerElement == 4 || p->bytesPerElement == 0) && p->memory != NULL &&
+ 			    (uint64_t)p->offset + (uint64_t)p->bytesPerRow * (fHeight - 1) + (uint64_t)fWidth * 4 <= p->memory->getLength()) {
+ 				for (uint32_t y = 0; y < fHeight; y++) {
+-					memcpy((void *)(fPixels + (uint64_t)y * fRowBytes),
+-					    (const void *)(psrc + p->offset + (uint64_t)y * p->bytesPerRow), (size_t)fWidth * 4);
++					const void *row = (const void *)(psrc + p->offset + (uint64_t)y * p->bytesPerRow);
++
++					sweet_mali_to_memory(row, (uint64_t)fWidth * 4);        /* 0180 */
++					memcpy((void *)(fPixels + (uint64_t)y * fRowBytes), row, (size_t)fWidth * 4);
+ 				}
+ 				flushPanel(0, fHeight);
+ 				if (sweet_fb_shadow_used++ == 0) {
+@@ -1148,6 +1160,11 @@ AppleCLCD::present(const uint8_t *rec)
+ 			s->release();
+ 			continue;
+ 		}
++		/*
++		 * Patch 0180: the swap noted, unscaled too -- the kernel's list of the last four surfaces shown (sysctl
++		 * sweetmali.fbshadow) is how the driver knows which of its targets the display reads, and cleans itself.
++		 */
++		(void)sweet_fb_shadow_take(id);
+ 		/* Logical (presented) display coordinates -> panel coordinates. */
+ 		dx -= fOffX;
+ 		dy -= fOffY;
+@@ -1181,9 +1198,10 @@ AppleCLCD::present(const uint8_t *rec)
+ 		}
+ 		if (src != 0 && bpe == 4) {
+ 			for (int32_t y = 0; y < h; y++) {
+-				memcpy((void *)(fPixels + (uint64_t)(dy + y) * fRowBytes + (uint64_t)dx * 4),
+-				    (const void *)(src + s->offset + (uint64_t)(sy + y) * s->bytesPerRow + (uint64_t)sx * 4),
+-				    (size_t)w * 4);
++				const void *row = (const void *)(src + s->offset + (uint64_t)(sy + y) * s->bytesPerRow + (uint64_t)sx * 4);
++
++				sweet_mali_to_memory(row, (uint64_t)w * 4);     /* 0180 */
++				memcpy((void *)(fPixels + (uint64_t)(dy + y) * fRowBytes + (uint64_t)dx * 4), row, (size_t)w * 4);
+ 			}
+ 			flushPanel((uint32_t)dy, (uint32_t)(dy + h));
+ 		}
+diff --git a/iokit/Kernel/arm/SweetMali.cpp b/iokit/Kernel/arm/SweetMali.cpp
+index 0e83f7b..6ea00b2 100644
+--- a/iokit/Kernel/arm/SweetMali.cpp
++++ b/iokit/Kernel/arm/SweetMali.cpp
+@@ -174,6 +174,7 @@ struct sweet_mali_buffer {
+ 	uint64_t address, size;
+ 	bool readOnly;                          /* imported pages the caller may only read */
+ 	bool freeing;                           /* GEM_CLOSE waits for the chains that may use it (job queue) */
++	bool heap;                              /* 0180: made with PANFROST_BO_HEAP (Mesa's "allocate on fault") */
+ 	uint64_t used[2];                       /* the newest chain on each slot that named it, or 0 */
+ };
+ 
+@@ -255,6 +256,7 @@ class SweetMaliUserClient : public IOUserClient
+ 		uint64_t size, address;         /* address: still in the GPU's tables, handed out again with the memory */
+ 	} fFree[SWEET_MALI_FREE];
+ 	bool                       fImportedStored;     /* 0173: the imported pages are in memory for the chains queued since */
++	char                       fName[24];   /* 0180: the process that opened it, for the heap lines */
+ 
+ 	struct sweet_mali_buffer * buffer(uint32_t handle);
+ 	void freeBuffer(struct sweet_mali_buffer * b);
+@@ -288,7 +290,8 @@ SweetMaliUserClient::start(IOService * provider)
+ 		IOLog("SweetMali: a client could not be started\n");
+ 		return false;
+ 	}
+-	IOLog("SweetMali: a client opened the GPU\n");
++	proc_selfname(fName, sizeof(fName));   /* 0180: start() runs in the opening process */
++	IOLog("SweetMali: a client opened the GPU (%s)\n", fName);
+ 	fBuffers = IONewZeroData(struct sweet_mali_buffer, SWEET_MALI_BUFFERS);
+ 	fSyncobjs = IONewZeroData(struct sweet_syncobj, SWEET_MALI_SYNCOBJS);
+ 	fImported = IONewZeroData(uint16_t, SWEET_MALI_BUFFERS);
+@@ -307,6 +310,59 @@ SweetMaliUserClient::buffer(uint32_t handle)
+ 	return &fBuffers[handle - 1];
+ }
+ 
++/*
++ * Patch 0180 (metal14, fetchult62): PanVK makes its tiler heap (128 MB) and a second buffer of 137 MB with
++ * PANFROST_BO_HEAP -- Mesa's "allocate on fault": Linux's panfrost backs such a buffer 2 MB at a time as the GPU first
++ * touches it. Here every byte is made, wired, entered into the GPU's tables and cleaned out of the caches at CREATE_BO:
++ * 265 MB in every Metal process (backboardd, SpringBoard, PosterBoard, each app, every AegirPoster launch), and the
++ * Metal device took 2.7-8 s to open in the apps. Two measurements before they are backed lazily:
++ *  - what making a big buffer costs (pages, GPU tables, cleaning), the first 32 of 32 MB or more a boot;
++ *  - how much of a heap buffer the GPU wrote, when it goes (GEM_CLOSE, or its process ends): the first 256 bytes of
++ *    each 4 KB GPU page are looked at (cleaned out of the caches first: the GPU wrote to memory), and a page with a
++ *    byte that is not zero was written. One line a buffer, the first 48 a boot.
++ */
++static uint32_t gSweetBigBuffers, gSweetHeapScans;
++
++static uint64_t
++sweet_mali_ms(uint64_t from, uint64_t to)
++{
++	uint64_t ns = 0;
++
++	absolutetime_to_nanoseconds(to > from ? to - from : 0, &ns);
++	return ns / 1000000;
++}
++
++static void
++sweet_mali_heap_scan(const struct sweet_mali_buffer * b, const char * who)
++{
++	if (b->memory == NULL || gSweetHeapScans >= 48) {
++		return;
++	}
++	const uint8_t * base = (const uint8_t *) b->memory->getBytesNoCopy();
++	if (base == NULL) {
++		return;
++	}
++	uint64_t pages = b->size / 4096, written = 0, top = 0, t0 = mach_absolute_time();
++
++	for (uint64_t p = 0; p < pages; p++) {
++		const uint64_t * w = (const uint64_t *)(base + p * 4096);
++		uint64_t any = 0;
++
++		sweet_mali_to_memory(w, 256);
++		for (int i = 0; i < 32; i++) {
++			any |= w[i];
++		}
++		if (any != 0) {
++			written++;
++			top = p + 1;
++		}
++	}
++	gSweetHeapScans++;
++	IOLog("SweetMali: a heap buffer of %llu MB goes (%s): the GPU wrote up to %llu KB of it, %llu of its %llu pages of "
++	    "4 KB; looked at in %llu ms (0180)\n", b->size >> 20, who, top * 4, written, pages,
++	    sweet_mali_ms(t0, mach_absolute_time()));
++}
++
+ /*
+  * With the lock held. Without the queue every job had finished before its call returned. With it, the chains that
+  * named the buffer (all of the client's, if it ever sent a SUBMIT naming none) are let finish first, the lock let
+@@ -348,6 +404,9 @@ SweetMaliUserClient::freeBuffer(struct sweet_mali_buffer * b)
+ 		b->imported->complete();
+ 		b->imported->release();
+ 	} else if (b->memory != NULL) {
++		if (b->heap) {
++			sweet_mali_heap_scan(b, fName);         /* 0180 */
++		}
+ 		/*
+ 		 * Patch 0173: kept for the next CREATE_BO of this size -- its pages still wired, its GPU address still in the
+ 		 * tables -- only when **no mapping of it is alive**: the kernel holds a reference to the memory for every
+@@ -498,6 +557,7 @@ SweetMaliUserClient::createBO(struct sweet_panfrost_create_bo * request)
+ 	IOBufferMemoryDescriptor * memory;
+ 	struct sweet_mali_buffer * b = NULL;
+ 	bool mapped = true, reused;
++	uint64_t t0 = mach_absolute_time(), tPages = 0, tTables = 0;     /* 0180 */
+ 
+ 	if (size == 0 || size > SWEET_MALI_BUFFER_MAX) {
+ 		return kIOReturnBadArgument;
+@@ -538,6 +598,7 @@ SweetMaliUserClient::createBO(struct sweet_panfrost_create_bo * request)
+ 		IOLog("SweetMali: no memory for a buffer of %llu bytes\n", size);
+ 		return kIOReturnNoMemory;
+ 	}
++	tPages = mach_absolute_time();
+ 	if (!reused) {
+ 		b->address = sweet_mali_address(size);
+ 		/*
+@@ -577,6 +638,7 @@ SweetMaliUserClient::createBO(struct sweet_panfrost_create_bo * request)
+ 		/* what the program wrote through the old handle, gone: a fresh buffer is zero */
+ 		bzero(memory->getBytesNoCopy(), size);
+ 	}
++	tTables = mach_absolute_time();
+ 	/*
+ 	 * The pages are zero and in the processor's caches (the kernel's own writes above): out of them once, now. With
+ 	 * write-combined mappings (the default) the program's writes reach memory directly, so nothing is cleaned around
+@@ -585,7 +647,16 @@ SweetMaliUserClient::createBO(struct sweet_panfrost_create_bo * request)
+ 	sweet_mali_to_memory(memory->getBytesNoCopy(), size);
+ 	b->memory = memory;
+ 	b->size = size;
++	b->heap = (request->flags & 2) != 0;    /* 0180: PANFROST_BO_HEAP */
+ 	request->offset = b->address;
++	if (size >= (32ull << 20) && gSweetBigBuffers < 32) {
++		uint64_t t1 = mach_absolute_time();
++
++		gSweetBigBuffers++;
++		IOLog("SweetMali: a buffer of %llu MB (flags %#x%s) for %s made in %llu ms: pages %llu ms, GPU tables %llu ms, "
++		    "cleaning %llu ms (0180)\n", size >> 20, request->flags, reused ? ", reused" : "", fName,
++		    sweet_mali_ms(t0, t1), sweet_mali_ms(t0, tPages), sweet_mali_ms(tPages, tTables), sweet_mali_ms(tTables, t1));
++	}
+ 	return kIOReturnSuccess;
+ }
+ 
+diff --git a/iokit/Kernel/arm/hid/SweetHID.cpp b/iokit/Kernel/arm/hid/SweetHID.cpp
+index 8f50486..81ca955 100644
+--- a/iokit/Kernel/arm/hid/SweetHID.cpp
++++ b/iokit/Kernel/arm/hid/SweetHID.cpp
+@@ -443,11 +443,25 @@ SweetHIDTouch::start(IOService *provider)
+ 	 * inside the 1125x2436 display instead (SweetFramebuffer.cpp). */
+ 	int crop = 0;
+ 	PE_parse_boot_argn("sweetfb_crop", &crop, sizeof(crop));
++	/*
++	 * Patch 0180 (metal14): a presented size (sweetfb_w/sweetfb_h, 0138) makes the display non-native, as in
++	 * SweetFramebuffer.cpp, and with sweetfb_crop=1 the panel sits centred in that size: 750x1624 (the iPhone X's
++	 * 375x812 points at 2x) shows its middle 720x1604, 15 columns and 10 rows cut each side, so a touch at panel x
++	 * is at x + 15 of the display. Before, the crop was always the old 1125x2436 one, and without sweetfb_native=0
++	 * the panel was spread over the whole display (payload-u: up to 15 px off at the edges).
++	 */
++	uint32_t pw = 0, ph = 0;
++	PE_parse_boot_argn("sweetfb_w", &pw, sizeof(pw));
++	PE_parse_boot_argn("sweetfb_h", &ph, sizeof(ph));
++	bool presented = pw >= 320 && ph >= 480 && pw <= 2048 && ph <= 4096;
++	if (presented) {
++		native = 0;
++	}
+ 	fLogicalW = SWEET_PANEL_W;
+ 	fLogicalH = SWEET_PANEL_H;
+ 	if (!native && crop) {
+-		fLogicalW = 1125;
+-		fLogicalH = 2436;
++		fLogicalW = presented && pw >= SWEET_PANEL_W ? (int)pw : 1125;
++		fLogicalH = presented && ph >= SWEET_PANEL_H ? (int)ph : 2436;
+ 	}
+ 	fOffX = (fLogicalW - SWEET_PANEL_W) / 2;
+ 	fOffY = (fLogicalH - SWEET_PANEL_H) / 2;
+@@ -457,7 +471,8 @@ SweetHIDTouch::start(IOService *provider)
+ 	setProperty("SurfaceHeight", (unsigned long long)(147 << 16), 32);
+ 	gSweetTouch = this;
+ 	registerService();
+-	IOLog("SWEET HID: touch registered\n");
++	IOLog("SWEET HID: touch registered, panel %dx%d onto %dx%d at %d,%d (0180)\n", SWEET_PANEL_W, SWEET_PANEL_H,
++	    fLogicalW, fLogicalH, fOffX, fOffY);
+ 	return true;
+ }
+ 
