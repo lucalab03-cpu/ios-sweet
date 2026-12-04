@@ -2775,3 +2775,26 @@ shader-compile stutter).
 - Shim: PanVK's pass log no longer fflush()es a line (64 KB buffer, bytes counted instead of ftell).
 - Round metal10: panvk-ios + metal2 builds, drop-metal10 abtest "170 shadow;170 noshadow;0 shadow;replay 45 10"
   (A/B in one boot, three replays), payload-metal8, the sweetstack lines as before.
+
+### 2026-12-04 11:10 — metal10 observed (fetchult57): GPU-scaled frames work; metal11 = frame pacing + Biome reset
+- payload-metal8 + drop-metal10, abtest "170 shadow;170 noshadow;0 shadow;replay 45 10" (the fetch came before the
+  third replay). "GPU-scaled panel frames (metal10): on (shader 7220 bytes)", surfaces 2/3 (then 71/72) got shadows
+  4/5 (75/76) 720x1604. Kernel: with shadows **every frame GPU-scaled, copy ~1.5 ms** (longest 3-4 ms, rows read 0);
+  without, copy 13.4 ms. No crash but assetsd x6, contextstored x1.
+- Replay 1 (shadow) vs 2 (noshadow): slow fragment 2.37 vs 2.52 s; frames shown per 10 s 87-108 vs 92-102 (same);
+  presenter GPU wait 16-19 vs 14-16 ms (the extra pass, ~2 ms); scan wait ~9 vs ~8 ms. So the copy was not what limits
+  the frames shown: those windows mix animation and still moments (the script pauses), they cannot tell fps.
+  Best window of the boot: phase 3, user moving: 170 swaps, 170 shown in 10 s, all GPU-scaled.
+- Display thread (phase 1, 48-88 s): 490 of 1600 running; 945 idle in its run loop; **PanVK's blocking kernel call
+  126 waiting + 24 running (~9 %)**: IOConnectCallStructMethod <- PanVK +0x408274 <- +0x409f20 <- +0x61de4 / +0x61d64
+  (to symbolize on the metal10 panvk run); pass-log fflush gone; flushSurfaces' loop SweetMTLDriver +0x40e0..0x40ec
+  <- +0xeeec <- +0xf468 <- +0xcfbc ~25, vm_region_64 <- +0xeea0 12.
+- CPU: coreduetd 79 %, biomed 28 % (backboardd 79 %, SpringBoard 52 %, Preferences 29 % while the user moved).
+  Snapshots: coreduetd's running thread in CoreDuet (objc_msgSend), biomed's in BiomeStorage, both rounds. Same as
+  metal8's (PBReaderPlaceMark <- BiomeStorage): the Biome store read over and over.
+- **metal11**: (1) frame pacing in the frontend: every committed command buffer that drew into a surface of the
+  presented size is a frame; per 10 s "native-metal: pace (metal11): N frames; apart <=17 ms a, <=20 b, <=25 c, <=34 d,
+  <=50 e, more f; animating X fps" (frames <= 50 ms apart over their span). (2) Biome reset, root.cmd by hand:
+  `cp -n /var/sweet/root.cmd /var/sweet/biome.reset`, `mv /var/mobile/Library/Biome /var/mobile/Library/Biome.metal11`,
+  `restart coreduetd /var/sweet/biome.reset`, `restart biomed /var/sweet/biome.reset` (first boot only; undo: mv back).
+  Abtest again "170 shadow;170 noshadow;0 shadow;replay 45 10" (pace with and without shadows).
