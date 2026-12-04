@@ -603,6 +603,7 @@ static void notified(void *context,uint64_t value) {
  uint64_t createdUs;
  NSMutableArray *shadowSources;   // metal10: surface-backed targets of the presented size drawn by this command buffer
  std::vector<uint32_t> shadowPairs;   // metal10: {src, shadow} surface ids to name to the kernel once committed
+ bool displayFrame;   // metal11: drew into a surface of the presented size (paceFrame at commit)
 }
 @property(nonatomic) NmbCommandBuffer *handle;
 @property(nonatomic,strong) NBQueue *queue;
@@ -905,6 +906,47 @@ ShadowEntry gShadowEntries[4];
 std::atomic<uint64_t> gShadowsDrawn{0},gShadowsMade{0};
 }
 static void shadowSay(NSString *text) {sm2_logs(text.UTF8String);}
+// With gShadowLock held: the kernel's sizes and last swapped surfaces, read again every 50 ms. False: no answer.
+static bool shadowInfo() {
+ const uint64_t now=nowUs();
+ if(now-gShadowInfoUs>50000) {
+  size_t size=sizeof(gShadowInfo);
+  if(sysctlbyname("sweetmali.fbshadow",gShadowInfo,&size,nullptr,0)!=0 || size<sizeof(gShadowInfo))gShadowInfo[0]=0;
+  gShadowInfoUs=now;
+ }
+ return gShadowInfo[0]!=0 && gShadowInfo[2]!=0;
+}
+/*
+ * metal11 (2026-12-04): how fast frames come while something moves. fetchult57: GPU-scaled frames cut the display's copy
+ * from 13.4 to 1.5 ms, yet the frames shown in each 10 s of the scripted touches stayed ~100: those windows mix animation
+ * with still moments, so they cannot tell. Here every committed command buffer that drew into a surface of the presented
+ * size is a frame; the time since the previous one is counted in bands, and every 10 s one line: frames, the bands, and
+ * the frame rate while animating (frames no more than 50 ms apart, over the time they span).
+ */
+namespace {
+std::mutex gPaceLock;
+uint64_t gPaceLastUs,gPaceWindowUs,gPaceBands[6],gPaceAnimatedUs,gPaceAnimated,gPaceFrames;
+}
+static void paceFrame() {
+ std::lock_guard<std::mutex> lock(gPaceLock);
+ const uint64_t now=nowUs();
+ if(!gPaceWindowUs)gPaceWindowUs=now;
+ if(gPaceLastUs) {
+  const uint64_t gap=now-gPaceLastUs;
+  const int band=gap<=17500?0:gap<=20500?1:gap<=25500?2:gap<=34000?3:gap<=50000?4:5;
+  gPaceBands[band]++;
+  if(band<5){gPaceAnimated++;gPaceAnimatedUs+=gap;}
+ }
+ gPaceLastUs=now;gPaceFrames++;
+ if(now-gPaceWindowUs>=10000000) {
+  char line[300];
+  snprintf(line,sizeof line,"native-metal: pace (metal11): %llu frames in %llu ms; apart <=17 ms %llu, <=20 %llu, <=25 %llu, <=34 %llu, <=50 %llu, more %llu; animating %.1f fps (%llu frames over %llu ms)",
+           gPaceFrames,(now-gPaceWindowUs)/1000,gPaceBands[0],gPaceBands[1],gPaceBands[2],gPaceBands[3],gPaceBands[4],gPaceBands[5],
+           gPaceAnimatedUs?gPaceAnimated*1e6/(double)gPaceAnimatedUs:0.0,gPaceAnimated,gPaceAnimatedUs/1000);
+  sm2_logs(line);
+  gPaceWindowUs=now;gPaceFrames=0;gPaceAnimated=0;gPaceAnimatedUs=0;for(auto &b:gPaceBands)b=0;
+ }
+}
 // With gShadowLock held. False: no shadows (off, no kernel answer, no pipeline).
 static bool shadowReady() {
  if(gShadowOn<0) {
@@ -935,13 +977,7 @@ static bool shadowReady() {
   } else shadowSay(@"native-metal: GPU-scaled panel frames (metal10): off (noshadow)");
  }
  if(!gShadowOn)return false;
- const uint64_t now=nowUs();
- if(now-gShadowInfoUs>50000) {
-  size_t size=sizeof(gShadowInfo);
-  if(sysctlbyname("sweetmali.fbshadow",gShadowInfo,&size,nullptr,0)!=0 || size<sizeof(gShadowInfo))gShadowInfo[0]=0;
-  gShadowInfoUs=now;
- }
- return gShadowInfo[0]!=0 && gShadowInfo[2]!=0;
+ return shadowInfo();
 }
 static IOSurfaceRef shadowSurface(uint32_t width,uint32_t height) {
  int32_t w=(int32_t)width,h=(int32_t)height,bpe=4,row=(int32_t)width*4,format=0x42475241;   // 'BGRA'
@@ -951,11 +987,13 @@ static IOSurfaceRef shadowSurface(uint32_t width,uint32_t height) {
  return IOSurfaceCreate((__bridge CFDictionaryRef)properties);
 }
 // Is `texture` a frame the display may show: a surface's 2D texture of the presented size, 8-bit BGRA?
-static bool shadowCandidate(NBTexture *texture) {
+static bool shadowCandidate(NBTexture *texture,bool *displayFrame) {
  if(!texture.surface || texture.textureType!=MTLTextureType2D || texture.sampleCount!=1)return false;
- if(texture.pixelFormat!=MTLPixelFormatBGRA8Unorm && texture.pixelFormat!=MTLPixelFormatBGRA8Unorm_sRGB)return false;
  std::lock_guard<std::mutex> lock(gShadowLock);
- return shadowReady() && texture.width==gShadowInfo[2] && texture.height==gShadowInfo[3];
+ if(!shadowInfo() || texture.width!=gShadowInfo[2] || texture.height!=gShadowInfo[3])return false;
+ *displayFrame=true;   // metal11: a frame for the display, shadow or not
+ if(texture.pixelFormat!=MTLPixelFormatBGRA8Unorm && texture.pixelFormat!=MTLPixelFormatBGRA8Unorm_sRGB)return false;
+ return shadowReady();
 }
 
 @implementation NBCommandBuffer
@@ -1095,7 +1133,7 @@ static bool shadowCandidate(NBTexture *texture) {
  pass.width=d.renderTargetWidth;pass.height=d.renderTargetHeight;pass.array_length=d.renderTargetArrayLength;pass.samples=d.defaultRasterSampleCount;
  {   // metal10: a frame the display may show gets its shadow drawn at the end of this command buffer
   id first=d.colorAttachments[0].texture;
-  if(first && !self.committed && shadowCandidate((NBTexture *)first)) {
+  if(first && !self.committed && shadowCandidate((NBTexture *)first,&displayFrame)) {
    if(!shadowSources)shadowSources=[NSMutableArray array];
    if(![shadowSources containsObject:first])[shadowSources addObject:first];
   }
@@ -1185,6 +1223,7 @@ static bool shadowCandidate(NBTexture *texture) {
     (void)sysctlbyname("sweetmali.fbshadow",nullptr,nullptr,(void *)pair,sizeof(pair));
    }
    shadowPairs.clear();
+   if(displayFrame)paceFrame();
    return;
   }
   (void)CFBridgingRelease(context);   // refused registration/commit cannot call the registered handlers
