@@ -28,10 +28,19 @@ on:
         description: phases for /var/sweet/abtest, ';'-separated "SECONDS NAME" (SweetMTLDriver.mm ab_apply; empty = none)
         required: false
         default: ''
+      allow:
+        description: "metal.allow: empty = the phone's stays; else tools/metal-allow/apps plus these processes (comma-separated)"
+        required: false
+        default: ''
 jobs:
   drop:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        if: inputs.allow != ''
+        with:
+          sparse-checkout: tools/metal-allow
+          path: src
       - uses: actions/download-artifact@v4
         with:
           name: metal2
@@ -52,6 +61,7 @@ jobs:
           PANVK_CHECKS: ${{ inputs.panvk_checks }}
           PANVK_RUN: ${{ inputs.panvk_run }}
           ABTEST: ${{ inputs.abtest }}
+          ALLOW: ${{ inputs.allow }}
         run: |
           set -e
           D=out/$NAME
@@ -72,6 +82,12 @@ jobs:
             done
           }
           check "$D/$B/SweetMTLDriver" "$CHECKS"
+          # metal15: a whole metal.allow when asked (the apps list plus e.g. AegirPoster, PridePosterExtension)
+          if [ -n "$ALLOW" ]; then
+            cp src/tools/metal-allow/apps/var/sweet/metal.allow "$D/var/sweet/metal.allow"
+            echo "$ALLOW" | tr ',' '\n' | sed 's/^ *//; s/ *$//' | grep -v '^$' >> "$D/var/sweet/metal.allow"
+            echo "metal.allow:"; cat "$D/var/sweet/metal.allow"
+          fi
           [ -z "$PANVK_RUN" ] || check "$D/usr/local/lib/libvulkan_panfrost.dylib" "$PANVK_CHECKS"
           # Metal for backboardd: /var/sweet/gl goes. Where it was there (an OpenGL drop came last), the copy made now
           # restarts backboardd once (its mtime is this boot's); where it was not, the copy fails and nothing restarts
