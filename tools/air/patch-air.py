@@ -241,6 +241,7 @@ rwa_flush_seq(struct rwa_device *device)
     sub_once(a, "static void *\nmake_stage_cso(struct rwa_device *device, nir_shader *nir, struct air_shader_info *info,\n",
              """#ifdef SWEET_IOS
 static _Thread_local char sweet_dump_path[256];
+FILE *open_memstream(char **bufp, size_t *sizep);    /* (declared again: -std=c11 may hide it) */
 __attribute__((visibility("default"))) void sweet_air_dump_next(const char *path);
 
 /* ios-sweet (tools/air/patch-air.py, air4): the next stages built on this thread are appended to `path` (NULL: none) */
@@ -267,12 +268,12 @@ sweet_air_dump_stage(nir_shader *s)
    FILE *f = fopen(sweet_dump_path, "a");
    if (f && text) {
       for (char *line = text; *line;) {
-         char *end = strchr(line, '\n');
+         char *end = strchr(line, '\\n');
          size_t len = end ? (size_t)(end - line) : strlen(line);
          size_t indent = strspn(line, " ");
          if (indent > len)
             indent = len;
-         fprintf(f, "%zu|%.*s\n", indent, (int)(len - indent), line + indent);
+         fprintf(f, "%zu|%.*s\\n", indent, (int)(len - indent), line + indent);
          line += end ? len + 1 : len;
       }
    }
