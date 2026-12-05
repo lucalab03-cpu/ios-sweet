@@ -236,16 +236,14 @@ static int resident_percent(const char *path, size_t *kb)
 
 /*
  * metal15: PanVK's and this driver's code held in memory (mlock of their __TEXT in backboardd, which lives as long as
- * the system), so a process that loads them later finds every page there instead of reading it again. The abtest
- * token "nopin" (SWEET_NOPIN) or /var/sweet/nopin: not held.
+ * the system), so a process that loads them later finds every page there instead of reading it again.
+ * metal16 (fetchult65): mlock was refused (EPERM), and the load was not waiting on the disk anyway (this thread's CPU =
+ * the load's time, page-ins 0 after the first process): only with /var/sweet/pin now.
  */
 static void pin_images(void)
 {
-	if (strncmp(getprogname(), "backboardd", 10) != 0 || getenv("SWEET_NOPIN") || access("/var/sweet/nopin", F_OK) == 0) {
-		if (strncmp(getprogname(), "backboardd", 10) == 0)
-			sm2_log("metal15: libraries not held in memory (nopin)");
+	if (strncmp(getprogname(), "backboardd", 10) != 0 || getenv("SWEET_NOPIN") || access("/var/sweet/pin", F_OK) != 0)
 		return;
-	}
 	for (uint32_t i = 0; i < _dyld_image_count(); i++) {
 		const char *path = _dyld_get_image_name(i);
 		if (!path || !(strstr(path, "SweetMTLDriver") || strstr(path, "libvulkan_panfrost")))

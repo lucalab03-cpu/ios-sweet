@@ -158,10 +158,37 @@ static void notePassShape(MTLRenderPassDescriptor *d) {
 @interface NBObject : NSObject
 @property(atomic,copy) NSString *label;
 @end
+/*
+ * metal16 (fetchult65): the Pride wallpapers died 7 times on one selector the bridge lacked (userDictionary), one launch
+ * at a time, one selector a boot. In a lenient process (/var/sweet/lenient, one name a line; without the file:
+ * PridePosterExtension) a selector no bridge object has is answered 0 / nil instead of raising, and logged once
+ * ("MISSING class -selector (answered 0, lenient)"), so one boot shows every selector such a process needs.
+ * respondsToSelector: still says NO, so callers that ask first take their own way.
+ */
+static bool lenientProcess() {
+ static int answer=-1;
+ if(answer>=0)return answer;
+ const char *me=getprogname();bool yes=false;
+ FILE *f=fopen("/var/sweet/lenient","r");
+ if(!f)yes=me && !strcmp(me,"PridePosterExtension");
+ else{char line[128];while(!yes && fgets(line,sizeof line,f)){line[strcspn(line,"\r\n")]=0;yes=line[0] && me && !strcmp(line,me);}fclose(f);}
+ answer=yes;return yes;
+}
 @implementation NBObject
 - (id<MTLDevice>)device {return gDeviceObject;}
 // Metal SPI (Metal Performance Shaders asks every encoder and command buffer): an identity for its traces.
 - (uint64_t)globalTraceObjectID {return (uint64_t)(uintptr_t)self;}
+- (NSMethodSignature *)methodSignatureForSelector:(SEL)selector {
+ NSMethodSignature *signature=[super methodSignatureForSelector:selector];
+ if(signature || !lenientProcess())return signature;
+ return [NSMethodSignature signatureWithObjCTypes:"@@:"];   // metal16: answered 0 by forwardInvocation:
+}
+- (void)forwardInvocation:(NSInvocation *)invocation {
+ if(!lenientProcess()){[super forwardInvocation:invocation];return;}
+ const char *name=sel_getName(invocation.selector);
+ if(gMissing)gMissing(class_getName(object_getClass(self)),[[NSString stringWithFormat:@"%s (answered 0, lenient)",name] UTF8String]);
+ void *zero=NULL;[invocation setReturnValue:&zero];   // 8 bytes of 0 (nil): no object pointer to cast under ARC
+}
 - (void)doesNotRecognizeSelector:(SEL)selector {
  if(gMissing)gMissing(class_getName(object_getClass(self)),sel_getName(selector));
  noteProblem([NSString stringWithFormat:@"missing %s %s",class_getName(object_getClass(self)),sel_getName(selector)]);
@@ -660,6 +687,7 @@ static void notified(void *context,uint64_t value) {
  std::vector<uint32_t> shadowPairs;   // metal10: {src, shadow} surface ids to name to the kernel once committed
  bool displayFrame;   // metal11: drew into a surface of the presented size (paceFrame at commit)
  NSMutableSet *writtenSurfaces;   // metal14: surfaces the GPU may write in this command buffer (invalidated at completion)
+ NSMutableDictionary *userDictionary;   // metal16: Metal SPI, the caller's own per-command-buffer values
 }
 @property(nonatomic) NmbCommandBuffer *handle;
 @property(nonatomic,strong) NBQueue *queue;
@@ -1174,6 +1202,30 @@ static bool shadowCandidate(NBTexture *texture,bool *displayFrame) {
 - (BOOL)commitAndWaitUntilSubmitted {[(id<MTLCommandBuffer>)self commit];[self waitUntilScheduled];return !self.failedLocally;}
 - (CFTimeInterval)GPUStartTime {return nmb_command_buffer_gpu_time(_handle,false);}
 - (CFTimeInterval)GPUEndTime {return nmb_command_buffer_gpu_time(_handle,true);}
+/*
+ * metal16 (fetchult65): PridePosterExtension (RealityKit particles) died 7 times on
+ * "-[NBCommandBuffer userDictionary]: unrecognized selector". Metal SPI: a mutable dictionary kept with the command
+ * buffer for its user. With it, the rest of MTLCommandBuffer's public surface the bridge had not got: no error
+ * options, no shader logs, the three presentDrawable forms (the drawable is presented once the GPU work is done:
+ * nothing else orders another process's reads after this GPU's writes), and the descriptor forms of the compute and
+ * blit encoders (sample-buffer attachments: no counters here).
+ */
+- (NSMutableDictionary *)userDictionary {@synchronized(self){if(!userDictionary)userDictionary=[NSMutableDictionary new];return userDictionary;}}
+- (MTLCommandBufferErrorOption)errorOptions {return MTLCommandBufferErrorOptionNone;}
+- (id<MTLLogContainer>)logs {return (id<MTLLogContainer>)@[];}
+- (void)presentDrawable:(id<MTLDrawable>)drawable {
+ [(id<MTLCommandBuffer>)self addCompletedHandler:^(id<MTLCommandBuffer> done){(void)done;[drawable present];}];
+}
+- (void)presentDrawable:(id<MTLDrawable>)drawable atTime:(CFTimeInterval)time {
+ [(id<MTLCommandBuffer>)self addCompletedHandler:^(id<MTLCommandBuffer> done){(void)done;[drawable presentAtTime:time];}];
+}
+- (void)presentDrawable:(id<MTLDrawable>)drawable afterMinimumDuration:(CFTimeInterval)duration {
+ [(id<MTLCommandBuffer>)self addCompletedHandler:^(id<MTLCommandBuffer> done){(void)done;[drawable presentAfterMinimumDuration:duration];}];
+}
+- (id<MTLComputeCommandEncoder>)computeCommandEncoderWithDescriptor:(MTLComputePassDescriptor *)d {
+ return [self computeCommandEncoderWithDispatchType:d.dispatchType];
+}
+- (id<MTLBlitCommandEncoder>)blitCommandEncoderWithDescriptor:(MTLBlitPassDescriptor *)d {(void)d;return [self blitCommandEncoder];}
 - (id)encoder:(NBEncoder *)encoder handle:(NmbEncoder *)handle what:(NSString *)what {
  if(self.committed){[self refuse:[what stringByAppendingString:@" after commit"]];return nil;}
  if(!handle){[self refuse:[NSString stringWithFormat:@"%@: %@",what,lastError()]];return nil;}
@@ -1668,6 +1720,9 @@ static char sweetMemoryOwnerKey;
 // 2026-11-26: Settings died on it ("-[NativeBridgeMetalDevice sharedMemorySize]: unrecognized selector", round af):
 // a private MTLDevice property, the memory the GPU shares with the processor. Unified memory: all of it.
 - (uint64_t)sharedMemorySize {uint64_t mem=0;size_t len=sizeof mem;sysctlbyname("hw.memsize",&mem,&len,NULL,0);return mem;}
+// metal16: Messages and Settings asked it in earlier boots (MISSING ... dedicatedMemorySize): memory of the GPU's own,
+// none with unified memory.
+- (uint64_t)dedicatedMemorySize {return 0;}
 - (BOOL)isLowPower {return NO;}
 - (BOOL)isRemovable {return NO;}
 - (BOOL)isHeadless {return NO;}
