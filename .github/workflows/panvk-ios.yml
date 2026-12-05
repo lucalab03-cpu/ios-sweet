@@ -102,6 +102,9 @@ jobs:
           else
             echo "every load-time lookup is an entrypoint"
           fi
+          # metal16 (fetchult65): those lookups cost 1.8-5.4 s of CPU per process at dlopen (dyld searches every image of
+          # the process for each of ~7400 names and finds none): out of the bind opcodes, the tables keep their NULLs
+          python3 -I tools/panvk-ios/unflat.py drop/usr/local/lib/libvulkan_panfrost.dylib
           otool -L drop/usr/local/lib/libvulkan_panfrost.dylib
           codesign -s - --force drop/usr/local/lib/libvulkan_panfrost.dylib drop/usr/local/bin/vktest
           # vktest first, so nothing earlier can hold it up; the other tests as in the inject drop
