@@ -3027,3 +3027,18 @@ shader-compile stutter).
     target, or x1 = the selector loaded before an objc_msgSend), and 32 frames named by dladdr, then crash as before.
   - 2x multisampling held as 4x (textures, render pipelines, pass default) when the device has 4x
     (/var/sweet/nomsaa4: off); logged "metal17: 2x multisampling held as 4x (the device answers 2x N, 4x M)".
+- fps first (the user, 10:40: the important things first). What fetchult66 already says about a frame while moving:
+  - frames: the driver's pace lines give 25-32 fps "moving" in the good windows (e.g. 230 frames in 10 s: 54 <= 17 ms
+    apart, 103 <= 34, 43 <= 50), 18-22 in heavy ones; the presenter's 10 s averages (11-22) include still moments.
+  - CPU: backboardd's display thread at 50-75 % of a CPU (on CPU 6, a Cortex-A75), ~24-32 ms of CPU a frame; its
+    hottest callers are QuartzCore's own (unslid 0x1882d5658, 0x188303454, 0x1882cbb90), this driver ~20-30 %.
+  - GPU (0178 windows during the fastest 10 s): 256 chains in ~170 ms, GPU busy ~75-85 %, **both slots at once 0 ms**:
+    one slot runs while the other's next chain "waits for it" (~95 % of the time) -- every chain depends on the one
+    before (PanVK JM orders each batch after the previous, and the single tiler heap would forbid more anyway); the
+    vertex/tiler slot is ~25 % of the GPU time, never overlapped with fragments; "nothing runs (nothing queued)" ~25 %.
+  - presenter: GPU wait 10-28 ms, scan wait ~9 ms, copy ~3 ms a frame, on its own thread (CoreAnimation is never told
+    a swap completed: SwapWait returns at once, no completion notifications).
+- metal17 adds for fps: (1) "metal17 waits": a thread of backboardd samples CoreAnimation's display and render-server
+  threads every 2 ms (running / waiting, and the waiting stacks 10 deep, named by dladdr), 6 top stacks a thread every
+  10 s (/var/sweet/nowaitprof: off); (2) "metal17 frames": per display frame, creation to commit, time inside commit,
+  the committing thread's CPU since its previous frame, commit to done (median/90th), with the pace line every 10 s.
