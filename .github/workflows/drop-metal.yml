@@ -33,7 +33,11 @@ on:
         required: false
         default: ''
       air_run:
-        description: "air-ios run whose artifact \"air-ios\" holds the air driver and mtltest (empty = none); its tests run at every boot"
+        description: "air-ios run whose artifact \"air-ios\" holds the air driver and mtltest (empty = none)"
+        required: false
+        default: ''
+      air_tests:
+        description: "mtltest runs at every boot: empty = none (air3), metal2 = mtltest, all = mtltest, mtltest-air, mtltest-airqc"
         required: false
         default: ''
 jobs:
@@ -68,6 +72,7 @@ jobs:
       - name: Assemble
         env:
           AIR_RUN: ${{ inputs.air_run }}
+          AIR_TESTS: ${{ inputs.air_tests }}
           NAME: ${{ inputs.name }}
           CHECKS: ${{ inputs.checks }}
           PANVK_CHECKS: ${{ inputs.panvk_checks }}
@@ -122,8 +127,15 @@ jobs:
             cp -R art/air/. "$D/"
             test -f "$D/usr/local/lib/libsweet-air.dylib" && test -f "$D/usr/local/lib/libsweet-air-metal.dylib"
             grep -a -c -F "air1: device" "$D/$B/SweetMTLDriver" > /dev/null || { echo "::error::this SweetMTLDriver cannot load the air driver (no air1 routing)"; exit 1; }
-            # air2: mtltest (metal2) too, for the bench on both drivers; each waits for Metal in a background copy
-            printf 'run /usr/local/bin/mtltest\nrun /usr/local/bin/mtltest-air\nrun /usr/local/bin/mtltest-airqc\n' >> "$D/var/sweet/root.cmd"
+            # air2: mtltest (metal2) too, for the bench on both drivers; each waits for Metal in a background copy.
+            # air3: only when asked (air_tests): in air_fetch2 mtltest-air drew beside an air backboardd and the GPU
+            # reset 39 times (chains on slot 0 that did not end in 2 s) for as long as it ran -- the airsync phase lost.
+            case "$AIR_TESTS" in
+              '') echo "air_tests: none" ;;
+              metal2) printf 'run /usr/local/bin/mtltest\n' >> "$D/var/sweet/root.cmd" ;;
+              all) printf 'run /usr/local/bin/mtltest\nrun /usr/local/bin/mtltest-air\nrun /usr/local/bin/mtltest-airqc\n' >> "$D/var/sweet/root.cmd" ;;
+              *) echo "::error::air_tests: empty, metal2 or all"; exit 1 ;;
+            esac
             echo "air.allow:"; cat "$D/var/sweet/air.allow"
           fi
           cat "$D/var/sweet/root.cmd"

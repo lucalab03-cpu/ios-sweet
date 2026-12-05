@@ -153,6 +153,10 @@ jobs:
           fi
           nm -gU "$D" | grep -q '_OBJC_CLASS_\$_HakiosMetalDevice' || fail "no HakiosMetalDevice class in the driver" obj/air/link1.log
           nm -gU "$D" | grep -q ' _sweet_air_specialize$' || fail "no sweet_air_specialize in the driver" obj/air/link1.log
+          # air3: the kept threads and the commit's cleaning (tools/air/sweet_air_worker.cpp), their per-call way beside them
+          for sym in _rwm_on_big_stack _rwm_on_big_stack_percall _sweet_air_clean_commit; do
+            nm -gU "$D" | grep -q " $sym\$" || fail "no $sym in the driver" obj/air/link1.log
+          done
           cp "$D" symbols/libsweet-air-metal.unstripped.dylib
           strip -x "$D"
           echo "::notice::libsweet-air-metal.dylib $(stat -f %z $D) bytes"
