@@ -1,4 +1,4 @@
-# air: HakiOS-MTK's Metal driver on our kernel (rounds air1-air3, 2026-12-05)
+# air: HakiOS-MTK's Metal driver on our kernel (rounds air1-air4, 2026-12-05)
 
 metal2 (NativeMetal frontend -> metal2vulkan -> PanVK) tops out near 26-30 fps here: its cost is the CPU of the display
 thread, ~0.2 ms a draw and ~0.8 ms a pass, flat across the whole stack (metal16-19 profiles). HakiOS-MTK
@@ -15,6 +15,9 @@ small C contract (`rwa_*`). air puts that driver on our kernel, beside metal2, p
 | `/var/sweet/air.allow` | air-ios.yml | processes that get it (one name a line); default `mtltest-air`, `mtltest-airqc` |
 | `/var/sweet/air.args` | (optional, by hand) | words added to their boot-argument switches: `rwm_finish=1`, `air_inplace=0`, ... |
 | `/var/tmp/sweetair.log` | | everything the driver and the library say (their `kern.hakios.say`), "[process pid] text" |
+| `/var/sweet/air-quarantine` | `tools/air/air-quarantine.txt` | render pipelines whose draws are kept but not rasterized (air4) |
+| `/var/tmp/sweetair-quarantine.txt`, `sweetair-known.txt` | the driver | pipelines it quarantined itself / saw finish in time (air4) |
+| `/var/tmp/sweetair-shot-<boot>-<pid>-<n>.txt`, `sweetair-nir-...` | SweetMTLDriver, the driver | snapshots; a quarantined pipeline's NIR |
 
 SweetMTLDriver (tools/metal2) chooses: a process named in `air.allow`, or backboardd in an abtest phase with the token
 `air`, gets `[[HakiosMetalDevice alloc] initWithAcceleratorPort:]` from `libsweet-air-metal.dylib`; every other process
@@ -102,3 +105,38 @@ on slot 0 not ended in 2 s) for as long as it ran, which spoiled the airsync pha
 - SweetMTLDriver's profiler watches `sweet-air-display` too and CPU-samples it with the display thread ("metal18 cpu:
   display thread + sweet-air-display (air3)");
 - drop-metal: the mtltest runs only with `air_tests` (`metal2` or `all`).
+
+## air4 (after fetch air_fetch3)
+
+The boot of air_fetch3 had the GPU at **299 MHz** (Android left its PLL low; the kernel's syspll_d3 fallback measured
+299 too) instead of 796-823: every phase GPU-bound (a frame's fragment chain 25 ms instead of 9-10), metal2 8-18 fps,
+air 21-30, so no fps comparison with air2. What it showed:
+
+- air3 works as built: the display thread's kept thread bound to CPU 6 ("SWEET BIG" twice per air window server,
+  sweet-air-display on CPU 6), handing over 0.1 ms; the commit's cleaning 0.05 ms (17-46 MB per 10 s; 0.8-1.4 GB of the
+  display's own left to the kernel);
+- **the kernel held 64 % of backboardd's samples**: air asked for mode 1, so every SUBMIT cleaned and every WAIT_BO that
+  found its buffer idle invalidated all imported pages (FlushPoC_Dcache/clean_mmu_dcache from SweetMaliUserClient::waitBO
+  and ::submit) -- and Mesa's buffer cache asks WAIT_BO for every buffer it looks at (panfrost_pool_init/alloc_backing ->
+  panfrost_bo_create -> panfrost_bo_cache_fetch -> panfrost_kmod_bo_wait: half of the commit's samples);
+- **a pipeline hangs the GPU**: com.apple.coreanimation.draw.PBGRABsovXm_TmuaA2Xhf_Ixrg_Isqr (fixed_vert_lph_spc /
+  fixed_frag_lph_cph), built on demand after the touch replay starts; from its first draw a fragment chain "did not end
+  in 2000 ms (status 0x8)", 42 resets in the aircall phase and 20 in the last, 0.3 frames a second, pictures half drawn
+  (what the user saw as images overlapping). The same pipeline was built in air2's airsync phase, which hung the same way.
+
+air4:
+
+- **mode 3 on air** (SweetMTLDriver sets SWEET_MALI_SELF_COHERENT=1 before making the device, as for metal2; token
+  `airkclean` or /var/sweet/mali-kernel-clean: the kernel's way): the commit's cleaning covers processor -> GPU; when the GPU
+  is done with a buffer, its targets that are not the display's are invalidated (`sweet_air_completed`), and a texture
+  over a surface is invalidated before -getBytes: reads it;
+- **pipeline guard** (`sweet_air_worker.cpp`): draws of a quarantined pipeline (/var/sweet/air-quarantine, shipped with
+  the one above; /var/tmp/sweetair-quarantine.txt, learned) are kept with an empty scissor (loads and clears happen, no
+  fragment work); a command buffer with a pipeline never seen finish in time is waited for after it is sent, up to 1.5 s,
+  and its new pipelines are quarantined when it is not done (known ones: /var/tmp/sweetair-known.txt); a quarantined
+  pipeline's NIR, as panfrost gets it, goes to /var/tmp/sweetair-nir-<boot>-<pid>-<n>.txt (`sweet_air_dump_next` in the
+  library); a buffer over 1.5 s from -commit to done is named with its pipelines. Token `airnoguard`: none of it;
+- a line every 10 s, `air4 10s: imported pages kept coherent by ...; after the GPU N surfaces (M MB) invalidated; guard:
+  N buffers with new pipelines waited for (X ms), N pipelines quarantined, N draws not rasterized, N buffers over 1.5 s`;
+- snapshots renamed `/var/tmp/sweetair-shot-<boot>-<pid>-<n>.txt` (early in sweet-boot's 32 MB outbox, which was full
+  before air_fetch3's later snapshots) and those of earlier boots removed (by kern.bootsessionuuid).

@@ -24,29 +24,64 @@
  *    (dispatch_apply, as metal19: a clean by address reaches every core's cache). SWEET_AIR_CLEANALL ("aircleanall") or
  *    "air_cleanall=1": every surface on the committing thread, as air2; "air_noclean=1": none.
  *
+ * 3. air4, the other direction and the kernel's share. air_fetch3: backboardd on air asked the kernel for mode 1
+ *    (queued, the kernel keeping imported pages coherent): every SUBMIT cleaned, and every WAIT_BO that found its buffer
+ *    idle invalidated, ALL its imported pages -- set/way flushes (FlushPoC_Dcache, clean_mmu_dcache) from
+ *    SweetMaliUserClient::waitBO and ::submit, 64 % of backboardd's samples in the kernel, Mesa's buffer cache asking
+ *    WAIT_BO for every buffer it looked at (panfrost_bo_cache_fetch -> panfrost_kmod_bo_wait, half of the commit's
+ *    work). SweetMTLDriver now asks for mode 3 for air as metal2 does (SWEET_MALI_SELF_COHERENT=1; abtest token
+ *    "airkclean" or /var/sweet/mali-kernel-clean: the kernel's way), so this file keeps the pages coherent: the commit's
+ *    cleaning above (processor -> GPU) and, when the GPU is done with a buffer, its targets that are not the display's
+ *    invalidated (GPU -> processor; sweet_air_completed), and a texture's surface before -getBytes: reads it.
+ *
+ * 4. air4, pipelines that hang the GPU. air_fetch3 (and air_fetch2's airsync phase): the first draws of
+ *    com.apple.coreanimation.draw.PBGRABsovXm_TmuaA2Xhf_Ixrg_Isqr (fixed_vert_lph_spc / fixed_frag_lph_cph) left a
+ *    fragment chain running ("did not end in 2000 ms (status 0x8)"), the kernel reset the GPU, the next frame drew it
+ *    again: 42 resets, 0.3 frames a second, pictures half drawn. A pipeline whose label is in /var/sweet/air-quarantine
+ *    or /var/tmp/sweetair-quarantine.txt has its draws kept but not rasterized (an empty scissor: the pass's loads and
+ *    clears still happen, the fragment shader never runs) -- that element of the picture is missing instead of the
+ *    picture. A command buffer with a pipeline never seen finish in time (known: /var/tmp/sweetair-known.txt) is waited
+ *    for right after it is sent off, up to 1.5 s; not done by then, its new pipelines are quarantined (the file
+ *    remembers them for the next window server and the next boot). A quarantined pipeline's NIR, as panfrost gets it,
+ *    goes to /var/tmp/sweetair-nir-<boot>-<pid>-<n>.txt when it is built (the reason is in the shader). A buffer that takes
+ *    more than 1.5 s from -commit to done is named with its pipelines. SWEET_AIR_NOGUARD ("airnoguard") or
+ *    "air_noguard=1": none of this.
+ *
  * Every 10 s a line "air3 10s: ..." in sweetair.log: commits, what was cleaned and in how long, what was left to the
- * kernel, and the kept threads' calls.
+ * kernel, and the kept threads' calls; "air4 10s: ..." the guard's and the invalidation's.
  */
 #include "rwm.h"
 
 #include <algorithm>
 #include <atomic>
 #include <dispatch/dispatch.h>
+#include <dlfcn.h>
 #include <pthread.h>
 #include <pthread/qos.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <string>
 #include <sys/qos.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include <unordered_map>
 #include <vector>
 
 extern "C" void *objc_autoreleasePoolPush(void);
 extern "C" void objc_autoreleasePoolPop(void *pool);
 /* their worker.cpp's rwm_on_big_stack, renamed by patch-air.py */
 extern "C" void rwm_on_big_stack_percall(void (*fn)(void *context), void *context);
-extern "C" void sweet_air_clean_commit(struct rwm_work *const *works, unsigned count);
+/* called from their cmdbuf.cpp, pipeline.cpp and texture.cpp (patch-air.py) */
+extern "C" void sweet_air_commit(struct rwm_command *c, struct rwm_work *const *works, unsigned count,
+				 const char *(*label)(void *pipeline));
+extern "C" void sweet_air_ran(struct rwm_command *c, bool sent);
+extern "C" void sweet_air_completed(struct rwm_command *c);
+extern "C" void sweet_air_before_cpu_read(const struct rwm_texture *texture);
+extern "C" void sweet_air_compile_label(const char *label);
+extern "C" void sweet_air_compile_dump(bool before);
 
 namespace {
 
@@ -298,6 +333,189 @@ display_surface(IOSurfaceRef s, uint32_t id, uintptr_t base, size_t size, bool *
 	return shown;
 }
 
+/* ---- 3, 4. air4: coherency the other way, and the pipelines that hang the GPU ---- */
+
+bool
+self_coherent(void)
+{
+	static int on = -1;
+
+	if (on < 0) {
+		const char *e = getenv("SWEET_MALI_SELF_COHERENT");
+
+		on = e != nullptr && strcmp(e, "1") == 0;
+	}
+	return on;
+}
+
+bool
+guard_on(void)
+{
+	static int on = -1;
+
+	if (on < 0) {
+		on = !wanted("SWEET_AIR_NOGUARD", "air_noguard=1");
+	}
+	return on;
+}
+
+const char quarantine_shipped[] = "/var/sweet/air-quarantine";
+const char quarantine_learned[] = "/var/tmp/sweetair-quarantine.txt";
+const char known_learned[] = "/var/tmp/sweetair-known.txt";
+const uint64_t probe_ns = 1500000000ull;        /* the kernel resets a chain after 2 s */
+
+enum { F_KNOWN = 1, F_QUARANTINED = 2, F_SAID = 4, F_DUMPED = 8 };
+
+/* one command buffer from -commit to done: the pipelines it draws with and the surfaces it draws into in place that
+ * the display does not clean itself */
+struct record {
+	const void *c;
+	uint64_t committed_ns;
+	unsigned nlabels, nfresh, ndrawn;
+	int labels[32];
+	int fresh[32];
+	uint32_t drawn[8];
+};
+
+pthread_mutex_t q_lock = PTHREAD_MUTEX_INITIALIZER;
+std::unordered_map<std::string, int> *q_ids;
+std::vector<std::string> *q_names;
+std::vector<uint8_t> *q_flags;
+record q_ring[128];
+unsigned q_next;
+bool q_loaded;
+std::atomic<uint64_t> g_probes{0}, g_probe_ns{0}, g_unrasterized{0}, g_slow{0}, g_quarantined{0}, g_invalidated{0},
+	g_invalidated_bytes{0};
+
+/* with q_lock: a label's number */
+int
+intern_locked(const char *label)
+{
+	if (q_ids == nullptr) {
+		q_ids = new std::unordered_map<std::string, int>();
+		q_names = new std::vector<std::string>();
+		q_flags = new std::vector<uint8_t>();
+	}
+
+	auto it = q_ids->find(label);
+
+	if (it != q_ids->end()) {
+		return it->second;
+	}
+
+	const int id = (int)q_names->size();
+
+	q_ids->emplace(label, id);
+	q_names->push_back(label);
+	q_flags->push_back(0);
+	return id;
+}
+
+void
+load_list_locked(const char *path, uint8_t flag)
+{
+	FILE *f = fopen(path, "r");
+	char line[512];
+	unsigned n = 0;
+
+	if (f == nullptr) {
+		return;
+	}
+	while (fgets(line, sizeof(line), f) != nullptr) {
+		size_t len = strlen(line);
+
+		while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r' || line[len - 1] == ' ' || line[len - 1] == '\t')) {
+			line[--len] = '\0';
+		}
+		if (len == 0 || line[0] == '#') {
+			continue;
+		}
+		(*q_flags)[intern_locked(line)] |= flag;
+		n++;
+	}
+	fclose(f);
+	rwm_print("air4: %u pipelines %s from %s\n", n, flag == F_QUARANTINED ? "quarantined" : "known to finish", path);
+}
+
+/* with q_lock, once */
+void
+load_locked(void)
+{
+	if (q_loaded) {
+		return;
+	}
+	q_loaded = true;
+	(void)intern_locked("");
+	load_list_locked(known_learned, F_KNOWN);
+	load_list_locked(quarantine_shipped, F_QUARANTINED);
+	load_list_locked(quarantine_learned, F_QUARANTINED);
+}
+
+void
+append_line(const char *path, const std::string &text)
+{
+	FILE *f = fopen(path, "a");
+
+	if (f != nullptr) {
+		fprintf(f, "%s\n", text.c_str());
+		fclose(f);
+		chmod(path, 0666);
+	}
+}
+
+/* with q_lock */
+record *
+find_locked(const void *c)
+{
+	for (record &r : q_ring) {
+		if (r.c == c) {
+			return &r;
+		}
+	}
+	return nullptr;
+}
+
+/* with q_lock: the labels of `ids` joined, for a line */
+std::string
+joined_locked(const int *ids, unsigned n)
+{
+	std::string out;
+
+	for (unsigned i = 0; i < n; i++) {
+		const std::string &name = (*q_names)[ids[i]];
+		const size_t at = name.rfind('.');
+
+		out += i ? ", " : "";
+		out += at != std::string::npos ? name.substr(at + 1) : name;
+	}
+	return out;
+}
+
+/* a pipeline's draws kept, nothing rasterized: an empty scissor (the library's x1 = x0, y1 = y0; panfrost then culls the
+ * draw whole, batch->scissor_culls_everything), the pass's load actions and clears untouched */
+void
+unrasterize(struct rwm_work *w)
+{
+	memset(w->scissor, 0, sizeof(w->scissor));
+	w->draw.scissor = w->scissor;
+}
+
+/* the NIR dump for a quarantined pipeline being built: the compiler library's sweet_air_dump_next (patch-air.py) */
+char dump_path[256];
+unsigned dumps;
+
+void (*dump_next(void))(const char *)
+{
+	static void (*fn)(const char *);
+	static bool looked;
+
+	if (!looked) {
+		looked = true;
+		fn = (void (*)(const char *))dlsym(rwm_air()->handle, "sweet_air_dump_next");
+	}
+	return fn;
+}
+
 void
 report_maybe(void)
 {
@@ -329,6 +547,17 @@ report_maybe(void)
 		  commits ? ns / 1e6 / (double)commits : 0.0, (unsigned long long)parallel, (unsigned long long)left,
 		  (unsigned long long)(left_bytes >> 20), (unsigned long long)first, over ? "; MORE THAN 64 SURFACES A COMMIT" : "",
 		  (unsigned long long)n, n ? cns / 1e6 / (double)n : 0.0, n && cns > rns ? (cns - rns) / 1e6 / (double)n : 0.0);
+
+	const uint64_t probes = g_probes.exchange(0), probe_wait = g_probe_ns.exchange(0), unrast = g_unrasterized.exchange(0);
+	const uint64_t slow = g_slow.exchange(0), quarantined = g_quarantined.exchange(0);
+	const uint64_t inval = g_invalidated.exchange(0), inval_bytes = g_invalidated_bytes.exchange(0);
+
+	rwm_print("air4 %.0fs: imported pages kept coherent by %s; after the GPU %llu surfaces (%llu MB) invalidated; guard: %llu "
+		  "buffers with new pipelines waited for (%.0f ms), %llu pipelines quarantined, %llu draws not rasterized, %llu "
+		  "buffers over 1.5 s\n",
+		  secs, self_coherent() ? "this process (mode 3)" : "the kernel (mode 1)", (unsigned long long)inval,
+		  (unsigned long long)(inval_bytes >> 20), (unsigned long long)probes, probe_wait / 1e6,
+		  (unsigned long long)quarantined, (unsigned long long)unrast, (unsigned long long)slow);
 }
 
 } // namespace
@@ -383,7 +612,7 @@ rwm_on_big_stack(void (*fn)(void *context), void *context)
 }
 
 extern "C" void
-sweet_air_clean_commit(struct rwm_work *const *works, unsigned count)
+sweet_air_commit(struct rwm_command *cmd, struct rwm_work *const *works, unsigned count, const char *(*label)(void *pipeline))
 {
 	static int mode = -1;   /* 0 none, 1 air3's, 2 every surface on this thread (air2's) */
 
@@ -393,19 +622,21 @@ sweet_air_clean_commit(struct rwm_work *const *works, unsigned count)
 			  mode == 0 ? "none (air_noclean=1)"
 			  : mode == 2 ? "every surface, on the committing thread (air2's; aircleanall / air_cleanall=1)"
 				      : "the display's own left to the kernel, the rest shared among the cores from 2 MB");
-	}
-	if (mode == 0) {
-		return;
+		rwm_print("air4: imported pages kept coherent by %s; pipeline guard %s\n",
+			  self_coherent() ? "this process (kernel mode 3)" : "the kernel (mode 1: airkclean, or no SWEET_MALI_SELF_COHERENT)",
+			  guard_on() ? "on" : "off (airnoguard / air_noguard=1)");
 	}
 
 	const uint64_t from = now_ns();
-	uint32_t ids[64];
+	uint32_t ids[64], drawn[8];
 	range ranges[64];
-	unsigned nids = 0, nranges = 0;
+	unsigned nids = 0, nranges = 0, ndrawn = 0;
 	uint64_t total = 0;
 	bool over = false;
 
-	auto take = [&](uint32_t id) {
+	/* a surface read or drawn in place: cleaned now unless it is the display's; `target`: drawn into, so invalidated
+	 * when the GPU is done with the buffer (mode 3), unless it is the display's */
+	auto take = [&](uint32_t id, bool target) {
 		if (id == 0) {
 			return;
 		}
@@ -431,24 +662,29 @@ sweet_air_clean_commit(struct rwm_work *const *works, unsigned count)
 		bool first = false;
 
 		if (base != 0 && size != 0) {
-			if (mode == 1 && display_surface(s, id, base, size, &first)) {
+			if (mode != 2 && display_surface(s, id, base, size, &first)) {
 				c_left++;
 				c_left_bytes += size;
 			} else {
 				c_first += first ? 1 : 0;
-				ranges[nranges++] = range{ base, size };
-				total += size;
+				if (mode != 0) {
+					ranges[nranges++] = range{ base, size };
+					total += size;
+				}
+				if (target && ndrawn < 8) {
+					drawn[ndrawn++] = id;
+				}
 			}
 		}
 		CFRelease(s);
 	};
 
 	for (unsigned n = 0; n < count; n++) {
-		for (unsigned k = 0; k < works[n]->sampled_count; k++) {
-			take(works[n]->sampled[k]);
-		}
 		for (unsigned k = 0; k < works[n]->target_surface_count; k++) {
-			take(works[n]->target_surface[k]);
+			take(works[n]->target_surface[k], true);
+		}
+		for (unsigned k = 0; k < works[n]->sampled_count; k++) {
+			take(works[n]->sampled[k], false);
 		}
 	}
 	if (mode == 1 && total >= (2u << 20)) {
@@ -472,5 +708,238 @@ sweet_air_clean_commit(struct rwm_work *const *works, unsigned count)
 	c_bytes += total;
 	c_ns += now_ns() - from;
 	c_over += over ? 1 : 0;
+
+	/* the buffer's record: its pipelines (quarantined ones not rasterized, new ones to be waited for) and its targets */
+	pthread_mutex_lock(&q_lock);
+	load_locked();
+
+	record *r = find_locked(cmd);
+
+	if (r == nullptr) {
+		r = &q_ring[q_next++ % (sizeof(q_ring) / sizeof(q_ring[0]))];
+	}
+	*r = record{};
+	r->c = cmd;
+	r->committed_ns = from;
+	r->ndrawn = self_coherent() ? ndrawn : 0;
+	memcpy(r->drawn, drawn, sizeof(uint32_t) * r->ndrawn);
+	for (unsigned n = 0; n < count && guard_on() && label != nullptr; n++) {
+		struct rwm_work *w = works[n];
+
+		if (w->kind != RWM_WORK_DRAW || w->pipeline == nullptr) {
+			continue;
+		}
+
+		const char *l = label(w->pipeline);
+
+		if (l == nullptr || *l == 0) {
+			continue;
+		}
+
+		const int id = intern_locked(l);
+		uint8_t &flags = (*q_flags)[id];
+
+		if (flags & F_QUARANTINED) {
+			unrasterize(w);
+			g_unrasterized++;
+			if (!(flags & F_SAID)) {
+				flags |= F_SAID;
+				rwm_print("air4: %s is quarantined: its draws are kept, not rasterized\n", l);
+			}
+			continue;
+		}
+
+		unsigned k;
+
+		for (k = 0; k < r->nlabels && r->labels[k] != id; k++) {
+		}
+		if (k == r->nlabels && r->nlabels < 32) {
+			r->labels[r->nlabels++] = id;
+			if (!(flags & F_KNOWN) && r->nfresh < 32) {
+				r->fresh[r->nfresh++] = id;
+			}
+		}
+	}
+	pthread_mutex_unlock(&q_lock);
 	report_maybe();
+}
+
+/* after the buffer's work was sent off (their rwm_command_run): with pipelines never seen to finish, wait for it now */
+extern "C" void
+sweet_air_ran(struct rwm_command *cmd, bool sent)
+{
+	int fresh[32];
+	unsigned nfresh = 0;
+
+	pthread_mutex_lock(&q_lock);
+
+	record *r = find_locked(cmd);
+
+	if (r != nullptr && r->nfresh != 0) {
+		nfresh = r->nfresh;
+		memcpy(fresh, r->fresh, sizeof(int) * nfresh);
+		r->nfresh = 0;
+	}
+	pthread_mutex_unlock(&q_lock);
+	if (nfresh == 0 || !sent || cmd->seq == 0 || rwm_air()->wait_seq == nullptr) {
+		return;
+	}
+
+	const uint64_t from = now_ns();
+	const int late = rwm_air()->wait_seq(cmd->seq, (int64_t)probe_ns);
+	const uint64_t took = now_ns() - from;
+
+	g_probes++;
+	g_probe_ns += took;
+	pthread_mutex_lock(&q_lock);
+	for (unsigned i = 0; i < nfresh; i++) {
+		uint8_t &flags = (*q_flags)[fresh[i]];
+		const std::string &name = (*q_names)[fresh[i]];
+
+		if (late == 0) {
+			if (!(flags & F_KNOWN)) {
+				flags |= F_KNOWN;
+				append_line(known_learned, name);
+			}
+		} else if (!(flags & F_QUARANTINED)) {
+			flags |= F_QUARANTINED;
+			g_quarantined++;
+			append_line(quarantine_learned, name);
+		}
+	}
+	if (late != 0) {
+		rwm_print("air4: GPU HANG? a command buffer with new pipelines was not done %.0f ms after it was sent; quarantined: "
+			  "%s\n", took / 1e6, joined_locked(fresh, nfresh).c_str());
+	}
+	pthread_mutex_unlock(&q_lock);
+}
+
+/* the GPU done with the buffer (their rwm_command_wait_completed, once): its own targets invalidated (mode 3) */
+extern "C" void
+sweet_air_completed(struct rwm_command *cmd)
+{
+	static unsigned told;
+	uint32_t drawn[8];
+	unsigned ndrawn = 0;
+
+	pthread_mutex_lock(&q_lock);
+
+	record *r = find_locked(cmd);
+
+	if (r != nullptr) {
+		const uint64_t took = now_ns() - r->committed_ns;
+
+		ndrawn = r->ndrawn;
+		memcpy(drawn, r->drawn, sizeof(uint32_t) * ndrawn);
+		if (took > probe_ns) {
+			g_slow++;
+			if (++told <= 12) {
+				rwm_print("air4: a command buffer took %.0f ms from -commit to done (a GPU reset?): %s\n", took / 1e6,
+					  joined_locked(r->labels, r->nlabels).c_str());
+			}
+		}
+		r->c = nullptr;
+	}
+	pthread_mutex_unlock(&q_lock);
+	for (unsigned i = 0; i < ndrawn; i++) {
+		IOSurfaceRef s = IOSurfaceLookup(drawn[i]);
+
+		if (s != nullptr) {
+			const uintptr_t base = (uintptr_t)IOSurfaceGetBaseAddress(s);
+			const size_t size = IOSurfaceGetAllocSize(s);
+
+			if (base != 0 && size != 0) {
+				clean_range(base, size);
+				g_invalidated++;
+				g_invalidated_bytes += size;
+			}
+			CFRelease(s);
+		}
+	}
+}
+
+/* -getBytes: on a texture that lies over a surface (mode 3): the processor's lines of it invalidated first */
+extern "C" void
+sweet_air_before_cpu_read(const struct rwm_texture *texture)
+{
+	const uint32_t id = self_coherent() ? rwm_texture_in_place(texture) : 0;
+
+	if (id == 0) {
+		return;
+	}
+
+	IOSurfaceRef s = IOSurfaceLookup(id);
+
+	if (s != nullptr) {
+		const uintptr_t base = (uintptr_t)IOSurfaceGetBaseAddress(s);
+		const size_t size = IOSurfaceGetAllocSize(s);
+
+		if (base != 0 && size != 0) {
+			clean_range(base, size);
+		}
+		CFRelease(s);
+	}
+}
+
+/* a render pipeline about to be built (their rwm_render_compile, under its compile lock): a quarantined one's NIR is
+ * written out by the thread that builds it (sweet_air_compile_dump, in their compile_main) */
+extern "C" void
+sweet_air_compile_label(const char *label)
+{
+	dump_path[0] = 0;
+	if (label == nullptr || !guard_on()) {
+		return;
+	}
+
+	std::string full = std::string("com.apple.coreanimation.") + label;
+	bool quarantined = false, already = false;
+
+	pthread_mutex_lock(&q_lock);
+	load_locked();
+	for (const std::string &name : { std::string(label), full }) {
+		auto it = q_ids->find(name);
+
+		if (it != q_ids->end() && ((*q_flags)[it->second] & F_QUARANTINED)) {
+			quarantined = true;
+			already = ((*q_flags)[it->second] & F_DUMPED) != 0;
+			(*q_flags)[it->second] |= F_DUMPED;
+		}
+	}
+	pthread_mutex_unlock(&q_lock);
+	if (!quarantined || already || dumps >= 4 || dump_next() == nullptr) {
+		return;
+	}
+	/* (named by this boot, as SweetMTLDriver names its snapshots, which removes earlier boots' files) */
+	char uuid[64] = "";
+	size_t ulen = sizeof(uuid) - 1;
+
+	if (sysctlbyname("kern.bootsessionuuid", uuid, &ulen, nullptr, 0) != 0 || uuid[0] == 0) {
+		strlcpy(uuid, "0", sizeof(uuid));
+	}
+	snprintf(dump_path, sizeof(dump_path), "/var/tmp/sweetair-nir-%.8s-%d-%u.txt", uuid, getpid(), dumps++);
+
+	FILE *f = fopen(dump_path, "w");
+
+	if (f == nullptr) {
+		dump_path[0] = 0;
+		return;
+	}
+	fprintf(f, "air4: the NIR panfrost was given for %s (quarantined), the fragment stage first\n", label);
+	fclose(f);
+	chmod(dump_path, 0666);
+	rwm_print("air4: %s is built: its NIR goes to %s\n", label, dump_path);
+}
+
+extern "C" void
+sweet_air_compile_dump(bool before)
+{
+	if (dump_path[0] == 0 || dump_next() == nullptr) {
+		return;
+	}
+	if (before) {
+		dump_next()(dump_path);
+	} else {
+		dump_next()(nullptr);
+		dump_path[0] = 0;
+	}
 }

@@ -1,0 +1,7 @@
+# air4 (tools/air/sweet_air_worker.cpp): render pipelines whose draws are kept but not rasterized on air, one label a
+# line, installed as /var/sweet/air-quarantine. The driver adds the ones it finds itself to /var/tmp/sweetair-quarantine.txt.
+#
+# air_fetch3 (and air_fetch2's airsync phase): its first draws left a fragment chain running until the kernel reset the
+# GPU, every frame again (42 resets, 0.3 frames a second); fixed_vert_lph_spc / fixed_frag_lph_cph with the constants
+# of ...TmuaA2Xhfn_Isrc_Isqr, which draws. Its NIR is written to /var/tmp/sweetair-nir-*.txt when it is built.
+com.apple.coreanimation.draw.PBGRABsovXm_TmuaA2Xhf_Ixrg_Isqr

@@ -3273,3 +3273,41 @@ shader-compile stutter).
   "90 base;150 air;150 air+aircall;0 air;replay 45 10". Read: pace and presenter per phase; "air3 10s" (cleaned and left
   MB, ms, handover); two SWEET BIG lines per air window server; PRF per-CPU split and sweet-air-display's samples; their
   perf "cpu ms/cb" and per-draw times, air against aircall; snapshots.
+
+### 2026-12-05 22:30 — air3 observed (air_fetch3): GPU at 299 MHz, kernel cache flushes, a hanging pipeline; air4
+- Boot: payload-metal15 + drop-air3 (abtest "90 base;150 air;150 air+aircall;0 air;replay 45 10"); phases ran: base
+  pid 218, air 285, air+aircall 325, air 445 (fetch during the last). No backboardd crash.
+- **GPU at 299 MHz**: "GPU clock 299 MHz from Android's mfgpll (outside 400-850): syspll_d3, now 299 MHz" (every boot
+  before: 795-823, Android's mfgpll kept). The frame's fragment chain took ~25 ms (air2: 9-10): every phase GPU-bound
+  (256-chain windows ~99 % busy, presenter GPU wait 22-90 ms). metal2 moving 8-18 fps, air 21-30: no comparison with
+  air2's 43-46. Before the next boot: OPP 0 fixed and checked (gpufreq_status), phone not hot.
+- **air3 as built**: "SWEET BIG" twice for 285 and 445 (display thread + kept thread); backboardd's samples 55-62 % on
+  CPU 6 (air2: ~29 %), sweet-air-display its busiest thread; handing over 0.10-0.11 ms; aircall (325) one SWEET BIG.
+  Cleaning at commit 0.04-0.06 ms (9-34 surfaces, 17-46 MB per 10 s), the display's own left to the kernel 0.8-1.4 GB
+  per 10 s.
+- **Kernel 64 % of backboardd (285)**: air asked for **mode 1** ("a client asks for mode 1: queued"; metal2 asks 3), so
+  SweetMaliUserClient::submit cleaned all imported pages before every SUBMIT and ::waitBO invalidated them after every
+  WAIT_BO that found its buffer idle (invalidateImported): KT FlushPoC_Dcache ~3500 + clean_mmu_dcache ~1100 samples,
+  KC waitBO 3430, dcache_incoherent_io_flush64 3528, submit 1103 (symbols: k17 kernel 09854e9e). User side (air3
+  symbols): rwm_run_works 1755 inclusive, of it drmIoctl/call 1213 (kernel), panfrost_bo_create 897 ->
+  panfrost_bo_cache_fetch 811 -> panfrost_kmod_bo_wait 808 (Mesa's buffer cache asking WAIT_BO of every cached buffer;
+  the shim's fix44 answered 0 of ~2500), submit 324, panfrost_emit_const_buf 299 self. Their "cpu" per buffer 19-26 ms.
+- **Hanging pipeline**: com.apple.coreanimation.draw.PBGRABsovXm_TmuaA2Xhf_Ixrg_Isqr (fixed_vert_lph_spc /
+  fixed_frag_lph_cph; constants as ...TmuaA2Xhfn_Isrc_Isqr, which draws), built on demand ~1 s after the touch replay
+  starts ("slow pipeline ... 568 ms" in 325, "399 ms" in 445); from then "chain on slot 0 did not end in 2000 ms (status
+  0x8)" and a reset every ~2 s: 42 resets in 325, 20 in 445 (0 in 285, which never built it); 3-7 frames / 10 s;
+  backboardd's SYNCOBJ_WAITs 2 s each. The same label was built in air2's 333 (airsync), whose hang was put on
+  mtltest-air. User: images overlapping during the replay = frames half drawn between resets.
+- Snapshots: only 285's (6, right) reached the fetch: sweet-boot's outbox (32 MB, /var/tmp in name order) was full
+  before sweetshot-air-325-*. User's photos (air3 boot): Control Center glyphs missing (Focus, torch, two tiles; Wi-Fi
+  and Bluetooth show only the slash), battery without its outline (also in air snapshots): the dimmed/vibrant parts.
+- **air4** (tools/air/README.md "air4"): mode 3 on air (SWEET_MALI_SELF_COHERENT=1 before the device; the driver
+  invalidates its non-display targets when the GPU is done and a surface before -getBytes:; token airkclean / file
+  /var/sweet/mali-kernel-clean: mode 1); pipeline guard (quarantine file shipped with the label above: draws kept with an
+  empty scissor; new pipelines waited for after the run, up to 1.5 s, quarantined when late; known/quarantined lists in
+  /var/tmp; NIR of a quarantined pipeline to /var/tmp/sweetair-nir-*; buffers over 1.5 s named; token airnoguard);
+  "air4 10s" line; snapshots as /var/tmp/sweetair-shot-<boot>-<pid>-<n>.txt, earlier boots' removed.
+- Round plan: payload-metal15, GPU OPP 0 checked before go-ios.sh; drop from metal2 + air-ios (air_tests empty, checks
+  "airkclean"); abtest "90 base;150 air;150 air+airkclean;0 air;replay 45 10". Read: GPU clock line; pace and presenter
+  per phase; PRF kernel share and KT/KC of backboardd (air vs airkclean); "air4 10s" (quarantined draws, probes, slow
+  buffers); resets; sweetair-nir-* (why the shader hangs); snapshots (Control Center held open 25 s in the last phase).

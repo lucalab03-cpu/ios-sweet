@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""air2: the snapshots air writes (/var/tmp/sweetshot-air-<pid>-<n>.txt, SweetMTLDriver airhook::snapshot) as PNG files.
+"""air2: the snapshots air writes (/var/tmp/sweetair-shot-<boot>-<pid>-<n>.txt since air4, sweetshot-air-<pid>-<n>.txt
+before; SweetMTLDriver airhook::snapshot) as PNG files.
 
   shot2png.py FETCH-OR-SNAPSHOT.txt OUT-DIR
 

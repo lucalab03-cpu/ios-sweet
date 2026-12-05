@@ -236,6 +236,40 @@ rwa_flush_seq(struct rwa_device *device)
              "#ifdef SWEET_IOS\n   return hakios_drm_wait_seq ? hakios_drm_wait_seq(seq, timeout_ns) : sweet_wait_seq(seq, timeout_ns);\n"
              "#else\n   return hakios_drm_wait_seq ? hakios_drm_wait_seq(seq, timeout_ns) : 0;\n#endif\n")
 
+    # air4: the NIR panfrost is given, written out for a pipeline the driver names (sweet_air_dump_next, per thread: the
+    # plug-in names a file before it builds a quarantined pipeline; tools/air/sweet_air_worker.cpp)
+    sub_once(a, "static void *\nmake_stage_cso(struct rwa_device *device, nir_shader *nir, struct air_shader_info *info,\n",
+             """#ifdef SWEET_IOS
+static _Thread_local char sweet_dump_path[256];
+__attribute__((visibility("default"))) void sweet_air_dump_next(const char *path);
+
+/* ios-sweet (tools/air/patch-air.py, air4): the next stages built on this thread are appended to `path` (NULL: none) */
+void
+sweet_air_dump_next(const char *path)
+{
+   snprintf(sweet_dump_path, sizeof(sweet_dump_path), "%s", path ? path : "");
+}
+
+static void
+sweet_air_dump_stage(nir_shader *s)
+{
+   if (!sweet_dump_path[0])
+      return;
+   FILE *f = fopen(sweet_dump_path, "a");
+   if (f) {
+      nir_print_shader(s, f);
+      fclose(f);
+   }
+}
+#endif
+
+static void *
+make_stage_cso(struct rwa_device *device, nir_shader *nir, struct air_shader_info *info,
+""")
+    sub_once(a, "   finalize_for_gallium(clone, device->screen);\n   if (info)\n      note_constant_reads(clone, info);\n",
+             "   finalize_for_gallium(clone, device->screen);\n#ifdef SWEET_IOS\n   sweet_air_dump_stage(clone);\n#endif\n"
+             "   if (info)\n      note_constant_reads(clone, info);\n")
+
     # air2: a fragment function that stores to [[depth]] in a pipeline without a depth attachment. They refused it (on
     # their Adreno such a draw never came back); QuartzCore makes one (fixed_frag_lph_cph, label ..._IsrcN3Oc3mtc4) and
     # aborts when it is refused: "Metal failed to build render pipeline" ended the first window server of air1's phase
@@ -370,11 +404,43 @@ def plugin(hk, out, air):
     # air3: by metal2's rules, in sweet_air_worker.cpp (sweet_air_clean_commit): the display's own surfaces left to the
     # kernel (fbcaps bit 0), the rest shared among the cores. air.args "air_noclean=1": none; "air_cleanall=1" or the abtest
     # token "aircleanall": every surface on the committing thread, as air2 did.
+    # air4 (sweet_air_worker.cpp): the same call also keeps a record of the buffer (its pipelines -- quarantined ones not
+    # rasterized, new ones waited for after the run -- and its targets, invalidated when the GPU is done with it, the
+    # kernel no longer doing it: mode 3), and a texture over a surface is invalidated before -getBytes: reads it; a
+    # quarantined pipeline's NIR is written out when it is built.
     cb = os.path.join(metal, 'cmdbuf.cpp')
-    sub_once(cb, '#include "rwm.h"\n', '#include "rwm.h"\n\nextern "C" void sweet_air_clean_commit(struct rwm_work *const *works, unsigned count);\n')
+    hooks = ('extern "C" void sweet_air_commit(struct rwm_command *c, struct rwm_work *const *works, unsigned count,\n'
+             '\t\t\t\t const char *(*label)(void *pipeline));\n'
+             'extern "C" void sweet_air_ran(struct rwm_command *c, bool sent);\n'
+             'extern "C" void sweet_air_completed(struct rwm_command *c);\n')
+    sub_once(cb, '#include "rwm.h"\n', '#include "rwm.h"\n\n' + hooks)
     sub_once(cb, "\tif (inuse_wanted()) {\n\t\trwm_works_sampled(works, count, &c->sampled);\n\t}\n",
              "\tif (inuse_wanted()) {\n\t\trwm_works_sampled(works, count, &c->sampled);\n\t}\n"
-             "\tsweet_air_clean_commit(works, count);   /* ios-sweet: what it reads and draws in place, before the GPU does */\n")
+             "\tsweet_air_commit(c, works, count, label);   /* ios-sweet: what it reads and draws in place, before the GPU does */\n")
+    sub_once(cb, "\tc->status = ran == 0 ? RWM_CB_SCHEDULED : RWM_CB_ERROR;\n",
+             "\tc->status = ran == 0 ? RWM_CB_SCHEDULED : RWM_CB_ERROR;\n"
+             "\tsweet_air_ran(c, ran == 0);     /* ios-sweet: new pipelines waited for (air4) */\n")
+    sub_once(cb, "\t\tc->status = RWM_CB_COMPLETED;\n\t\treturn 0;\n\t}\n",
+             "\t\tsweet_air_completed(c);        /* ios-sweet (air4) */\n\t\tc->status = RWM_CB_COMPLETED;\n\t\treturn 0;\n\t}\n")
+    sub_once(cb, "\tc->status = RWM_CB_COMPLETED;   /* the fence has been paid, and only now */\n",
+             "\tsweet_air_completed(c);        /* ios-sweet (air4) */\n"
+             "\tc->status = RWM_CB_COMPLETED;   /* the fence has been paid, and only now */\n")
+    pl = os.path.join(metal, 'pipeline.cpp')
+    sub_once(pl, '#include "rwm.h"\n', '#include "rwm.h"\n\n'
+             'extern "C" void sweet_air_compile_label(const char *label);\n'
+             'extern "C" void sweet_air_compile_dump(bool before);\n')
+    sub_once(pl, "\trwm_compile_lock();     /* (one build at a time: the warm-up thread builds too) */\n",
+             "\trwm_compile_lock();     /* (one build at a time: the warm-up thread builds too) */\n"
+             "\tsweet_air_compile_label(label);        /* ios-sweet: a quarantined pipeline's NIR written out (air4) */\n")
+    sub_once(pl, "\tc->render = air->render_create(c->device, r->vertex, r->vertex_size, nullptr, r->fragment, r->fragment_size,\n"
+                 "\t\t\t\t       nullptr, c->shape, c->info, c->why, c->why_size);\n",
+             "\tsweet_air_compile_dump(true);\n"
+             "\tc->render = air->render_create(c->device, r->vertex, r->vertex_size, nullptr, r->fragment, r->fragment_size,\n"
+             "\t\t\t\t       nullptr, c->shape, c->info, c->why, c->why_size);\n"
+             "\tsweet_air_compile_dump(false);\n")
+    tx = os.path.join(metal, 'texture.cpp')
+    sub_once(tx, '#include "rwm.h"\n', '#include "rwm.h"\n\nextern "C" void sweet_air_before_cpu_read(const struct rwm_texture *texture);\n')
+    sub_once(tx, '\trwm_worker_drain("getBytes");\n', '\trwm_worker_drain("getBytes");\n\tsweet_air_before_cpu_read(texture);       /* ios-sweet (air4) */\n')
 
     # air3: the compiler library's big stack on a thread kept for each caller, the display thread's bound to its core
     # (sweet_air_worker.cpp); theirs, a thread made and joined for every call, stays as rwm_on_big_stack_percall

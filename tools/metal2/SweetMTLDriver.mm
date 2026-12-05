@@ -19,6 +19,7 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <IOSurface/IOSurfaceRef.h>
+#include <dirent.h>
 #include <dlfcn.h>
 #include <mach-o/getsect.h>
 #include <zlib.h>
@@ -1200,6 +1201,10 @@ static void ab_apply(void)
 			setenv("SWEET_AIR_NOBIND", "1", 1);     /* air3: the display thread's kept thread not bound to its core */
 		else if (!strcmp(t, "aircleanall"))
 			setenv("SWEET_AIR_CLEANALL", "1", 1);   /* air3: every surface cleaned at commit on one thread (air2's way) */
+		else if (!strcmp(t, "airkclean"))
+			setenv("SWEET_AIR_KCLEAN", "1", 1);     /* air4: on air, the kernel keeps imported pages coherent (mode 1, as air3) */
+		else if (!strcmp(t, "airnoguard"))
+			setenv("SWEET_AIR_NOGUARD", "1", 1);    /* air4: no pipeline quarantine, no wait for new pipelines */
 		else if (!strcmp(t, "nomemless"))
 			setenv("SWEET_NO_MEMORYLESS", "1", 1);
 		else if (!strcmp(t, "memless"))
@@ -1576,6 +1581,49 @@ static void draw_shadow(id cb, id<MTLTexture> src, uint32_t srcId, std::vector<u
 		sm2_log("air2: %llu panel-sized shadows drawn", (unsigned long long)drawn);
 }
 
+/*
+ * air4: this boot, for file names (the first 8 characters of kern.bootsessionuuid; "0" without one). air_fetch3 had no
+ * snapshot of the two later air phases: sweet-boot's outbox (32 MB, /var/tmp in name order) was full before
+ * "sweetshot-air-325-*", behind 30 old metal2 sweetshot-NN files. Now /var/tmp/sweetair-shot-<boot>-<pid>-<n>.txt (and
+ * the driver's sweetair-nir-<boot>-...), early in that order, and the ones of earlier boots are removed.
+ */
+static const char *boot_tag(void)
+{
+	static char tag[16];
+	if (!tag[0]) {
+		char uuid[64] = "";
+		size_t n = sizeof(uuid) - 1;
+		if (sysctlbyname("kern.bootsessionuuid", uuid, &n, NULL, 0) != 0 || !uuid[0])
+			strlcpy(tag, "0", sizeof(tag));
+		else
+			snprintf(tag, sizeof(tag), "%.8s", uuid);
+	}
+	return tag;
+}
+
+static void forget_other_boots(void)
+{
+	const char *tag = boot_tag();
+	if (!strcmp(tag, "0"))
+		return;
+	DIR *d = opendir("/var/tmp");
+	if (!d)
+		return;
+	unsigned gone = 0;
+	for (struct dirent *e; (e = readdir(d)) != NULL;) {
+		const char *rest = !strncmp(e->d_name, "sweetair-shot-", 14) ? e->d_name + 14
+				   : !strncmp(e->d_name, "sweetair-nir-", 13) ? e->d_name + 13 : NULL;
+		if (!rest || !strncmp(rest, tag, strlen(tag)))
+			continue;
+		char path[320];
+		snprintf(path, sizeof(path), "/var/tmp/%s", e->d_name);
+		gone += unlink(path) == 0;
+	}
+	closedir(d);
+	if (gone)
+		sm2_log("air4: %u snapshots and shader dumps of earlier boots removed from /var/tmp", gone);
+}
+
 /* a frame the GPU has finished, one pixel in 4, as text the fetch carries */
 static void snapshot(uint32_t surfaceId, int n)
 {
@@ -1614,7 +1662,7 @@ static void snapshot(uint32_t surfaceId, int n)
 		}
 	}
 	char path[128];
-	snprintf(path, sizeof(path), "/var/tmp/sweetshot-air-%d-%d.txt", getpid(), n);
+	snprintf(path, sizeof(path), "/var/tmp/sweetair-shot-%s-%d-%d.txt", boot_tag(), getpid(), n);
 	FILE *f = fopen(path, "w");
 	if (!f)
 		return;
@@ -1739,6 +1787,7 @@ static IMP replace_own(Class cls, SEL sel, IMP imp)
 
 static void install(id device, void *lib)
 {
+	forget_other_boots();   /* air4 */
 	g_device = device;
 	g_in_place = (uint32_t (*)(void *))dlsym(lib, "rwm_texture_in_place");
 	g_snap_last_us = now_us();
@@ -1829,6 +1878,12 @@ static void install(id device, void *lib)
 				void (*specialize)(void) = (void (*)(void))dlsym(lib, "sweet_air_specialize");
 				if (specialize && access("/var/sweet/air-nospecialize", F_OK) != 0)
 					specialize();
+				/* air4 (air_fetch3: 64 % of backboardd's samples in the kernel, set/way flushes of every imported page
+				 * around every SUBMIT and every WAIT_BO that found its buffer idle): the driver keeps its imported
+				 * pages coherent itself (tools/air/sweet_air_worker.cpp), as metal2's frontend does -- mode 3 (kernel
+				 * 0151). The abtest token "airkclean" or /var/sweet/mali-kernel-clean: the kernel's way. */
+				if (getenv("SWEET_AIR_KCLEAN") == NULL && access("/var/sweet/mali-kernel-clean", F_OK) != 0)
+					setenv("SWEET_MALI_SELF_COHERENT", "1", 1);
 				air = [[cls alloc] initWithAcceleratorPort:port];
 				if (air)
 					airhook::install(air, lib);     /* air2: shadows and snapshots */
