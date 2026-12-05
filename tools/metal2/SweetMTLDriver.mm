@@ -21,12 +21,14 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <mach/mach.h>
+#include <pthread.h>
 #include <signal.h>
 #include <time.h>
 #include <mach/mach_time.h>
 #include <mach-o/dyld.h>
 #include <mach-o/loader.h>
 #include <sys/mman.h>
+#include <sys/ucontext.h>
 #include <sys/sysctl.h>
 #include <stdarg.h>
 #include <stdlib.h>
@@ -263,12 +265,203 @@ static void pin_images(void)
 	}
 }
 
+/*
+ * metal17 (fetchult66): the Pride wallpapers now get past their missing selector and draw, then die 16 times out of 16
+ * on SIGSEGV at address 0x18 (a NULL returned to them, read at +0x18), inside shared-cache code whose local names the
+ * kernel's backtrace cannot give. Two reporters, both writing to this log:
+ *  - every process with the driver: an uncaught Objective-C exception is logged (name, reason, first frames) before the
+ *    handler it had runs (Photos, Messages and Settings have died on exceptions before);
+ *  - processes in /var/sweet/crashlog (one name a line; without the file: PridePosterExtension and MobileSlideShow):
+ *    on SIGSEGV, SIGBUS, SIGILL, SIGTRAP or SIGABRT, the registers, the code around the crash and around the return
+ *    address (the call that returned NULL: its target, or the selector loaded before it), and 32 frames named with
+ *    dladdr (image and nearest exported symbol). Then the default action, so the crash goes on as before.
+ */
+static bool crashlog_process(void)
+{
+	const char *me = getprogname();
+	FILE *f = fopen("/var/sweet/crashlog", "r");
+	if (!f)
+		return me && (!strcmp(me, "PridePosterExtension") || !strcmp(me, "MobileSlideShow"));
+	char line[128];
+	bool yes = false;
+	while (!yes && fgets(line, sizeof(line), f)) {
+		line[strcspn(line, "\r\n")] = 0;
+		yes = line[0] && me && !strcmp(line, me);
+	}
+	fclose(f);
+	return yes;
+}
+
+static bool safe_read(uint64_t addr, void *out, size_t len)
+{
+	vm_size_t got = 0;
+	return addr && vm_read_overwrite(mach_task_self(), (vm_address_t)addr, (vm_size_t)len, (vm_address_t)out, &got) == KERN_SUCCESS &&
+	    got == len;
+}
+
+static void describe(uint64_t addr, char *out, size_t size)
+{
+	Dl_info info;
+	if (addr && dladdr((const void *)addr, &info) && info.dli_fname) {
+		const char *image = strrchr(info.dli_fname, '/');
+		image = image ? image + 1 : info.dli_fname;
+		if (info.dli_sname)
+			snprintf(out, size, "%s+0x%llx (%s+0x%llx)", image, (unsigned long long)(addr - (uint64_t)info.dli_fbase),
+			    info.dli_sname, (unsigned long long)(addr - (uint64_t)info.dli_saddr));
+		else
+			snprintf(out, size, "%s+0x%llx", image, (unsigned long long)(addr - (uint64_t)info.dli_fbase));
+	} else {
+		snprintf(out, size, "?");
+	}
+}
+
+/* the code from `from` (16 words), and what a call at `call` went to: a bl's target, a blr's register, a selector in x1 */
+static void crash_code(const char *what, uint64_t from, uint64_t call, const uint64_t regs[32])
+{
+	uint32_t words[16];
+	if (!safe_read(from, words, sizeof(words))) {
+		sm2_log("metal17 crash: %s: code at 0x%llx not readable", what, (unsigned long long)from);
+		return;
+	}
+	char hex[16 * 9 + 1] = {};
+	for (int i = 0; i < 16; i++)
+		snprintf(hex + i * 9, 10, "%08x ", words[i]);
+	sm2_log("metal17 crash: %s: code from 0x%llx: %s", what, (unsigned long long)from, hex);
+	if (!call)
+		return;
+	/* registers worked out from adrp/add/ldr in the words before the call (x1 = the selector of an objc_msgSend) */
+	uint64_t known[32] = {}, value[32] = {};
+	char desc[200];
+	for (uint64_t pc = from; pc < call; pc += 4) {
+		uint32_t w = words[(pc - from) / 4];
+		unsigned rd = w & 31, rn = (w >> 5) & 31;
+		if ((w & 0x9f000000) == 0x90000000) {   /* adrp */
+			int64_t imm = (int64_t)((((w >> 5) & 0x7ffff) << 2) | ((w >> 29) & 3));
+			if (imm & (1 << 20))
+				imm -= 1 << 21;
+			value[rd] = (pc & ~0xfffULL) + (uint64_t)(imm << 12);
+			known[rd] = 1;
+		} else if ((w & 0xff800000) == 0x91000000 && known[rn]) {   /* add xd, xn, #imm{, lsl 12} */
+			uint64_t imm = (w >> 10) & 0xfff;
+			value[rd] = value[rn] + ((w & (1 << 22)) ? imm << 12 : imm);
+			known[rd] = 1;
+		} else if ((w & 0xffc00000) == 0xf9400000 && known[rn]) {   /* ldr xt, [xn, #imm*8] */
+			uint64_t loaded = 0;
+			known[rd] = safe_read(value[rn] + ((w >> 10) & 0xfff) * 8, &loaded, 8);
+			value[rd] = loaded;
+		} else {
+			known[rd] = 0;
+		}
+	}
+	uint32_t w = words[(call - from) / 4];
+	if ((w & 0xfc000000) == 0x94000000) {   /* bl */
+		int64_t imm = (int64_t)(w & 0x3ffffff);
+		if (imm & (1 << 25))
+			imm -= 1 << 26;
+		uint64_t target = call + (uint64_t)(imm * 4);
+		describe(target, desc, sizeof(desc));
+		sm2_log("metal17 crash: %s: the call at 0x%llx went to 0x%llx = %s", what, (unsigned long long)call,
+		    (unsigned long long)target, desc);
+	} else if ((w & 0xfffffc1f) == 0xd63f0000) {   /* blr xn */
+		unsigned n = (w >> 5) & 31;
+		describe(regs[n], desc, sizeof(desc));
+		sm2_log("metal17 crash: %s: the call at 0x%llx went through x%u (now 0x%llx = %s)", what, (unsigned long long)call, n,
+		    (unsigned long long)regs[n], desc);
+	}
+	if (known[1]) {
+		char sel[96] = {};
+		if (safe_read(value[1], sel, sizeof(sel) - 1) && sel[0] >= 'A' && sel[0] <= 'z')
+			sm2_log("metal17 crash: %s: x1 before the call: \"%s\"", what, sel);
+		else
+			sm2_log("metal17 crash: %s: x1 before the call: 0x%llx", what, (unsigned long long)value[1]);
+	}
+}
+
+static void crash_signal(int sig, siginfo_t *info, void *context)
+{
+	ucontext_t *uc = (ucontext_t *)context;
+	uint64_t regs[32] = {}, pc = 0, lr = 0, fp = 0, sp = 0;
+	if (uc && uc->uc_mcontext) {
+		for (int i = 0; i < 29; i++)
+			regs[i] = uc->uc_mcontext->__ss.__x[i];
+		pc = (uint64_t)__darwin_arm_thread_state64_get_pc(uc->uc_mcontext->__ss);
+		lr = (uint64_t)__darwin_arm_thread_state64_get_lr(uc->uc_mcontext->__ss);
+		fp = (uint64_t)__darwin_arm_thread_state64_get_fp(uc->uc_mcontext->__ss);
+		sp = (uint64_t)__darwin_arm_thread_state64_get_sp(uc->uc_mcontext->__ss);
+		regs[29] = fp;
+		regs[30] = lr;
+	}
+	char where[200], back[200];
+	describe(pc, where, sizeof(where));
+	describe(lr, back, sizeof(back));
+	uint64_t tid = 0;
+	pthread_threadid_np(NULL, &tid);
+	sm2_log("metal17 crash: signal %d at 0x%llx (address 0x%llx), thread %llu%s: pc %s, lr %s", sig, (unsigned long long)pc,
+	    (unsigned long long)(uintptr_t)(info ? info->si_addr : 0), (unsigned long long)tid, pthread_main_np() ? " (main)" : "", where, back);
+	for (int i = 0; i < 32; i += 8)
+		sm2_log("metal17 crash: x%d-x%d %llx %llx %llx %llx %llx %llx %llx %llx%s", i, i + 7, (unsigned long long)regs[i],
+		    (unsigned long long)regs[i + 1], (unsigned long long)regs[i + 2], (unsigned long long)regs[i + 3], (unsigned long long)regs[i + 4],
+		    (unsigned long long)regs[i + 5], (unsigned long long)regs[i + 6], (unsigned long long)regs[i + 7], i == 24 ? " (x29 fp, x30 lr)" : "");
+	sm2_log("metal17 crash: sp 0x%llx", (unsigned long long)sp);
+	if (pc)
+		crash_code("at the crash", pc - 48, 0, regs);
+	if (lr >= 64)
+		crash_code("before the return address", lr - 60, lr - 4, regs);
+	/* frames: the crash, its return address, then the frame-pointer chain */
+	uint64_t frame[34] = {pc, lr};
+	int n = 2;
+	for (uint64_t f = fp; f && n < 34; n++) {
+		uint64_t pair[2];
+		if (!safe_read(f, pair, sizeof(pair)) || !pair[1])
+			break;
+		frame[n] = pair[1];
+		if (pair[0] <= f)
+			break;
+		f = pair[0];
+	}
+	for (int i = 0; i < n; i++) {
+		describe(frame[i], where, sizeof(where));
+		sm2_log("metal17 crash: #%d 0x%llx %s", i, (unsigned long long)frame[i], where);
+	}
+	signal(sig, SIG_DFL);   /* the fault happens again on return, now with the default action: the crash as before */
+	if (sig == SIGABRT || sig == SIGTRAP)
+		raise(sig);
+}
+
+static NSUncaughtExceptionHandler *previous_exception_handler;
+static void uncaught_exception(NSException *exception)
+{
+	sm2_log("metal17 exception: %s: %s", exception.name.UTF8String ?: "?", exception.reason.UTF8String ?: "(no reason)");
+	NSArray<NSString *> *frames = exception.callStackSymbols;
+	for (NSUInteger i = 0; i < frames.count && i < 24; i++)
+		sm2_log("metal17 exception: %s", frames[i].UTF8String);
+	if (previous_exception_handler)
+		previous_exception_handler(exception);
+}
+
+static void install_reporters(void)
+{
+	previous_exception_handler = NSGetUncaughtExceptionHandler();
+	NSSetUncaughtExceptionHandler(uncaught_exception);
+	if (!crashlog_process())
+		return;
+	struct sigaction sa = {};
+	sa.sa_sigaction = crash_signal;
+	sa.sa_flags = SA_SIGINFO;
+	sigemptyset(&sa.sa_mask);
+	const int sigs[] = {SIGSEGV, SIGBUS, SIGILL, SIGTRAP, SIGABRT};
+	for (int s : sigs)
+		sigaction(s, &sa, NULL);
+	sm2_log("metal17: crashes of this process are described here (crashlog)");
+}
+
 /* Metal validation failures abort by default; in allowed processes they are logged (5 = NSLog), as in ios-flame. */
 __attribute__((constructor)) static void sm2_loaded(void)
 {
 	if (!allowed())
 		return;
 	sm2_log("bundle loaded (allowed, uid %d), %.0f ms after exec", getuid(), ms_since_exec());
+	install_reporters();   /* metal17 */
 	ca_plain_framebuffer();
 	void (*set)(unsigned, unsigned) = (void (*)(unsigned, unsigned))dlsym(RTLD_DEFAULT, "MTLFailureTypeSetErrorModeType");
 	for (unsigned t = 0; set && t < 5; t++)

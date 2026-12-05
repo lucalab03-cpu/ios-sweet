@@ -297,6 +297,24 @@ static MTLPixelFormat dexr(MTLPixelFormat f) {
  if(!gDexr)return f;
  switch((unsigned long)f){case 552:case 554:return MTLPixelFormatBGRA8Unorm;case 553:case 555:return MTLPixelFormatBGRA8Unorm_sRGB;default:return f;}
 }
+/*
+ * metal17 (fetchult66): PridePosterExtension asks for 2x multisampling (a render pipeline of rasterSampleCount 2 over
+ * BGRA8Unorm_sRGB), which the Mali has not got (Vulkan sample counts 1 and 4): "render pipeline refused (#1):
+ * RasterSampleCount ... FramebufferColorSampleCount(2)", and the client gets nil. Where the device has no 2x and has 4x,
+ * 2 is held as 4 everywhere a sample count is given (textures, render pipelines, a pass's default), so they stay
+ * consistent; the resolve gives the same single-sample result. /var/sweet/nomsaa4 turns it off.
+ */
+static NSUInteger heldSamples(NSUInteger n) {
+ static int remap=-1;
+ if(n!=2)return n;
+ if(remap<0 && gDeviceObject) {
+  // the device's answer for 2 comes from sampled-image counts; the refusal was the framebuffer's: 4x supported is enough
+  const bool two=gDeviceObject && [gDeviceObject supportsTextureSampleCount:2],four=gDeviceObject && [gDeviceObject supportsTextureSampleCount:4];
+  remap=four && access("/var/sweet/nomsaa4",F_OK)!=0;
+  char line[128];snprintf(line,sizeof line,"metal17: 2x multisampling %s (the device answers 2x %d, 4x %d)",remap?"held as 4x":"as asked",two,four);sm2_logs(line);
+ }
+ return remap>0?4:n;
+}
 static bool textureDescriptor(MTLTextureDescriptor *d,NmbTextureDescriptor *out,bool deviceMemory=false) {
  if(!d)return false;
  const MTLPixelFormat held=deviceMemory?dexr(d.pixelFormat):d.pixelFormat;
@@ -306,7 +324,7 @@ static bool textureDescriptor(MTLTextureDescriptor *d,NmbTextureDescriptor *out,
    (unsigned long)d.width,(unsigned long)d.height,(unsigned long)d.pixelFormat,(unsigned long)held);sm2_logs(line);}
  }
  const uint64_t usage=(uint64_t)d.usage|(held!=d.pixelFormat?(uint64_t)MTLTextureUsagePixelFormatView:0ULL);
- *out={(uint64_t)d.textureType,(uint64_t)held,d.width,d.height,d.depth,d.mipmapLevelCount,d.sampleCount,d.arrayLength,usage,(uint64_t)d.resourceOptions};
+ *out={(uint64_t)d.textureType,(uint64_t)held,d.width,d.height,d.depth,d.mipmapLevelCount,heldSamples(d.sampleCount),d.arrayLength,usage,(uint64_t)d.resourceOptions};
  return true;
 }
 @implementation NBTexture
@@ -1269,7 +1287,7 @@ static bool shadowCandidate(NBTexture *texture,bool *displayFrame) {
  }
  if(!attachment(d.depthAttachment,pass.depth) || !attachment(d.stencilAttachment,pass.stencil)){[self refuse:@"foreign depth/stencil attachment"];return nil;}
  pass.depth.clear[0]=d.depthAttachment.clearDepth;pass.stencil.clear[0]=d.stencilAttachment.clearStencil;
- pass.width=d.renderTargetWidth;pass.height=d.renderTargetHeight;pass.array_length=d.renderTargetArrayLength;pass.samples=d.defaultRasterSampleCount;
+ pass.width=d.renderTargetWidth;pass.height=d.renderTargetHeight;pass.array_length=d.renderTargetArrayLength;pass.samples=heldSamples(d.defaultRasterSampleCount);
  {   // metal10: a frame the display may show gets its shadow drawn at the end of this command buffer
   id first=d.colorAttachments[0].texture;
   if(first && !self.committed && shadowCandidate((NBTexture *)first,&displayFrame)) {
@@ -1514,7 +1532,7 @@ static bool renderDescriptor(MTLRenderPipelineDescriptor *d,NmbRenderPipelineDes
   p->colors[i]={(uint64_t)dexr(a.pixelFormat),(uint64_t)a.writeMask,(uint64_t)a.blendingEnabled,(uint64_t)a.sourceRGBBlendFactor,(uint64_t)a.destinationRGBBlendFactor,
       (uint64_t)a.rgbBlendOperation,(uint64_t)a.sourceAlphaBlendFactor,(uint64_t)a.destinationAlphaBlendFactor,(uint64_t)a.alphaBlendOperation};
  }
- p->depth_format=d.depthAttachmentPixelFormat;p->stencil_format=d.stencilAttachmentPixelFormat;p->samples=d.rasterSampleCount;
+ p->depth_format=d.depthAttachmentPixelFormat;p->stencil_format=d.stencilAttachmentPixelFormat;p->samples=heldSamples(d.rasterSampleCount);
  p->topology=d.inputPrimitiveTopology;p->rasterization=d.rasterizationEnabled;
  if(MTLVertexDescriptor *v=d.vertexDescriptor) {
   for(unsigned i=0;i<31;i++) {
