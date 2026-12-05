@@ -115,14 +115,15 @@ jobs:
             cat "$D/var/sweet/abtest"
             printf 'cp -n /var/sweet/abtest /var/sweet/abtest.%s\nrestart backboardd.orig /var/sweet/abtest.%s\nrestart SpringBoard /var/sweet/abtest.%s\n' "$NAME" "$NAME" "$NAME" >> "$D/var/sweet/root.cmd"
           fi
-          # air1: HakiOS-MTK's driver (tools/air) and mtltest under its three names; at every boot mtltest-air (the tests and
-          # the draw/pass bench on air) and mtltest-airqc (QuartzCore's shaders on air) run from root.cmd -- mtltest itself
-          # (metal2) runs from the phone's sweet-boot.list as before
+          # air1: HakiOS-MTK's driver (tools/air) and mtltest under its three names; at every boot mtltest (metal2),
+          # mtltest-air (the tests and the draw/pass bench on air) and mtltest-airqc (QuartzCore's shaders on air) run from
+          # root.cmd
           if [ -n "$AIR_RUN" ]; then
             cp -R art/air/. "$D/"
             test -f "$D/usr/local/lib/libsweet-air.dylib" && test -f "$D/usr/local/lib/libsweet-air-metal.dylib"
             grep -a -c -F "air1: device" "$D/$B/SweetMTLDriver" > /dev/null || { echo "::error::this SweetMTLDriver cannot load the air driver (no air1 routing)"; exit 1; }
-            printf 'run /usr/local/bin/mtltest-air\nrun /usr/local/bin/mtltest-airqc\n' >> "$D/var/sweet/root.cmd"
+            # air2: mtltest (metal2) too, for the bench on both drivers; each waits for Metal in a background copy
+            printf 'run /usr/local/bin/mtltest\nrun /usr/local/bin/mtltest-air\nrun /usr/local/bin/mtltest-airqc\n' >> "$D/var/sweet/root.cmd"
             echo "air.allow:"; cat "$D/var/sweet/air.allow"
           fi
           cat "$D/var/sweet/root.cmd"

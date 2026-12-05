@@ -173,6 +173,8 @@ jobs:
           # who gets the air driver (SweetMTLDriver reads it; metal.allow stays as it is on the phone)
           printf 'mtltest-air\nmtltest-airqc\n' > out/var/sweet/air.allow
           cp hk/LICENSES/MIT.txt out/usr/local/share/sweet/air/LICENSE-hakios-MIT.txt
+          # air2: the window server's pipelines, built by the driver's warm-up thread at start (from fetch air_fetch1)
+          cp tools/air/rwm-recipes.txt out/usr/local/share/sweet/air/rwm-recipes.txt
           printf 'libsweet-air.dylib and libsweet-air-metal.dylib contain code of github.com/oosexgang/xnu-kernel-mtk-helio\nat %s (MIT, LICENSE-hakios-MIT.txt), edited by ios-sweet tools/air/patch-air.py.\n' "$HK_PIN" \
             > out/usr/local/share/sweet/air/NOTICE.txt
           find out -type f -exec ls -l {} \;

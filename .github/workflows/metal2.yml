@@ -104,7 +104,7 @@ jobs:
           ls -l shadow.metallib
           # _MTLDevice is Metal's private class: its symbols are looked up when the bundle loads (-U)
           $C -O2 -x objective-c++ -std=c++17 -fobjc-arc -Wno-deprecated-declarations -bundle -Itools/metal2 \
-            tools/metal2/SweetMTLDriver.mm tools/metal2/NativeBridgeMetalFrontend.mm -x none "$BRIDGE" -Wl,-dead_strip -lc++ \
+            tools/metal2/SweetMTLDriver.mm tools/metal2/NativeBridgeMetalFrontend.mm -x none "$BRIDGE" -Wl,-dead_strip -lc++ -lz \
             -framework Foundation -framework Metal -framework IOSurface -framework IOKit -framework CoreFoundation \
             '-Wl,-U,_OBJC_CLASS_$__MTLDevice' '-Wl,-U,_OBJC_METACLASS_$__MTLDevice' -Wl,-sectcreate,__DATA,__sweetshadow,shadow.metallib -o "$B/SweetMTLDriver" > bundle.log 2>&1 \
             || { grep -E "error" bundle.log | sort -u | head -30 | sed 's/^/::error::bundle: /'; head -80 bundle.log; exit 1; }
