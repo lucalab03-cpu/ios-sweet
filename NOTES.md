@@ -2963,3 +2963,41 @@ shader-compile stutter).
   is not in metal.allow, so it has no device and no driver log. metal15 adds: drop-metal input **allow** (empty = the
   phone's metal.allow stays; else tools/metal-allow/apps plus the names given), and PridePosterExtension in the default
   XR10 list next to AegirPoster. Risk: the same 5 s extension check-in as AegirPoster (PanVK load 2-4 s).
+- 2026-12-05 00:00: payload-metal15 from xnu-kernel 17 (kernel sha256 09854e9e..., "(0181)", sweetmaliheap in it), the
+  ADT and boot-args of payload-metal14-828 plus sweetprof=backboardd.orig,PosterBoard (sha256 efece4df...);
+  payload-metal15-heapfull = the same with sweetmaliheap=0 (heap buffers whole, as before), in case the GPU faults.
+
+### 2026-12-05 00:30 — metal15 observed (fetchult65); metal16
+- payload-metal15 (828, kernel 0181) + drop-metal15 (re-packed: metal.allow = apps + AegirPoster + PridePosterExtension,
+  444 bytes; GitHub's tools/metal-allow/apps was the old list with SpringBoard). abtest "170 base;0 base;replay 45 10".
+- **0181 works**: "heap buffers backed up to 32 MB (0181)"; every 128/137 MB heap buffer "backed 32 MB"; made in
+  12-18 ms instead of 60-82 ms; **0 GPU faults, 0 resets in 417 windows of 256 chains**. ~200 MB less per Metal process.
+- **Replay at 828 better than metal13's** (fetchult62, same size): frames shown per ~10 s window 128-174 (median ~138)
+  vs ~105-115; presenter GPU wait 13-22 ms vs ~30; GPU busy median 0.66 vs 0.83 (metal14's flush policy: only written
+  surfaces invalidated, display surfaces skipped). backboardd's display thread ~51 % of a CPU, GPU 66 %: neither full,
+  the frame is serial (CPU then GPU).
+- **PanVK's load is dyld's CPU, not the disk**: "metal15: PanVK load N ms: this thread's CPU M ms" with M = N (backboardd
+  1829/1825, PosterBoard 5883/5386, AegirPoster 2731/2723, Pride 2.6-3.9 s, Messages 4605/4077, Safari 3254/3250);
+  page faults ~130-200, page-ins 0 after the first process (the file 65-75 % in memory). The library has no
+  initializers (no __mod_init_func) and 22,823 rebases; its bind opcodes hold **7435 flat-namespace weak_import binds**
+  (every one in __DATA_CONST __const, pointer, addend 0): Mesa's entrypoint tables reference _panvk_*, _panvk_vN_*,
+  _vk_common_*, _vk_cmd_enqueue_*, _wsi_* weakly and the iOS link leaves the undefined ones to load time
+  (-undefined dynamic_lookup). dyld searches every image of the process for each and finds none (no image exports
+  them; SweetMTLDriver neither): the more images, the slower (PosterBoard, Settings, Messages). mlock: EPERM.
+- **AegirPoster**: both launches lived (device open 117-147 ms with 0181). **Pride**: 8 launches got the GPU (metal.allow
+  works), pipelines made (render and compute, Depth16 draws), then **7 x SIGABRT: "MISSING NBCommandBuffer
+  -userDictionary"** (Metal SPI). Crashes otherwise: assetsd x6, contextstored x1 (as before).
+- **metal16**:
+  - `tools/panvk-ios/unflat.py`: removes the flat-namespace weak_import binds of entrypoints (regex of panvk-ios.yml's
+    check) from LC_DYLD_INFO_ONLY's bind opcodes, re-encodes the 17 others (identical, checked with llvm-objdump),
+    pads with BIND_OPCODE_DONE (no offset moves); the slots already hold 0 in the file. `--resign` rehashes the ad-hoc
+    signature's pages in place (the input's hashes are checked first). Applied to the phone's PanVK (drop-metal11's,
+    sha256 9f398a24...): bind stream 343,536 -> 269 bytes, 85 page hashes, result sha256 a7669237...; panvk-ios.yml
+    runs it before codesign from now on.
+  - driver: NBCommandBuffer userDictionary (a mutable dictionary per command buffer), errorOptions, logs (empty),
+    presentDrawable: / atTime: / afterMinimumDuration: (presented at completion), computeCommandEncoderWithDescriptor:,
+    blitCommandEncoderWithDescriptor:; device dedicatedMemorySize (0: unified); **lenient processes**
+    (/var/sweet/lenient, default PridePosterExtension): a selector no bridge object has answers 0/nil and is logged
+    "MISSING class -sel (answered 0, lenient)" instead of raising; pin only with /var/sweet/pin.
+  - kernel unchanged (payload-metal15); drop-metal16 with metal.allow left as it is (allow empty) and the unflat PanVK
+    copied into the drop folder before pack-dropbox.
