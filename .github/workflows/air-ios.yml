@@ -102,7 +102,7 @@ jobs:
           install_name_tool -id /usr/local/lib/libsweet-air.dylib "$L"
           nm -gU "$L" > obj/air-exports.txt
           for s in _rwa_device_open _rwa_render_create _rwa_render_draw _rwa_compute_create _rwa_texture_from_surface \
-                   _rwa_texture_create _rwa_finish _rwa_dispatch _OSMesaCreateContextExt; do
+                   _rwa_texture_create _rwa_finish _rwa_dispatch _OSMesaCreateContextExt _sweet_air_dump_next; do
             grep -q " $s\$" obj/air-exports.txt || { echo "::error::libsweet-air does not export $s"; exit 1; }
           done
           echo "::notice::libsweet-air exports $(grep -c ' _rwa_' obj/air-exports.txt) rwa_ calls"
@@ -154,7 +154,7 @@ jobs:
           nm -gU "$D" | grep -q '_OBJC_CLASS_\$_HakiosMetalDevice' || fail "no HakiosMetalDevice class in the driver" obj/air/link1.log
           nm -gU "$D" | grep -q ' _sweet_air_specialize$' || fail "no sweet_air_specialize in the driver" obj/air/link1.log
           # air3: the kept threads and the commit's cleaning (tools/air/sweet_air_worker.cpp), their per-call way beside them
-          for sym in _rwm_on_big_stack _rwm_on_big_stack_percall _sweet_air_clean_commit; do
+          for sym in _rwm_on_big_stack _rwm_on_big_stack_percall _sweet_air_commit _sweet_air_ran _sweet_air_completed; do
             nm -gU "$D" | grep -q " $sym\$" || fail "no $sym in the driver" obj/air/link1.log
           done
           cp "$D" symbols/libsweet-air-metal.unstripped.dylib
@@ -176,6 +176,8 @@ jobs:
             out/usr/local/bin/mtltest out/usr/local/bin/mtltest-air out/usr/local/bin/mtltest-airqc
           # who gets the air driver (SweetMTLDriver reads it; metal.allow stays as it is on the phone)
           printf 'mtltest-air\nmtltest-airqc\n' > out/var/sweet/air.allow
+          # air4: pipelines whose draws are not rasterized on air (they hang the GPU)
+          cp tools/air/air-quarantine.txt out/var/sweet/air-quarantine
           cp hk/LICENSES/MIT.txt out/usr/local/share/sweet/air/LICENSE-hakios-MIT.txt
           # air2: the window server's pipelines, built by the driver's warm-up thread at start (from fetch air_fetch1)
           cp tools/air/rwm-recipes.txt out/usr/local/share/sweet/air/rwm-recipes.txt
