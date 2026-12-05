@@ -3001,3 +3001,29 @@ shader-compile stutter).
     "MISSING class -sel (answered 0, lenient)" instead of raising; pin only with /var/sweet/pin.
   - kernel unchanged (payload-metal15); drop-metal16 with metal.allow left as it is (allow empty) and the unflat PanVK
     copied into the drop folder before pack-dropbox.
+
+### 2026-12-05 10:20 — metal16 observed (fetchult66); metal17
+- payload-metal15 + drop-metal16 with the unflat PanVK copied in (installed: SweetMTLDriver 21,655,472 bytes,
+  libvulkan_panfrost.dylib 18,244,896 bytes, sha256 a7669237...). The user: apps and the phone clearly more responsive,
+  Settings > Accessibility no longer crashes (it asked dedicatedMemorySize in earlier boots).
+- **PanVK load 1.8-5.9 s -> 7-11 ms in every process** (backboardd 1767 -> 11 ms, PosterBoard 5442 -> 8, AegirPoster
+  2724 -> 8, Messages 4605 -> 8, Safari 3254 -> 8-9, Pride ~3000 -> 7-9); CPU = time, 103 faults, 0 page-ins. Pride is
+  ready ~300 ms after exec, AegirPoster lived. 0 GPU faults / 0 resets in 374 windows.
+- **Pride**: no MISSING (lenient answered nothing): it now makes its pipelines and draws (Depth16 warnings each launch),
+  then **16 of 16 launches SIGSEGV at address 0x18**, pc = lr + 4 (a NULL returned by the call just made, read at
+  +0x18), on the main thread from a run-loop observer: CoreFoundation <- QuartzCore x2 <- two shared-cache images
+  (unslid 0x1e7a0xxxx, 0x205b34xxx) <- 0x1d3fexxxx-0x1d40axxxx (crash at unslid 0x1d40afa80). One launch of the 16
+  also had "render pipeline refused (#1): RasterSampleCount ... FramebufferColorSampleCount(2)" (2x MSAA over
+  BGRA8Unorm_sRGB; the Mali has 1 and 4). The user sees one Pride wallpaper black with the clock cut in half, the
+  other grey.
+- Crashes otherwise: assetsd x6, fileproviderd x2, PhotosFileProvider x2, MobileSlideShow x2 (SIGABRT), contextstored,
+  BatteriesWidget (as before).
+- backboardd per command buffer (telemetry K rows): 14-29 render passes, 63-152 draws, 11-19 Mpx of fragments,
+  commit-to-callback 50-82 ms; scheduled waits 0.5 ms on average: the GPU's work per frame is what bounds the frame rate.
+- **metal17** (driver only; kernel payload-metal15, PanVK stays the installed unflat one):
+  - crash reporter: every driver process logs an uncaught Objective-C exception (name, reason, 24 frames) before its
+    old handler; processes in /var/sweet/crashlog (default PridePosterExtension, MobileSlideShow) log SIGSEGV / SIGBUS
+    / SIGILL / SIGTRAP / SIGABRT with registers, the code at the crash and before the return address (the call's
+    target, or x1 = the selector loaded before an objc_msgSend), and 32 frames named by dladdr, then crash as before.
+  - 2x multisampling held as 4x (textures, render pipelines, pass default) when the device has 4x
+    (/var/sweet/nomsaa4: off); logged "metal17: 2x multisampling held as 4x (the device answers 2x N, 4x M)".
