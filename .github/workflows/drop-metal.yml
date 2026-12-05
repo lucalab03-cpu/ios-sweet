@@ -32,6 +32,10 @@ on:
         description: "metal.allow: empty = the phone's stays; else tools/metal-allow/apps plus these processes (comma-separated)"
         required: false
         default: ''
+      air_run:
+        description: "air-ios run whose artifact \"air-ios\" holds the air driver and mtltest (empty = none); its tests run at every boot"
+        required: false
+        default: ''
 jobs:
   drop:
     runs-on: ubuntu-latest
@@ -54,8 +58,16 @@ jobs:
           run-id: ${{ inputs.panvk_run }}
           github-token: ${{ github.token }}
           path: art/panvk
+      - uses: actions/download-artifact@v4
+        if: inputs.air_run != ''
+        with:
+          name: air-ios
+          run-id: ${{ inputs.air_run }}
+          github-token: ${{ github.token }}
+          path: art/air
       - name: Assemble
         env:
+          AIR_RUN: ${{ inputs.air_run }}
           NAME: ${{ inputs.name }}
           CHECKS: ${{ inputs.checks }}
           PANVK_CHECKS: ${{ inputs.panvk_checks }}
@@ -102,6 +114,16 @@ jobs:
             echo "$ABTEST" | tr ';' '\n' | sed 's/^ *//' > "$D/var/sweet/abtest"
             cat "$D/var/sweet/abtest"
             printf 'cp -n /var/sweet/abtest /var/sweet/abtest.%s\nrestart backboardd.orig /var/sweet/abtest.%s\nrestart SpringBoard /var/sweet/abtest.%s\n' "$NAME" "$NAME" "$NAME" >> "$D/var/sweet/root.cmd"
+          fi
+          # air1: HakiOS-MTK's driver (tools/air) and mtltest under its three names; at every boot mtltest-air (the tests and
+          # the draw/pass bench on air) and mtltest-airqc (QuartzCore's shaders on air) run from root.cmd -- mtltest itself
+          # (metal2) runs from the phone's sweet-boot.list as before
+          if [ -n "$AIR_RUN" ]; then
+            cp -R art/air/. "$D/"
+            test -f "$D/usr/local/lib/libsweet-air.dylib" && test -f "$D/usr/local/lib/libsweet-air-metal.dylib"
+            grep -a -c -F "air1: device" "$D/$B/SweetMTLDriver" > /dev/null || { echo "::error::this SweetMTLDriver cannot load the air driver (no air1 routing)"; exit 1; }
+            printf 'run /usr/local/bin/mtltest-air\nrun /usr/local/bin/mtltest-airqc\n' >> "$D/var/sweet/root.cmd"
+            echo "air.allow:"; cat "$D/var/sweet/air.allow"
           fi
           cat "$D/var/sweet/root.cmd"
           find "$D" -type f -exec ls -l {} \;

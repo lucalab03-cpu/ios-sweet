@@ -1,0 +1,195 @@
+name: air-ios
+# air1 (2026-12-05): HakiOS-MTK's Metal driver on our kernel, beside metal2 (tools/air/README.md).
+#   libsweet-air.dylib        Mesa 25.0.7 (tools/mesa-ios/patch-mesa.py, the same Gallium panfrost on the SweetMali shim
+#                             as libOSMesa) + their AIR frontend (Metal's bitcode -> NIR, no LLVM) + air_metal.c, the
+#                             compiler library's contract (rwa_*), all edited by tools/air/patch-air.py
+#   libsweet-air-metal.dylib  their Metal driver (userland/src/hakiosmetal.m + src/metal/*.cpp), loaded by
+#                             SweetMTLDriver for the processes named in /var/sweet/air.allow
+#   mtltest, mtltest-air, mtltest-airqc   one program, three names: metal2, air, air + QuartzCore's own shaders
+# Their sources come from github.com/oosexgang/xnu-kernel-mtk-helio at a pinned commit (MIT; their notice travels in
+# usr/local/share/sweet/air/).
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: runner label (macos-15-intel when the arm64 Macs are queued)
+        required: false
+        default: macos-15
+  push:
+    paths:
+      - 'tools/air/**'
+      - 'tools/metal2/mtltest.*'
+      - '.github/workflows/air-ios.yml'
+env:
+  HK_PIN: fa0e15fe6a991a0ec28157a934103c65b8f86038
+jobs:
+  build:
+    runs-on: ${{ inputs.runner || 'macos-15' }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: oosexgang/xnu-kernel-mtk-helio
+          ref: ${{ env.HK_PIN }}
+          path: hk
+          sparse-checkout: |
+            tools/mesa
+            userland/src
+            LICENSES
+          sparse-checkout-cone-mode: true
+      - name: Tools
+        run: |
+          brew install meson ninja bison flex pkg-config python-setuptools
+          pip3 install --break-system-packages mako pyyaml packaging || pip3 install mako pyyaml packaging
+          echo "$(brew --prefix)/opt/bison/bin:$(brew --prefix)/opt/flex/bin" >> $GITHUB_PATH
+          test -f hk/tools/mesa/air/air_metal.c && test -f hk/userland/src/hakiosmetal.m
+          echo "::notice::HakiOS-MTK at $(git -C hk rev-parse HEAD)"
+      - name: Mesa 25.0.7, ours, then air
+        run: |
+          curl -sL --fail --retry 5 -o mesa.tar.xz https://archive.mesa3d.org/mesa-25.0.7.tar.xz
+          echo "592272df3cf01e85e7db300c449df5061092574d099da275d19e97ef0510f8a6  mesa.tar.xz" | shasum -a 256 -c
+          tar xJf mesa.tar.xz
+          python3 -I tools/mesa-ios/patch-mesa.py "$PWD/mesa-25.0.7" "$PWD/tools/mesa-ios"
+          python3 - <<'EOF'
+          import pathlib, re
+          p = pathlib.Path("mesa-25.0.7/src/util/u_endian.h")
+          s = p.read_text()
+          err = re.compile(r'^[ \t]*#[ \t]*error[ \t]+"UTIL_ARCH_LITTLE_ENDIAN and/or UTIL_ARCH_BIG_ENDIAN were unset\."[ \t]*$', re.M)
+          fallback = "\n".join([
+              "#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__",
+              "#undef UTIL_ARCH_LITTLE_ENDIAN",
+              "#undef UTIL_ARCH_BIG_ENDIAN",
+              "#define UTIL_ARCH_LITTLE_ENDIAN 1",
+              "#define UTIL_ARCH_BIG_ENDIAN 0",
+              "#else",
+              '#error "UTIL_ARCH_LITTLE_ENDIAN and/or UTIL_ARCH_BIG_ENDIAN were unset."',
+              "#endif",
+          ])
+          s, n = err.subn(lambda m: fallback, s)
+          if n != 1:
+              raise SystemExit("u_endian.h: #error line not found (%d)" % n)
+          p.write_text(s)
+          EOF
+          python3 -I tools/air/patch-air.py mesa "$PWD/mesa-25.0.7" "$PWD/hk" "$PWD/tools/air"
+          echo "::notice::SDK $(xcrun --sdk iphoneos --show-sdk-version), $(xcrun --sdk iphoneos clang --version | head -1)"
+      - name: Configure
+        run: |
+          cd mesa-25.0.7
+          meson setup build --cross-file ../tools/mesa-ios/ios.cross --prefix /usr/local \
+            -Dbuildtype=release -Dsweet-ios=true -Dgallium-drivers=panfrost,softpipe \
+            -Dvulkan-drivers= -Dllvm=disabled -Dplatforms= -Dglx=disabled -Degl=disabled -Dgbm=disabled \
+            -Dgles1=disabled -Dgles2=enabled -Dopengl=true -Dosmesa=true -Dshared-glapi=enabled \
+            -Dshader-cache=disabled -Dxmlconfig=disabled -Dexpat=disabled -Dzstd=disabled -Dlmsensors=disabled -Dvalgrind=disabled \
+            -Dlibunwind=disabled -Dgallium-va=disabled -Dgallium-vdpau=disabled -Dgallium-xa=disabled \
+            -Dtools= -Dbuild-tests=false -Dmesa-clc=auto -Dprecomp-compiler=auto \
+            || { tail -80 build/meson-logs/meson-log.txt; exit 1; }
+      - name: Build libsweet-air
+        run: |
+          cd mesa-25.0.7
+          if ! ninja -k 0 -C build src/gallium/targets/osmesa/libOSMesa.8.dylib > build.log 2>&1; then
+            tail -120 build.log
+            grep -E "error:|FAILED:" build.log | sort -u | head -40 | while IFS= read -r line; do echo "::error::$line"; done
+            exit 1
+          fi
+          grep -E "warning: .*(air_metal|air_to_nir|sweet_air)" build.log | sort -u | head -20 || true
+      - name: Package the compiler library
+        run: |
+          set -e
+          mkdir -p out/usr/local/lib out/usr/local/bin out/usr/local/share/sweet/air out/var/sweet symbols obj
+          L=out/usr/local/lib/libsweet-air.dylib
+          cp mesa-25.0.7/build/src/gallium/targets/osmesa/libOSMesa.8.dylib "$L"
+          install_name_tool -id /usr/local/lib/libsweet-air.dylib "$L"
+          nm -gU "$L" > obj/air-exports.txt
+          for s in _rwa_device_open _rwa_render_create _rwa_render_draw _rwa_compute_create _rwa_texture_from_surface \
+                   _rwa_texture_create _rwa_finish _rwa_dispatch _OSMesaCreateContextExt; do
+            grep -q " $s\$" obj/air-exports.txt || { echo "::error::libsweet-air does not export $s"; exit 1; }
+          done
+          echo "::notice::libsweet-air exports $(grep -c ' _rwa_' obj/air-exports.txt) rwa_ calls"
+          nm -u "$L" | grep -E "hakios|sweet" || true
+          cp "$L" symbols/libsweet-air.unstripped.dylib
+          strip -x "$L"
+          echo "::notice::libsweet-air.dylib $(stat -f %z $L) bytes"
+      - name: The Metal driver
+        run: |
+          set -e
+          fail() { echo "::error::$1"; [ -f "$2" ] && { tail -60 "$2"; grep -E "error" "$2" | sort -u | head -30 | sed 's/^/::error::/'; }; exit 1; }
+          python3 -I tools/air/patch-air.py plugin "$PWD/hk" "$PWD/plug" "$PWD/tools/air"
+          C="xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0"
+          CXX="xcrun --sdk iphoneos clang++ -arch arm64 -miphoneos-version-min=16.0"
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          INC="-Iplug -Iplug/metal"
+          # the iOS SDK may lack IOKit's headers: the macOS SDK's, which declare the same calls
+          if [ ! -f "$SDK/System/Library/Frameworks/IOKit.framework/Headers/IOKitLib.h" ]; then
+            mkdir -p iokit-hdr && ln -sf "$(xcrun --sdk macosx --show-sdk-path)/System/Library/Frameworks/IOKit.framework/Headers" iokit-hdr/IOKit
+            INC="$INC -Iiokit-hdr"
+            echo "::notice::IOKit headers from the macOS SDK"
+          fi
+          mkdir -p obj/air
+          for f in plug/metal/*.cpp; do
+            o=obj/air/$(basename "$f" .cpp).o
+            $CXX -Os -std=c++20 -fno-exceptions -fno-rtti -Wno-deprecated-declarations -include plug/sweet_air_glue.h $INC \
+              -c "$f" -o "$o" > "obj/air/$(basename "$f").log" 2>&1 || fail "$(basename "$f") did not compile" "obj/air/$(basename "$f").log"
+          done
+          $C -Os -c plug/sweet_air_say.c -o obj/air/sweet_air_say.o > obj/air/say.log 2>&1 || fail "sweet_air_say.c" obj/air/say.log
+          $C -Os -c plug/sweet_air_log.c -o obj/air/sweet_air_log.o > obj/air/log.log 2>&1 || fail "sweet_air_log.c" obj/air/log.log
+          $C -Os -fblocks -c plug/sweet_air_specialize.c -o obj/air/sweet_air_specialize.o > obj/air/specialize.log 2>&1 \
+            || fail "sweet_air_specialize.c" obj/air/specialize.log
+          # their plug-in is manual reference counting (no -fobjc-arc)
+          $C -Os -Wno-deprecated-declarations -include plug/sweet_air_glue.h $INC -c plug/hakiosmetal.m -o obj/air/hakiosmetal.o \
+            > obj/air/hakiosmetal.log 2>&1 || fail "hakiosmetal.m did not compile" obj/air/hakiosmetal.log
+          D=out/usr/local/lib/libsweet-air-metal.dylib
+          link() {
+            $C -dynamiclib -install_name /usr/local/lib/libsweet-air-metal.dylib obj/air/*.o \
+              -framework Foundation -framework IOKit -framework IOSurface -framework Metal -framework CoreFoundation \
+              -lobjc -lc++ "$@" -o "$D"
+          }
+          # Metal's private base classes (_MTLDevice, _MTLResource, ...) and calls are not in the SDK's stubs: looked up at load
+          if ! link > obj/air/link1.log 2>&1; then
+            U=$(grep -oE '"(_OBJC_(METACLASS|CLASS)_\$__MTL[A-Za-z0-9]+|_MTL[A-Za-z0-9]+)"' obj/air/link1.log | tr -d '"' | sort -u | sed 's/^/-Wl,-U,/' | tr '\n' ' ')
+            [ -n "$U" ] || fail "the Metal driver did not link" obj/air/link1.log
+            echo "::notice::looked up at load: $U"
+            link $U > obj/air/link2.log 2>&1 || fail "the Metal driver did not link (second try)" obj/air/link2.log
+          fi
+          nm -gU "$D" | grep -q '_OBJC_CLASS_\$_HakiosMetalDevice' || fail "no HakiosMetalDevice class in the driver" obj/air/link1.log
+          nm -gU "$D" | grep -q ' _sweet_air_specialize$' || fail "no sweet_air_specialize in the driver" obj/air/link1.log
+          cp "$D" symbols/libsweet-air-metal.unstripped.dylib
+          strip -x "$D"
+          echo "::notice::libsweet-air-metal.dylib $(stat -f %z $D) bytes"
+      - name: mtltest (three names) and its shaders
+        run: |
+          set -e
+          sudo xcode-select -s /Applications/Xcode_16.app
+          C="xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0"
+          $C -O1 -fobjc-arc tools/metal2/mtltest.m -framework Foundation -framework Metal -framework IOSurface -o obj/mtltest
+          xcrun -sdk iphoneos metal -std=ios-metal2.4 -mios-version-min=16.0 -c tools/metal2/mtltest.metal -o obj/mtltest.air
+          xcrun -sdk iphoneos metallib obj/mtltest.air -o out/usr/local/share/sweet/mtltest.metallib
+          for n in mtltest mtltest-air mtltest-airqc; do cp obj/mtltest out/usr/local/bin/$n; done
+      - name: Sign and finish the tree
+        run: |
+          set -e
+          codesign -s - --force out/usr/local/lib/libsweet-air.dylib out/usr/local/lib/libsweet-air-metal.dylib \
+            out/usr/local/bin/mtltest out/usr/local/bin/mtltest-air out/usr/local/bin/mtltest-airqc
+          # who gets the air driver (SweetMTLDriver reads it; metal.allow stays as it is on the phone)
+          printf 'mtltest-air\nmtltest-airqc\n' > out/var/sweet/air.allow
+          cp hk/LICENSES/MIT.txt out/usr/local/share/sweet/air/LICENSE-hakios-MIT.txt
+          printf 'libsweet-air.dylib and libsweet-air-metal.dylib contain code of github.com/oosexgang/xnu-kernel-mtk-helio\nat %s (MIT, LICENSE-hakios-MIT.txt), edited by ios-sweet tools/air/patch-air.py.\n' "$HK_PIN" \
+            > out/usr/local/share/sweet/air/NOTICE.txt
+          find out -type f -exec ls -l {} \;
+      - uses: actions/upload-artifact@v4
+        with:
+          name: air-ios
+          path: out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: air-ios-symbols
+          path: symbols
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: air-ios-logs
+          path: |
+            mesa-25.0.7/build.log
+            mesa-25.0.7/build/meson-logs/meson-log.txt
+            obj/air/*.log
+          if-no-files-found: ignore
