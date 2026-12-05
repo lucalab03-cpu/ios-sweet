@@ -428,6 +428,139 @@ static void crash_signal(int sig, siginfo_t *info, void *context)
 		raise(sig);
 }
 
+/*
+ * metal17 (fps, fetchult66): where CoreAnimation's frame threads wait. While something moves, backboardd's
+ * "com.apple.coreanimation.display.primary" thread runs ~50-75 % of the time (the kernel's profiler sees only that
+ * part), the GPU is ~75 % busy, and frames come 17-50 ms apart: what the thread waits for between frames (a vsync, a
+ * semaphore of CoreAnimation's own, this driver, the kernel) decides what to fix first. A thread of backboardd looks at
+ * the display and render-server threads every 2 ms: running, or waiting where (its stack: the pc, the return address and
+ * the frame-pointer chain, 10 deep, read from the waiting thread's saved state). Every 10 s one line a thread (running /
+ * waiting / other) and its 6 most frequent waiting stacks, each frame named by dladdr (image and nearest exported
+ * symbol). /var/sweet/nowaitprof: off.
+ */
+namespace {
+struct WaitStack { uint64_t key; uint32_t count; uint8_t depth; uint64_t frames[10]; };
+struct WaitThread {
+	const char *name;
+	thread_act_t port;
+	uint32_t running, waiting, other, lost;
+	WaitStack stacks[256];
+};
+WaitThread g_wait_threads[2] = {
+	{ "com.apple.coreanimation.display.primary", MACH_PORT_NULL, 0, 0, 0, 0, {} },
+	{ "com.apple.coreanimation.render-server", MACH_PORT_NULL, 0, 0, 0, 0, {} },
+};
+}
+
+static void waitprof_find(void)
+{
+	thread_act_array_t list = NULL;
+	mach_msg_type_number_t count = 0;
+	if (task_threads(mach_task_self(), &list, &count) != KERN_SUCCESS)
+		return;
+	for (mach_msg_type_number_t i = 0; i < count; i++) {
+		bool kept = false;
+		thread_extended_info_data_t ei;
+		mach_msg_type_number_t n = THREAD_EXTENDED_INFO_COUNT;
+		if (thread_info(list[i], THREAD_EXTENDED_INFO, (thread_info_t)&ei, &n) == KERN_SUCCESS) {
+			for (WaitThread &w : g_wait_threads) {
+				if (w.port == MACH_PORT_NULL && !strcmp(ei.pth_name, w.name)) {
+					w.port = list[i];
+					kept = true;
+					sm2_log("metal17 waits: watching \"%s\"", w.name);
+					break;
+				}
+			}
+		}
+		if (!kept)
+			mach_port_deallocate(mach_task_self(), list[i]);
+	}
+	vm_deallocate(mach_task_self(), (vm_address_t)list, count * sizeof(*list));
+}
+
+static void waitprof_sample(WaitThread &w)
+{
+	thread_basic_info_data_t bi;
+	mach_msg_type_number_t n = THREAD_BASIC_INFO_COUNT;
+	if (thread_info(w.port, THREAD_BASIC_INFO, (thread_info_t)&bi, &n) != KERN_SUCCESS) {
+		mach_port_deallocate(mach_task_self(), w.port);
+		w.port = MACH_PORT_NULL;
+		return;
+	}
+	if (bi.run_state == TH_STATE_RUNNING) {
+		w.running++;
+		return;
+	}
+	if (bi.run_state != TH_STATE_WAITING && bi.run_state != TH_STATE_UNINTERRUPTIBLE) {
+		w.other++;
+		return;
+	}
+	w.waiting++;
+	arm_thread_state64_t st;
+	mach_msg_type_number_t sc = ARM_THREAD_STATE64_COUNT;
+	if (thread_get_state(w.port, ARM_THREAD_STATE64, (thread_state_t)&st, &sc) != KERN_SUCCESS)
+		return;
+	uint64_t frames[10];
+	int depth = 0;
+	frames[depth++] = (uint64_t)__darwin_arm_thread_state64_get_pc(st);
+	frames[depth++] = (uint64_t)__darwin_arm_thread_state64_get_lr(st);
+	for (uint64_t fp = (uint64_t)__darwin_arm_thread_state64_get_fp(st); fp && depth < 10;) {
+		uint64_t pair[2];
+		if (!safe_read(fp, pair, sizeof(pair)) || !pair[1])
+			break;
+		frames[depth++] = pair[1];
+		if (pair[0] <= fp)
+			break;
+		fp = pair[0];
+	}
+	uint64_t key = 1469598103934665603ULL;
+	for (int i = 0; i < depth; i++)
+		key = (key ^ frames[i]) * 1099511628211ULL;
+	for (unsigned probe = 0; probe < 256; probe++) {
+		WaitStack &e = w.stacks[(key + probe) & 255];
+		if (e.count == 0) {
+			e.key = key;
+			e.depth = (uint8_t)depth;
+			memcpy(e.frames, frames, sizeof(uint64_t) * depth);
+		}
+		if (e.key == key) {
+			e.count++;
+			return;
+		}
+	}
+	w.lost++;
+}
+
+static void waitprof_report(const char *phase)
+{
+	for (WaitThread &w : g_wait_threads) {
+		const uint32_t total = w.running + w.waiting + w.other;
+		if (total == 0)
+			continue;
+		sm2_log("metal17 waits%s%s: \"%s\": %u samples: running %u%%, waiting %u%%, other %u%%", phase[0] ? " ab=" : "", phase,
+		    w.name, total, w.running * 100 / total, w.waiting * 100 / total, w.other * 100 / total);
+		for (int rank = 0; rank < 6; rank++) {
+			WaitStack *best = NULL;
+			for (WaitStack &e : w.stacks)
+				if (e.count && (!best || e.count > best->count))
+					best = &e;
+			if (!best)
+				break;
+			char line[560];
+			int len = snprintf(line, sizeof(line), "metal17 waits: #%d %u%% of the samples:", rank + 1, best->count * 100 / total);
+			for (int i = 0; i < best->depth && len < (int)sizeof(line) - 60; i++) {
+				char d[120];
+				describe(best->frames[i], d, sizeof(d));
+				len += snprintf(line + len, sizeof(line) - (size_t)len, " %s", d);
+			}
+			sm2_logs(line);
+			best->count = 0;   /* taken: the next rank finds the next one */
+		}
+		memset(w.stacks, 0, sizeof(w.stacks));
+		w.running = w.waiting = w.other = w.lost = 0;
+	}
+}
+
 static NSUncaughtExceptionHandler *previous_exception_handler;
 static void uncaught_exception(NSException *exception)
 {
@@ -715,6 +848,42 @@ static void ab_apply(void)
 	}
 }
 
+static void start_waitprof(void)
+{
+	if (strncmp(getprogname(), "backboardd", 10) != 0 || access("/var/sweet/nowaitprof", F_OK) == 0)
+		return;
+	pthread_t t;
+	pthread_attr_t attr;
+	pthread_attr_init(&attr);
+	pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+	pthread_create(&t, &attr, [](void *) -> void * {
+		pthread_setname_np("sweet-waitprof");
+		uint64_t last_find = 0, last_report = 0;
+		mach_timebase_info_data_t tb;
+		mach_timebase_info(&tb);
+		for (;;) {
+			usleep(2000);
+			const uint64_t now = mach_absolute_time() * tb.numer / tb.denom / 1000;   /* us */
+			if (now - last_find > 2000000 && (g_wait_threads[0].port == MACH_PORT_NULL || g_wait_threads[1].port == MACH_PORT_NULL)) {
+				waitprof_find();
+				last_find = now;
+			}
+			for (WaitThread &w : g_wait_threads)
+				if (w.port != MACH_PORT_NULL)
+					waitprof_sample(w);
+			if (!last_report)
+				last_report = now;
+			if (now - last_report >= 10000000) {
+				waitprof_report(g_ab_name);
+				last_report = now;
+			}
+		}
+		return NULL;
+	}, NULL);
+	pthread_attr_destroy(&attr);
+	sm2_log("metal17 waits: CoreAnimation's frame threads looked at every 2 ms (/var/sweet/nowaitprof: off)");
+}
+
 /*
  * backboardd's work, every 10 s into /var/tmp/sweetmtl2-telemetry.log (in the outbox), for the first 10 minutes:
  * passes, draws, pipelines made and refused, commits and their times (native_bridge_metal_telemetry).
@@ -906,8 +1075,10 @@ static void start_telemetry(void)
 			if (path && (strstr(path, "SweetMTLDriver") || strstr(path, "libvulkan_panfrost")))
 				sm2_log("image %s at %p (slide 0x%lx)", path, (const void *)_dyld_get_image_header(i), (unsigned long)_dyld_get_image_vmaddr_slide(i));
 		}
-		if (device)
+		if (device) {
 			pin_images();   /* metal15 */
+			start_waitprof();   /* metal17 */
+		}
 		if (device) {
 			answer_gaps(device);
 			start_telemetry();

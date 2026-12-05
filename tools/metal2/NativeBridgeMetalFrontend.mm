@@ -1031,10 +1031,37 @@ static bool shadowInfo() {
 namespace {
 std::mutex gPaceLock;
 uint64_t gPaceLastUs,gPaceWindowUs,gPaceBands[7],gPaceAnimatedUs,gPaceAnimated,gPaceFrames;
+/*
+ * metal17 (fps, fetchult66): where a display frame's time goes, on the CPU side. Per frame (a command buffer that drew
+ * into a surface of the presented size): from the command buffer's creation to its commit (CoreAnimation encoding the
+ * frame, with what it does in between), the time inside commit (this driver: shadows, cache cleaning, the submission),
+ * the committing thread's CPU since its previous frame (CoreAnimation and this driver together), and from commit to
+ * completion (the GPU, the queue before it and the callback). Medians and 90th percentiles every 10 s with the pace line.
+ */
+struct FrameSamples {
+ uint32_t v[512];unsigned n=0;
+ void add(uint64_t x){if(n<512)v[n++]=(uint32_t)std::min<uint64_t>(x,0xffffffffu);}
+ double ms(double f){if(!n)return 0;std::sort(v,v+n);return v[std::min<unsigned>(n-1,(unsigned)(f*n))]/1000.0;}
+};
+FrameSamples gFrameAge,gFrameCommit,gFrameCpu,gFrameDone;
+uint64_t gFrameCpuLast;mach_port_t gFrameCpuThread;
 }
-static void paceFrame() {
+static uint64_t threadCpuUs() {
+ thread_basic_info_data_t t{};mach_msg_type_number_t n=THREAD_BASIC_INFO_COUNT;mach_port_t self=mach_thread_self();uint64_t us=0;
+ if(thread_info(self,THREAD_BASIC_INFO,(thread_info_t)&t,&n)==KERN_SUCCESS)
+  us=(uint64_t)(t.user_time.seconds+t.system_time.seconds)*1000000+t.user_time.microseconds+t.system_time.microseconds;
+ mach_port_deallocate(mach_task_self(),self);
+ return us;
+}
+// metal17: a display frame's commit to completion (the runtime's completion callback)
+static void frameDone(uint64_t us) {std::lock_guard<std::mutex> lock(gPaceLock);gFrameDone.add(us);}
+static void paceFrame(uint64_t ageUs,uint64_t commitUs) {
+ const uint64_t cpu=threadCpuUs();mach_port_t me=pthread_mach_thread_np(pthread_self());
  std::lock_guard<std::mutex> lock(gPaceLock);
  const uint64_t now=nowUs();
+ gFrameAge.add(ageUs);gFrameCommit.add(commitUs);
+ if(gFrameCpuThread==me && gFrameCpuLast && cpu>=gFrameCpuLast && now-gPaceLastUs<200000)gFrameCpu.add(cpu-gFrameCpuLast);
+ gFrameCpuThread=me;gFrameCpuLast=cpu;
  if(!gPaceWindowUs)gPaceWindowUs=now;
  if(gPaceLastUs) {
   const uint64_t gap=now-gPaceLastUs;
@@ -1050,6 +1077,11 @@ static void paceFrame() {
            gPaceFrames,(now-gPaceWindowUs)/1000,gPaceBands[0],gPaceBands[1],gPaceBands[2],gPaceBands[3],gPaceBands[4],gPaceBands[5],gPaceBands[6],
            gPaceAnimatedUs?gPaceAnimated*1e6/(double)gPaceAnimatedUs:0.0,gPaceAnimated,gPaceAnimatedUs/1000);
   sm2_logs(line);
+  snprintf(line,sizeof line,"metal17 frames: %u: encode %.1f/%.1f ms, in commit %.1f/%.1f, committing thread's CPU %.1f/%.1f (%u frames in a row), commit to done %.1f/%.1f (median/90th)",
+           gFrameAge.n,gFrameAge.ms(0.5),gFrameAge.ms(0.9),gFrameCommit.ms(0.5),gFrameCommit.ms(0.9),gFrameCpu.ms(0.5),gFrameCpu.ms(0.9),gFrameCpu.n,
+           gFrameDone.ms(0.5),gFrameDone.ms(0.9));
+  sm2_logs(line);
+  gFrameAge.n=gFrameCommit.n=gFrameCpu.n=gFrameDone.n=0;
   gPaceWindowUs=now;gPaceFrames=0;gPaceAnimated=0;gPaceAnimatedUs=0;for(auto &b:gPaceBands)b=0;
  }
 }
@@ -1356,6 +1388,7 @@ static bool shadowCandidate(NBTexture *texture,bool *displayFrame) {
 }
 - (void)commit {
  if(self.committed){NBLOG(@"native-metal: commit twice");return;}
+ const uint64_t commitBegan=nowUs();   // metal17
  if(shadowSources.count && !self.encodeFailure)[self drawShadows];   // metal10, before the commit: same submission
  self.committed=YES;
  self.committedUs=nowUs();
@@ -1380,7 +1413,7 @@ static bool shadowCandidate(NBTexture *texture,bool *displayFrame) {
     (void)sysctlbyname("sweetmali.fbshadow",nullptr,nullptr,(void *)pair,sizeof(pair));
    }
    shadowPairs.clear();
-   if(displayFrame)paceFrame();
+   if(displayFrame)paceFrame(self.committedUs-createdUs,nowUs()-commitBegan);
    return;
   }
   (void)CFBridgingRelease(context);   // refused registration/commit cannot call the registered handlers
@@ -1419,6 +1452,7 @@ static void completed(void *context) {
   CommitRecord &r=gCommitRing[commandBuffer.commitIndex%32];
   if(r.index==commandBuffer.commitIndex){r.callbackUs=took;r.chains=(uint32_t)(gpuSubmits()-r.submitsAtCommit);}
  }
+ if(commandBuffer->displayFrame)frameDone(nowUs()-commandBuffer.committedUs);   // metal17
  [commandBuffer finish];
 }
 
