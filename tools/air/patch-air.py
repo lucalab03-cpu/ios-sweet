@@ -250,16 +250,35 @@ sweet_air_dump_next(const char *path)
    snprintf(sweet_dump_path, sizeof(sweet_dump_path), "%s", path ? path : "");
 }
 
+/* air5: NIR's indentation made air_fetch4's dumps 1 MB of spaces (sweet-boot gives the last 1 MB of a file), so each
+ * line goes out as "<indent>|<text>" */
 static void
 sweet_air_dump_stage(nir_shader *s)
 {
    if (!sweet_dump_path[0])
       return;
+   char *text = NULL;
+   size_t size = 0;
+   FILE *m = open_memstream(&text, &size);
+   if (!m)
+      return;
+   nir_print_shader(s, m);
+   fclose(m);
    FILE *f = fopen(sweet_dump_path, "a");
-   if (f) {
-      nir_print_shader(s, f);
-      fclose(f);
+   if (f && text) {
+      for (char *line = text; *line;) {
+         char *end = strchr(line, '\n');
+         size_t len = end ? (size_t)(end - line) : strlen(line);
+         size_t indent = strspn(line, " ");
+         if (indent > len)
+            indent = len;
+         fprintf(f, "%zu|%.*s\n", indent, (int)(len - indent), line + indent);
+         line += end ? len + 1 : len;
+      }
    }
+   if (f)
+      fclose(f);
+   free(text);
 }
 #endif
 

@@ -5,3 +5,9 @@
 # GPU, every frame again (42 resets, 0.3 frames a second); fixed_vert_lph_spc / fixed_frag_lph_cph with the constants
 # of ...TmuaA2Xhfn_Isrc_Isqr, which draws. Its NIR is written to /var/tmp/sweetair-nir-*.txt when it is built.
 com.apple.coreanimation.draw.PBGRABsovXm_TmuaA2Xhf_Ixrg_Isqr
+#
+# air5 (air_fetch4): with that one quarantined, 24 command buffers still took 2 s (a GPU reset each) in two window
+# servers; every one of them drew the other "Isqr" pipelines (PBGRABsovXm_TmuaA2Xhf_Isrc_Isqr, ..._TmuaA2Xhfn_Isrc_Isqr,
+# ..._TmuaA2S1Xhf_Isrc_Isqr, PBGRABsapXm_TmuaA2S1Xhf_Ixrg_Isqr), which finish on other frames: the hang depends on what
+# they draw. The whole family until the shader is understood ("*TEXT": every label containing TEXT).
+*_Isqr

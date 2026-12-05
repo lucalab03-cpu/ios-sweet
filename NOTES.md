@@ -3311,3 +3311,24 @@ shader-compile stutter).
   "airkclean"); abtest "90 base;150 air;150 air+airkclean;0 air;replay 45 10". Read: GPU clock line; pace and presenter
   per phase; PRF kernel share and KT/KC of backboardd (air vs airkclean); "air4 10s" (quarantined draws, probes, slow
   buffers); resets; sweetair-nir-* (why the shader hangs); snapshots (Control Center held open 25 s in the last phase).
+
+### 2026-12-05 23:20 — air4 observed (air_fetch4): air at 52-60 fps; the "Isqr" pipelines hang the GPU by content; air5
+- Boot: payload-metal15, GPU clock 822 MHz again; abtest "90 base;150 air;150 air+airkclean;0 air;replay 45 10";
+  phases: base 217, air 276, air+airkclean 316, air 441. Mode 3 granted to air (30 "mode 3" lines, 1 "mode 1": 316).
+- **air (276): moving 52-54 fps** (250-265 frames / 10 s) against metal2's 27-29 (217); 0 resets; user: "perfect, fluid,
+  60 fps I think". Their perf: 7.0-8.2 ms/cb (air2 12.2), ~75 draws a cb; backboardd 36-60 % of a CPU, kernel ~35-40 %
+  of it (air3 boot: 64 %). Guard: 30 buffers with new pipelines waited for (8-131 ms per 10 s), none quarantined;
+  after the GPU 2-10 surfaces invalidated per 10 s.
+- **316 and 441 hung**: 42 resets in 316 (mode 1), 1472 in 441 (mode 3), between which 441 ran 56-60 fps (single windows
+  65). 24 buffers "took ~2000-4100 ms from -commit to done"; the labels in every one of them include the "Isqr" family
+  (PBGRABsovXm_TmuaA2Xhf_Isrc_Isqr, ..._TmuaA2Xhfn_Isrc_Isqr, ..._TmuaA2S1Xhf_Isrc_Isqr, PBGRABsapXm_TmuaA2S1Xhf_Ixrg_Isqr)
+  -- the same fixed_frag_lph_cph as the quarantined ..._Ixrg_Isqr -- which were "known" (finished when first drawn):
+  the hang depends on what they draw. Independent of mode 1/3. User's photos: frames half drawn (lock screen above, a
+  band of the home screen below, black between) -- tiles left from older frames by the resets.
+- NIR dumps of the quarantined pipeline: cut by sweet-boot's 1 MB tail (NIR's indentation: up to 447 spaces a line);
+  the visible tail of the fragment stage has no loop, deep if/else nesting (bcsel, phi), 18 UBO loads.
+- **air5**: the quarantine file takes "*TEXT" lines (every label containing TEXT, met before or after) and ships
+  "*_Isqr"; the dump is written "<indent>|text" (one per window server). Next: the full fragment NIR, what the Isqr
+  draws were (snapshots), whether anything is missing on screen without them.
+- Round plan: same payload, GPU OPP check; drop from metal2 (unchanged) + air-ios; abtest "60 base;150 air;0 air;replay 45
+  10"; Control Center held open 25 s in the last phase.

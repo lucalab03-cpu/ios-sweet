@@ -381,6 +381,7 @@ pthread_mutex_t q_lock = PTHREAD_MUTEX_INITIALIZER;
 std::unordered_map<std::string, int> *q_ids;
 std::vector<std::string> *q_names;
 std::vector<uint8_t> *q_flags;
+std::vector<std::string> *q_patterns;   /* air5: "*TEXT" lines, every label containing TEXT */
 record q_ring[128];
 unsigned q_next;
 bool q_loaded;
@@ -404,10 +405,16 @@ intern_locked(const char *label)
 	}
 
 	const int id = (int)q_names->size();
+	uint8_t flags = 0;
 
+	for (size_t i = 0; q_patterns != nullptr && i < q_patterns->size(); i++) {
+		if (strstr(label, (*q_patterns)[i].c_str()) != nullptr) {
+			flags |= F_QUARANTINED;
+		}
+	}
 	q_ids->emplace(label, id);
 	q_names->push_back(label);
-	q_flags->push_back(0);
+	q_flags->push_back(flags);
 	return id;
 }
 
@@ -428,6 +435,20 @@ load_list_locked(const char *path, uint8_t flag)
 			line[--len] = '\0';
 		}
 		if (len == 0 || line[0] == '#') {
+			continue;
+		}
+		if (line[0] == '*' && line[1] != 0 && flag == F_QUARANTINED) {
+			/* air5: a family, by what its labels contain (the ones known already, and any made later) */
+			if (q_patterns == nullptr) {
+				q_patterns = new std::vector<std::string>();
+			}
+			q_patterns->push_back(line + 1);
+			for (size_t i = 0; i < q_names->size(); i++) {
+				if ((*q_names)[i].find(line + 1) != std::string::npos) {
+					(*q_flags)[i] |= F_QUARANTINED;
+				}
+			}
+			n++;
 			continue;
 		}
 		(*q_flags)[intern_locked(line)] |= flag;
@@ -897,16 +918,17 @@ sweet_air_compile_label(const char *label)
 	pthread_mutex_lock(&q_lock);
 	load_locked();
 	for (const std::string &name : { std::string(label), full }) {
-		auto it = q_ids->find(name);
+		const int id = intern_locked(name.c_str());     /* (a family pattern applies to a label met here first) */
 
-		if (it != q_ids->end() && ((*q_flags)[it->second] & F_QUARANTINED)) {
+		if ((*q_flags)[id] & F_QUARANTINED) {
 			quarantined = true;
-			already = ((*q_flags)[it->second] & F_DUMPED) != 0;
-			(*q_flags)[it->second] |= F_DUMPED;
+			already = ((*q_flags)[id] & F_DUMPED) != 0;
+			(*q_flags)[id] |= F_DUMPED;
 		}
 	}
 	pthread_mutex_unlock(&q_lock);
-	if (!quarantined || already || dumps >= 4 || dump_next() == nullptr) {
+	/* (one a window server: they sort early in sweet-boot's outbox) */
+	if (!quarantined || already || dumps >= 1 || dump_next() == nullptr) {
 		return;
 	}
 	/* (named by this boot, as SweetMTLDriver names its snapshots, which removes earlier boots' files) */
