@@ -3042,3 +3042,44 @@ shader-compile stutter).
   threads every 2 ms (running / waiting, and the waiting stacks 10 deep, named by dladdr), 6 top stacks a thread every
   10 s (/var/sweet/nowaitprof: off); (2) "metal17 frames": per display frame, creation to commit, time inside commit,
   the committing thread's CPU since its previous frame, commit to done (median/90th), with the pace line every 10 s.
+
+### 2026-12-05 11:00 — metal17 observed (fetchult67); metal18
+- payload-metal15 + drop-metal17 (driver 21,722,432 bytes). **No touch replay this boot**: /var/tmp/sweetab.state
+  outlived the boot and the abtest text was the same as metal15/16's, so "phase 2 ... since 36444 s ago", "its touch
+  replay was due 36399 s ago, not again" (fetchult66 had none either). Data from the user's own swipes.
+- **Pride (metal17 crash reporter, 16 launches, the same every time)**: SIGSEGV at 0x18 on the main thread in
+  **MPSCore `MPSAutoCache::MPSAutoCache(id<MTLCommandBuffer>, id<MTLTexture>)` +0x9c**, called from MPSImage (+0x2198
+  <- +0x1d3d8 <- +0x3bf4) <- PridePoster (+0x5048, +0x5628) <- MetalKit (MTKView draw, +0x22c8/+0xe97c) <- QuartzCore
+  (display link). Code before the crash: x0 = a class; bl (libobjc, alloc); x2 = x22; bl MPSCore+0x738a0 (an
+  objc_msgSend stub, selector not decoded yet) -> x21 = nil; ... ldr x8, [x21, #0x18]: an `[[X alloc] initWith...:]`
+  of Metal Performance Shaders returned nil (MPS refusing our device or something it made with it). The photos: Pride
+  black with the clock cut, the other grey; Unity, Emoji, Collections, Color draw (one Emoji preview half black).
+- **Frames (metal17 frames, backboardd)**: heavy windows: encode (creation -> commit) 22-35 ms median, in commit 3-5 ms
+  (p90 10-33), the committing thread's CPU per frame 25-38 ms, commit -> done 21-44 ms; very heavy: 61-67 / 29-31 /
+  69-75 / 67-70 ms; light windows (420-512 frames in 10 s): 4.9 / 2.1 / 8.6 / 5.8 ms -- the path does 50+ fps when
+  the frame is light. The CPU per frame ~= the encode time: CoreAnimation's frame work is CPU-bound while it runs.
+- **Waits (metal17 waits, display thread)** while moving: running 55-65 %; waiting in its run loop (idle, next vsync)
+  9-28 %; **inside PanVK's SUBMIT ioctls (DRM_IOCTL_PANFROST_SUBMIT 0x80306440, panvk +0x61d60 vertex/tiler and
+  +0x61de0 fragment) 5-19 %** -- the chains-ahead limit (64) while the GPU is behind; on a QuartzCore mutex
+  (QuartzCore+0x270ef8) 2-9 % (43 % in one window) -- the render-server thread holds it while it, too, waits in SUBMIT
+  (13 % of its samples) or does Metal work. Render-server: mostly idle in its run loop.
+- **GPU (passprofile, chains > 1 ms)**: fragment 828x1792 load (the composite into the swap surface) 1431 x 3.9 ms =
+  5.6 s; **the shadow pass 720x1604 (our panel scaling) 597 x 2.3 ms = 1.35 s**; vertex/tiler 828x1792 774 x 1.4 ms;
+  backdrop captures 830/831x1794 at full size 3.4-4.4 ms each. Passes by framebuffer: 828x1792 13473, 64x64 7226,
+  720x1604 4043. Kernel JS_CONFIG flushes the GPU caches at both ends of every chain (no flush reduction).
+- **Surface cleaning at commit**: 9.1 s of CPU in 250 s, 96.8 GB, ~15 surfaces / ~16 MB a command buffer.
+- **metal18** (driver only; payload-metal15, the unflat PanVK stays):
+  - abtest: a phase begun before this boot started is from another boot -> the phases begin again (kern.boottime).
+  - "seedskip" (abtest token, /var/sweet/seedskip): a surface is cleaned at commit only if its IOSurface seed changed
+    since its last clean (CPU writes lock/unlock and bump it); "J surface cache seed-left" counts the skips.
+  - "metal18 cpu": the display thread's running samples (every 4 ms: suspend, read the stack, resume): innermost image
+    (this driver / PanVK / QuartzCore / Metal / other), the driver anywhere on the stack, top 10 offsets in each of
+    the three (named later with metal2-symbols and PanVK's symbols). /var/sweet/nocpuprof: off.
+  - crash reporter: every bl in the window with its target, and the selector of objc_msgSend stubs.
+  - abtest "160 base;160 seedskip;0 base;replay 45 10".
+- Ahead, by expected gain (fps work): (1) GPU: vertex/tiler never overlaps fragment ("both slots at once 0 ms",
+  slot 1 ~24 % of GPU time): PanVK orders every batch after the previous one and has one tiler heap; two heaps used in
+  turn would let the next batch's tiler run during this batch's fragments; (2) native 720x1604 (-22 % pixels, no
+  shadow pass, a 1:1 or zero-copy display) once UIKit's status bar is fixed for 360x802 pt (720 rows are 2880 bytes,
+  64-aligned: no pitch mismatch as at 750); (3) the display's own overlay showing the GPU's frames (no CPU copy, no
+  scan wait); (4) CPU: the driver's share of CoreAnimation's frame (metal18 cpu) and its hottest functions.
