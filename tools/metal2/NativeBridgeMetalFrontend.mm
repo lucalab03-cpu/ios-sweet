@@ -115,6 +115,10 @@ static std::mutex gPassShapesLock;
 static std::unordered_map<std::string,uint64_t> gPassShapes;
 static uint64_t gPassShapesSeen;
 static void notePassShape(MTLRenderPassDescriptor *d) {
+ // metal20: only for a pass study (token "passlog" or /var/sweet/passlog, as PanVK's pass log): 1.6 % of the display
+ // thread's own time in metal19's profile went to building these strings for every pass
+ static const bool wanted=getenv("SWEET_PASSLOG")!=nullptr||access("/var/sweet/passlog",F_OK)==0;
+ if(!wanted)return;
  std::string shape;
  char part[200];
  for(unsigned i=0;i<8;i++) {

@@ -3134,3 +3134,68 @@ shader-compile stutter).
     +72 too, Tiler Context +24 heap pointer, Tiler Heap base/bottom/top at +8/+16/+24, job header type in word 4 bits
     1-7, next at +24) plus requirement bits telling the kernel which heap a batch used, so a vertex chain waits for the
     last fragment chain on its heap instead of the newest one. Compute chains (type 4) keep the full order.
+
+### 2026-12-05 12:40 — metal19 observed (fetchult69)
+- payload-metal15 + drop-metal19; phases base (pid 214), noprof (298), flushserial (343) ran with their replays (the fetch
+  came before phase 4). No backboardd crash.
+- **Moving windows (metal17 frames)**: base 24.6-27.7 fps, encode 31-33 ms, in commit 3.6-3.9 ms, CPU 35-36.4 ms a frame;
+  noprof 26.1-28.5 fps, 30.5-32.9 / 3.5-3.7 / 34.1-35.7 ms; flushserial 25.1-27.0 fps, 30.2-32.8 / **4.7-4.9** / 35.3-37.0 ms.
+  So: the shared cleaning takes ~1.1 ms a frame off the display thread (commit 4.8 -> 3.7 ms); the sampler costs
+  nothing measurable; ThinLTO + LSE: encode and CPU a frame as metal18's (31-33 / 33-36 ms) -- no measurable gain.
+  fps unchanged within the noise (~26-27 moving).
+- **Seeds**: in a 150 s phase 485 surfaces unchanged, **85 first seen**, the rest (~29,000) seed changed: the keys are
+  stable, something unlocks nearly every surface for writing every frame. seedskip cannot help until that is found.
+  (The fetch cuts telemetry lines at ~100 characters: "seed-changed" is cut; keep new rows short.)
+- **Pride**: "metal19 mps: supportsFeatureSet iOS_GPUFamily2_v1 YES, MPSSupportsMTLDevice YES" and
+  "+[MPSCommandBuffer commandBufferWithCommandBuffer:] answered an object" -- MPS takes the device now -- and still the
+  same crash (MPSAutoCache +0x9c, 26 launches): the object made with initWithCommandBuffer: there is of another class, or
+  refuses Pride's command buffer. Next: name the class (enumerate the classes with -initWithCommandBuffer:, log a nil).
+- **CPU by function (metal19 cpu fn, base, 3787 samples)**: driver inclusive 0xa8c320 36 %, 0xa79328 35 % (self 3.6 %),
+  0xe5a4/0xe3e8 32 % (frontend: low offsets), 0xd12698/0xa8b0d4/0xa78578 31 %, 0xd018/0xd0c948/0xa788c0 18 %,
+  0xa8e410 17 %, 0x107b8/0x13c44 10.5 % (13.8 % with flushserial: the commit path); self: 0xa79328 3.6 %, 0xd7e2a4
+  3.1 %, 0xa8e410 1.7 %, 0x10dbc 1.6 %. PanVK: 0x408168 4.0 % self (the shim's kernel call) under a ~4 % chain
+  (queue submit); QuartzCore 75 % inclusive at its top, ~12 % self in its top 40. Names need metal2-symbols and
+  panvk-ios-symbols of these runs. **80 % of the samples have stacks deeper than 40 frames**: outer callers are not
+  counted -- go to 128 frames.
+
+### 2026-12-05 16:30 — air1: HakiOS-MTK's Metal driver beside metal2 (user chose "B"); metal20 small items
+- **Why**: metal16-19 profiles put the ceiling of metal2 (NativeMetal -> metal2vulkan -> PanVK) at the display thread's
+  CPU, ~0.2 ms a draw and ~0.8 ms a pass, flat across the stack (fps ~26-27 moving). The user chose option B: a lean
+  Metal driver straight on Gallium panfrost, as HakiOS-MTK has (github.com/oosexgang/xnu-kernel-mtk-helio, MIT, pinned at
+  fa0e15fe6a991a0ec28157a934103c65b8f86038; the base of the coful MT6768 port), with metal2 kept as the fallback.
+- **tools/air** (README.md there): `patch-air.py mesa` (after patch-mesa.py, Mesa 25.0.7): their AIR frontend as
+  src/compiler/air + air-frontend.patch, their panfrost-hakios-perf.patch without the pan_job.c hunk (every UBO pushed,
+  16-bit UBO loads widened, small private arrays in registers, no transaction elimination), air_metal.c into libOSMesa
+  with `sweet_panfrost_screen()` for the screen and `sweet_air_surface_fd()` (IOSurfaceLookup -> 16 KB-aligned pages ->
+  DC CIVAC -> `sweet_drm_import_host`) for rwa_texture_from_surface; their `hakios_drm_*_seq` left absent (-Wl,-U):
+  synchronous command buffers. `patch-air.py plugin`: their hakiosmetal.m + src/metal/*.cpp; paths to
+  /usr/local/lib/libsweet-air.dylib and /usr/local/share/sweet/air/; drawable.cpp describes a surface with IOSurface's
+  calls instead of their HakiosGPU service (`air_inplace=0` = their copy roads); surfaces.cpp/cmdbuf.cpp clean and
+  invalidate every surface read or drawn in place at -commit (`air_noclean=1` off); log.cpp replaced by
+  sweet_air_log.c; inject.c's function-constant hooks (camtl=1) copied verbatim into sweet_air_specialize.c.
+  `sweet_air_glue.h` (forced include) turns their `sysctlbyname("kern.hakios.*")` into lines of /var/tmp/sweetair.log and
+  adds /var/sweet/air.args to "kern.bootargs" (their switches: rwm_finish=1, rwm_async=1 ...).
+- **air-ios.yml** (macos-15; on push of tools/air/**, tools/metal2/mtltest.*): libsweet-air.dylib (libOSMesa + air,
+  install name changed, checked for rwa_device_open/render_create/render_draw/compute_create/texture_from_surface/...),
+  libsweet-air-metal.dylib (their driver; Metal's private _MTL* classes found missing at the first link are -U'd and
+  linked again), mtltest under three names, air.allow = mtltest-air, mtltest-airqc; artifacts air-ios, air-ios-symbols,
+  air-ios-logs.
+- **SweetMTLDriver** (metal2.yml): a process in /var/sweet/air.allow, or backboardd in an abtest phase with the token
+  `air` (SWEET_AIR), gets `[[HakiosMetalDevice alloc] initWithAcceleratorPort:]` from libsweet-air-metal.dylib after
+  `sweet_air_specialize()` (/var/sweet/air-nospecialize: not); metal2 if it cannot be made. Log: "air1: device ...".
+  ab_apply (with metal7/8's defaults before it) now runs before the choice of driver. In an air phase backboardd keeps
+  the wait/CPU profiler with the images libsweet-air-metal / libsweet-air.dylib in the DRIVER/PanVK slots.
+- **mtltest**: lines prefixed "[name pid]"; new `bench draws` (1 pass x 300 draws, 32 bytes setVertexBytes +
+  setFragmentBytes each, blending) and `bench passes` (30 passes x 8 draws, load/store), medians of rounds 2-6, "us a
+  draw" / "us a pass" also in RESULT -- the same numbers for metal2 (mtltest) and air (mtltest-air). `mtltest-airqc`:
+  QuartzCore's own default.metallib through the device: functions by type, kernels -> compute pipelines, fragments ->
+  render pipelines with up to 3 vertex functions (longest shared name prefix first), refusals logged, ~200 s budget,
+  "qc RESULT: kernels a of b, fragments c of d".
+- **metal20 small items**: notePassShape only with passlog (1.6 % self in metal19); CPU profile 128 frames deep.
+- **drop-metal.yml**: input `air_run` (air-ios run): the artifact's tree into the drop, `run mtltest-air` and
+  `run mtltest-airqc` appended to root.cmd (every boot); fails if the driver bundle lacks the air1 routing.
+- Round plan: payload-metal15 (no kernel change); drop from metal2 + air-ios runs; abtest
+  "150 base;120 air;0 base;replay 45 10": phase 2 puts backboardd on air for 2 minutes (if CoreAnimation fails there it
+  restarts until the phase's time is up; phase 3 is metal2 again). Read: sweetmtltest.log (RESULT lines of mtltest and
+  mtltest-air, bench lines, qc RESULT), sweetair.log, sweetmtl2.log "air1: device", the presenter's frames shown per
+  10 s and the metal18/19 cpu rows per phase.

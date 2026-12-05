@@ -82,6 +82,36 @@ extern "C" void sys_dcache_flush(void *start, size_t len)
 	__asm__ volatile("dsb sy" ::: "memory");
 }
 
+/* air1 (2026-12-05): is `me` a line of `path`? */
+static bool named_in(const char *path, const char *me)
+{
+	FILE *f = fopen(path, "r");
+	bool yes = false;
+	if (!f)
+		return false;
+	char line[256];
+	while (!yes && fgets(line, sizeof(line), f)) {
+		line[strcspn(line, "\r\n \t")] = 0;
+		yes = line[0] && !strcmp(line, me);
+	}
+	fclose(f);
+	return yes;
+}
+
+/*
+ * air1: the processes named in /var/sweet/air.allow get HakiOS-MTK's Metal driver (libsweet-air-metal.dylib: their AIR
+ * frontend and Gallium panfrost, tools/air) instead of metal2; every other process keeps metal2. backboardd also takes it
+ * in an abtest phase with the token "air" (SWEET_AIR, set by ab_apply), so a phase on air ends like any other and the
+ * next one is metal2 again. Decided once.
+ */
+static bool air_listed(void)
+{
+	static int answer = -1;
+	if (answer < 0)
+		answer = named_in("/var/sweet/air.allow", getprogname());
+	return answer;
+}
+
 /* Is this process to get a device? Decided once. */
 static bool allowed(void)
 {
@@ -89,6 +119,10 @@ static bool allowed(void)
 	if (answer >= 0)
 		return answer;
 	const char *me = getprogname();
+	if (air_listed()) {
+		answer = 1;
+		return true;
+	}
 	/* 2026-11-25: the window server with our OpenGL ES (backboardd-wrap set SWEET_GL=1 and inserted libsweet-gl):
 	 * no Metal device for it, so CoreAnimation takes its OpenGL ES renderer. */
 	/* only where the library really came in (dyld may ignore DYLD_INSERT_LIBRARIES): else Metal, as before */
@@ -626,10 +660,13 @@ static FnCount *fn_slot(uint64_t key)
 	return NULL;
 }
 
+/* metal20: 128 frames (metal19 read 40, and 80 % of the display thread's stacks were deeper) */
+static const int kCpuDepth = 128;
+
 /* the display thread is running: stop it for its stack (no allocation, no lock, no system call while it is stopped) */
 static void cpuprof_sample(WaitThread &w)
 {
-	uint64_t frames[40];
+	uint64_t frames[kCpuDepth];
 	int depth = 0;
 	if (thread_suspend(w.port) != KERN_SUCCESS)
 		return;
@@ -641,7 +678,7 @@ static void cpuprof_sample(WaitThread &w)
 		frames[depth++] = (uint64_t)__darwin_arm_thread_state64_get_lr(st);
 		/* frame records lie between the stopped thread's sp and its stack's top: read in place, nothing else */
 		const bool inplace = w.stack_high != 0 && sp >= w.stack_low && sp < w.stack_high;
-		for (uint64_t fp = (uint64_t)__darwin_arm_thread_state64_get_fp(st); fp && depth < 40;) {
+		for (uint64_t fp = (uint64_t)__darwin_arm_thread_state64_get_fp(st); fp && depth < kCpuDepth;) {
 			uint64_t pair[2];
 			if (inplace) {
 				if (fp < sp || fp + 16 > w.stack_high || (fp & 7))
@@ -662,10 +699,10 @@ static void cpuprof_sample(WaitThread &w)
 	if (depth == 0)
 		return;
 	g_cpu_samples++;
-	g_cpu_deep += depth >= 40;
+	g_cpu_deep += depth >= kCpuDepth;
 	int innermost = IMG_COUNT;
 	bool driver = false;
-	uint64_t seen[40];
+	uint64_t seen[kCpuDepth];
 	int nseen = 0;
 	for (int i = 0; i < depth; i++) {
 		const int img = image_of(frames[i]);
@@ -745,10 +782,10 @@ static void cpuprof_report(const char *phase)
 		return;
 	const uint32_t n = g_cpu_samples;
 	sm2_log("metal18 cpu%s%s: display thread, %u samples while running: innermost in this driver %u%%, PanVK %u%%, QuartzCore %u%%, "
-	    "Metal %u%%, other %u%%; this driver anywhere on the stack %u%% (metal19: %u stacks deeper than 40, %u functions not counted)",
+	    "Metal %u%%, other %u%%; this driver anywhere on the stack %u%% (metal20: %u stacks of %d frames or more, %u functions not counted)",
 	    phase[0] ? " ab=" : "", phase, n,
 	    g_cpu_image[IMG_DRIVER] * 100 / n, g_cpu_image[IMG_PANVK] * 100 / n, g_cpu_image[IMG_QUARTZ] * 100 / n,
-	    g_cpu_image[IMG_METAL] * 100 / n, g_cpu_image[IMG_COUNT] * 100 / n, g_cpu_driver_anywhere * 100 / n, g_cpu_deep, g_cpu_lost);
+	    g_cpu_image[IMG_METAL] * 100 / n, g_cpu_image[IMG_COUNT] * 100 / n, g_cpu_driver_anywhere * 100 / n, g_cpu_deep, kCpuDepth, g_cpu_lost);
 	cpuprof_top(phase, IMG_DRIVER, true, 60);
 	cpuprof_top(phase, IMG_DRIVER, false, 40);
 	cpuprof_top(phase, IMG_PANVK, true, 30);
@@ -1134,6 +1171,8 @@ static void ab_apply(void)
 			setenv("SWEET_PASSLOG", "1", 1);   /* metal19: PanVK's per-pass log (sweet.drm.c), off by default now */
 		else if (!strcmp(t, "flushserial"))
 			setenv("SWEET_FLUSH_SERIAL", "1", 1);   /* metal19: the commit's surface cleaning on one thread, as in metal18 */
+		else if (!strcmp(t, "air"))
+			setenv("SWEET_AIR", "1", 1);            /* air1: this phase's backboardd on HakiOS-MTK's driver (tools/air) */
 		else if (!strcmp(t, "nomemless"))
 			setenv("SWEET_NO_MEMORYLESS", "1", 1);
 		else if (!strcmp(t, "memless"))
@@ -1334,10 +1373,9 @@ static void start_telemetry(void)
 	/* this object is dropped for the frontend's device: initialised, so its -[_MTLDevice dealloc] has queues to release */
 	if (!(self = [super init]))
 		return nil;
-	static id device;
-	static dispatch_once_t once;
-	dispatch_once(&once, ^{
-		const double asked_ms = ms_since_exec();        /* metal14 */
+	/* metal6: this phase's switches, before anything reads them (air1: here, so the token "air" can choose the driver) */
+	static dispatch_once_t ab_once;
+	dispatch_once(&ab_once, ^{
 		/* metal7 (2026-12-02): no memoryless render targets by default. fetchult52, the same scripted touches: QuartzCore
 		 * then drops its memoryless scratch target from every pass, and the GPU's fragment time fell from 13.8 s to
 		 * 6.3 s in 79 s of replay, frames shown from ~37 to ~70 per 10 s. /var/sweet/memoryless gives it back. */
@@ -1353,7 +1391,48 @@ static void start_telemetry(void)
 		if (access("/var/sweet/nofp16", F_OK) != 0 &&
 		    (strncmp(getprogname(), "backboardd", 10) == 0 || access("/var/sweet/fp16all", F_OK) == 0))
 			setenv("SWEET_FP16", "1", 1);
-		ab_apply();     /* metal6: this phase's switches, before anything reads them */
+		ab_apply();
+	});
+	/* air1: HakiOS-MTK's device for the processes of /var/sweet/air.allow, or backboardd in a phase "air"; metal2's if
+	 * it cannot be made */
+	if (air_listed() || getenv("SWEET_AIR") != NULL) {
+		static id air;
+		static dispatch_once_t air_once;
+		dispatch_once(&air_once, ^{
+			const double asked_ms = ms_since_exec();
+			const CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
+			void *lib = dlopen("/usr/local/lib/libsweet-air-metal.dylib", RTLD_NOW);
+			Class cls = lib ? objc_getClass("HakiosMetalDevice") : Nil;
+			if (!lib)
+				sm2_log("air1: no libsweet-air-metal.dylib: %s", dlerror());
+			else if (!cls)
+				sm2_log("air1: libsweet-air-metal.dylib has no HakiosMetalDevice");
+			else {
+				/* function constants kept for the compiler library, not specialized by Apple's service (their inject.c's
+				 * camtl hooks, tools/air/patch-air.py): what QuartzCore needs; /var/sweet/air-nospecialize leaves them out */
+				void (*specialize)(void) = (void (*)(void))dlsym(lib, "sweet_air_specialize");
+				if (specialize && access("/var/sweet/air-nospecialize", F_OK) != 0)
+					specialize();
+				air = [[cls alloc] initWithAcceleratorPort:port];
+			}
+			sm2_log("air1: device %s (%s), asked %.0f ms after exec, made in %.0f ms; its log: /var/tmp/sweetair.log",
+			    air ? [[air name] UTF8String] : "NOT MADE (metal2 instead)", air ? object_getClassName(air) : "-", asked_ms,
+			    (CFAbsoluteTimeGetCurrent() - t0) * 1000.0);
+			/* the display thread's wait and CPU profile (metal17-19) in an air phase too, by the air images */
+			if (air && strncmp(getprogname(), "backboardd", 10) == 0) {
+				g_images[IMG_DRIVER].name = "libsweet-air-metal";
+				g_images[IMG_PANVK].name = "libsweet-air.dylib";
+				start_waitprof();
+			}
+		});
+		if (air)
+			return air;
+	}
+	static id device;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		const double asked_ms = ms_since_exec();        /* metal14 */
+		/* (metal7's and metal8's defaults and metal6's ab_apply ran above, before the choice of driver) */
 		/* PanVK on Bifrost v7 (tools/panvk-ios/vktest.c): accept the GPU, and claim Vulkan 1.2 (metal2vulkan needs it) */
 		setenv("PAN_I_WANT_A_BROKEN_VULKAN_DRIVER", "1", 1);
 		setenv("MESA_VK_VERSION_OVERRIDE", "1.2", 0);

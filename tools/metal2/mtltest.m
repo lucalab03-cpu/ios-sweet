@@ -7,6 +7,13 @@
  *   repeat   the same render 100 times, for a first frame-time number
  * Shaders: /usr/local/share/sweet/mtltest.metallib (built from mtltest.metal). Each step logs and goes on after a failure;
  * the last line is "mtltest: RESULT ...". Log: /var/tmp/sweetmtltest.log. Driver log: /var/tmp/sweetmtl2.log.
+ *
+ * air1 (2026-12-05): one program under three names. "mtltest" gets metal2; "mtltest-air" is in /var/sweet/air.allow and gets
+ * HakiOS-MTK's driver (tools/air, its log /var/tmp/sweetair.log); every line starts with the name. Both also run "bench":
+ * the CPU a draw and a pass cost (encode + commit, then the GPU and the wait), with 32 bytes of constants set before each
+ * draw as CoreAnimation does -- the number that decides the frame rate on this phone. "mtltest-airqc" runs only the
+ * QuartzCore check: every function of QuartzCore's own default.metallib made, kernels into compute pipelines, fragments
+ * into render pipelines with a vertex function of the library (the one sharing the longest name prefix first).
  */
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
@@ -21,6 +28,7 @@
 #define LIB "/usr/local/share/sweet/mtltest.metallib"
 
 static FILE *out;
+static const char *volatile g_step = "start";     /* what was being done, for the crash line */
 
 static void say(NSString *fmt, ...) NS_FORMAT_FUNCTION(1, 2);
 static void say(NSString *fmt, ...)
@@ -29,7 +37,7 @@ static void say(NSString *fmt, ...)
 	va_start(ap, fmt);
 	NSString *s = [[NSString alloc] initWithFormat:fmt arguments:ap];
 	va_end(ap);
-	fprintf(out, "%s\n", s.UTF8String);
+	fprintf(out, "[%s %d] %s\n", getprogname(), getpid(), s.UTF8String);
 	fflush(out);
 }
 
@@ -42,7 +50,8 @@ static double now(void)
 
 static void on_signal(int sig)
 {
-	fprintf(out, "mtltest: RESULT %s (signal %d): see the step above\n", sig == SIGALRM ? "timeout" : "crashed", sig);
+	fprintf(out, "[%s %d] mtltest: RESULT %s (signal %d) during %s: see the step above\n", getprogname(), getpid(),
+		sig == SIGALRM ? "timeout" : "crashed", sig, g_step);
 	fflush(out);
 	_exit(3);
 }
@@ -115,6 +124,240 @@ static void flush_lines(void *start, size_t len)
 	__asm__ volatile("dsb sy" ::: "memory");
 }
 
+/* air1 bench: what a draw and a pass cost the CPU. Medians of rounds 2-6 (round 1 makes the pipeline's variants). */
+typedef struct {
+	float origin[2], size[2], color[4];
+} BenchQuad;
+
+static double median5(double *v, int n)
+{
+	for (int i = 1; i < n; i++)
+		for (int k = i; k > 0 && v[k] < v[k - 1]; k--) {
+			double t = v[k];
+			v[k] = v[k - 1];
+			v[k - 1] = t;
+		}
+	return n ? v[n / 2] : 0;
+}
+
+static void bench_quad(BenchQuad *q, int i)
+{
+	q->origin[0] = -1.0f + (float)(i % 16) * 0.12f;
+	q->origin[1] = -1.0f + (float)((i / 16) % 16) * 0.12f;
+	q->size[0] = q->size[1] = 0.25f;
+	q->color[0] = (float)(i % 7) / 7.0f;
+	q->color[1] = (float)(i % 5) / 5.0f;
+	q->color[2] = (float)(i % 3) / 3.0f;
+	q->color[3] = 0.5f;
+}
+
+/* `passes` passes of `draws` draws into `target`, in one command buffer; encode+commit and wait in ms */
+static BOOL bench_round(id<MTLCommandQueue> q, id<MTLRenderPipelineState> ps, id<MTLTexture> target, int passes, int draws,
+			double *encode_ms, double *wait_ms)
+{
+	const double t0 = now();
+	id<MTLCommandBuffer> cb = [q commandBuffer];
+	int k = 0;
+	for (int p = 0; p < passes; p++) {
+		MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+		pass.colorAttachments[0].texture = target;
+		pass.colorAttachments[0].loadAction = p == 0 ? MTLLoadActionClear : MTLLoadActionLoad;
+		pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+		pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1);
+		id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:pass];
+		if (!e)
+			return NO;
+		[e setRenderPipelineState:ps];
+		for (int i = 0; i < draws; i++, k++) {
+			BenchQuad quad;
+			bench_quad(&quad, k);
+			[e setVertexBytes:&quad length:sizeof(quad) atIndex:0];
+			[e setFragmentBytes:&quad length:sizeof(quad) atIndex:0];
+			[e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+		}
+		[e endEncoding];
+	}
+	[cb commit];
+	const double t1 = now();
+	[cb waitUntilCompleted];
+	*encode_ms = (t1 - t0) * 1000;
+	*wait_ms = (now() - t1) * 1000;
+	if (cb.status != MTLCommandBufferStatusCompleted) {
+		say(@"mtltest: bench: command buffer status %ld, error %@", (long)cb.status, cb.error);
+		return NO;
+	}
+	return YES;
+}
+
+static void bench(id<MTLDevice> dev, id<MTLCommandQueue> q, id<MTLLibrary> lib, double *draw_us, double *pass_us)
+{
+	g_step = "bench pipeline";
+	MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
+	d.vertexFunction = [lib newFunctionWithName:@"bench_vertex"];
+	d.fragmentFunction = [lib newFunctionWithName:@"bench_fragment"];
+	d.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+	d.colorAttachments[0].blendingEnabled = YES;
+	d.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
+	d.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+	d.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorOne;
+	d.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+	NSError *err = nil;
+	id<MTLRenderPipelineState> ps = d.vertexFunction && d.fragmentFunction ? [dev newRenderPipelineStateWithDescriptor:d error:&err] : nil;
+	if (!ps) {
+		say(@"mtltest: bench: no pipeline (%@)", err ? err : @"bench_vertex/bench_fragment missing from the library");
+		return;
+	}
+	MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:512
+										      height:512 mipmapped:NO];
+	td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+	td.storageMode = MTLStorageModePrivate;
+	id<MTLTexture> t = [dev newTextureWithDescriptor:td];
+	if (!t) {
+		say(@"mtltest: bench: no 512x512 target");
+		return;
+	}
+	static const struct { const char *what; int passes, draws; } kinds[] = {
+		{ "draws", 1, 300 },    /* the cost of a draw: one pass, many layers */
+		{ "passes", 30, 8 },    /* the cost of a pass: CoreAnimation ends one at every blur and mask */
+	};
+	for (unsigned k = 0; k < 2; k++) {
+		double enc[6], wait[6];
+		int ok = 0;
+		g_step = kinds[k].what;
+		for (int r = 0; r < 6; r++) {
+			double e, w;
+			if (!bench_round(q, ps, t, kinds[k].passes, kinds[k].draws, &e, &w))
+				break;
+			if (r > 0) {
+				enc[ok] = e;
+				wait[ok] = w;
+				ok++;
+			}
+		}
+		if (ok < 5) {
+			say(@"mtltest: bench %s: stopped after %d rounds", kinds[k].what, ok);
+			continue;
+		}
+		const double e = median5(enc, ok), w = median5(wait, ok);
+		const double per = kinds[k].passes == 1 ? e * 1000 / kinds[k].draws : e * 1000 / kinds[k].passes;
+		say(@"mtltest: bench %s: %d pass(es) of %d draws: encode+commit %.2f ms (%.1f us a %s), then GPU and wait %.2f ms "
+		    @"(median of %d)", kinds[k].what, kinds[k].passes, kinds[k].draws, e, per, kinds[k].passes == 1 ? "draw" : "pass", w, ok);
+		if (k == 0)
+			*draw_us = per;
+		else
+			*pass_us = per;
+	}
+}
+
+/* air1: QuartzCore's own shaders through this device (mtltest-airqc), at most ~200 s */
+static NSString *cut(NSString *text, NSUInteger n)
+{
+	return text.length > n ? [[text substringToIndex:n] stringByAppendingString:@"..."] : (text ? text : @"(no reason)");
+}
+
+static size_t common_prefix(NSString *a, NSString *b)
+{
+	const size_t n = MIN(a.length, b.length);
+	size_t i = 0;
+	while (i < n && [a characterAtIndex:i] == [b characterAtIndex:i])
+		i++;
+	return i;
+}
+
+static void quartzcore_check(id<MTLDevice> dev)
+{
+	NSString *path = @"/System/Library/Frameworks/QuartzCore.framework/default.metallib";
+	NSError *err = nil;
+	const double t0 = now();
+	g_step = "qc library";
+	id<MTLLibrary> lib = [dev newLibraryWithURL:[NSURL fileURLWithPath:path] error:&err];
+	say(@"mtltest: qc: %@: %@ in %.0f ms", path, lib ? @"loaded" : err, (now() - t0) * 1000);
+	if (!lib) {
+		say(@"mtltest: qc RESULT no library");
+		return;
+	}
+	NSArray<NSString *> *names = [lib.functionNames sortedArrayUsingSelector:@selector(compare:)];
+	NSMutableArray<id<MTLFunction>> *verts = [NSMutableArray new], *frags = [NSMutableArray new], *kerns = [NSMutableArray new];
+	unsigned nofn = 0, other = 0;
+	g_step = "qc functions";
+	for (NSString *name in names) {
+		id<MTLFunction> f = nil;
+		@try {
+			f = [lib newFunctionWithName:name];
+		} @catch (NSException *x) {
+			say(@"mtltest: qc: %@: exception %@", name, x.reason);
+		}
+		if (!f) {
+			if (++nofn <= 10)
+				say(@"mtltest: qc: no function %@", name);
+			continue;
+		}
+		switch (f.functionType) {
+		case MTLFunctionTypeVertex: [verts addObject:f]; break;
+		case MTLFunctionTypeFragment: [frags addObject:f]; break;
+		case MTLFunctionTypeKernel: [kerns addObject:f]; break;
+		default: other++; break;
+		}
+	}
+	say(@"mtltest: qc: %lu functions: %lu vertex, %lu fragment, %lu kernel, %u other, %u not made (%.1f s)",
+	    (unsigned long)names.count, (unsigned long)verts.count, (unsigned long)frags.count, (unsigned long)kerns.count, other, nofn,
+	    now() - t0);
+	unsigned kok = 0, kbad = 0, fok = 0, fbad = 0, fleft = 0;
+	for (id<MTLFunction> k in kerns) {
+		g_step = k.name.UTF8String;
+		id<MTLComputePipelineState> cps = nil;
+		err = nil;
+		@try {
+			cps = [dev newComputePipelineStateWithFunction:k error:&err];
+		} @catch (NSException *x) {
+			say(@"mtltest: qc: kernel %@: exception %@", k.name, x.reason);
+		}
+		if (cps) {
+			kok++;
+		} else {
+			kbad++;
+			say(@"mtltest: qc: kernel %@ refused: %@", k.name, cut(err.localizedDescription, 160));
+		}
+	}
+	for (id<MTLFunction> f in frags) {
+		if (now() - t0 > 200) {
+			fleft++;
+			continue;
+		}
+		NSArray<id<MTLFunction>> *order = [verts sortedArrayUsingComparator:^NSComparisonResult(id<MTLFunction> a, id<MTLFunction> b) {
+			const size_t pa = common_prefix(a.name, f.name), pb = common_prefix(b.name, f.name);
+			return pa > pb ? NSOrderedAscending : pa < pb ? NSOrderedDescending : [a.name compare:b.name];
+		}];
+		BOOL made = NO;
+		NSString *why = @"no vertex function";
+		for (NSUInteger i = 0; i < order.count && i < 3 && !made; i++) {
+			MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
+			d.vertexFunction = order[i];
+			d.fragmentFunction = f;
+			d.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+			g_step = f.name.UTF8String;
+			err = nil;
+			@try {
+				made = [dev newRenderPipelineStateWithDescriptor:d error:&err] != nil;
+			} @catch (NSException *x) {
+				err = nil;
+				why = [NSString stringWithFormat:@"exception %@", x.reason];
+			}
+			if (!made && err)
+				why = [NSString stringWithFormat:@"with %@: %@", order[i].name, err.localizedDescription];
+		}
+		if (made) {
+			fok++;
+		} else {
+			fbad++;
+			say(@"mtltest: qc: fragment %@ refused: %@", f.name, cut(why, 200));
+		}
+	}
+	g_step = "qc done";
+	say(@"mtltest: qc RESULT: kernels %u of %u, fragments %u of %u (%u not tried: time), %lu vertex functions, %.0f s",
+	    kok, kok + kbad, fok, fok + fbad, fleft, (unsigned long)verts.count, now() - t0);
+}
+
 int main(void)
 {
 	@autoreleasepool {
@@ -127,7 +370,8 @@ int main(void)
 		signal(SIGBUS, on_signal);
 		signal(SIGILL, on_signal);
 		signal(SIGABRT, on_signal);
-		alarm(180);
+		const BOOL qc = strstr(getprogname(), "qc") != NULL;
+		alarm(qc ? 280 : 180);
 		time_t wall = time(NULL);
 		say(@"mtltest: start %s", ctime(&wall));
 
@@ -139,6 +383,10 @@ int main(void)
 		if (!dev) {
 			say(@"mtltest: RESULT no Metal device (see /var/tmp/sweetmtl2.log)");
 			return 1;
+		}
+		if (qc) {
+			quartzcore_check(dev);
+			return 0;
 		}
 		NSError *err = nil;
 		id<MTLLibrary> lib = [dev newLibraryWithURL:[NSURL fileURLWithPath:@LIB] error:&err];
@@ -234,6 +482,11 @@ int main(void)
 				say(@"mtltest: render: no target texture");
 			}
 		}
+		/* air1: what a draw and a pass cost */
+		double draw_us = -1, pass_us = -1;
+		bench(dev, q, lib, &draw_us, &pass_us);
+		g_step = "phase 4 checks";
+
 		/* phase 4 checks, each on its own: host import, IOSurface, framebuffer fetch */
 		static const uint8_t rgba_in[4] = { 255, 51, 0, 255 }, rgba_out[4] = { 0, 0, 255, 255 };
 		static const uint8_t bgra_in[4] = { 0, 51, 255, 255 }, bgra_out[4] = { 255, 0, 0, 255 };
@@ -323,10 +576,10 @@ int main(void)
 		}
 
 		say(@"mtltest: RESULT device %s, compute %s, render %s, %.2f ms per render, import %s, iosurface %s, fetch %s, "
-		    @"device %.0f ms (pipelines: a second run of mtltest shows the cache)",
+		    @"device %.0f ms, %.1f us a draw, %.0f us a pass (pipelines: a second run of mtltest shows the cache)",
 		    object_getClassName(dev), compute_bad == 0 ? "ok" : "WRONG", render_bad == 0 ? "ok" : "WRONG", repeat_ms,
 		    import_bad == 0 ? "ok" : "WRONG", surface_bad == 0 ? "ok" : "WRONG", fetch_bad == 0 ? "ok" : "WRONG",
-		    device_ms);
+		    device_ms, draw_us, pass_us);
 	}
 	return 0;
 }
