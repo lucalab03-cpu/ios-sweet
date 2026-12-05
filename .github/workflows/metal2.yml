@@ -67,8 +67,14 @@ jobs:
           [profile.release]
           panic = "unwind"
           debug = 1
+          # metal19 (fps, fetchult68: this library's own code is ~60 % of CoreAnimation's display thread): ThinLTO across
+          # the bridge, the runtime and metal2vulkan, so calls between the crates can be inlined
+          lto = "thin"
           EOF
+          # metal19: ARMv8.1 atomics (LSE), which the phone's Cortex-A75 and A55 both have: Arc and Mutex without
+          # load/store-exclusive loops. The iOS target's default CPU (apple-a7) has none. Target code only, not build scripts.
           NMB_FIXTURE_AIR=$OUT/runtime_examples.air NMB_FC_AIR=$OUT/function_constant.air IPHONEOS_DEPLOYMENT_TARGET=16.0 \
+            CARGO_TARGET_AARCH64_APPLE_IOS_RUSTFLAGS="-C target-feature=+lse" \
             cargo +"$RUST" build --release --manifest-path "$OUT/Cargo.toml" --target aarch64-apple-ios \
             --target-dir "$OUT/target" > bridge-build.log 2>&1 \
             || { grep -E "^error" -A8 bridge-build.log | head -80; grep -E "^error" bridge-build.log | sort -u | head -20 | sed 's/^/::error::bridge: /'; exit 1; }
