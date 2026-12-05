@@ -1,4 +1,4 @@
-# air: HakiOS-MTK's Metal driver on our kernel (rounds air1-air2, 2026-12-05)
+# air: HakiOS-MTK's Metal driver on our kernel (rounds air1-air3, 2026-12-05)
 
 metal2 (NativeMetal frontend -> metal2vulkan -> PanVK) tops out near 26-30 fps here: its cost is the CPU of the display
 thread, ~0.2 ms a draw and ~0.8 ms a pass, flat across the whole stack (metal16-19 profiles). HakiOS-MTK
@@ -30,9 +30,13 @@ sweetmtl2.log.
   pages through the shim (`sweet_drm_import_host`, as libOSMesa does), cleaning and invalidating them once
   (`sweet_air_mesa.c`). `air_inplace=0` sends every surface down their copy roads instead.
 - **Caches**: the Mali does not snoop the CPU's caches and our kernel does not keep surfaces coherent as theirs did, so at
-  -commit every surface a command buffer reads or draws in place is cleaned and invalidated (`sweet_air_clean_surface`
-  in their surfaces.cpp, called from rwm_sampled_add and rwm_command_commit), as metal2 does at commit. Not yet shared
-  among cores or skipped for unchanged surfaces. `air_noclean=1` turns it off (what it costs).
+  -commit the surfaces a command buffer reads or draws in place are cleaned and invalidated
+  (`sweet_air_clean_commit` in `sweet_air_worker.cpp`, called from rwm_command_commit), by metal2's rules since air3:
+  the display's own surfaces are left to the kernel, the rest shared among the cores. `air_noclean=1` turns it off,
+  `air_cleanall=1` (token `aircleanall`) cleans every surface on the committing thread as air1/air2 did.
+- **The big stack** (air3): their `rwm_on_big_stack` made and joined a 16 MB thread for every call; ours
+  (`sweet_air_worker.cpp`) keeps one for each calling thread, the display thread's bound to its Cortex-A75. Theirs stays
+  as `rwm_on_big_stack_percall` (`air_percall=1`, token `aircall`).
 - **Logs and switches**: `sweet_air_glue.h` (forced include) sends their `sysctlbyname("kern.hakios.*")` to
   `sweet_air_say.c`; `kern.bootargs` reads the real ones plus `/var/sweet/air.args`. `rwm_print` (their log.cpp) is
   `sweet_air_log.c`.
@@ -74,3 +78,27 @@ pipeline"). air2:
 - **pipeline warm-up**: `rwm-recipes.txt` (83 of the window server's pipelines, rebuilt from air1's `rwr` lines) and
   their warm-up reading QuartzCore's own `default.metallib`;
 - mtltest-air / mtltest-airqc start a background copy that waits for sweetaccel-d (air1 ran them before Metal was up).
+
+## air3 (after fetch air_fetch2)
+
+air2 on backboardd (abtest phase "air"): **moving 42.8-46.0 fps against metal2's 26-29**, the presenter 199-270 frames
+per 10 s (all GPU-scaled, GPU wait 0.7-7 ms) against 107-125, no crash (the depth stores of fixed_frag_lph_cph dropped
+as planned), correct pictures in the 11 snapshots. Their perf line: ~75-80 draws a command buffer, the work run at
+commit **12.2 ms/cb** (per draw: state ~42 us, draw_vbo ~105 us), GPU wait 0.5 ms/cb (the fences work). PRF: that work
+ran on fresh threads on the Cortex-A55s (CPUs 0-5 held ~70 % of backboardd's samples; metal2's ~62 % are on CPU 6),
+kernel time 41 % of backboardd's. mtltest-air, drawing beside the air backboardd, made the GPU reset 39 times (chains
+on slot 0 not ended in 2 s) for as long as it ran, which spoiled the airsync phase. air3:
+
+- **kept big-stack threads** (`sweet_air_worker.cpp`): one 16 MB thread a calling thread, kept, each call inside an
+  autorelease pool; the display thread's (`sweet-air-display`) binds itself to the display thread's core by kernel
+  0170 (it names itself `com.apple.coreanimation.display.primary` for a moment), user-interactive QoS. Tokens:
+  `aircall` (a thread a call, air2), `airnobind` (kept, not bound);
+- **commit-time cleaning by metal2's rules**: the frame (828x1792, drawn and then sampled for its shadow) and the
+  panel-sized shadow (720x1604) are left to the kernel where `sweetmali.fbcaps` bit 0 says it cleans what it shows
+  (each cleaned once, when first seen); every sampled surface counted (air2 stopped at 32); from 2 MB, 1 MB pieces by
+  `dispatch_apply`. Token `aircleanall`: air2's way;
+- a line every 10 s, `air3 10s: N commits; cleaned ... in X ms ...; the display's own left to the kernel ...; kept
+  threads: N calls, X ms each, Y ms of it handing over`;
+- SweetMTLDriver's profiler watches `sweet-air-display` too and CPU-samples it with the display thread ("metal18 cpu:
+  display thread + sweet-air-display (air3)");
+- drop-metal: the mtltest runs only with `air_tests` (`metal2` or `all`).

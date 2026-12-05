@@ -516,11 +516,19 @@ struct WaitThread {
 	uint32_t running, waiting, other, lost;
 	uint64_t stack_low, stack_high;         /* metal19: the thread's stack, for reading its frames in place */
 	WaitStack stacks[256];
+	uint32_t tick;                          /* air3: every other running sample is a CPU sample */
 };
-WaitThread g_wait_threads[2] = {
-	{ "com.apple.coreanimation.display.primary", MACH_PORT_NULL, 0, 0, 0, 0, 0, 0, {} },
-	{ "com.apple.coreanimation.render-server", MACH_PORT_NULL, 0, 0, 0, 0, 0, 0, {} },
+/*
+ * air3: on air, the display thread hands its frame's work to a kept thread of 16 MB and waits (tools/air/
+ * sweet_air_worker.cpp): "sweet-air-display" is watched too, and CPU-sampled like the display thread, so the CPU
+ * profile is the frame's: CoreAnimation's own work and the driver's.
+ */
+WaitThread g_wait_threads[3] = {
+	{ "com.apple.coreanimation.display.primary", MACH_PORT_NULL, 0, 0, 0, 0, 0, 0, {}, 0 },
+	{ "com.apple.coreanimation.render-server", MACH_PORT_NULL, 0, 0, 0, 0, 0, 0, {}, 0 },
+	{ "sweet-air-display", MACH_PORT_NULL, 0, 0, 0, 0, 0, 0, {}, 0 },
 };
+bool g_watch_air;                               /* air3: backboardd on air: the third is looked for */
 /*
  * metal18 (fps, fetchult67): who uses the display thread's CPU. While it runs, it is stopped for a moment
  * (thread_suspend), its stack read (pc, lr, frame pointers) and it goes on.
@@ -542,7 +550,7 @@ ImageRange g_images[IMG_COUNT] = { { "SweetMTLDriver", 0, 0, NULL, 0 }, { "libvu
 struct FnCount { uint64_t key; uint32_t self, incl; };
 const unsigned kFnTable = 8192;
 FnCount g_fn_counts[kFnTable];
-uint32_t g_cpu_samples, g_cpu_image[IMG_COUNT + 1], g_cpu_driver_anywhere, g_cpu_lost, g_cpu_tick, g_cpu_deep;
+uint32_t g_cpu_samples, g_cpu_image[IMG_COUNT + 1], g_cpu_driver_anywhere, g_cpu_lost, g_cpu_deep;
 }
 
 /* the function starts of an image, from its LC_FUNCTION_STARTS: offsets from its header, ascending (NULL if none) */
@@ -789,9 +797,9 @@ static void cpuprof_report(const char *phase)
 	if (!g_cpu_samples)
 		return;
 	const uint32_t n = g_cpu_samples;
-	sm2_log("metal18 cpu%s%s: display thread, %u samples while running: innermost in this driver %u%%, PanVK %u%%, QuartzCore %u%%, "
+	sm2_log("metal18 cpu%s%s: %s, %u samples while running: innermost in this driver %u%%, PanVK %u%%, QuartzCore %u%%, "
 	    "Metal %u%%, other %u%%; this driver anywhere on the stack %u%% (metal20: %u stacks of %d frames or more, %u functions not counted)",
-	    phase[0] ? " ab=" : "", phase, n,
+	    phase[0] ? " ab=" : "", phase, g_watch_air ? "display thread + sweet-air-display (air3)" : "display thread", n,
 	    g_cpu_image[IMG_DRIVER] * 100 / n, g_cpu_image[IMG_PANVK] * 100 / n, g_cpu_image[IMG_QUARTZ] * 100 / n,
 	    g_cpu_image[IMG_METAL] * 100 / n, g_cpu_image[IMG_COUNT] * 100 / n, g_cpu_driver_anywhere * 100 / n, g_cpu_deep, kCpuDepth, g_cpu_lost);
 	cpuprof_top(phase, IMG_DRIVER, true, 60);
@@ -818,9 +826,12 @@ static void waitprof_find(void)
 		if (thread_info(list[i], THREAD_EXTENDED_INFO, (thread_info_t)&ei, &n) == KERN_SUCCESS) {
 			for (WaitThread &w : g_wait_threads) {
 				if (w.port == MACH_PORT_NULL && !strcmp(ei.pth_name, w.name)) {
-					w.port = list[i];
 					/* metal19: its stack's range, for reading its frames in place */
 					pthread_t pt = pthread_from_mach_thread_np(list[i]);
+					/* air3: the kept thread of 16 MB names itself as the display thread for a moment (kernel 0170) */
+					if (&w == &g_wait_threads[0] && pt && pthread_get_stacksize_np(pt) == (size_t)(16 << 20))
+						continue;
+					w.port = list[i];
 					if (pt) {
 						w.stack_high = (uint64_t)(uintptr_t)pthread_get_stackaddr_np(pt);
 						w.stack_low = w.stack_high - (uint64_t)pthread_get_stacksize_np(pt);
@@ -857,7 +868,7 @@ static void waitprof_sample(WaitThread &w)
 			if (cpuprof)
 				cpuprof_images();
 		}
-		if (cpuprof && &w == &g_wait_threads[0] && (++g_cpu_tick & 1))
+		if (cpuprof && (&w == &g_wait_threads[0] || &w == &g_wait_threads[2]) && (++w.tick & 1))
 			cpuprof_sample(w);
 		return;
 	}
@@ -1183,6 +1194,12 @@ static void ab_apply(void)
 			setenv("SWEET_AIR", "1", 1);            /* air1: this phase's backboardd on HakiOS-MTK's driver (tools/air) */
 		else if (!strcmp(t, "airsync"))
 			setenv("SWEET_AIR_SYNC", "1", 1);       /* air2: on air, every commit waits for its GPU work (air1's way) */
+		else if (!strcmp(t, "aircall"))
+			setenv("SWEET_AIR_PERCALL", "1", 1);    /* air3: on air, a 16 MB thread made for each call (air2's way) */
+		else if (!strcmp(t, "airnobind"))
+			setenv("SWEET_AIR_NOBIND", "1", 1);     /* air3: the display thread's kept thread not bound to its core */
+		else if (!strcmp(t, "aircleanall"))
+			setenv("SWEET_AIR_CLEANALL", "1", 1);   /* air3: every surface cleaned at commit on one thread (air2's way) */
 		else if (!strcmp(t, "nomemless"))
 			setenv("SWEET_NO_MEMORYLESS", "1", 1);
 		else if (!strcmp(t, "memless"))
@@ -1261,7 +1278,8 @@ static void start_waitprof(void)
 		for (;;) {
 			usleep(4000);   /* metal19: 4 ms (2 ms in metal17-18) */
 			const uint64_t now = mach_absolute_time() * tb.numer / tb.denom / 1000;   /* us */
-			if (now - last_find > 2000000 && (g_wait_threads[0].port == MACH_PORT_NULL || g_wait_threads[1].port == MACH_PORT_NULL)) {
+			if (now - last_find > 2000000 && (g_wait_threads[0].port == MACH_PORT_NULL || g_wait_threads[1].port == MACH_PORT_NULL ||
+			    (g_watch_air && g_wait_threads[2].port == MACH_PORT_NULL))) {
 				waitprof_find();
 				last_find = now;
 			}
@@ -1822,6 +1840,7 @@ static void install(id device, void *lib)
 			if (air && strncmp(getprogname(), "backboardd", 10) == 0) {
 				g_images[IMG_DRIVER].name = "libsweet-air-metal";
 				g_images[IMG_PANVK].name = "libsweet-air.dylib";
+				g_watch_air = true;     /* air3 */
 				start_waitprof();
 			}
 		});

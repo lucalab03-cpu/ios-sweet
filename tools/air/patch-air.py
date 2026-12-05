@@ -367,70 +367,22 @@ def plugin(hk, out, air):
     # The Mali does not snoop the processor's caches. Their kernel kept surfaces coherent for them; ours does not (metal2
     # cleans every shared surface at commit). So at -commit: a surface the buffer READS in place (another process's layer,
     # which its CPU keeps drawing) and one it DRAWS into in place are cleaned and invalidated before the GPU touches them.
-    # air.args "air_noclean=1" leaves them alone (what it costs).
-    sf = os.path.join(metal, 'surfaces.cpp')
-    sub_once(sf, "#include <unistd.h>\n\nextern \"C\" void\nrwm_sampled_add(",
-             """#include <unistd.h>
-
-/* ios-sweet (tools/air/patch-air.py): a surface's pages out of the processor's caches, as metal2 does at commit */
-extern "C" void
-sweet_air_clean_surface(IOSurfaceRef s)
-{
-	static int off = -1;
-
-	if (off < 0) {
-		off = rwm_boot_arg("air_noclean=1");
-	}
-	if (s == nullptr || off) {
-		return;
-	}
-	const uintptr_t base = (uintptr_t)IOSurfaceGetBaseAddress(s), end = base + IOSurfaceGetAllocSize(s);
-
-	for (uintptr_t a = base & ~(uintptr_t)63; base != 0 && a < end; a += 64) {
-		__asm__ volatile("dc civac, %0" : : "r"(a) : "memory");
-	}
-	__asm__ volatile("dsb sy" : : : "memory");
-}
-
-/* the surfaces a buffer draws into, each once (the synchronous road never reaches rwm_works_drawn) */
-extern "C" void
-sweet_air_clean_drawn(struct rwm_work *const *works, unsigned count)
-{
-	uint32_t done[16];
-	unsigned ndone = 0;
-
-	for (unsigned n = 0; n < count; n++) {
-		for (unsigned k = 0; k < works[n]->target_surface_count; k++) {
-			const uint32_t id = works[n]->target_surface[k];
-			unsigned j;
-
-			for (j = 0; j < ndone && done[j] != id; j++) {
-			}
-			if (id == 0 || j < ndone) {
-				continue;
-			}
-			if (ndone < 16) {
-				done[ndone++] = id;
-			}
-			IOSurfaceRef s = IOSurfaceLookup(id);
-
-			if (s != nullptr) {
-				sweet_air_clean_surface(s);
-				CFRelease(s);
-			}
-		}
-	}
-}
-
-extern "C" void
-rwm_sampled_add(""")
-    sub_once(sf, "\tIOSurfaceIncrementUseCount(found);\n\ts->at[s->count++] = found;\n",
-             "\tIOSurfaceIncrementUseCount(found);\n\ts->at[s->count++] = found;\n\tsweet_air_clean_surface(found);     /* ios-sweet */\n")
+    # air3: by metal2's rules, in sweet_air_worker.cpp (sweet_air_clean_commit): the display's own surfaces left to the
+    # kernel (fbcaps bit 0), the rest shared among the cores. air.args "air_noclean=1": none; "air_cleanall=1" or the abtest
+    # token "aircleanall": every surface on the committing thread, as air2 did.
     cb = os.path.join(metal, 'cmdbuf.cpp')
-    sub_once(cb, '#include "rwm.h"\n', '#include "rwm.h"\n\nextern "C" void sweet_air_clean_drawn(struct rwm_work *const *works, unsigned count);\n')
+    sub_once(cb, '#include "rwm.h"\n', '#include "rwm.h"\n\nextern "C" void sweet_air_clean_commit(struct rwm_work *const *works, unsigned count);\n')
     sub_once(cb, "\tif (inuse_wanted()) {\n\t\trwm_works_sampled(works, count, &c->sampled);\n\t}\n",
              "\tif (inuse_wanted()) {\n\t\trwm_works_sampled(works, count, &c->sampled);\n\t}\n"
-             "\tsweet_air_clean_drawn(works, count);   /* ios-sweet: the targets in place, before the GPU writes them */\n")
+             "\tsweet_air_clean_commit(works, count);   /* ios-sweet: what it reads and draws in place, before the GPU does */\n")
+
+    # air3: the compiler library's big stack on a thread kept for each caller, the display thread's bound to its core
+    # (sweet_air_worker.cpp); theirs, a thread made and joined for every call, stays as rwm_on_big_stack_percall
+    # (SWEET_AIR_PERCALL, abtest token "aircall", air.args "air_percall=1")
+    shutil.copy(os.path.join(air, 'sweet_air_worker.cpp'), os.path.join(metal, 'sweet_air_worker.cpp'))
+    sub_once(os.path.join(metal, 'worker.cpp'),
+             'extern "C" void\nrwm_on_big_stack(void (*fn)(void *context), void *context)\n{\n\tpthread_attr_t attr;\n',
+             'extern "C" void\nrwm_on_big_stack_percall(void (*fn)(void *context), void *context)\n{\n\tpthread_attr_t attr;\n')
 
     # Function constants without Apple's compiler service (their src/inject.c, camtl=1): MTLFunctionConstantValues keeps
     # the values CoreAnimation sets, -newFunctionWithName:constantValues: and -newFunctionWithDescriptor:error: answer the

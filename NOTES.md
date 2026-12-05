@@ -3233,3 +3233,43 @@ shader-compile stutter).
 - Round plan: payload-metal15; drop from metal2 + air-ios; abtest "90 base;150 air;150 air+airsync;0 base;replay 45 10"
   (air with async commits, then air as in air1, then metal2). Read: `air2: pace` vs metal2's pace, presenter frames
   and GPU wait per phase, sweetshot-air-*.txt, crashes, mtltest bench (metal2 vs air) and qc RESULT.
+
+### 2026-12-05 20:55 — air2 observed (air_fetch2): air ~1.55x metal2's moving fps; air3 (kept big-stack threads, metal2's cleaning rules)
+- Boot: payload-metal15 + drop-air2 (abtest "90 base;150 air;150 air+airsync;0 base;replay 45 10"); phases ran: base
+  pid 213, air 294, air+airsync 333, base 440. No backboardd crash (kernel CRASH lines: PridePosterExtension 26,
+  assetsd 11, contextstored 1).
+- **air (pid 294)**: `air2: pace` moving **42.8-46.0 fps** (200-223 frames / 10 s) against metal2's 26-29 (single
+  windows 31.8, 33.9); presenter 199-270 frames / 10 s, all GPU-scaled, GPU wait 0.7-7 ms, against metal2's 107-125 and
+  ~30 ms. Shadows on ("shader 7220 bytes, library made"; surfaces 126/127 -> 128-131). fixed_frag_lph_cph: "2 stores to
+  [[depth]] dropped" once per window server: no refusal, no abort. Warm-up: 83 of 83 built in ~6.7 s, 75-79 used.
+- Their perf lines (steady): 114-126 cb / 5 s, ~75-80 draws a cb; run at commit 11.8-12.2 ms/cb (wall); gpu wait
+  0.4-0.6 ms/cb (the fences work); made -> committed 2.3-2.5 ms, made -> run 4.0-4.4 ms: ~1.7 ms between -commit and the
+  run (cleaning + a new thread). Per draw: check 5, bindcheck 4, state ~42, resources ~6, draw_vbo 103-112 us.
+  Completed handlers wait on their own queue (~11 ms each, off the display thread).
+- **CPU (PRF)**: backboardd 57-66 % of a CPU on air (kernel 41 % of it) against 63-73 % on metal2 (kernel 30 %). On air
+  only ~29 % of its samples were on CPU 6 (the display thread: 706-716 samples / 10 s), ~70 % on CPUs 0-5: each
+  commit's work runs on a thread made for it (their rwm_on_big_stack: pthread_create with 16 MB, then join; ~25 a
+  second) wherever the scheduler puts it, mostly an A55, cold. metal2: ~62 % on CPU 6. sweet-waitprof ~8.7 % of a CPU.
+- **Cleaning in air2**: every commit cleaned the frame surface twice (drawn, then sampled by the shadow pass) and the
+  shadow (720x1604): ~16 MB a frame that the CPU never writes, plus the sampled layers, on the display thread.
+- **airsync phase (pid 333)** lost: 4-11 frames / 10 s, the GPU reset 39 times ("chain on slot 0 did not end in 2000 ms
+  (status 0x8)", chains waiting 1-2 s to start) for exactly the time mtltest-air had the GPU (it started 240 s + 40 s
+  after boot: running("sweetaccel-d") never found it). mtltest-air: render pipeline 2098 ms, 187 ms a render, 21.3 ms a
+  draw, then SIGSEGV in the passes bench; one "THE GPU DID NOT FINISH the command buffer" in 333. Open: two air clients
+  at once, or mtltest-air's own work.
+- mtltest (metal2): 82.8 us a draw, 1067 us a pass, all checks passed. mtltest-airqc: kernels 3 of 7 (tile_downsample_*
+  refused: air.imageblock), fragments 71 of 95 (the 24 refusals are the test's pairing with vertex functions that read
+  attribute 0 without a vertex descriptor).
+- Snapshots (11): the UI right on air (App Library, home, dock, lock screen, transitions); 333-0 black (the hung
+  phase). User's photos (air phase): lock screen right; Today View widgets show a dotted pattern on the blur -- camera
+  moire or a blur artefact, asked.
+- 'LA08' 162x126 (format 30, RG8) takes their copy road: the library maps RG8 but drawable.cpp's in-place table lacks it.
+- **air3** (tools/air/README.md "air3"): kept big-stack threads (sweet_air_worker.cpp; the display thread's,
+  sweet-air-display, bound to CPU 6 by 0170's name; autorelease pool a call; tokens aircall / airnobind); commit-time
+  cleaning by metal2's rules (the display's own surfaces left to the kernel with fbcaps bit 0, each cleaned once when
+  first seen; every sampled surface; dispatch_apply from 2 MB; token aircleanall); an "air3 10s" line; the profiler
+  watches and CPU-samples sweet-air-display; drop-metal runs mtltest only with air_tests.
+- Round plan: payload-metal15; drop from metal2 + air-ios (air_tests empty, checks "sweet-air-display"); abtest
+  "90 base;150 air;150 air+aircall;0 air;replay 45 10". Read: pace and presenter per phase; "air3 10s" (cleaned and left
+  MB, ms, handover); two SWEET BIG lines per air window server; PRF per-CPU split and sweet-air-display's samples; their
+  perf "cpu ms/cb" and per-draw times, air against aircall; snapshots.
