@@ -30,6 +30,7 @@
 #include <sys/mman.h>
 #include <sys/ucontext.h>
 #include <sys/sysctl.h>
+#include <sys/time.h>
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
@@ -353,6 +354,33 @@ static void crash_code(const char *what, uint64_t from, uint64_t call, const uin
 			known[rd] = 0;
 		}
 	}
+	/* metal18: every bl of the window, with its target, and the selector when the target is an objc_msgSend stub
+	 * (adrp x1 / ldr x1 / adrp x16 / ldr x16 / br x16: iOS 16's frameworks call through those, so x1 is set inside) */
+	for (int i = 0; i < 16; i++) {
+		uint32_t b = words[i];
+		if ((b & 0xfc000000) != 0x94000000)
+			continue;
+		int64_t imm = (int64_t)(b & 0x3ffffff);
+		if (imm & (1 << 25))
+			imm -= 1 << 26;
+		const uint64_t at = from + (uint64_t)i * 4, target = at + (uint64_t)(imm * 4);
+		char tdesc[160], sel[96] = "";
+		describe(target, tdesc, sizeof(tdesc));
+		uint32_t stub[2];
+		if (safe_read(target, stub, sizeof(stub)) && (stub[0] & 0x9f00001f) == 0x90000001 && (stub[1] & 0xffc003ff) == 0xf9400021) {
+			int64_t page = (int64_t)((((stub[0] >> 5) & 0x7ffff) << 2) | ((stub[0] >> 29) & 3));
+			if (page & (1 << 20))
+				page -= 1 << 21;
+			const uint64_t ref = (target & ~0xfffULL) + (uint64_t)(page << 12) + ((stub[1] >> 10) & 0xfff) * 8;
+			uint64_t name = 0;
+			if (safe_read(ref, &name, 8) && safe_read(name, sel, sizeof(sel) - 1))
+				sel[sizeof(sel) - 1] = 0;
+			else
+				sel[0] = 0;
+		}
+		sm2_log("metal17 crash: %s: bl at 0x%llx -> %s%s%s%s", what, (unsigned long long)at, tdesc, sel[0] ? " = objc_msgSend [x0 " : "",
+		    sel, sel[0] ? "]" : "");
+	}
 	uint32_t w = words[(call - from) / 4];
 	if ((w & 0xfc000000) == 0x94000000) {   /* bl */
 		int64_t imm = (int64_t)(w & 0x3ffffff);
@@ -450,6 +478,140 @@ WaitThread g_wait_threads[2] = {
 	{ "com.apple.coreanimation.display.primary", MACH_PORT_NULL, 0, 0, 0, 0, {} },
 	{ "com.apple.coreanimation.render-server", MACH_PORT_NULL, 0, 0, 0, 0, {} },
 };
+/*
+ * metal18 (fps, fetchult67): who uses the display thread's CPU. While it runs (55-65 % of the time when something
+ * moves, ~25-38 ms of CPU a heavy frame), every other sample (4 ms) it is stopped for a moment (thread_suspend), its
+ * stack read (pc, lr, frame pointers, 24 deep) and it goes on. Each sample counts for the image of its innermost
+ * frame in this driver, PanVK, QuartzCore or Metal (system libraries below them -- memcpy, malloc, objc -- count for
+ * their caller), "other" otherwise; also whether this driver is anywhere on the stack. Every 10 s: the split, and the
+ * 10 most frequent innermost offsets in this driver, PanVK and QuartzCore (offsets for naming with the unstripped
+ * binaries: metal2-symbols, panvk-ios symbols).
+ */
+enum { IMG_DRIVER, IMG_PANVK, IMG_QUARTZ, IMG_METAL, IMG_COUNT };
+struct ImageRange { const char *name; uint64_t start, end; };
+ImageRange g_images[IMG_COUNT] = { { "SweetMTLDriver", 0, 0 }, { "libvulkan_panfrost", 0, 0 }, { "QuartzCore", 0, 0 }, { "Metal.framework", 0, 0 } };
+struct OffsetCount { uint64_t off; uint32_t count; };
+OffsetCount g_cpu_offsets[3][512];
+uint32_t g_cpu_samples, g_cpu_image[IMG_COUNT + 1], g_cpu_driver_anywhere, g_cpu_lost, g_cpu_tick;
+}
+
+static void cpuprof_images(void)
+{
+	for (uint32_t i = 0; i < _dyld_image_count(); i++) {
+		const char *path = _dyld_get_image_name(i);
+		const struct mach_header_64 *mh = (const struct mach_header_64 *)_dyld_get_image_header(i);
+		if (!path || !mh)
+			continue;
+		for (ImageRange &r : g_images) {
+			if (r.start || !strstr(path, r.name))
+				continue;
+			const struct load_command *lc = (const struct load_command *)(mh + 1);
+			for (uint32_t k = 0; k < mh->ncmds; k++) {
+				if (lc->cmd == LC_SEGMENT_64 && !strcmp(((const struct segment_command_64 *)lc)->segname, "__TEXT")) {
+					r.start = (uint64_t)mh;
+					r.end = (uint64_t)mh + ((const struct segment_command_64 *)lc)->vmsize;
+				}
+				lc = (const struct load_command *)((const char *)lc + lc->cmdsize);
+			}
+		}
+	}
+}
+
+static int image_of(uint64_t pc)
+{
+	for (int i = 0; i < IMG_COUNT; i++)
+		if (pc >= g_images[i].start && pc < g_images[i].end)
+			return i;
+	return IMG_COUNT;
+}
+
+static void cpu_offset_add(int table, uint64_t off)
+{
+	for (unsigned probe = 0; probe < 512; probe++) {
+		OffsetCount &e = g_cpu_offsets[table][(off / 4 + probe) & 511];
+		if (e.count == 0)
+			e.off = off;
+		if (e.off == off) {
+			e.count++;
+			return;
+		}
+	}
+	g_cpu_lost++;
+}
+
+/* the display thread is running: stop it for its stack (no allocation, no lock while it is stopped) */
+static void cpuprof_sample(thread_act_t th)
+{
+	uint64_t frames[24];
+	int depth = 0;
+	if (thread_suspend(th) != KERN_SUCCESS)
+		return;
+	arm_thread_state64_t st;
+	mach_msg_type_number_t sc = ARM_THREAD_STATE64_COUNT;
+	if (thread_get_state(th, ARM_THREAD_STATE64, (thread_state_t)&st, &sc) == KERN_SUCCESS) {
+		frames[depth++] = (uint64_t)__darwin_arm_thread_state64_get_pc(st);
+		frames[depth++] = (uint64_t)__darwin_arm_thread_state64_get_lr(st);
+		for (uint64_t fp = (uint64_t)__darwin_arm_thread_state64_get_fp(st); fp && depth < 24;) {
+			uint64_t pair[2];
+			if (!safe_read(fp, pair, sizeof(pair)) || !pair[1])
+				break;
+			frames[depth++] = pair[1];
+			if (pair[0] <= fp)
+				break;
+			fp = pair[0];
+		}
+	}
+	thread_resume(th);
+	if (depth == 0)
+		return;
+	g_cpu_samples++;
+	int innermost = IMG_COUNT;
+	uint64_t at = 0;
+	bool driver = false;
+	for (int i = 0; i < depth; i++) {
+		const int img = image_of(frames[i]);
+		if (img == IMG_DRIVER)
+			driver = true;
+		if (innermost == IMG_COUNT && img != IMG_COUNT) {
+			innermost = img;
+			at = frames[i];
+		}
+	}
+	/* the lr of a leaf function can be its caller's: the pc counts first, so a leaf in a system library goes to its caller */
+	g_cpu_image[innermost]++;
+	g_cpu_driver_anywhere += driver ? 1 : 0;
+	if (innermost == IMG_DRIVER || innermost == IMG_PANVK || innermost == IMG_QUARTZ)
+		cpu_offset_add(innermost == IMG_DRIVER ? 0 : innermost == IMG_PANVK ? 1 : 2, at - g_images[innermost].start);
+}
+
+static void cpuprof_report(const char *phase)
+{
+	if (!g_cpu_samples)
+		return;
+	const uint32_t n = g_cpu_samples;
+	sm2_log("metal18 cpu%s%s: display thread, %u samples while running: innermost in this driver %u%%, PanVK %u%%, QuartzCore %u%%, "
+	    "Metal %u%%, other %u%%; this driver anywhere on the stack %u%%", phase[0] ? " ab=" : "", phase, n,
+	    g_cpu_image[IMG_DRIVER] * 100 / n, g_cpu_image[IMG_PANVK] * 100 / n, g_cpu_image[IMG_QUARTZ] * 100 / n,
+	    g_cpu_image[IMG_METAL] * 100 / n, g_cpu_image[IMG_COUNT] * 100 / n, g_cpu_driver_anywhere * 100 / n);
+	static const char *names[3] = { "SweetMTLDriver", "libvulkan_panfrost", "QuartzCore" };
+	for (int t = 0; t < 3; t++) {
+		char line[560];
+		int len = snprintf(line, sizeof(line), "metal18 cpu: top in %s (offset:samples):", names[t]);
+		for (int rank = 0; rank < 10 && len < (int)sizeof(line) - 40; rank++) {
+			OffsetCount *best = NULL;
+			for (OffsetCount &e : g_cpu_offsets[t])
+				if (e.count && (!best || e.count > best->count))
+					best = &e;
+			if (!best)
+				break;
+			len += snprintf(line + len, sizeof(line) - (size_t)len, " 0x%llx:%u", (unsigned long long)best->off, best->count);
+			best->count = 0;
+		}
+		sm2_logs(line);
+	}
+	memset(g_cpu_offsets, 0, sizeof(g_cpu_offsets));
+	memset(g_cpu_image, 0, sizeof(g_cpu_image));
+	g_cpu_samples = g_cpu_driver_anywhere = g_cpu_lost = 0;
 }
 
 static void waitprof_find(void)
@@ -489,6 +651,15 @@ static void waitprof_sample(WaitThread &w)
 	}
 	if (bi.run_state == TH_STATE_RUNNING) {
 		w.running++;
+		/* metal18: the display thread's CPU, every other sample (/var/sweet/nocpuprof: off) */
+		static int cpuprof = -1;
+		if (cpuprof < 0) {
+			cpuprof = access("/var/sweet/nocpuprof", F_OK) != 0;
+			if (cpuprof)
+				cpuprof_images();
+		}
+		if (cpuprof && &w == &g_wait_threads[0] && (++g_cpu_tick & 1))
+			cpuprof_sample(w.port);
 		return;
 	}
 	if (bi.run_state != TH_STATE_WAITING && bi.run_state != TH_STATE_UNINTERRUPTIBLE) {
@@ -762,7 +933,17 @@ static void ab_apply(void)
 			was_hash = 0;
 		fclose(f);
 	}
-	if (was_hash != hash || index < 0 || index >= count) {
+	/*
+	 * metal18 (fetchult66/67): the state outlives a boot (/var/tmp), so a drop with the same abtest text as the boot
+	 * before went on from that boot's last phase, and its touch replay "was due 36399 s ago, not again": no replay at all.
+	 * A phase begun before this boot started is from another boot: the phases begin again.
+	 */
+	struct timeval boot = {};
+	size_t boot_size = sizeof(boot);
+	const bool new_boot = sysctlbyname("kern.boottime", &boot, &boot_size, NULL, 0) == 0 && start < (long)boot.tv_sec;
+	if (was_hash != hash || index < 0 || index >= count || new_boot) {
+		if (new_boot && was_hash == hash)
+			sm2_log("abtest: the phases begin again (the last began before this boot)");
 		index = 0;
 		start = now;
 	} else if (secs[index] > 0 && now >= start + secs[index] && index + 1 < count) {
@@ -791,6 +972,8 @@ static void ab_apply(void)
 			no_replay = true;
 		else if (!strcmp(t, "nopin"))
 			setenv("SWEET_NOPIN", "1", 1);  /* metal15: PanVK and the driver not held in memory this phase */
+		else if (!strcmp(t, "seedskip"))
+			setenv("SWEET_SEEDSKIP", "1", 1);  /* metal18: surfaces the CPU has not written since their last clean are not cleaned again */
 		else if (!strcmp(t, "nomemless"))
 			setenv("SWEET_NO_MEMORYLESS", "1", 1);
 		else if (!strcmp(t, "memless"))
@@ -875,6 +1058,7 @@ static void start_waitprof(void)
 				last_report = now;
 			if (now - last_report >= 10000000) {
 				waitprof_report(g_ab_name);
+				cpuprof_report(g_ab_name);   /* metal18 */
 				last_report = now;
 			}
 		}

@@ -432,8 +432,39 @@ static void flushMapped(uintptr_t start,size_t length) {
  * /var/sweet/flushall: every surface as before.
  */
 static unsigned displaySurfaceIds(uint32_t *ids,unsigned max,uint32_t sizes[4]);
+/*
+ * metal18 (fps, fetchult67): the commit-time cleaning of every surface a command buffer uses cost backboardd 9.1 s of CPU
+ * in 250 s (96.8 GB cleaned, ~15 surfaces and ~16 MB a command buffer), on CoreAnimation's display thread. It is needed
+ * only for what the CPU wrote since the last clean (CPU -> memory, for the GPU to read); a surface the CPU writes is
+ * locked and unlocked for writing, which bumps its seed. With SWEET_SEEDSKIP (abtest token "seedskip") or
+ * /var/sweet/seedskip, a surface whose seed is the one it had at its last clean is not cleaned again (keyed by its id,
+ * address and size, so a new surface reusing an id is not taken for the old one). Cleaning after the GPU wrote
+ * (completion) is unchanged.
+ */
+namespace {
+std::mutex gSeedLock;
+std::unordered_map<uint64_t,uint32_t> gSeeds;
+std::atomic<uint64_t> gSeedSkipped{0},gSeedSkippedBytes{0};
+}
+static bool seedSkip() {
+ static int on=-1;
+ if(on<0){on=getenv("SWEET_SEEDSKIP")!=nullptr || access("/var/sweet/seedskip",F_OK)==0;
+  char line[96];snprintf(line,sizeof line,"metal18: surfaces cleaned at commit only when the CPU wrote them: %s",on?"yes (seedskip)":"no");sm2_logs(line);}
+ return on>0;
+}
+static bool seedUnchanged(IOSurfaceRef surface) {
+ const uint64_t key=((uint64_t)IOSurfaceGetID(surface)<<32)^(uint64_t)(uintptr_t)IOSurfaceGetBaseAddress(surface)^((uint64_t)IOSurfaceGetAllocSize(surface)<<12);
+ const uint32_t seed=IOSurfaceGetSeed(surface);
+ std::lock_guard<std::mutex> lock(gSeedLock);
+ auto it=gSeeds.find(key);
+ if(it!=gSeeds.end() && it->second==seed)return true;
+ if(gSeeds.size()>4096)gSeeds.clear();
+ gSeeds[key]=seed;
+ return false;
+}
 static void flushSurfaces(NSSet *surfaces,NSSet *owners,NSSet *written) {
  if(!surfaces.count && !owners.count)return;
+ const bool skipBySeed=seedSkip();
  std::vector<std::pair<uintptr_t,size_t>> ranges;
  ranges.reserve(surfaces.count+owners.count);
  uint32_t shown[16],sizes[4]={};const unsigned nShown=written.count?displaySurfaceIds(shown,16,sizes):0;
@@ -444,6 +475,7 @@ static void flushSurfaces(NSSet *surfaces,NSSet *owners,NSSet *written) {
    for(unsigned i=0;i<nShown;i++)isShown|=shown[i]==sid;
    if(isShown){gSurfaceFlushSkipped++;gSurfaceFlushSkippedBytes+=IOSurfaceGetAllocSize(texture.surface);continue;}
   }
+  if(skipBySeed && seedUnchanged(texture.surface)){gSeedSkipped++;gSeedSkippedBytes+=IOSurfaceGetAllocSize(texture.surface);continue;}   // metal18
   ranges.emplace_back(reinterpret_cast<uintptr_t>(IOSurfaceGetBaseAddress(texture.surface)),IOSurfaceGetAllocSize(texture.surface));
  }
  for(id owner in owners) {
@@ -2337,6 +2369,7 @@ extern "C" size_t native_bridge_metal_telemetry(char *out,size_t size) {
   (unsigned long long)gSurfaceFlushBytes.load(),(unsigned long long)gSurfaceFlushDuplicates.load(),
   (unsigned long long)gTimeSurfaceFlush.total.load(),(unsigned long long)gTimeSurfaceFlush.slowest.load(),(unsigned long long)gFlushClamped.load());
  row("J surface cache shown-left n=%llu bytes=%llu",(unsigned long long)gSurfaceFlushSkipped.load(),(unsigned long long)gSurfaceFlushSkippedBytes.load());
+ row("J surface cache seed-left n=%llu bytes=%llu (metal18)",(unsigned long long)gSeedSkipped.load(),(unsigned long long)gSeedSkippedBytes.load());
  // The runtime's VkPipeline makings (the creation log, METAL2VULKAN_LOG_PIPELINES; they happen at draws, not at the state's creation) and
  // its shader cache: where the driver's compile time goes.
  if(gDevice) {
