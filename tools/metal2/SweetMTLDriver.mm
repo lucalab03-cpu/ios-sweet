@@ -461,10 +461,10 @@ static void crash_signal(int sig, siginfo_t *info, void *context)
  * "com.apple.coreanimation.display.primary" thread runs ~50-75 % of the time (the kernel's profiler sees only that
  * part), the GPU is ~75 % busy, and frames come 17-50 ms apart: what the thread waits for between frames (a vsync, a
  * semaphore of CoreAnimation's own, this driver, the kernel) decides what to fix first. A thread of backboardd looks at
- * the display and render-server threads every 2 ms: running, or waiting where (its stack: the pc, the return address and
- * the frame-pointer chain, 10 deep, read from the waiting thread's saved state). Every 10 s one line a thread (running /
- * waiting / other) and its 6 most frequent waiting stacks, each frame named by dladdr (image and nearest exported
- * symbol). /var/sweet/nowaitprof: off.
+ * the display and render-server threads every 4 ms (metal19; 2 ms before): running, or waiting where (its stack: the pc,
+ * the return address and the frame-pointer chain, 10 deep, read from the waiting thread's saved state). Every 10 s one
+ * line a thread (running / waiting / other) and its 6 most frequent waiting stacks, each frame named by dladdr (image
+ * and nearest exported symbol). /var/sweet/nowaitprof, or the abtest token "noprof" (SWEET_NOPROF): no sampler at all.
  */
 namespace {
 struct WaitStack { uint64_t key; uint32_t count; uint8_t depth; uint64_t frames[10]; };
@@ -472,27 +472,96 @@ struct WaitThread {
 	const char *name;
 	thread_act_t port;
 	uint32_t running, waiting, other, lost;
+	uint64_t stack_low, stack_high;         /* metal19: the thread's stack, for reading its frames in place */
 	WaitStack stacks[256];
 };
 WaitThread g_wait_threads[2] = {
-	{ "com.apple.coreanimation.display.primary", MACH_PORT_NULL, 0, 0, 0, 0, {} },
-	{ "com.apple.coreanimation.render-server", MACH_PORT_NULL, 0, 0, 0, 0, {} },
+	{ "com.apple.coreanimation.display.primary", MACH_PORT_NULL, 0, 0, 0, 0, 0, 0, {} },
+	{ "com.apple.coreanimation.render-server", MACH_PORT_NULL, 0, 0, 0, 0, 0, 0, {} },
 };
 /*
- * metal18 (fps, fetchult67): who uses the display thread's CPU. While it runs (55-65 % of the time when something
- * moves, ~25-38 ms of CPU a heavy frame), every other sample (4 ms) it is stopped for a moment (thread_suspend), its
- * stack read (pc, lr, frame pointers, 24 deep) and it goes on. Each sample counts for the image of its innermost
- * frame in this driver, PanVK, QuartzCore or Metal (system libraries below them -- memcpy, malloc, objc -- count for
- * their caller), "other" otherwise; also whether this driver is anywhere on the stack. Every 10 s: the split, and the
- * 10 most frequent innermost offsets in this driver, PanVK and QuartzCore (offsets for naming with the unstripped
- * binaries: metal2-symbols, panvk-ios symbols).
+ * metal18 (fps, fetchult67): who uses the display thread's CPU. While it runs, it is stopped for a moment
+ * (thread_suspend), its stack read (pc, lr, frame pointers) and it goes on.
+ *
+ * metal19 (fetchult68: the metal18 profile was flat -- the 10 commonest exact addresses held 9 % of the samples, so
+ * it named nothing): samples by FUNCTION. Each image's function starts come from its LC_FUNCTION_STARTS (stripped
+ * images keep it; the dyld cache's images too), so every frame is counted for the function it is in: "self" for the
+ * innermost frame in this driver, PanVK, QuartzCore or Metal (system libraries below them -- memcpy, malloc, objc,
+ * kernel calls -- count for their caller), "inclusive" for every such function anywhere on the stack, once a sample.
+ * Every 10 s: the split by image as in metal18, then the functions with the most inclusive and self samples, as
+ * offsets of their first instruction from the image's header (exactly the addresses in the unstripped binaries:
+ * metal2-symbols, the panvk-ios symbols). One sample every 8 ms of running (4 ms in metal18), and the frames are read
+ * from the stopped thread's own stack, not one vm_read_overwrite each: the thread is held for a few microseconds.
  */
 enum { IMG_DRIVER, IMG_PANVK, IMG_QUARTZ, IMG_METAL, IMG_COUNT };
-struct ImageRange { const char *name; uint64_t start, end; };
-ImageRange g_images[IMG_COUNT] = { { "SweetMTLDriver", 0, 0 }, { "libvulkan_panfrost", 0, 0 }, { "QuartzCore", 0, 0 }, { "Metal.framework", 0, 0 } };
-struct OffsetCount { uint64_t off; uint32_t count; };
-OffsetCount g_cpu_offsets[3][512];
-uint32_t g_cpu_samples, g_cpu_image[IMG_COUNT + 1], g_cpu_driver_anywhere, g_cpu_lost, g_cpu_tick;
+struct ImageRange { const char *name; uint64_t start, end; uint32_t *funcs; uint32_t nfuncs; };
+ImageRange g_images[IMG_COUNT] = { { "SweetMTLDriver", 0, 0, NULL, 0 }, { "libvulkan_panfrost", 0, 0, NULL, 0 },
+	{ "QuartzCore", 0, 0, NULL, 0 }, { "Metal.framework", 0, 0, NULL, 0 } };
+struct FnCount { uint64_t key; uint32_t self, incl; };
+const unsigned kFnTable = 8192;
+FnCount g_fn_counts[kFnTable];
+uint32_t g_cpu_samples, g_cpu_image[IMG_COUNT + 1], g_cpu_driver_anywhere, g_cpu_lost, g_cpu_tick, g_cpu_deep;
+}
+
+/* the function starts of an image, from its LC_FUNCTION_STARTS: offsets from its header, ascending (NULL if none) */
+static uint32_t *function_starts(const struct mach_header_64 *mh, intptr_t slide, uint32_t *count)
+{
+	const struct load_command *lc = (const struct load_command *)(mh + 1);
+	const struct segment_command_64 *text = NULL, *linkedit = NULL;
+	const struct linkedit_data_command *starts = NULL;
+	for (uint32_t k = 0; k < mh->ncmds; k++) {
+		if (lc->cmd == LC_SEGMENT_64) {
+			const struct segment_command_64 *seg = (const struct segment_command_64 *)lc;
+			if (!strcmp(seg->segname, "__TEXT"))
+				text = seg;
+			else if (!strcmp(seg->segname, "__LINKEDIT"))
+				linkedit = seg;
+		} else if (lc->cmd == LC_FUNCTION_STARTS) {
+			starts = (const struct linkedit_data_command *)lc;
+		}
+		lc = (const struct load_command *)((const char *)lc + lc->cmdsize);
+	}
+	*count = 0;
+	if (!text || !linkedit || !starts || starts->datasize == 0 || starts->datasize > (32u << 20))
+		return NULL;
+	/* where dyld itself finds __LINKEDIT content; copied with vm_read_overwrite, so a wrong guess cannot fault */
+	const uint64_t at = linkedit->vmaddr + (uint64_t)slide - linkedit->fileoff + starts->dataoff;
+	uint8_t *data = (uint8_t *)malloc(starts->datasize);
+	if (!data)
+		return NULL;
+	if (!safe_read(at, data, starts->datasize)) {
+		free(data);
+		return NULL;
+	}
+	uint32_t n = 0;
+	for (uint32_t i = 0; i < starts->datasize; i++)
+		n += (data[i] & 0x80) == 0;     /* one ULEB128 a start (the final 0 too) */
+	uint32_t *out = (uint32_t *)malloc(sizeof(uint32_t) * (n ? n : 1));
+	if (!out) {
+		free(data);
+		return NULL;
+	}
+	uint64_t offset = 0;    /* the first delta is from the start of __TEXT, which is the header */
+	uint32_t kept = 0;
+	for (uint32_t i = 0; i < starts->datasize;) {
+		uint64_t delta = 0;
+		unsigned shift = 0;
+		uint8_t byte;
+		do {
+			byte = data[i++];
+			delta |= (uint64_t)(byte & 0x7f) << shift;
+			shift += 7;
+		} while ((byte & 0x80) && i < starts->datasize && shift < 64);
+		if (delta == 0)
+			break;
+		offset += delta;
+		if (offset > 0xffffffffull)
+			break;
+		out[kept++] = (uint32_t)offset;
+	}
+	free(data);
+	*count = kept;
+	return out;
 }
 
 static void cpuprof_images(void)
@@ -513,6 +582,8 @@ static void cpuprof_images(void)
 				}
 				lc = (const struct load_command *)((const char *)lc + lc->cmdsize);
 			}
+			r.funcs = function_starts(mh, _dyld_get_image_vmaddr_slide(i), &r.nfuncs);
+			sm2_log("metal19 cpu: %s: %u function starts%s", r.name, r.nfuncs, r.funcs ? "" : " (none: exact addresses)");
 		}
 	}
 }
@@ -525,35 +596,61 @@ static int image_of(uint64_t pc)
 	return IMG_COUNT;
 }
 
-static void cpu_offset_add(int table, uint64_t off)
+/* the start of the function holding `off` (an offset in the image), or `off` itself without a table */
+static uint32_t function_of(const ImageRange &r, uint64_t off)
 {
-	for (unsigned probe = 0; probe < 512; probe++) {
-		OffsetCount &e = g_cpu_offsets[table][(off / 4 + probe) & 511];
-		if (e.count == 0)
-			e.off = off;
-		if (e.off == off) {
-			e.count++;
-			return;
-		}
+	if (!r.funcs || r.nfuncs == 0 || off < r.funcs[0])
+		return (uint32_t)off;
+	uint32_t lo = 0, hi = r.nfuncs - 1;
+	while (lo < hi) {
+		const uint32_t mid = (lo + hi + 1) / 2;
+		if (r.funcs[mid] <= off)
+			lo = mid;
+		else
+			hi = mid - 1;
 	}
-	g_cpu_lost++;
+	return r.funcs[lo];
 }
 
-/* the display thread is running: stop it for its stack (no allocation, no lock while it is stopped) */
-static void cpuprof_sample(thread_act_t th)
+static FnCount *fn_slot(uint64_t key)
 {
-	uint64_t frames[24];
+	uint64_t h = key * 0x9e3779b97f4a7c15ull;
+	for (unsigned probe = 0; probe < 64; probe++) {
+		FnCount &e = g_fn_counts[((h >> 51) + probe) & (kFnTable - 1)];
+		if (e.key == 0)
+			e.key = key;
+		if (e.key == key)
+			return &e;
+	}
+	g_cpu_lost++;
+	return NULL;
+}
+
+/* the display thread is running: stop it for its stack (no allocation, no lock, no system call while it is stopped) */
+static void cpuprof_sample(WaitThread &w)
+{
+	uint64_t frames[40];
 	int depth = 0;
-	if (thread_suspend(th) != KERN_SUCCESS)
+	if (thread_suspend(w.port) != KERN_SUCCESS)
 		return;
 	arm_thread_state64_t st;
 	mach_msg_type_number_t sc = ARM_THREAD_STATE64_COUNT;
-	if (thread_get_state(th, ARM_THREAD_STATE64, (thread_state_t)&st, &sc) == KERN_SUCCESS) {
+	if (thread_get_state(w.port, ARM_THREAD_STATE64, (thread_state_t)&st, &sc) == KERN_SUCCESS) {
+		const uint64_t sp = (uint64_t)__darwin_arm_thread_state64_get_sp(st);
 		frames[depth++] = (uint64_t)__darwin_arm_thread_state64_get_pc(st);
 		frames[depth++] = (uint64_t)__darwin_arm_thread_state64_get_lr(st);
-		for (uint64_t fp = (uint64_t)__darwin_arm_thread_state64_get_fp(st); fp && depth < 24;) {
+		/* frame records lie between the stopped thread's sp and its stack's top: read in place, nothing else */
+		const bool inplace = w.stack_high != 0 && sp >= w.stack_low && sp < w.stack_high;
+		for (uint64_t fp = (uint64_t)__darwin_arm_thread_state64_get_fp(st); fp && depth < 40;) {
 			uint64_t pair[2];
-			if (!safe_read(fp, pair, sizeof(pair)) || !pair[1])
+			if (inplace) {
+				if (fp < sp || fp + 16 > w.stack_high || (fp & 7))
+					break;
+				memcpy(pair, (const void *)fp, sizeof(pair));
+			} else if (!safe_read(fp, pair, sizeof(pair))) {
+				break;
+			}
+			if (!pair[1])
 				break;
 			frames[depth++] = pair[1];
 			if (pair[0] <= fp)
@@ -561,27 +658,85 @@ static void cpuprof_sample(thread_act_t th)
 			fp = pair[0];
 		}
 	}
-	thread_resume(th);
+	thread_resume(w.port);
 	if (depth == 0)
 		return;
 	g_cpu_samples++;
+	g_cpu_deep += depth >= 40;
 	int innermost = IMG_COUNT;
-	uint64_t at = 0;
 	bool driver = false;
+	uint64_t seen[40];
+	int nseen = 0;
 	for (int i = 0; i < depth; i++) {
 		const int img = image_of(frames[i]);
+		if (img == IMG_COUNT)
+			continue;
+		/* a return address points past its call: one byte back is in the calling function (the pc, frame 0, is not) */
+		const uint64_t at = frames[i] - g_images[img].start - (i > 0 ? 1 : 0);
+		const uint64_t key = ((uint64_t)(img + 1) << 32) | function_of(g_images[img], at);
 		if (img == IMG_DRIVER)
 			driver = true;
-		if (innermost == IMG_COUNT && img != IMG_COUNT) {
+		if (innermost == IMG_COUNT) {
 			innermost = img;
-			at = frames[i];
+			if (FnCount *e = fn_slot(key))
+				e->self++;
+		}
+		bool dup = false;
+		for (int k = 0; k < nseen && !dup; k++)
+			dup = seen[k] == key;
+		if (!dup) {
+			seen[nseen++] = key;
+			if (FnCount *e = fn_slot(key))
+				e->incl++;
 		}
 	}
-	/* the lr of a leaf function can be its caller's: the pc counts first, so a leaf in a system library goes to its caller */
 	g_cpu_image[innermost]++;
 	g_cpu_driver_anywhere += driver ? 1 : 0;
-	if (innermost == IMG_DRIVER || innermost == IMG_PANVK || innermost == IMG_QUARTZ)
-		cpu_offset_add(innermost == IMG_DRIVER ? 0 : innermost == IMG_PANVK ? 1 : 2, at - g_images[innermost].start);
+}
+
+/* `rows` functions of image `img` with the most samples (inclusive or self), into lines of at most 30 entries */
+static void cpuprof_top(const char *phase, int img, bool inclusive, int rows)
+{
+	char line[600];
+	int len = 0, in_line = 0, part = 1;
+	for (int rank = 0; rank < rows; rank++) {
+		FnCount *best = NULL;
+		uint32_t best_v = 0;
+		for (FnCount &e : g_fn_counts) {
+			if (e.key == 0 || (int)(e.key >> 32) != img + 1)
+				continue;
+			const uint32_t v = inclusive ? e.incl : e.self;
+			if (v && !(v & 0x80000000u) && v > best_v) {
+				best = &e;
+				best_v = v;
+			}
+		}
+		if (!best)
+			break;
+		if (in_line == 0)
+			len = snprintf(line, sizeof(line), "metal19 cpu fn%s%s: %s %s %d (offset:samples):", phase[0] ? " ab=" : "", phase,
+			    g_images[img].name, inclusive ? "inclusive" : "self", part);
+		len += snprintf(line + len, sizeof(line) - (size_t)len, " 0x%x:%u", (uint32_t)best->key, best_v);
+		/* taken: zero this count for the next rank, keep the other for its own list */
+		if (inclusive)
+			best->incl |= 0x80000000u;
+		else
+			best->self |= 0x80000000u;
+		if (++in_line == 30 || len > (int)sizeof(line) - 40) {
+			sm2_logs(line);
+			in_line = 0;
+			part++;
+		}
+	}
+	if (in_line)
+		sm2_logs(line);
+	/* the taken marks off again */
+	for (FnCount &e : g_fn_counts) {
+		if (inclusive && (e.incl & 0x80000000u))
+			e.incl &= 0x7fffffffu;
+		if (!inclusive && (e.self & 0x80000000u))
+			e.self &= 0x7fffffffu;
+	}
 }
 
 static void cpuprof_report(const char *phase)
@@ -590,28 +745,19 @@ static void cpuprof_report(const char *phase)
 		return;
 	const uint32_t n = g_cpu_samples;
 	sm2_log("metal18 cpu%s%s: display thread, %u samples while running: innermost in this driver %u%%, PanVK %u%%, QuartzCore %u%%, "
-	    "Metal %u%%, other %u%%; this driver anywhere on the stack %u%%", phase[0] ? " ab=" : "", phase, n,
+	    "Metal %u%%, other %u%%; this driver anywhere on the stack %u%% (metal19: %u stacks deeper than 40, %u functions not counted)",
+	    phase[0] ? " ab=" : "", phase, n,
 	    g_cpu_image[IMG_DRIVER] * 100 / n, g_cpu_image[IMG_PANVK] * 100 / n, g_cpu_image[IMG_QUARTZ] * 100 / n,
-	    g_cpu_image[IMG_METAL] * 100 / n, g_cpu_image[IMG_COUNT] * 100 / n, g_cpu_driver_anywhere * 100 / n);
-	static const char *names[3] = { "SweetMTLDriver", "libvulkan_panfrost", "QuartzCore" };
-	for (int t = 0; t < 3; t++) {
-		char line[560];
-		int len = snprintf(line, sizeof(line), "metal18 cpu: top in %s (offset:samples):", names[t]);
-		for (int rank = 0; rank < 10 && len < (int)sizeof(line) - 40; rank++) {
-			OffsetCount *best = NULL;
-			for (OffsetCount &e : g_cpu_offsets[t])
-				if (e.count && (!best || e.count > best->count))
-					best = &e;
-			if (!best)
-				break;
-			len += snprintf(line + len, sizeof(line) - (size_t)len, " 0x%llx:%u", (unsigned long long)best->off, best->count);
-			best->count = 0;
-		}
-		sm2_logs(line);
-	}
-	memset(g_cpu_offsets, 0, sizeof(g_cpu_offsets));
+	    g_cpu_image[IMG_METAL] * 100 / n, g_cpu_image[IMG_COUNT] * 100 / n, g_cpu_driver_anywhere * 100 / n, g_cpu_deep, g_cpu_lost);
+	cpuprof_top(phase, IMG_DRIVER, true, 60);
+	cpuprof_top(phase, IMG_DRIVER, false, 40);
+	cpuprof_top(phase, IMG_PANVK, true, 30);
+	cpuprof_top(phase, IMG_PANVK, false, 30);
+	cpuprof_top(phase, IMG_QUARTZ, true, 20);
+	cpuprof_top(phase, IMG_QUARTZ, false, 20);
+	memset(g_fn_counts, 0, sizeof(g_fn_counts));
 	memset(g_cpu_image, 0, sizeof(g_cpu_image));
-	g_cpu_samples = g_cpu_driver_anywhere = g_cpu_lost = 0;
+	g_cpu_samples = g_cpu_driver_anywhere = g_cpu_lost = g_cpu_deep = 0;
 }
 
 static void waitprof_find(void)
@@ -628,8 +774,15 @@ static void waitprof_find(void)
 			for (WaitThread &w : g_wait_threads) {
 				if (w.port == MACH_PORT_NULL && !strcmp(ei.pth_name, w.name)) {
 					w.port = list[i];
+					/* metal19: its stack's range, for reading its frames in place */
+					pthread_t pt = pthread_from_mach_thread_np(list[i]);
+					if (pt) {
+						w.stack_high = (uint64_t)(uintptr_t)pthread_get_stackaddr_np(pt);
+						w.stack_low = w.stack_high - (uint64_t)pthread_get_stacksize_np(pt);
+					}
 					kept = true;
-					sm2_log("metal17 waits: watching \"%s\"", w.name);
+					sm2_log("metal17 waits: watching \"%s\" (stack %#llx-%#llx)", w.name, (unsigned long long)w.stack_low,
+					    (unsigned long long)w.stack_high);
 					break;
 				}
 			}
@@ -647,11 +800,12 @@ static void waitprof_sample(WaitThread &w)
 	if (thread_info(w.port, THREAD_BASIC_INFO, (thread_info_t)&bi, &n) != KERN_SUCCESS) {
 		mach_port_deallocate(mach_task_self(), w.port);
 		w.port = MACH_PORT_NULL;
+		w.stack_low = w.stack_high = 0;
 		return;
 	}
 	if (bi.run_state == TH_STATE_RUNNING) {
 		w.running++;
-		/* metal18: the display thread's CPU, every other sample (/var/sweet/nocpuprof: off) */
+		/* the display thread's CPU, every other sample: 8 ms (/var/sweet/nocpuprof: off) */
 		static int cpuprof = -1;
 		if (cpuprof < 0) {
 			cpuprof = access("/var/sweet/nocpuprof", F_OK) != 0;
@@ -659,7 +813,7 @@ static void waitprof_sample(WaitThread &w)
 				cpuprof_images();
 		}
 		if (cpuprof && &w == &g_wait_threads[0] && (++g_cpu_tick & 1))
-			cpuprof_sample(w.port);
+			cpuprof_sample(w);
 		return;
 	}
 	if (bi.run_state != TH_STATE_WAITING && bi.run_state != TH_STATE_UNINTERRUPTIBLE) {
@@ -974,6 +1128,12 @@ static void ab_apply(void)
 			setenv("SWEET_NOPIN", "1", 1);  /* metal15: PanVK and the driver not held in memory this phase */
 		else if (!strcmp(t, "seedskip"))
 			setenv("SWEET_SEEDSKIP", "1", 1);  /* metal18: surfaces the CPU has not written since their last clean are not cleaned again */
+		else if (!strcmp(t, "noprof"))
+			setenv("SWEET_NOPROF", "1", 1);    /* metal19: no wait/CPU sampler this phase (what it costs) */
+		else if (!strcmp(t, "passlog"))
+			setenv("SWEET_PASSLOG", "1", 1);   /* metal19: PanVK's per-pass log (sweet.drm.c), off by default now */
+		else if (!strcmp(t, "flushserial"))
+			setenv("SWEET_FLUSH_SERIAL", "1", 1);   /* metal19: the commit's surface cleaning on one thread, as in metal18 */
 		else if (!strcmp(t, "nomemless"))
 			setenv("SWEET_NO_MEMORYLESS", "1", 1);
 		else if (!strcmp(t, "memless"))
@@ -1035,6 +1195,11 @@ static void start_waitprof(void)
 {
 	if (strncmp(getprogname(), "backboardd", 10) != 0 || access("/var/sweet/nowaitprof", F_OK) == 0)
 		return;
+	/* metal19: the abtest token "noprof" -- no sampler at all, to see what it costs */
+	if (getenv("SWEET_NOPROF")) {
+		sm2_log("metal19: no wait or CPU profile this phase (noprof)");
+		return;
+	}
 	pthread_t t;
 	pthread_attr_t attr;
 	pthread_attr_init(&attr);
@@ -1045,7 +1210,7 @@ static void start_waitprof(void)
 		mach_timebase_info_data_t tb;
 		mach_timebase_info(&tb);
 		for (;;) {
-			usleep(2000);
+			usleep(4000);   /* metal19: 4 ms (2 ms in metal17-18) */
 			const uint64_t now = mach_absolute_time() * tb.numer / tb.denom / 1000;   /* us */
 			if (now - last_find > 2000000 && (g_wait_threads[0].port == MACH_PORT_NULL || g_wait_threads[1].port == MACH_PORT_NULL)) {
 				waitprof_find();
@@ -1065,13 +1230,48 @@ static void start_waitprof(void)
 		return NULL;
 	}, NULL);
 	pthread_attr_destroy(&attr);
-	sm2_log("metal17 waits: CoreAnimation's frame threads looked at every 2 ms (/var/sweet/nowaitprof: off)");
+	sm2_log("metal17 waits: CoreAnimation's frame threads looked at every 4 ms, the display thread's functions every 8 ms of running (metal19; /var/sweet/nowaitprof or token noprof: off)");
 }
 
 /*
  * backboardd's work, every 10 s into /var/tmp/sweetmtl2-telemetry.log (in the outbox), for the first 10 minutes:
  * passes, draws, pipelines made and refused, commits and their times (native_bridge_metal_telemetry).
  */
+/*
+ * metal19 (Pride, fetchult68): whether Metal Performance Shaders takes this device, logged where the legacy feature sets are
+ * answered (NativeBridgeMetalFrontend.mm nb_legacy_feature_sets: PridePosterExtension unless /var/sweet/featuresets says
+ * otherwise): supportsFeatureSet: for iOS_GPUFamily2_v1, MPSSupportsMTLDevice, and +[MPSCommandBuffer
+ * commandBufferWithCommandBuffer:] over a command buffer of ours (what MPSAutoCache made, nil 16 of 16 times). 0.3 s after
+ * the device opened, on another queue: Metal may still hold its device lock while the opening returns.
+ */
+extern "C" bool nb_legacy_feature_sets(void);
+static void probe_mps(id<MTLDevice> device)
+{
+	if (!nb_legacy_feature_sets())
+		return;
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)300 * NSEC_PER_MSEC), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+		@autoreleasepool {
+			BOOL (*supports)(id) = (BOOL (*)(id))dlsym(RTLD_DEFAULT, "MPSSupportsMTLDevice");
+			if (!supports) {
+				void *mps = dlopen("/System/Library/Frameworks/MetalPerformanceShaders.framework/MetalPerformanceShaders", RTLD_LAZY);
+				supports = mps ? (BOOL (*)(id))dlsym(mps, "MPSSupportsMTLDevice") : NULL;
+			}
+			const BOOL family2 = [device supportsFeatureSet:MTLFeatureSet_iOS_GPUFamily2_v1];
+			sm2_log("metal19 mps: supportsFeatureSet iOS_GPUFamily2_v1 %s, MPSSupportsMTLDevice %s", family2 ? "YES" : "NO",
+			    supports ? (supports(device) ? "YES" : "NO") : "(not found)");
+			Class cls = NSClassFromString(@"MPSCommandBuffer");
+			if (cls && [cls respondsToSelector:@selector(commandBufferWithCommandBuffer:)]) {
+				id<MTLCommandQueue> queue = [device newCommandQueue];
+				id<MTLCommandBuffer> cb = [queue commandBuffer];
+				id wrapped = cb ? [cls performSelector:@selector(commandBufferWithCommandBuffer:) withObject:cb] : nil;
+				sm2_log("metal19 mps: +[MPSCommandBuffer commandBufferWithCommandBuffer:] %s", wrapped ? "answered an object" : "answered nil");
+			} else {
+				sm2_log("metal19 mps: no MPSCommandBuffer class in this process");
+			}
+		}
+	});
+}
+
 static void start_telemetry(void)
 {
 	if (strncmp(getprogname(), "backboardd", 10) != 0)
@@ -1262,6 +1462,7 @@ static void start_telemetry(void)
 		if (device) {
 			pin_images();   /* metal15 */
 			start_waitprof();   /* metal17 */
+			probe_mps(device);   /* metal19 */
 		}
 		if (device) {
 			answer_gaps(device);

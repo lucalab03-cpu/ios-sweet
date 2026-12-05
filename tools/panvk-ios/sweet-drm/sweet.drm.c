@@ -23,7 +23,9 @@
  *
  * The IOKit calls are declared here: the iOS SDK has no IOKitLib.h.
  */
+#include <dlfcn.h>
 #include <errno.h>
+#include <execinfo.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdatomic.h>
@@ -33,12 +35,248 @@
 #include <time.h>
 #include <unistd.h>
 #include <mach/mach.h>
+#include <mach/mach_time.h>
 #include <sys/ioccom.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
 
 #include "xf86drm.h"
+
+/* fix26: what libsweet-gl says is being drawn, written down with each SUBMIT while it is not empty */
+static char chain_tag[160];
+__attribute__((visibility("default"))) void sweet_drm_chain_tag(const char *tag);
+__attribute__((visibility("default"))) void
+sweet_drm_chain_tag(const char *tag)
+{
+	if (tag == NULL) {
+		chain_tag[0] = 0;
+	} else {
+		snprintf(chain_tag, sizeof(chain_tag), "%s", tag);
+	}
+}
+
+/*
+ * fix33: the tag on every SUBMIT, not only while a trace runs (glchain=1 in /var/sweet/glargs): the kernel's 0172
+ * names a slow chain by its address and says how long it took; this says what it draws into, of what size, and how
+ * many draws it carries. No flush is forced here -- the chains are the ones the frames make anyway, so the times stay
+ * the frames' own. One truncate a boot, two stores a draw, one line a SUBMIT.
+ */
+static int chain_watch;
+static unsigned long chain_draws, chain_draws_logged;
+
+/*
+ * fix34: the jc lines on the kernel's clock (mach_absolute_time in us: 0174 writes its slow chains on it, and libsweet-gl's
+ * tl lines use it too; fix33's time_us() is CLOCK_MONOTONIC, which runs on while the phone sleeps: 100338 s apart), and
+ * in CHAIN_PARTS files of CHAIN_PART_BYTES each, because the fetch keeps the last 1 MB of a file and fix33's single
+ * 6.4 MB log lost its first 5 MB -- the minutes the kernel's slow chains were in. When the last part is full the log
+ * stops: the boot's beginning is kept whole.
+ */
+#define CHAIN_PARTS             8
+#define CHAIN_PART_BYTES        (900u << 10)
+
+static uint64_t
+chain_us(void)
+{
+	static mach_timebase_info_data_t base;
+
+	if (base.denom == 0) {
+		mach_timebase_info(&base);
+	}
+	return mach_absolute_time() * base.numer / base.denom / 1000;
+}
+
+static void
+chain_part_name(char *name, size_t size, unsigned part)
+{
+	if (part == 0) {
+		snprintf(name, size, "/var/tmp/sweetdrm-chains.log");
+	} else {
+		snprintf(name, size, "/var/tmp/sweetdrm-chains-%u.log", part);
+	}
+}
+
+/*
+ * metal3 (2026-12-01): PanVK's passes (patch-panvk.py 3j), a line each, on the kernel's clock like the jc lines: the first
+ * jobs of the pass's vertex/tiler and fragment chains (what the kernel's slow-chain lines, patch 0174, name), the
+ * framebuffer, render area, tile size, vertex/tiler jobs, colour targets, the first one's format, load and store, and
+ * whether the pass is a spill (the second or later batch of a split pass). In parts of 900 KB like the chain log (the
+ * fetch keeps a file's last 1 MB); the log stops when the last part is full, so the boot's first minutes are kept.
+ */
+#define PASS_PARTS 8
+static pthread_mutex_t pass_lock = PTHREAD_MUTEX_INITIALIZER;
+
+/*
+ * metal19 (fps, fetchult68): the pass lines (an fprintf a pass) and the batch sites (a frame walk and a lock a batch) cost
+ * the window server's display thread about 1 % of its CPU, on every frame, for what only a pass study needs. Off unless
+ * the abtest token "passlog" (SWEET_PASSLOG) or /var/sweet/passlog asks for them.
+ */
+static int
+pass_log_on(void)
+{
+	static int on = -1;
+
+	if (on < 0) {
+		on = getenv("SWEET_PASSLOG") != NULL || access("/var/sweet/passlog", F_OK) == 0;
+	}
+	return on;
+}
+__attribute__((visibility("default"))) void sweet_drm_note_pass(uint64_t vtc, uint64_t frag, unsigned jobs, unsigned w,
+    unsigned h, unsigned aw, unsigned ah, unsigned tile, unsigned rts, unsigned fmt0, int load0, int store0, int spill,
+    unsigned layers);
+__attribute__((visibility("default"))) void
+sweet_drm_note_pass(uint64_t vtc, uint64_t frag, unsigned jobs, unsigned w, unsigned h, unsigned aw, unsigned ah,
+    unsigned tile, unsigned rts, unsigned fmt0, int load0, int store0, int spill, unsigned layers)
+{
+	static FILE *log;
+	static unsigned part;
+	static int full, opened;
+	static long written;    /* metal10: counted here, not ftell (an lseek each pass) */
+
+	if (!pass_log_on()) {
+		return;         /* metal19 */
+	}
+	pthread_mutex_lock(&pass_lock);
+	if (!opened) {
+		/* the window server only (other processes' passes would clobber its parts) */
+		opened = 1;
+		if (strncmp(getprogname(), "backboardd", 10) != 0) {
+			full = 1;
+		} else {
+			for (unsigned i = 0; i < PASS_PARTS; i++) {
+				char name[64];
+
+				snprintf(name, sizeof(name), i ? "/var/tmp/sweetpanvk-passes-%u.log" : "/var/tmp/sweetpanvk-passes.log", i);
+				unlink(name);
+			}
+			log = fopen("/var/tmp/sweetpanvk-passes.log", "w");
+			if (log != NULL) {
+				setvbuf(log, NULL, _IOFBF, 1 << 16);
+			}
+			written = 0;
+			full = log == NULL;
+		}
+	}
+	if (log != NULL && written >= (long)CHAIN_PART_BYTES) {
+		fclose(log);
+		log = NULL;
+		if (++part < PASS_PARTS) {
+			char name[64];
+
+			snprintf(name, sizeof(name), "/var/tmp/sweetpanvk-passes-%u.log", part);
+			log = fopen(name, "w");
+			if (log != NULL) {
+				setvbuf(log, NULL, _IOFBF, 1 << 16);
+			}
+			written = 0;
+		}
+		full = log == NULL;
+	}
+	if (!full && log != NULL) {
+		/*
+		 * metal10: no fflush a line. fetchult56's profile of backboardd's display thread: fflush/write/lseek of this log
+		 * in ~1.5 % of its samples, every pass, on the thread that draws. Written in 64 KB blocks now (a crash loses the
+		 * last block at most).
+		 */
+		int n = fprintf(log, "pass %llu us vtc %#llx frag %#llx jobs %u fb %ux%u area %ux%u tile %u rts %u fmt %u load %d store %d spill %d layers %u\n",
+		    (unsigned long long)chain_us(), (unsigned long long)vtc, (unsigned long long)frag, jobs, w, h, aw, ah, tile,
+		    rts, fmt0, load0, store0, spill, layers);
+		if (n > 0) {
+			written += n;
+		}
+	}
+	pthread_mutex_unlock(&pass_lock);
+}
+
+/*
+ * metal7 (2026-12-02): which layout PanVK gives each image (patch-panvk.py 3l, after panvk_image_get_mod): size, VkFormat,
+ * tiling, usage, create flags and the DRM modifier (0x08 in the top byte = ARM: AFBC has type 0 in bits 52-55 and its
+ * flags below, 16x16 u-interleaved is 0x0810000000000001; linear 0). Counted by shape, the window server only, rewritten every 64 new images to
+ * /var/tmp/sweetpanvk-images.<process>[.ab<phase>].log: whether CoreAnimation's render targets are AFBC-compressed.
+ */
+#define IMAGE_SHAPES 512
+static struct {
+	unsigned w, h, fmt, tiling, usage, flags, n;
+	uint64_t mod;
+} image_shapes[IMAGE_SHAPES];
+static unsigned image_nshapes, image_seen;
+static pthread_mutex_t image_lock = PTHREAD_MUTEX_INITIALIZER;
+
+__attribute__((visibility("default"))) void sweet_drm_note_image(unsigned w, unsigned h, unsigned fmt, unsigned tiling,
+    unsigned usage, unsigned flags, uint64_t mod);
+__attribute__((visibility("default"))) void
+sweet_drm_note_image(unsigned w, unsigned h, unsigned fmt, unsigned tiling, unsigned usage, unsigned flags, uint64_t mod)
+{
+	if (strncmp(getprogname(), "backboardd", 10) != 0) {
+		return;
+	}
+	pthread_mutex_lock(&image_lock);
+	unsigned i;
+	for (i = 0; i < image_nshapes; i++) {
+		if (image_shapes[i].w == w && image_shapes[i].h == h && image_shapes[i].fmt == fmt &&
+		    image_shapes[i].tiling == tiling && image_shapes[i].usage == usage && image_shapes[i].flags == flags &&
+		    image_shapes[i].mod == mod) {
+			break;
+		}
+	}
+	if (i == image_nshapes && image_nshapes < IMAGE_SHAPES) {
+		image_shapes[image_nshapes].w = w;
+		image_shapes[image_nshapes].h = h;
+		image_shapes[image_nshapes].fmt = fmt;
+		image_shapes[image_nshapes].tiling = tiling;
+		image_shapes[image_nshapes].usage = usage;
+		image_shapes[image_nshapes].flags = flags;
+		image_shapes[image_nshapes].mod = mod;
+		image_shapes[image_nshapes].n = 0;
+		image_nshapes++;
+	}
+	if (i < IMAGE_SHAPES) {
+		image_shapes[i].n++;
+	}
+	if ((++image_seen & 63) == 1) {
+		char name[160];
+		const char *phase = getenv("SWEET_AB_PHASE");
+		snprintf(name, sizeof(name), "/var/tmp/sweetpanvk-images.%s%s%s.log", getprogname(), phase ? ".ab" : "", phase ? phase : "");
+		FILE *f = fopen(name, "w");
+		if (f != NULL) {
+			fprintf(f, "%u images, %u shapes (w h vkformat tiling usage flags modifier count)\n", image_seen, image_nshapes);
+			for (unsigned k = 0; k < image_nshapes; k++) {
+				fprintf(f, "%ux%u fmt %u tiling %u usage %#x flags %#x mod %#llx  x%u\n", image_shapes[k].w, image_shapes[k].h,
+				    image_shapes[k].fmt, image_shapes[k].tiling, image_shapes[k].usage, image_shapes[k].flags,
+				    (unsigned long long)image_shapes[k].mod, image_shapes[k].n);
+			}
+			fclose(f);
+		}
+	}
+	pthread_mutex_unlock(&image_lock);
+}
+
+__attribute__((visibility("default"))) void sweet_drm_chain_watch(int on);
+__attribute__((visibility("default"))) void
+sweet_drm_chain_watch(int on)
+{
+	if (on && !chain_watch) {
+		char name[64];
+
+		truncate("/var/tmp/sweetdrm-chains.log", 0);
+		for (unsigned part = 1; part < CHAIN_PARTS; part++) {
+			chain_part_name(name, sizeof(name), part);
+			unlink(name);
+		}
+	}
+	chain_watch = on;
+}
+__attribute__((visibility("default"))) void sweet_drm_chain_draws(unsigned long draws);
+__attribute__((visibility("default"))) void
+sweet_drm_chain_draws(unsigned long draws)
+{
+	chain_draws = draws;
+}
+
+/* OpenGL ES self-coherency (below, at the host imports) */
+static int gl_self_coherent;
+static void hosts_flush(const uint32_t *handles, uint32_t count);
+static void host_forget(uint32_t handle);
 
 typedef mach_port_t io_object_t, io_service_t, io_connect_t;
 extern const mach_port_t kIOMasterPortDefault;
@@ -74,6 +312,97 @@ extern int pthread_cond_timedwait_relative_np(pthread_cond_t *, pthread_mutex_t 
 
 /* 1 once SweetMali took this process into queued mode: the syncobjs are the kernel's. */
 static int kernel_sync;
+
+/* SUBMITs made (job chains sent to the GPU): read by the Metal driver for its telemetry's per-commit chain counts. */
+static atomic_ullong sweet_submits;
+__attribute__((visibility("default"))) unsigned long long sweet_drm_submits(void);
+__attribute__((visibility("default"))) unsigned long long
+sweet_drm_submits(void)
+{
+	return atomic_load_explicit(&sweet_submits, memory_order_relaxed);
+}
+
+/* fix46: waits for the GPU asked of the kernel (WAIT_BO, syncobj waits) and their time, for libsweet-gl's glcause=1 */
+static atomic_ullong sweet_waits_bo, sweet_waits_sync, sweet_waits_us;
+__attribute__((visibility("default"))) void sweet_drm_waits(unsigned long long out[3]);
+__attribute__((visibility("default"))) void
+sweet_drm_waits(unsigned long long out[3])
+{
+	out[0] = atomic_load_explicit(&sweet_waits_bo, memory_order_relaxed);
+	out[1] = atomic_load_explicit(&sweet_waits_sync, memory_order_relaxed);
+	out[2] = atomic_load_explicit(&sweet_waits_us, memory_order_relaxed);
+}
+
+/*
+ * PanVK's closed batches by call site (patch-panvk.py 3h): (caller, caller's caller) -> batches, with a fragment
+ * job, with vertex/tiler jobs. sweet_drm_batch_sites writes up to `max` sites, busiest first, five words each:
+ * the two return addresses as offsets in this image, then the three counts; it returns how many it wrote.
+ */
+#include <dlfcn.h>
+#define BATCH_DEPTH 4
+struct batch_site { uintptr_t a[BATCH_DEPTH]; unsigned long long n, frag, vtc; };
+static struct batch_site batch_sites[64];
+static pthread_mutex_t batch_lock = PTHREAD_MUTEX_INITIALIZER;
+__attribute__((visibility("default"))) void sweet_drm_note_batch(void *a0, void *a1, int frag, int vtc);
+__attribute__((visibility("default"))) __attribute__((noinline)) void
+sweet_drm_note_batch(void *a0, void *a1, int frag, int vtc)
+{
+	if (!pass_log_on()) {
+		return;         /* metal19 */
+	}
+	uintptr_t a[BATCH_DEPTH] = { (uintptr_t)a0, (uintptr_t)a1 };
+	/* two more callers up the frame-pointer chain (Darwin arm64 keeps it): fp -> [saved fp, return address] */
+	uintptr_t *fp = (uintptr_t *)__builtin_frame_address(0);
+	for (int d = 0; d < 3 && fp != NULL && ((uintptr_t)fp & 7) == 0; d++)
+		fp = (uintptr_t *)fp[0];            /* note_batch's -> close_batch's -> its caller's -> ... */
+	for (int k = 2; k < BATCH_DEPTH && fp != NULL && ((uintptr_t)fp & 7) == 0; k++) {
+		a[k] = fp[1];
+		fp = (uintptr_t *)fp[0];
+	}
+	pthread_mutex_lock(&batch_lock);
+	for (int i = 0; i < 64; i++) {
+		struct batch_site *b = &batch_sites[i];
+		if (b->n == 0 || memcmp(b->a, a, sizeof(a)) == 0) {
+			memcpy(b->a, a, sizeof(a));
+			b->n++;
+			b->frag += frag != 0;
+			b->vtc += vtc != 0;
+			break;
+		}
+	}
+	pthread_mutex_unlock(&batch_lock);
+}
+/* Up to `max` sites, busiest first, seven words each: four return addresses as offsets in this image, then counts. */
+__attribute__((visibility("default"))) int sweet_drm_batch_sites(unsigned long long *out, int max);
+__attribute__((visibility("default"))) int
+sweet_drm_batch_sites(unsigned long long *out, int max)
+{
+	struct batch_site copy[64];
+	Dl_info info;
+	uintptr_t base = 0;
+	int n = 0;
+
+	if (dladdr((const void *)sweet_drm_batch_sites, &info) != 0)
+		base = (uintptr_t)info.dli_fbase;
+	pthread_mutex_lock(&batch_lock);
+	memcpy(copy, batch_sites, sizeof(copy));
+	pthread_mutex_unlock(&batch_lock);
+	for (; n < max; n++) {
+		int best = -1;
+		for (int i = 0; i < 64; i++)
+			if (copy[i].n != 0 && (best < 0 || copy[i].n > copy[best].n))
+				best = i;
+		if (best < 0)
+			break;
+		for (int k = 0; k < BATCH_DEPTH; k++)
+			out[7 * n + k] = copy[best].a[k] >= base ? copy[best].a[k] - base : 0;
+		out[7 * n + 4] = copy[best].n;
+		out[7 * n + 5] = copy[best].frag;
+		out[7 * n + 6] = copy[best].vtc;
+		copy[best].n = 0;
+	}
+	return n;
+}
 
 /* A short trace of what Mesa asks of the GPU: lines on stderr and in /var/tmp/sweetdrm.log. */
 static atomic_int trace_lines;
@@ -135,10 +464,34 @@ choose_sync(void)
 		trace("sweetdrm: syncobjs in this process (/var/sweet/mali-sync-off)");
 		return;
 	}
-	error = call(SWEET_MODE_NR, &m, sizeof(m));
-	kernel_sync = error == 0 && m.result == 1;
-	trace("sweetdrm: %s (mode request -> err %d, result %u)", kernel_sync ? "queued SUBMITs, the kernel's syncobjs" :
-	    "every chain run to its end in SUBMIT, syncobjs in this process", error, m.result);
+	/*
+	 * Mode bit 2 (kernel patch 0151): this process cleans and invalidates the host pages it imported itself, so the
+	 * kernel stops cleaning every imported page around every SUBMIT and wait. Only the Metal driver does that
+	 * (it sets SWEET_MALI_SELF_COHERENT=1, its frontend flushes each command's host ranges by address); a kernel
+	 * without 0151 refuses mode 3, and the request is repeated with mode 1.
+	 */
+	const char *self = getenv("SWEET_MALI_SELF_COHERENT");
+	const char *gl = getenv("SWEET_GL_SELF_COHERENT");
+	if ((self != NULL && strcmp(self, "1") == 0) || (gl != NULL && strcmp(gl, "1") == 0)) {
+		m.mode = 3;
+		error = call(SWEET_MODE_NR, &m, sizeof(m));
+		if (error != 0 || (m.result & 1) == 0) {
+			trace("sweetdrm: mode 3 refused (err %d, result %u): asking for mode 1", error, m.result);
+			m.mode = 1;
+			m.result = 0;
+			error = call(SWEET_MODE_NR, &m, sizeof(m));
+		}
+	} else {
+		error = call(SWEET_MODE_NR, &m, sizeof(m));
+	}
+	kernel_sync = error == 0 && (m.result & 1) != 0;
+	gl_self_coherent = (m.result & 2) != 0 && gl != NULL && strcmp(gl, "1") == 0;
+	if (gl_self_coherent) {
+		trace("sweetdrm: OpenGL ES: this process cleans its host imports before each SUBMIT");
+	}
+	trace("sweetdrm: %s%s (mode request %u -> err %d, result %u)", kernel_sync ? "queued SUBMITs, the kernel's syncobjs" :
+	    "every chain run to its end in SUBMIT, syncobjs in this process",
+	    (m.result & 2) != 0 ? ", imported pages kept coherent by this process" : "", m.mode, error, m.result);
 }
 
 static int
@@ -176,8 +529,251 @@ drmOpenWithType(const char *name, const char *busid, int type)
 	return open("/dev/null", O_RDWR | O_CLOEXEC);
 }
 
+/*
+ * fix30: where the kernel calls' time goes, every 10 s into /var/tmp/sweetdrm-time.log: per request, the time spent
+ * in it on CoreAnimation's render thread and on the others, and for the waits of a millisecond or more on the
+ * render thread who waited (Mesa's stack, image+offset, symbolised on the PC). fix29 left the GPU 40 % busy while
+ * the frames took 15 to 75 ms: the render thread waits for it somewhere.
+ */
+#define TIME_STACKS 48
+#define TIME_DEPTH  9
+struct time_stat { uint64_t us, n, max; };
+static struct time_stat time_calls[2][256];
+static struct { void *pc[TIME_DEPTH]; uint64_t n, us, max; } time_stacks[TIME_STACKS];
+static pthread_mutex_t time_lock = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t time_last_us;
+static __thread int time_render;             /* 0 not looked at, 1 the render thread, 2 another */
+static int call_raw(unsigned number, void *data, size_t size);
+
+static uint64_t now_ns(void);
+
+static uint64_t
+time_us(void)
+{
+	return now_ns() / 1000;
+}
+
+static int
+time_is_render(void)
+{
+	char name[64] = { 0 };
+
+	/* libsweet-gl names the thread again when it changes (fix16): looked at again every 4096 calls */
+	static __thread unsigned looks;
+	if (time_render == 0 || (++looks & 4095) == 0) {
+		pthread_getname_np(pthread_self(), name, sizeof(name));
+		time_render = strcmp(name, "com.apple.coreanimation.display.primary") == 0 ? 1 : 2;
+	}
+	return time_render == 1;
+}
+
+static void
+time_stack_note(uint64_t us)
+{
+	void *pc[TIME_DEPTH + 3];
+	int n = backtrace(pc, TIME_DEPTH + 3), free_at = -1;
+
+	/* the first three are this function, call() and the wait in this file */
+	if (n <= 3) {
+		return;
+	}
+	for (int i = 0; i < TIME_STACKS; i++) {
+		if (time_stacks[i].n == 0) {
+			if (free_at < 0) {
+				free_at = i;
+			}
+			continue;
+		}
+		int same = 1;
+		for (int k = 0; k < TIME_DEPTH && same; k++) {
+			same = time_stacks[i].pc[k] == (k + 3 < n ? pc[k + 3] : NULL);
+		}
+		if (same) {
+			time_stacks[i].n++;
+			time_stacks[i].us += us;
+			if (us > time_stacks[i].max) {
+				time_stacks[i].max = us;
+			}
+			return;
+		}
+	}
+	if (free_at >= 0) {
+		for (int k = 0; k < TIME_DEPTH; k++) {
+			time_stacks[free_at].pc[k] = k + 3 < n ? pc[k + 3] : NULL;
+		}
+		time_stacks[free_at].n = 1;
+		time_stacks[free_at].us = us;
+		time_stacks[free_at].max = us;
+	}
+}
+
+/*
+ * fix44: WAIT_BO answered here when the answer is known. fix43's shim log: on the widgets page the display thread made
+ * ~1350 WAIT_BOs a second at ~31 us each (an IOKit call is a whole Mach message here; Linux's ioctl is ~1 us), most of
+ * them Mesa asking "is this buffer still the GPU's?" about a buffer it made. The GPU only touches a buffer through the
+ * SUBMITs that list it (Mesa lists every buffer of a batch, as Linux needs). So for a buffer this process made
+ * (CREATE_BO), with no SUBMIT listing it since the kernel last said it was idle (or none ever), "idle" is certain and
+ * no kernel call is made. Imported buffers (surfaces, which the kernel itself may read) always ask the kernel. The
+ * kernel's "idle" is kept only when no SUBMIT was on its way in, before or after the call (another thread's SUBMIT
+ * could list the buffer before reaching the kernel). bo_idle=0 in the environment: off.
+ */
+#define BO_TABLE 65536
+static _Atomic uint32_t bo_submit_seq, bo_submits_in_flight;
+static _Atomic uint32_t bo_last_submit[BO_TABLE], bo_idle_upto[BO_TABLE];
+static _Atomic uint8_t bo_own[BO_TABLE];
+static _Atomic unsigned long bo_answered, bo_asked;
+static int bo_cache_on = -1;
+
+static bool
+bo_cache(void)
+{
+	if (bo_cache_on < 0) {
+		const char *off = getenv("bo_idle");
+
+		bo_cache_on = !(off != NULL && strcmp(off, "0") == 0);
+	}
+	return bo_cache_on;
+}
+
+static void
+bo_made(uint32_t handle, bool own)
+{
+	if (handle < BO_TABLE) {
+		atomic_store(&bo_last_submit[handle], 0);
+		atomic_store(&bo_idle_upto[handle], 0);
+		atomic_store(&bo_own[handle], own);
+	}
+}
+
+static void
+bo_submit_begin(const void *arg)
+{
+	/* struct drm_panfrost_submit: u64 bo_handles at 24, u32 bo_handle_count at 32 */
+	uint64_t list;
+	uint32_t count, seq;
+
+	memcpy(&list, (const uint8_t *)arg + 24, sizeof(list));
+	memcpy(&count, (const uint8_t *)arg + 32, sizeof(count));
+	atomic_fetch_add(&bo_submits_in_flight, 1);
+	seq = atomic_fetch_add(&bo_submit_seq, 1) + 1;
+	for (uint32_t i = 0; i < count && list != 0; i++) {
+		uint32_t handle = ((const uint32_t *)(uintptr_t)list)[i];
+
+		if (handle < BO_TABLE) {
+			atomic_store(&bo_last_submit[handle], seq);
+		}
+	}
+}
+
+static bool
+bo_known_idle(uint32_t handle)
+{
+	return handle < BO_TABLE && atomic_load(&bo_own[handle]) &&
+	    atomic_load(&bo_last_submit[handle]) <= atomic_load(&bo_idle_upto[handle]);
+}
+
+static void
+time_report(uint64_t now)
+{
+	FILE *f = fopen("/var/tmp/sweetdrm-time.log", "a");
+
+	if (f == NULL) {
+		return;
+	}
+	fprintf(f, "=== kernel calls in %llu ms (pid %d)\n", (unsigned long long)(now - time_last_us) / 1000, getpid());
+	fprintf(f, "fix44: WAIT_BO answered here %lu, asked of the kernel %lu (since the start)\n",
+	    atomic_load(&bo_answered), atomic_load(&bo_asked));
+	for (int r = 0; r < 2; r++) {
+		for (int i = 0; i < 256; i++) {
+			struct time_stat *t = &time_calls[r][i];
+			if (t->n != 0) {
+				fprintf(f, "%s %#x: %llu calls, %llu us, longest %llu us\n", r == 0 ? "render" : "others", i,
+				    (unsigned long long)t->n, (unsigned long long)t->us, (unsigned long long)t->max);
+			}
+		}
+	}
+	for (int done = 0; done < 10; done++) {
+		int best = -1;
+		for (int i = 0; i < TIME_STACKS; i++) {
+			if (time_stacks[i].n != 0 && (best < 0 || time_stacks[i].us > time_stacks[best].us)) {
+				best = i;
+			}
+		}
+		if (best < 0) {
+			break;
+		}
+		fprintf(f, "wait stack: %llu waits, %llu us, longest %llu us:", (unsigned long long)time_stacks[best].n,
+		    (unsigned long long)time_stacks[best].us, (unsigned long long)time_stacks[best].max);
+		for (int k = 0; k < TIME_DEPTH && time_stacks[best].pc[k] != NULL; k++) {
+			Dl_info info;
+			const char *image = "?";
+			uintptr_t offset = (uintptr_t)time_stacks[best].pc[k];
+			if (dladdr(time_stacks[best].pc[k], &info) != 0 && info.dli_fname != NULL) {
+				image = strrchr(info.dli_fname, '/') != NULL ? strrchr(info.dli_fname, '/') + 1 : info.dli_fname;
+				offset -= (uintptr_t)info.dli_fbase;
+			}
+			fprintf(f, " %s+%#lx", image, (unsigned long)offset);
+		}
+		fprintf(f, "\n");
+		time_stacks[best].n = 0;
+	}
+	memset(time_calls, 0, sizeof(time_calls));
+	memset(time_stacks, 0, sizeof(time_stacks));
+	fclose(f);
+}
+
 static int
 call(unsigned number, void *data, size_t size)
+{
+	uint64_t began = time_us();
+	int error;
+
+	/* fix44: every kernel call passes here; the buffer table follows SUBMITs, buffers made and closed */
+	if (number == PANFROST_SUBMIT_NR && bo_cache()) {
+		bo_submit_begin(data);          /* the buffers it lists are the GPU's from now */
+	}
+	if (number == 0x09 && bo_cache() && size >= 4) {
+		bo_made(*(const uint32_t *)data, false);
+	}
+	error = call_raw(number, data, size);
+	if (number == PANFROST_SUBMIT_NR && bo_cache()) {
+		atomic_fetch_sub(&bo_submits_in_flight, 1);
+	}
+	if (number == 0x42 && error == 0 && bo_cache() && size >= 12) {
+		bo_made(((const uint32_t *)data)[2], true);     /* made here, never submitted: idle */
+	}
+	uint64_t now = time_us(), us = now - began;
+	int render = time_is_render();
+
+	if (number == PANFROST_WAIT_BO_NR || number == SYNCOBJ_WAIT_NR) {
+		atomic_fetch_add_explicit(number == PANFROST_WAIT_BO_NR ? &sweet_waits_bo : &sweet_waits_sync, 1,
+		    memory_order_relaxed);
+		atomic_fetch_add_explicit(&sweet_waits_us, us, memory_order_relaxed);
+	}
+
+	pthread_mutex_lock(&time_lock);
+	struct time_stat *t = &time_calls[render ? 0 : 1][number & 0xff];
+	t->n++;
+	t->us += us;
+	if (us > t->max) {
+		t->max = us;
+	}
+	if (render && us >= 1000 && (number == SYNCOBJ_WAIT_NR || number == PANFROST_WAIT_BO_NR ||
+	    number == PANFROST_SUBMIT_NR)) {
+		time_stack_note(us);
+	}
+	if (time_last_us == 0) {
+		time_last_us = now;
+	} else if (now - time_last_us >= 10000000) {
+		time_report(now);
+		time_last_us = now;
+	}
+	pthread_mutex_unlock(&time_lock);
+	return error;
+}
+
+static int
+call_raw(unsigned number, void *data, size_t size)
 {
 	size_t returned = size;
 	kern_return_t result;
@@ -753,6 +1349,8 @@ local_ioctl(unsigned long request, void *arg)
 	}
 }
 
+static void map_forget(uint32_t handle);     /* metal8c, below */
+
 int
 drmIoctl(int fd, unsigned long request, void *arg)
 {
@@ -767,11 +1365,94 @@ drmIoctl(int fd, unsigned long request, void *arg)
 	if (number == 0x42) {
 		memcpy(before, arg, IOCPARM_LEN(request) < sizeof(before) ? IOCPARM_LEN(request) : sizeof(before));
 	}
+	/*
+	 * MADVISE (struct drm_panfrost_madvise: u32 handle, madv, retained): Mesa marks every buffer it puts into its cache
+	 * DONTNEED and every one it takes out WILLNEED, two kernel calls per reuse. SweetMali never takes a buffer's pages
+	 * back, so a buffer is always retained: answered here (2026-11-26, after 0157 made the cache hit).
+	 */
+	if (number == 0x48 && IOCPARM_LEN(request) >= 12) {
+		((uint32_t *)arg)[2] = 1;
+		return 0;
+	}
+	if (number == PANFROST_SUBMIT_NR && chain_tag[0] != 0) {
+		/* fix26: while libsweet-gl traces, which framebuffer each chain draws into (kernel 0172 names the slow ones) */
+		static FILE *chains;
+		static unsigned part;
+		static int full;
+		uint64_t jc;
+		uint32_t req;
+		unsigned long first;
+
+		memcpy(&jc, arg, sizeof(jc));
+		memcpy(&req, (const uint8_t *)arg + 36, sizeof(req));
+		if (chains == NULL && !full) {
+			chains = fopen("/var/tmp/sweetdrm-chains.log", "a");
+		}
+		if (chains != NULL && chain_watch && ftell(chains) >= (long)CHAIN_PART_BYTES) {
+			char name[64];
+
+			fclose(chains);
+			chains = NULL;
+			if (part + 1 < CHAIN_PARTS) {
+				part++;
+				chain_part_name(name, sizeof(name), part);
+				chains = fopen(name, "w");
+			}
+			full = chains == NULL;
+		}
+		if (chains != NULL) {
+			if (chain_watch) {
+				/* fix46: and the GL call that sent it (libsweet-gl's sweet_gl_call_name, when it has one) */
+				static const char *(*call_name)(void);
+				static int call_name_tried;
+
+				if (!call_name_tried) {
+					call_name_tried = 1;
+					call_name = (const char *(*)(void))dlsym(RTLD_DEFAULT, "sweet_gl_call_name");
+				}
+				first = chain_draws >= chain_draws_logged ? chain_draws_logged + 1 : chain_draws;
+				fprintf(chains, "jc %#llx %llu us %s draws %lu..%lu %s by %s\n", (unsigned long long)jc,
+				    (unsigned long long)chain_us(), (req & 1) ? "fragment" : "vertex/tiler", first, chain_draws,
+				    chain_tag, call_name != NULL ? call_name() : "-");
+			} else {
+				fprintf(chains, "jc %#llx %s %s\n", (unsigned long long)jc,
+				    (req & 1) ? "fragment" : "vertex/tiler", chain_tag);
+			}
+			fflush(chains);
+		}
+		chain_draws_logged = chain_draws;
+	}
+	if (gl_self_coherent && number == PANFROST_SUBMIT_NR) {
+		/* struct drm_panfrost_submit: u64 bo_handles at 24, u32 bo_handle_count at 32 (fix15) */
+		const uint8_t *submit = arg;
+		uint64_t list;
+		uint32_t count;
+
+		memcpy(&list, submit + 24, sizeof(list));
+		memcpy(&count, submit + 32, sizeof(count));
+		hosts_flush((const uint32_t *)(uintptr_t)list, count);
+	}
+	if (number == 0x09) {
+		map_forget(*(const uint32_t *)arg);     /* metal8c */
+	}
+	if (gl_self_coherent && number == 0x09) {
+		host_forget(*(const uint32_t *)arg);
+	}
 	if (number == PANFROST_WAIT_BO_NR && kernel_sync) {
 		/* struct drm_panfrost_wait_bo: u32 handle, pad; s64 timeout_ns, absolute -- SweetMali takes a time from now */
 		struct { uint32_t handle, pad; int64_t timeout_ns; } *w = arg, k;
 		int64_t deadline = w->timeout_ns;
+		uint32_t seq_before = 0, in_flight_before = 1;
 
+		if (bo_cache()) {
+			if (bo_known_idle(w->handle)) {
+				atomic_fetch_add_explicit(&bo_answered, 1, memory_order_relaxed);
+				return 0;       /* fix44 */
+			}
+			atomic_fetch_add_explicit(&bo_asked, 1, memory_order_relaxed);
+			in_flight_before = atomic_load(&bo_submits_in_flight);
+			seq_before = atomic_load(&bo_submit_seq);
+		}
 		for (;;) {
 			k = *w;
 			k.timeout_ns = time_left(deadline);
@@ -782,6 +1463,14 @@ drmIoctl(int fd, unsigned long request, void *arg)
 		}
 		if (error == ETIMEDOUT && k.timeout_ns == 0) {
 			error = EBUSY;                  /* Linux: EBUSY for a look that does not wait */
+		}
+		if (error == 0 && bo_cache() && in_flight_before == 0 && atomic_load(&bo_submits_in_flight) == 0 &&
+		    w->handle < BO_TABLE) {
+			uint32_t upto = atomic_load(&bo_idle_upto[w->handle]);
+
+			if (seq_before > upto) {
+				atomic_store(&bo_idle_upto[w->handle], seq_before);     /* fix44: idle as of seq_before */
+			}
 		}
 		return error == 0 ? 0 : fail(error);
 	}
@@ -800,6 +1489,10 @@ drmIoctl(int fd, unsigned long request, void *arg)
 	 * Without queued mode the job chain has run to its end: its out_sync is signalled here (struct
 	 * drm_panfrost_submit: u32 at 20). In queued mode the kernel signals it when the chain ends.
 	 */
+	if (number == PANFROST_SUBMIT_NR) {
+		/* chains sent, for the Metal driver's per-commit telemetry (sweet_drm_submits, looked up with dlsym) */
+		atomic_fetch_add_explicit(&sweet_submits, 1, memory_order_relaxed);
+	}
 	if (number == PANFROST_SUBMIT_NR && !kernel_sync) {
 		uint32_t out = ((const uint32_t *)arg)[5];
 		if (out != 0) {
@@ -1002,6 +1695,185 @@ drmGetNodeTypeFromFd(int fd)
  */
 #define SWEET_IMPORT_HOST_NR 0x4e
 #define IMPORTS 256
+
+/*
+ * 2026-11-26, the OpenGL ES library in the window server (libsweet-gl, Mesa Gallium Panfrost over this shim): mode 3
+ * for it too. Round z's profile of backboardd on OpenGL ES: 60% of its time in the kernel, most of that cleaning
+ * every imported page around every SUBMIT (clean_mmu_dcache, FlushPoC, CleanPoC) -- the cost 0151 took off the Metal
+ * driver. With SWEET_GL_SELF_COHERENT=1 (set by libsweet-gl) this process does it instead, by address (DC CIVAC
+ * reaches every core's caches): before a SUBMIT, every live host import is cleaned and invalidated -- the small ones
+ * (glyph masks, icons, < 1 MB) at every SUBMIT, the big ones (window-sized surfaces, the frame's target) once a frame
+ * (sweet_drm_frame_mark(), called by libsweet-gl when a frame has been handed on).
+ */
+#include <libkern/OSCacheControl.h>
+#define HOSTS 512
+#define HOST_BIG (1u << 20)
+static struct { uint32_t handle; void *address; uint64_t size; unsigned gen; int gpu_only; } hosts[HOSTS];
+/*
+ * fix14: memory only the GPU writes and reads (the display's surfaces and CoreAnimation's offscreen ones, named by
+ * libsweet-gl, sweet_drm_host_gpu_only()) is not cleaned: no processor writes it, so nothing of it is dirty in a cache.
+ * fix13's profile: a quarter of CoreAnimation's render thread went to cleaning (DC CIVAC) window-sized surfaces once a
+ * frame, the two display surfaces among them.
+ */
+#define GPU_ONLY 64
+static void *gpu_only_at[GPU_ONLY];
+static unsigned gpu_only_count;
+static unsigned host_gen = 1, host_count;
+static pthread_mutex_t host_lock = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t host_flushed_bytes, host_flushes;
+
+__attribute__((visibility("default"))) void sweet_drm_frame_mark(void);
+__attribute__((visibility("default"))) void
+sweet_drm_frame_mark(void)
+{
+	pthread_mutex_lock(&host_lock);
+	host_gen++;
+	pthread_mutex_unlock(&host_lock);
+}
+
+/* bytes cleaned by this process before SUBMITs, and how many SUBMITs (for libsweet-gl's frame lines) */
+__attribute__((visibility("default"))) void sweet_drm_host_flush_stats(unsigned long long *bytes, unsigned long long *submits);
+__attribute__((visibility("default"))) void
+sweet_drm_host_flush_stats(unsigned long long *bytes, unsigned long long *submits)
+{
+	pthread_mutex_lock(&host_lock);
+	*bytes = host_flushed_bytes;
+	*submits = host_flushes;
+	pthread_mutex_unlock(&host_lock);
+}
+
+__attribute__((visibility("default"))) void sweet_drm_host_gpu_only(void *address);
+__attribute__((visibility("default"))) void
+sweet_drm_host_gpu_only(void *address)
+{
+	unsigned i;
+
+	if (address == NULL) {
+		return;
+	}
+	pthread_mutex_lock(&host_lock);
+	for (i = 0; i < gpu_only_count && gpu_only_at[i] != address; i++) {
+	}
+	if (i == gpu_only_count && gpu_only_count < GPU_ONLY) {
+		gpu_only_at[gpu_only_count++] = address;
+	}
+	for (unsigned j = 0, seen = 0; j < HOSTS && seen < host_count; j++) {
+		if (hosts[j].address != NULL) {
+			seen++;
+			if (hosts[j].address == address && !hosts[j].gpu_only) {
+				/*
+				 * fix19: cleaned once, now. A new surface is zeroed by a processor before CoreAnimation draws into
+				 * it: dirty lines of those zeros stayed in the caches (fix14 stopped cleaning such surfaces) and
+				 * were written back at any later time over what the GPU had drawn -- flashing squares, icons
+				 * repeated along their way, a small home screen in a corner (user, 2026-11-27 22:46).
+				 */
+				sys_dcache_flush(hosts[j].address, (size_t)hosts[j].size);
+				host_flushed_bytes += hosts[j].size;
+				hosts[j].gpu_only = 1;
+			}
+		}
+	}
+	pthread_mutex_unlock(&host_lock);
+}
+
+static void
+host_note(uint32_t handle, void *address, uint64_t size)
+{
+	pthread_mutex_lock(&host_lock);
+	for (unsigned i = 0; i < HOSTS; i++) {
+		if (hosts[i].address == NULL) {
+			hosts[i].handle = handle;
+			hosts[i].address = address;
+			hosts[i].size = size;
+			hosts[i].gen = 0;
+			hosts[i].gpu_only = 0;
+			for (unsigned k = 0; k < gpu_only_count; k++) {
+				hosts[i].gpu_only |= gpu_only_at[k] == address;
+			}
+			if (hosts[i].gpu_only) {
+				sys_dcache_flush(address, (size_t)size);        /* (fix19: once, as it comes) */
+				host_flushed_bytes += size;
+			}
+			host_count++;
+			break;
+		}
+	}
+	pthread_mutex_unlock(&host_lock);
+}
+
+static void
+host_forget(uint32_t handle)
+{
+	pthread_mutex_lock(&host_lock);
+	for (unsigned i = 0; i < HOSTS && host_count != 0; i++) {
+		if (hosts[i].address != NULL && hosts[i].handle == handle) {
+			/* (memory that goes may come back as somebody else's, written by a processor: not taken for GPU-only) */
+			for (unsigned k = 0; hosts[i].gpu_only && k < gpu_only_count; k++) {
+				if (gpu_only_at[k] == hosts[i].address) {
+					gpu_only_at[k] = gpu_only_at[--gpu_only_count];
+					break;
+				}
+			}
+			hosts[i].address = NULL;
+			host_count--;
+			break;
+		}
+	}
+	pthread_mutex_unlock(&host_lock);
+}
+
+/*
+ * fix15: fix14's frame lines said 4 GB cleaned every 20 frames (about 200 MB a frame, ~7 MB at each of ~28 SUBMITs):
+ * every small import was cleaned at every SUBMIT, used by it or not. Now only the imports the SUBMIT names in its BO
+ * list (what the job reads or writes: Panfrost lists every BO of the batch) are cleaned, and each once a frame
+ * (sweet_drm_frame_mark()), whatever its size. A processor write into a picture after its first use in a frame
+ * shows from the next frame. With no list given (count 0), every import is taken as named, as before.
+ */
+static uint8_t host_named[65536 / 8];
+
+static void
+hosts_flush(const uint32_t *handles, uint32_t count)
+{
+	pthread_mutex_lock(&host_lock);
+	host_flushes++;
+	if (handles != NULL && count != 0) {
+		for (uint32_t k = 0; k < count; k++) {
+			host_named[(handles[k] & 0xffff) >> 3] |= (uint8_t)(1u << (handles[k] & 7));
+		}
+	}
+	for (unsigned i = 0, seen = 0; i < HOSTS && seen < host_count; i++) {
+		if (hosts[i].address == NULL) {
+			continue;
+		}
+		seen++;
+		if (hosts[i].gpu_only || hosts[i].gen == host_gen) {
+			continue;
+		}
+		if (handles != NULL && count != 0 &&
+		    (host_named[(hosts[i].handle & 0xffff) >> 3] & (1u << (hosts[i].handle & 7))) == 0) {
+			continue;
+		}
+		/* the same range imported again (a surface made a texture every frame): once */
+		int again = 0;
+		for (unsigned j = 0; j < i && hosts[i].size >= HOST_BIG; j++) {
+			if (hosts[j].address == hosts[i].address && hosts[j].gen == host_gen) {
+				again = 1;
+				break;
+			}
+		}
+		hosts[i].gen = host_gen;
+		if (!again) {
+			sys_dcache_flush(hosts[i].address, (size_t)hosts[i].size);
+			host_flushed_bytes += hosts[i].size;
+		}
+	}
+	if (handles != NULL && count != 0) {
+		for (uint32_t k = 0; k < count; k++) {
+			host_named[(handles[k] & 0xffff) >> 3] = 0;
+		}
+	}
+	pthread_mutex_unlock(&host_lock);
+}
 static struct { int fd; uint32_t handle; uint64_t size; } imports[IMPORTS];
 static pthread_mutex_t import_lock = PTHREAD_MUTEX_INITIALIZER;
 
@@ -1015,6 +1887,9 @@ sweet_drm_import_host(void *address, uint64_t size)
 	if (error != 0) {
 		errno = error;
 		return -1;
+	}
+	if (gl_self_coherent) {
+		host_note(r.handle, address, size);
 	}
 	int f = open("/dev/null", O_RDONLY | O_CLOEXEC);
 	pthread_mutex_lock(&import_lock);
@@ -1092,9 +1967,19 @@ drmPrimeFDToHandle(int fd, int prime_fd, uint32_t *handle)
 
 /* ---- buffer mappings ---- */
 
+/*
+ * metal8c (2026-12-03): one mapping per buffer, shared, counted, kept until the buffer is closed. metal2vulkan maps every
+ * host-visible block whole once and keeps it; PanVK's host image copies (panvk_host_copy.c mmap_plane/munmap_planes) map
+ * the same buffer again and unmap it after each copy. IOConnectMapMemory64 of memory the task already maps answers the
+ * same IOMemoryMap (IOMemoryDescriptor::makeMapping reuses a compatible mapping), so the copy's unmap took the block's
+ * pages away under metal2vulkan, and a later copy was handed that dead mapping again: backboardd SIGSEGV in
+ * pan_store_tiled_image writing into a hole (fetchult54, Settings then the app switcher). Now a second mmap of a mapped
+ * buffer answers its address without a kernel call, munmap only counts down, and the pages go at GEM_CLOSE.
+ */
 #define MAP_TABLE 16384
-static struct { uint64_t address; uint32_t type; } map_table[MAP_TABLE];
+static struct { uint64_t address; uint32_t type, refs; } map_table[MAP_TABLE];
 static pthread_mutex_t map_lock = PTHREAD_MUTEX_INITIALIZER;
+static unsigned long map_shared_count, map_kernel_count;
 
 /* Is fd one of the device's descriptors, i.e. one of /dev/null? */
 static int
@@ -1149,8 +2034,22 @@ map_buffer(size_t size, uint64_t offset)
 	if (connection == 0) {
 		return MAP_FAILED;
 	}
+	pthread_mutex_lock(&map_lock);
+	for (int i = 0; i < MAP_TABLE; i++) {
+		if (map_table[i].address != 0 && map_table[i].type == type) {
+			map_table[i].refs++;
+			address = map_table[i].address;
+			if (++map_shared_count <= 8 || (map_shared_count & (map_shared_count - 1)) == 0) {
+				trace("sweetdrm: mapping of buffer %u shared (%u users; %lu shared, %lu kernel mappings so far)", type,
+				    map_table[i].refs, map_shared_count, map_kernel_count);
+			}
+			pthread_mutex_unlock(&map_lock);
+			return (void *)(uintptr_t)address;
+		}
+	}
 	kr = IOConnectMapMemory64(connection, type, mach_task_self(), &address, &mapped, map_options());
 	if (kr != 0 || mapped < size) {
+		pthread_mutex_unlock(&map_lock);
 		trace("sweetdrm: MMAP handle %u size %#zx -> %#x (mapped %#llx)", type, size, kr,
 		    (unsigned long long)mapped);
 		if (kr == 0) {
@@ -1159,11 +2058,12 @@ map_buffer(size_t size, uint64_t offset)
 		errno = ENOMEM;
 		return MAP_FAILED;
 	}
-	pthread_mutex_lock(&map_lock);
+	map_kernel_count++;
 	for (int i = 0; i < MAP_TABLE; i++) {
 		if (map_table[i].address == 0) {
 			map_table[i].address = address;
 			map_table[i].type = type;
+			map_table[i].refs = 1;
 			break;
 		}
 	}
@@ -1191,11 +2091,14 @@ sweet_os_munmap(void *address, size_t size)
 	uint32_t type = 0;
 	int found = 0;
 
+	(void)type;
 	pthread_mutex_lock(&map_lock);
 	for (int i = 0; i < MAP_TABLE; i++) {
 		if (map_table[i].address == (uint64_t)(uintptr_t)address) {
-			type = map_table[i].type;
-			map_table[i].address = 0;
+			/* metal8c: the pages stay until GEM_CLOSE (map_forget), whoever else maps the buffer */
+			if (map_table[i].refs > 0) {
+				map_table[i].refs--;
+			}
 			found = 1;
 			break;
 		}
@@ -1204,6 +2107,29 @@ sweet_os_munmap(void *address, size_t size)
 	if (!found) {
 		return munmap(address, size);
 	}
-	kern_return_t kr = IOConnectUnmapMemory64(connection, type, mach_task_self(), (mach_vm_address_t)(uintptr_t)address);
-	return kr == 0 ? 0 : fail(EINVAL);
+	return 0;
+}
+
+/* metal8c: the buffer `handle` is being closed: its mapping goes now (its users have unmapped it, or never will). */
+static void
+map_forget(uint32_t handle)
+{
+	mach_vm_address_t address = 0;
+
+	pthread_mutex_lock(&map_lock);
+	for (int i = 0; i < MAP_TABLE; i++) {
+		if (map_table[i].address != 0 && map_table[i].type == handle) {
+			address = map_table[i].address;
+			if (map_table[i].refs != 0) {
+				trace("sweetdrm: buffer %u closed while %u users still map it", handle, map_table[i].refs);
+			}
+			map_table[i].address = 0;
+			map_table[i].refs = 0;
+			break;
+		}
+	}
+	pthread_mutex_unlock(&map_lock);
+	if (address != 0 && connection != 0) {
+		IOConnectUnmapMemory64(connection, handle, mach_task_self(), address);
+	}
 }

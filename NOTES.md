@@ -3083,3 +3083,54 @@ shader-compile stutter).
   shadow pass, a 1:1 or zero-copy display) once UIKit's status bar is fixed for 360x802 pt (720 rows are 2880 bytes,
   64-aligned: no pitch mismatch as at 750); (3) the display's own overlay showing the GPU's frames (no CPU copy, no
   scan wait); (4) CPU: the driver's share of CoreAnimation's frame (metal18 cpu) and its hottest functions.
+
+### 2026-12-05 12:30 — metal18 observed (fetchult68); metal19 (CPU first; Pride)
+- payload-metal15 + drop-metal18. abtest ran all three phases with their replays (base pid 215, seedskip 311 and 347;
+  "touch replay of 10 rounds asked: ok" each): the kern.boottime reset works.
+- **Frames (metal17 frames, backboardd), the same in every phase**: moving 25-28 fps; encode 31-32 ms median, in commit
+  5.0-5.2 ms, the committing thread's CPU 33-36 ms a frame, commit -> done 42-45 ms. The CPU per frame is the frame time:
+  CoreAnimation's display thread is the wall, not the GPU (256-chain windows 60-80 % busy while moving, 823 MHz).
+- **seedskip**: 446 surfaces left (0.5 GB) of ~30,000 cleaned (29 GB) in a phase: nothing measurable. A command buffer
+  cleans ~25 surfaces, ~24 MB, **~2.4 ms of the display thread** (2.89 s over 1202 commits): half of "in commit".
+- **CPU (metal18 cpu, ~21,000 running samples)**: innermost in this driver 62-63 %, PanVK 18 %, QuartzCore 17-18 %;
+  the driver anywhere on the stack 81-82 %. Flat: the ten commonest exact addresses held 9 % of the samples. Named:
+  sys_dcache_flush + flushSurfaces ~3.8 % of all, RawVec::finish_grow at its malloc/realloc calls ~3 %; in PanVK the
+  return from the shim's IOConnectCallStructMethod (time in the kernel: SUBMIT and the rest) ~3.8 % of all, the pass
+  log's fprintf (sweet_drm_note_pass) ~0.8 %, a malloc site ~0.8 %. Symbolizing metal18 lines: /tmp/m18syms.txt
+  (same build, offsets from the header, no shift).
+- **Pride**: the bl decoded: `objc_msgSend [x0 initWithCommandBuffer:]` answered nil (16 of 16 launches), MPSAutoCache
+  then loads [nil + 0x18]. No lenient selector was asked this boot: every selector MPS sent to our objects exists. The
+  device answered `supportsFeatureSet:` NO for every set, which is how MPS decides whether it supports a device.
+- **Photos** (MobileSlideShow): NSInternalInconsistencyException "Invalid parameter not satisfying:
+  assetsDataSourceManager.dataSource.numberOfSections == 1" in PhotosUICore: the library's data, not the GPU.
+- **Presenter** (SWEET FB, moving windows): ~110 frames shown / 10 s, copy ~3.2 ms, scan wait 8-9.5 ms, GPU wait ~30 ms.
+- **Other MT6768 port** (github.com/efremmanac-prog/xnu-kernel-mtk-helio-coful, Moto G31, HakiOS's xnu-kernel-mtk-helio,
+  2 commits of 2026-12-04, 4 files): fb_flip=1 points OVL0 layer 0 (DISP_OVL0 + 0xf40, L0_ADDR) at a second picture
+  inside LK's framebuffer -- the frame is still copied by the CPU into it (no tearing, same copy); "mali_mhz=950" (our
+  chip's gpufreqv2 working table stops at 823 MHz, segment 3); CPUs 2.0/1.7 GHz (ours too: go-ios.sh). No fps figures.
+  For our zero-copy display later: OVL0 L0_ADDR at 0xf40 on another MT6768 board.
+- **metal19** (driver + PanVK; payload-metal15 stays; no kernel change):
+  - Pride: in /var/sweet/featuresets processes (one name a line or "all"; default PridePosterExtension)
+    supportsFeatureSet: answers the iOS GPU-family sets by their family through supportsFamily: (GPUFamily1..5 =
+    Apple1..5; the device claims Apple1-3). There, 0.3 s after the device opens: "metal19 mps: supportsFeatureSet
+    iOS_GPUFamily2_v1 ..., MPSSupportsMTLDevice ..." and "+[MPSCommandBuffer commandBufferWithCommandBuffer:] answered ...".
+  - CPU, the Rust library: ThinLTO (`lto = "thin"`) and LSE atomics (`+lse`, A75 and A55 have them) in metal2.yml.
+  - CPU, the commit's surface cleaning shared among the cores (dispatch_apply, pieces of 1 MB; DC CIVAC by address
+    reaches every core's cache). "J surface cache commits n= us= max= shared-among-cores=" is the committing thread's
+    wait; in shared commits "J surface cache n=" counts commits, not surfaces. Token "flushserial" = the old way.
+  - CPU, PanVK: the pass log and batch sites off (token "passlog" or /var/sweet/passlog for a pass study).
+  - Profiler v2: by function (LC_FUNCTION_STARTS of each image, the dyld cache's too), self and inclusive, every 8 ms
+    of running, frames read in place from the stopped thread's stack; "metal19 cpu fn ab=..: <image> inclusive|self N
+    (offset:samples)" -- offsets are function starts: exact symbol addresses in metal2-symbols / PanVK's symbols. Waits
+    every 4 ms. Token "noprof": no sampler at all (what it costs).
+  - Seeds looked at on every commit (skipped only with seedskip): "J surface cache seed-unchanged / seed-first /
+    seed-changed": whether the misses are new keys (the address in the key changing) or CPU writes.
+  - abtest "160 base;160 noprof;160 flushserial;0 base;replay 45 10".
+  - **Deferred: vertex/tiler beside fragment.** Not on the critical path while the display thread's CPU is (35 ms a
+    frame against a GPU 60-80 % busy). Design kept: the kernel's submit() makes every chain wait for the client's newest
+    chain on both slots (fLast[0], fLast[1]) and PanVK's queue->sync is an in_sync of every vertex chain; one tiler
+    heap (CREATE_BO 128 MB flags 3). A shim-level heap switch per batch is possible with v7's layouts
+    (refs/Dracen-W_Mali-G52/third_party/mesa-panfrost/v7.xml: Tiler Job +72 tiler context pointer, Indexed Vertex Job
+    +72 too, Tiler Context +24 heap pointer, Tiler Heap base/bottom/top at +8/+16/+24, job header type in word 4 bits
+    1-7, next at +24) plus requirement bits telling the kernel which heap a batch used, so a vertex chain waits for the
+    last fragment chain on its heap instead of the newest one. Compute chains (type 4) keep the full order.

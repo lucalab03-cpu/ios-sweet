@@ -54,6 +54,8 @@ static Timed gTimeResourceWait;
 static std::atomic<uint64_t> gResourceChecks,gResourceSkipped;
 static Timed gTimeSurfaceFlush;
 static std::atomic<uint64_t> gSurfaceFlushBytes,gSurfaceFlushDuplicates;
+static Timed gTimeSurfaceFlushCommit;   // metal19: the whole cleaning of one commit, as the committing thread waits for it
+static std::atomic<uint64_t> gSurfaceFlushParallel,gSeedUnchanged,gSeedUnchangedBytes;
 static std::atomic<uint64_t> gSurfaceFlushSkipped,gSurfaceFlushSkippedBytes;   // metal14: display surfaces the display cleans itself
 struct EncodedWork {uint32_t passes,draws,dispatches,blits;uint64_t pixels;};
 struct CommitRecord {uint64_t committedUs=0,callbackUs=0,ageUs=0;int64_t scheduledUs=-1;uint32_t index=0;EncodedWork work={};
@@ -172,6 +174,23 @@ static bool lenientProcess() {
  FILE *f=fopen("/var/sweet/lenient","r");
  if(!f)yes=me && !strcmp(me,"PridePosterExtension");
  else{char line[128];while(!yes && fgets(line,sizeof line,f)){line[strcspn(line,"\r\n")]=0;yes=line[0] && me && !strcmp(line,me);}fclose(f);}
+ answer=yes;return yes;
+}
+/*
+ * metal19 (fetchult68, Pride 16 of 16 launches): -[MPSCommandBuffer initWithCommandBuffer:] answered nil and MPSAutoCache
+ * read 0x18 past it. supportsFeatureSet: answered NO for every set (no legacy set was claimed, the base implementation reading
+ * Apple tables this device does not have), which is how Metal Performance Shaders decides whether it runs on a device at all.
+ * In a listed process (/var/sweet/featuresets, one name a line, or "all"; without the file: PridePosterExtension) the iOS
+ * GPU-family sets are answered as supportsFamily: answers their family (GPUFamily1..5 = Apple1..5): what the device claims
+ * anyway, said the old way. The driver logs MPSSupportsMTLDevice there (SweetMTLDriver.mm probe_mps).
+ */
+extern "C" bool nb_legacy_feature_sets(void) {
+ static int answer=-1;
+ if(answer>=0)return answer;
+ const char *me=getprogname();bool yes=false;
+ FILE *f=fopen("/var/sweet/featuresets","r");
+ if(!f)yes=me && !strcmp(me,"PridePosterExtension");
+ else{char line[128];while(!yes && fgets(line,sizeof line,f)){line[strcspn(line,"\r\n")]=0;yes=line[0] && (!strcmp(line,"all") || (me && !strcmp(line,me)));}fclose(f);}
  answer=yes;return yes;
 }
 @implementation NBObject
@@ -445,6 +464,7 @@ namespace {
 std::mutex gSeedLock;
 std::unordered_map<uint64_t,uint32_t> gSeeds;
 std::atomic<uint64_t> gSeedSkipped{0},gSeedSkippedBytes{0};
+std::atomic<uint64_t> gSeedFirst{0},gSeedChanged{0},gSeedFirstBytes{0},gSeedChangedBytes{0};   // metal19
 }
 static bool seedSkip() {
  static int on=-1;
@@ -452,12 +472,20 @@ static bool seedSkip() {
   char line[96];snprintf(line,sizeof line,"metal18: surfaces cleaned at commit only when the CPU wrote them: %s",on?"yes (seedskip)":"no");sm2_logs(line);}
  return on>0;
 }
+/*
+ * metal19 (fetchult68: 446 surfaces left of ~30000 cleaned, 24 MB and 2.4 ms of the display thread a command buffer): the
+ * misses counted apart -- a surface seen for the first time (its id, address or size new: a wrapping at a new address
+ * would look new every frame) or one whose seed changed (written by the CPU) -- to know which to go after. The key keeps
+ * the address: ids come back after 4095 surfaces (0046), and a new surface on an old id must not be taken for the old one.
+ */
 static bool seedUnchanged(IOSurfaceRef surface) {
- const uint64_t key=((uint64_t)IOSurfaceGetID(surface)<<32)^(uint64_t)(uintptr_t)IOSurfaceGetBaseAddress(surface)^((uint64_t)IOSurfaceGetAllocSize(surface)<<12);
+ const size_t size=IOSurfaceGetAllocSize(surface);
+ const uint64_t key=((uint64_t)IOSurfaceGetID(surface)<<32)^(uint64_t)(uintptr_t)IOSurfaceGetBaseAddress(surface)^((uint64_t)size<<12);
  const uint32_t seed=IOSurfaceGetSeed(surface);
  std::lock_guard<std::mutex> lock(gSeedLock);
  auto it=gSeeds.find(key);
  if(it!=gSeeds.end() && it->second==seed)return true;
+ if(it==gSeeds.end()){gSeedFirst++;gSeedFirstBytes+=size;}else{gSeedChanged++;gSeedChangedBytes+=size;}
  if(gSeeds.size()>4096)gSeeds.clear();
  gSeeds[key]=seed;
  return false;
@@ -475,7 +503,11 @@ static void flushSurfaces(NSSet *surfaces,NSSet *owners,NSSet *written) {
    for(unsigned i=0;i<nShown;i++)isShown|=shown[i]==sid;
    if(isShown){gSurfaceFlushSkipped++;gSurfaceFlushSkippedBytes+=IOSurfaceGetAllocSize(texture.surface);continue;}
   }
-  if(skipBySeed && seedUnchanged(texture.surface)){gSeedSkipped++;gSeedSkippedBytes+=IOSurfaceGetAllocSize(texture.surface);continue;}   // metal18
+  // metal18: seedskip; metal19: the seeds are looked at every time (counted: unchanged, first seen, changed), skipped only with seedskip
+  if(seedUnchanged(texture.surface)) {
+   gSeedUnchanged++;gSeedUnchangedBytes+=IOSurfaceGetAllocSize(texture.surface);
+   if(skipBySeed){gSeedSkipped++;gSeedSkippedBytes+=IOSurfaceGetAllocSize(texture.surface);continue;}
+  }
   ranges.emplace_back(reinterpret_cast<uintptr_t>(IOSurfaceGetBaseAddress(texture.surface)),IOSurfaceGetAllocSize(texture.surface));
  }
  for(id owner in owners) {
@@ -486,11 +518,34 @@ static void flushSurfaces(NSSet *surfaces,NSSet *owners,NSSet *written) {
  std::sort(ranges.begin(),ranges.end());
  const auto last=std::unique(ranges.begin(),ranges.end());
  gSurfaceFlushDuplicates+=(uint64_t)(ranges.end()-last);
- for(auto it=ranges.begin();it!=last;++it) {
-  const uint64_t began=nowUs();
-  flushMapped(it->first,it->second);
-  gSurfaceFlushBytes+=it->second;gTimeSurfaceFlush.add(began);
+ /*
+  * metal19 (fps, fetchult68: ~24 MB cleaned a command buffer, 2.4 ms of CoreAnimation's display thread, about half its time in
+  * commit): shared among the cores. A clean by address (DC CIVAC, to the point of coherency) reaches every core's cache, so
+  * any core can do any part: the ranges in pieces of at most 1 MB, by dispatch_apply on the caller's thread and the global
+  * queue's. /var/sweet/flushserial or the abtest token "flushserial" (SWEET_FLUSH_SERIAL): one thread, as before.
+  */
+ static int serial=-1;
+ if(serial<0)serial=getenv("SWEET_FLUSH_SERIAL")!=nullptr || access("/var/sweet/flushserial",F_OK)==0;
+ uint64_t total=0;
+ for(auto it=ranges.begin();it!=last;++it)total+=it->second;
+ const uint64_t commitBegan=nowUs();
+ if(!serial && total>=(2u<<20)) {
+  std::vector<std::pair<uintptr_t,size_t>> pieces;
+  pieces.reserve((size_t)(total>>20)+(size_t)(last-ranges.begin())+1);
+  for(auto it=ranges.begin();it!=last;++it)
+   for(size_t done=0;done<it->second;done+=(1u<<20))pieces.emplace_back(it->first+done,std::min<size_t>(1u<<20,it->second-done));
+  const std::pair<uintptr_t,size_t> *list=pieces.data();
+  dispatch_apply(pieces.size(),DISPATCH_APPLY_AUTO,^(size_t i){flushMapped(list[i].first,list[i].second);});
+  for(auto it=ranges.begin();it!=last;++it)gSurfaceFlushBytes+=it->second;
+  gTimeSurfaceFlush.add(commitBegan);gSurfaceFlushParallel++;
+ } else {
+  for(auto it=ranges.begin();it!=last;++it) {
+   const uint64_t began=nowUs();
+   flushMapped(it->first,it->second);
+   gSurfaceFlushBytes+=it->second;gTimeSurfaceFlush.add(began);
+  }
  }
+ gTimeSurfaceFlushCommit.add(commitBegan);
 }
 static NBTexture *textureOnBuffer(NBBuffer *buffer,MTLTextureDescriptor *d,NSUInteger offset,NSUInteger row,bool surface) {
  NmbTextureDescriptor descriptor;if(!buffer || !textureDescriptor(d,&descriptor))return nil;
@@ -1813,7 +1868,13 @@ static char sweetMemoryOwnerKey;
 // supportsFamily: and the other queries the runtime answers are installed from it (installAnswers); supportsFamily: also answers the target
 // hardware's families (the bridge's TARGET_FAMILIES, journaled with their waived rows as F lines). No legacy feature set is claimed: the
 // base implementation reads Apple tables this device does not have.
-- (BOOL)supportsFeatureSet:(MTLFeatureSet)set {(void)set;return NO;}
+- (BOOL)supportsFeatureSet:(MTLFeatureSet)set {
+ // metal19: in nb_legacy_feature_sets' processes, the iOS sets (MTLFeatureSet_iOS_GPUFamily1_v1 = 0 .. iOS_GPUFamily5_v1 = 16)
+ // by their family; macOS and tvOS sets (10000+, 30000+) stay NO.
+ static const uint8_t family[17]={1,2,1,2,3,1,2,3,1,2,3,4,1,2,3,4,5};
+ if(!nb_legacy_feature_sets() || (NSUInteger)set>=sizeof family)return NO;
+ return [(id<MTLDevice>)self supportsFamily:(MTLGPUFamily)(MTLGPUFamilyApple1+family[(NSUInteger)set]-1)];
+}
 // The original discovery (_MTLAddDevice) runs these four on every device it registers. The target's own versions fill the base class's limits
 // and feature tables from a hardware profile (`featureProfile`, `indirectArgumentBufferCapabilities`, a table of Apple GPUs) that this device
 // has not got: running them would claim an Apple GPU's capabilities. They are empty here, so a limit or feature the runtime measured is answered
@@ -2370,6 +2431,12 @@ extern "C" size_t native_bridge_metal_telemetry(char *out,size_t size) {
   (unsigned long long)gTimeSurfaceFlush.total.load(),(unsigned long long)gTimeSurfaceFlush.slowest.load(),(unsigned long long)gFlushClamped.load());
  row("J surface cache shown-left n=%llu bytes=%llu",(unsigned long long)gSurfaceFlushSkipped.load(),(unsigned long long)gSurfaceFlushSkippedBytes.load());
  row("J surface cache seed-left n=%llu bytes=%llu (metal18)",(unsigned long long)gSeedSkipped.load(),(unsigned long long)gSeedSkippedBytes.load());
+ row("J surface cache seed-unchanged n=%llu bytes=%llu seed-first n=%llu bytes=%llu seed-changed n=%llu bytes=%llu (metal19)",
+     (unsigned long long)gSeedUnchanged.load(),(unsigned long long)gSeedUnchangedBytes.load(),(unsigned long long)gSeedFirst.load(),
+     (unsigned long long)gSeedFirstBytes.load(),(unsigned long long)gSeedChanged.load(),(unsigned long long)gSeedChangedBytes.load());
+ row("J surface cache commits n=%llu us=%llu max=%llu shared-among-cores=%llu (metal19: the committing thread's wait)",
+     (unsigned long long)gTimeSurfaceFlushCommit.count.load(),(unsigned long long)gTimeSurfaceFlushCommit.total.load(),
+     (unsigned long long)gTimeSurfaceFlushCommit.slowest.load(),(unsigned long long)gSurfaceFlushParallel.load());
  // The runtime's VkPipeline makings (the creation log, METAL2VULKAN_LOG_PIPELINES; they happen at draws, not at the state's creation) and
  // its shader cache: where the driver's compile time goes.
  if(gDevice) {
