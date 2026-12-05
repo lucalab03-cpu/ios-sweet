@@ -1,4 +1,4 @@
-# air: HakiOS-MTK's Metal driver on our kernel (round air1, 2026-12-05)
+# air: HakiOS-MTK's Metal driver on our kernel (rounds air1-air2, 2026-12-05)
 
 metal2 (NativeMetal frontend -> metal2vulkan -> PanVK) tops out near 26-30 fps here: its cost is the CPU of the display
 thread, ~0.2 ms a draw and ~0.8 ms a pass, flat across the whole stack (metal16-19 profiles). HakiOS-MTK
@@ -53,3 +53,24 @@ metallib (our iOS image has QuartzCore's own default.metallib; mtltest-airqc mea
 `mtltest` is one program under three names (air-ios.yml): `mtltest` (metal2), `mtltest-air` (air), `mtltest-airqc` (air,
 QuartzCore's shaders only). Lines in /var/tmp/sweetmtltest.log start with the name. `bench draws` / `bench passes` give
 the CPU a draw and a pass cost on each driver.
+
+## air2 (after fetch air_fetch1)
+
+air1 put backboardd on air for one abtest phase: CoreAnimation ran on it, the display thread used ~5 ms of CPU a frame
+(metal2: ~27 ms), backboardd ~46 % of a CPU (metal2: ~64 %), and the presenter showed **151-165 frames per 10 s against
+103-113** for metal2 in the same touch replay. One window server died: QuartzCore's fixed_frag_lph_cph stores to
+[[depth]] in a pipeline without a depth attachment and their library refused it ("Metal failed to build render
+pipeline"). air2:
+
+- **depth stores dropped** instead of the refusal (`patch-air.py`, the output variable retired too);
+- **commits not waited for**: `rwa_flush_seq`/`rwa_wait_seq` made of Gallium fences (a ring of 64), so their
+  `rwm_submit` no longer finishes the GPU at every commit (air1: ~10 ms a frame waiting); completed handlers and
+  -waitUntilCompleted wait for the fence. `air_sync=1` in air.args or the abtest token `airsync`: the air1 way;
+- **GPU-scaled panel frames** for air (SweetMTLDriver, `airhook`): HakiosMetalCommandBuffer's
+  -renderCommandEncoderWithDescriptor: and -commit swizzled in air processes; a frame of the presented size gets the
+  shadow pass of metal10 and `{frame, shadow}` goes to the kernel (air1's presenter scaled on the CPU, 15 ms a frame);
+- **snapshots**: `/var/tmp/sweetshot-air-<pid>-<n>.txt`, every 20 s, 8 a process, one pixel in 4 (BGRA, zlib, base64);
+- **pace line** `air2: pace: ...; moving N fps`, the same measure as metal2's metal13 line;
+- **pipeline warm-up**: `rwm-recipes.txt` (83 of the window server's pipelines, rebuilt from air1's `rwr` lines) and
+  their warm-up reading QuartzCore's own `default.metallib`;
+- mtltest-air / mtltest-airqc start a background copy that waits for sweetaccel-d (air1 ran them before Metal was up).

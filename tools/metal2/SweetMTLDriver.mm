@@ -17,7 +17,15 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <objc/runtime.h>
+#import <objc/message.h>
+#import <IOSurface/IOSurfaceRef.h>
 #include <dlfcn.h>
+#include <mach-o/getsect.h>
+#include <zlib.h>
+#include <atomic>
+#include <mutex>
+#include <string>
+#include <vector>
 #include <errno.h>
 #include <fcntl.h>
 #include <mach/mach.h>
@@ -1173,6 +1181,8 @@ static void ab_apply(void)
 			setenv("SWEET_FLUSH_SERIAL", "1", 1);   /* metal19: the commit's surface cleaning on one thread, as in metal18 */
 		else if (!strcmp(t, "air"))
 			setenv("SWEET_AIR", "1", 1);            /* air1: this phase's backboardd on HakiOS-MTK's driver (tools/air) */
+		else if (!strcmp(t, "airsync"))
+			setenv("SWEET_AIR_SYNC", "1", 1);       /* air2: on air, every commit waits for its GPU work (air1's way) */
 		else if (!strcmp(t, "nomemless"))
 			setenv("SWEET_NO_MEMORYLESS", "1", 1);
 		else if (!strcmp(t, "memless"))
@@ -1347,6 +1357,394 @@ static void start_telemetry(void)
 }
 @end
 
+/*
+ * air2 (2026-12-05): two things metal2's frontend does for the window server, done here for the air driver at the
+ * level of Metal's own calls (its command buffer class, HakiosMetalCommandBuffer, is swizzled in the air processes):
+ *  - GPU-scaled panel frames (metal10, kernel 0156). air1's phase had the presenter scale every 828x1792 frame to the
+ *    720x1604 panel on the CPU: "copy 15.3 ms average, scaled here" (fetch air_fetch1). A command buffer that drew a
+ *    frame the display may show (an IOSurface of the presented size, BGRA8, the kernel's sweetmali.fbshadow sizes) gets
+ *    one more pass before its commit: the frame sampled with a linear filter into a panel-sized surface of ours, in the
+ *    same submission; then {frame, shadow} is named to the kernel, which copies the shadow one to one. Two shadows a
+ *    surface, used in turn. Off as for metal2: /var/sweet/noshadow, SWEET_NO_SHADOW (abtest token "noshadow").
+ *  - Snapshots, to see what air draws: every 20 s, at most 8 a process, a shown frame read once the GPU has finished
+ *    it, one pixel in 4, into /var/tmp/sweetshot-air-<pid>-<n>.txt (BGRA rows top down, zlib, base64). Off:
+ *    /var/sweet/air-nosnap.
+ */
+namespace airhook {
+struct Entry {
+	uint32_t src = 0;
+	IOSurfaceRef surface[2] = {};
+	id<MTLTexture> texture[2] = { nil, nil };
+	unsigned next = 0;
+	uint64_t used = 0;
+};
+static std::mutex g_lock;
+static uint32_t g_info[8];              /* panel w, h, presented w, h, the last four surfaces swapped (the kernel's) */
+static uint64_t g_info_us;
+static int g_on = -1;
+static id g_device;
+static id<MTLRenderPipelineState> g_pipe[2];   /* [0] BGRA8Unorm, [1] BGRA8Unorm_sRGB */
+static id<MTLSamplerState> g_sampler;
+static Entry g_entries[4];
+static IMP g_rce, g_commit;
+static char g_sources_key;
+static uint32_t (*g_in_place)(void *core);
+static uint64_t g_drawn, g_made, g_snap_last_us;
+static std::atomic<int> g_snaps{0};
+
+static uint64_t now_us(void)
+{
+	return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000;
+}
+
+/* With g_lock held: the kernel's sizes and last swapped surfaces, read again every 50 ms */
+static bool info_locked(void)
+{
+	const uint64_t now = now_us();
+	if (now - g_info_us > 50000) {
+		size_t size = sizeof(g_info);
+		if (sysctlbyname("sweetmali.fbshadow", g_info, &size, NULL, 0) != 0 || size < sizeof(g_info))
+			g_info[0] = 0;
+		g_info_us = now;
+	}
+	return g_info[0] != 0 && g_info[2] != 0;
+}
+
+/* With g_lock held: the shadow pipelines made once, from the shader in this binary's __DATA,__sweetshadow */
+static bool ready_locked(void)
+{
+	if (g_on < 0) {
+		g_on = getenv("SWEET_NO_SHADOW") == NULL && access("/var/sweet/noshadow", F_OK) != 0;
+		if (g_on) {
+			Dl_info dl = {};
+			unsigned long size = 0;
+			const uint8_t *bytes = NULL;
+			if (dladdr((const void *)&ready_locked, &dl) && dl.dli_fbase)
+				bytes = getsectiondata((const struct mach_header_64 *)dl.dli_fbase, "__DATA", "__sweetshadow", &size);
+			NSError *error = nil;
+			id<MTLLibrary> library = nil;
+			/* (the air driver opens a library from a file only) */
+			NSString *path = @"/var/tmp/sweetshadow-air.metallib";
+			if (bytes && size && [[NSData dataWithBytes:bytes length:size] writeToFile:path atomically:YES]) {
+				chmod(path.UTF8String, 0666);
+				library = [(id<MTLDevice>)g_device newLibraryWithURL:[NSURL fileURLWithPath:path] error:&error];
+			}
+			id<MTLFunction> v = [library newFunctionWithName:@"sweet_shadow_vertex"];
+			id<MTLFunction> f = [library newFunctionWithName:@"sweet_shadow_fragment"];
+			MTLSamplerDescriptor *sd = [MTLSamplerDescriptor new];
+			sd.minFilter = MTLSamplerMinMagFilterLinear;
+			sd.magFilter = MTLSamplerMinMagFilterLinear;
+			sd.sAddressMode = MTLSamplerAddressModeClampToEdge;
+			sd.tAddressMode = MTLSamplerAddressModeClampToEdge;
+			g_sampler = v && f ? [(id<MTLDevice>)g_device newSamplerStateWithDescriptor:sd] : nil;
+			const MTLPixelFormat formats[2] = { MTLPixelFormatBGRA8Unorm, MTLPixelFormatBGRA8Unorm_sRGB };
+			for (int i = 0; i < 2 && g_sampler; i++) {
+				MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
+				pd.vertexFunction = v;
+				pd.fragmentFunction = f;
+				pd.colorAttachments[0].pixelFormat = formats[i];
+				g_pipe[i] = [(id<MTLDevice>)g_device newRenderPipelineStateWithDescriptor:pd error:&error];
+			}
+			g_on = g_pipe[0] != nil && g_pipe[1] != nil;
+			sm2_log("air2: GPU-scaled panel frames: %s (shader %lu bytes, library %s, functions %s%s%s)", g_on ? "on" : "OFF", size,
+				library ? "made" : "NOT made", v && f ? "found" : "NOT found", error ? ": " : "",
+				error ? error.localizedDescription.UTF8String : "");
+		} else {
+			sm2_log("air2: GPU-scaled panel frames: off (noshadow)");
+		}
+	}
+	return g_on && info_locked();
+}
+
+/* the IOSurface a texture of the air driver lies over, or 0 */
+static uint32_t surface_of(id texture)
+{
+	static SEL core_sel = sel_registerName("hakiosCore");
+	if (!texture || !g_in_place || ![texture respondsToSelector:core_sel])
+		return 0;
+	void *core = ((void *(*)(id, SEL))objc_msgSend)(texture, core_sel);
+	return core ? g_in_place(core) : 0;
+}
+
+static IOSurfaceRef shadow_surface(uint32_t width, uint32_t height)
+{
+	NSDictionary *properties = @{(__bridge NSString *)kIOSurfaceWidth : @(width), (__bridge NSString *)kIOSurfaceHeight : @(height),
+				     (__bridge NSString *)kIOSurfaceBytesPerElement : @4, (__bridge NSString *)kIOSurfaceBytesPerRow : @(width * 4),
+				     (__bridge NSString *)kIOSurfacePixelFormat : @(0x42475241)};   /* 'BGRA' */
+	return IOSurfaceCreate((__bridge CFDictionaryRef)properties);
+}
+
+/* one more pass at the end of `cb`: `src` scaled into its next shadow; {src, shadow} added to `pairs` */
+static void draw_shadow(id cb, id<MTLTexture> src, uint32_t srcId, std::vector<uint32_t> &pairs)
+{
+	id<MTLTexture> target = nil;
+	id<MTLRenderPipelineState> pipe = nil;
+	uint32_t shadowId = 0;
+	{
+		std::lock_guard<std::mutex> lock(g_lock);
+		if (!ready_locked())
+			return;
+		const uint32_t pw = g_info[0], ph = g_info[1];
+		bool swapped = false;
+		for (int i = 4; i < 8; i++)
+			swapped |= g_info[i] == srcId;
+		Entry *entry = nullptr, *oldest = &g_entries[0];
+		for (Entry &e : g_entries) {
+			if (e.src == srcId)
+				entry = &e;
+			if (e.used < oldest->used)
+				oldest = &e;
+		}
+		if (!entry && !swapped)
+			return;         /* (a surface with a shadow keeps it; the kernel's list decides who gets one) */
+		if (!entry) {
+			entry = oldest;
+			if (entry->src) {
+				const uint32_t forget[2] = { entry->src, 0 };
+				(void)sysctlbyname("sweetmali.fbshadow", NULL, NULL, (void *)forget, sizeof(forget));
+				for (int k = 0; k < 2; k++) {
+					entry->texture[k] = nil;
+					if (entry->surface[k])
+						CFRelease(entry->surface[k]);
+					entry->surface[k] = NULL;
+				}
+			}
+			entry->src = srcId;
+			entry->next = 0;
+		}
+		const unsigned k = entry->next;
+		entry->next ^= 1;
+		entry->used = now_us();
+		if (!entry->texture[k] || entry->texture[k].pixelFormat != src.pixelFormat) {
+			entry->texture[k] = nil;
+			if (entry->surface[k])
+				CFRelease(entry->surface[k]);
+			entry->surface[k] = shadow_surface(pw, ph);
+			if (entry->surface[k]) {
+				MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:(MTLPixelFormat)src.pixelFormat
+													width:pw height:ph mipmapped:NO];
+				d.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+				d.storageMode = MTLStorageModeShared;
+				entry->texture[k] = [(id<MTLDevice>)g_device newTextureWithDescriptor:d iosurface:entry->surface[k] plane:0];
+			}
+			if (++g_made <= 8)
+				sm2_log("air2: surface %u (%lux%lu) gets a panel-sized shadow, surface %u (%ux%u)%s", srcId,
+					(unsigned long)src.width, (unsigned long)src.height,
+					entry->surface[k] ? IOSurfaceGetID(entry->surface[k]) : 0, pw, ph,
+					entry->texture[k] ? "" : ": NOT a texture");
+		}
+		target = entry->texture[k];
+		shadowId = entry->surface[k] ? IOSurfaceGetID(entry->surface[k]) : 0;
+		pipe = g_pipe[src.pixelFormat == MTLPixelFormatBGRA8Unorm_sRGB ? 1 : 0];
+	}
+	if (!target || !shadowId || !pipe)
+		return;
+	MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+	pass.colorAttachments[0].texture = target;
+	pass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+	pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+	id<MTLRenderCommandEncoder> encoder = ((id (*)(id, SEL, id))g_rce)(cb, @selector(renderCommandEncoderWithDescriptor:), pass);
+	if (!encoder)
+		return;
+	[encoder setRenderPipelineState:pipe];
+	[encoder setFragmentTexture:src atIndex:0];
+	[encoder setFragmentSamplerState:g_sampler atIndex:0];
+	[encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+	[encoder endEncoding];
+	pairs.push_back(srcId);
+	pairs.push_back(shadowId);
+	const uint64_t drawn = ++g_drawn;
+	if ((drawn & (drawn - 1)) == 0 || drawn % 1024 == 0)
+		sm2_log("air2: %llu panel-sized shadows drawn", (unsigned long long)drawn);
+}
+
+/* a frame the GPU has finished, one pixel in 4, as text the fetch carries */
+static void snapshot(uint32_t surfaceId, int n)
+{
+	IOSurfaceRef s = IOSurfaceLookup(surfaceId);
+	if (!s)
+		return;
+	IOSurfaceLock(s, kIOSurfaceLockReadOnly, NULL);
+	const uint8_t *base = (const uint8_t *)IOSurfaceGetBaseAddress(s);
+	const size_t row = IOSurfaceGetBytesPerRow(s), w = IOSurfaceGetWidth(s), h = IOSurfaceGetHeight(s);
+	const size_t ow = w / 4, oh = h / 4;
+	std::vector<uint8_t> px(ow * oh * 4);
+	if (base && row >= w * 4) {
+		sys_dcache_flush((void *)base, row * h);        /* what the GPU wrote, not lines the CPU kept */
+		for (size_t y = 0; y < oh; y++)
+			for (size_t x = 0; x < ow; x++)
+				memcpy(&px[(y * ow + x) * 4], base + y * 4 * row + x * 16, 4);
+	}
+	IOSurfaceUnlock(s, kIOSurfaceLockReadOnly, NULL);
+	CFRelease(s);
+	uLongf zlen = compressBound((uLong)px.size());
+	std::vector<uint8_t> z(zlen);
+	if (compress2(z.data(), &zlen, px.data(), (uLong)px.size(), 6) != Z_OK)
+		return;
+	static const char table[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+	std::string text;
+	text.reserve(zlen * 4 / 3 + zlen / 57 + 8);
+	for (size_t i = 0, col = 0; i < zlen; i += 3) {
+		const uint32_t b = (uint32_t)z[i] << 16 | (i + 1 < zlen ? (uint32_t)z[i + 1] << 8 : 0) | (i + 2 < zlen ? z[i + 2] : 0);
+		text += table[b >> 18 & 63];
+		text += table[b >> 12 & 63];
+		text += i + 1 < zlen ? table[b >> 6 & 63] : '=';
+		text += i + 2 < zlen ? table[b & 63] : '=';
+		if ((col += 4) == 76) {
+			text += '\n';
+			col = 0;
+		}
+	}
+	char path[128];
+	snprintf(path, sizeof(path), "/var/tmp/sweetshot-air-%d-%d.txt", getpid(), n);
+	FILE *f = fopen(path, "w");
+	if (!f)
+		return;
+	fprintf(f, "sweetshot-air %d: %s pid %d, surface %u %zux%zu (row %zu), one pixel in 4 (%zux%zu kept); BGRA rows top down, "
+		   "zlib, %lu bytes, base64:\n%s\n", n, getprogname(), getpid(), surfaceId, w, h, row, ow, oh, (unsigned long)zlen,
+		text.c_str());
+	fclose(f);
+	chmod(path, 0666);
+}
+
+/* the same pace line as metal2's (metal13), for a phase on air: frames shown per 10 s and how far apart */
+static void pace(void)
+{
+	static std::mutex lock;
+	static uint64_t window_us, last_us, frames, animated, animated_us, bands[7];
+	std::lock_guard<std::mutex> guard(lock);
+	const uint64_t now = now_us();
+	if (!window_us)
+		window_us = now;
+	if (last_us) {
+		const uint64_t gap = now - last_us;
+		const int band = gap <= 17500 ? 0 : gap <= 34000 ? 1 : gap <= 50000 ? 2 : gap <= 67000 ? 3 : gap <= 100000 ? 4 : gap <= 200000 ? 5 : 6;
+		bands[band]++;
+		if (band < 6) {
+			animated++;
+			animated_us += gap;
+		}
+	}
+	last_us = now;
+	frames++;
+	if (now - window_us >= 10000000) {
+		sm2_log("air2: pace: %llu frames in %llu ms; apart <=17 ms %llu, <=34 %llu, <=50 %llu, <=67 %llu, <=100 %llu, <=200 %llu, "
+			"idle %llu; moving %.1f fps (%llu frames over %llu ms)", frames, (now - window_us) / 1000, bands[0], bands[1],
+			bands[2], bands[3], bands[4], bands[5], bands[6], animated_us ? animated * 1e6 / (double)animated_us : 0.0, animated,
+			animated_us / 1000);
+		window_us = now;
+		frames = animated = animated_us = 0;
+		for (uint64_t &b : bands)
+			b = 0;
+	}
+}
+
+static id rce_hook(id self, SEL cmd, MTLRenderPassDescriptor *d)
+{
+	id encoder = ((id (*)(id, SEL, id))g_rce)(self, cmd, d);
+	id<MTLTexture> t = d.colorAttachments[0].texture;
+	const uint32_t sid = encoder && t ? surface_of(t) : 0;
+	if (!sid)
+		return encoder;
+	bool take = false;
+	{
+		std::lock_guard<std::mutex> lock(g_lock);
+		take = info_locked() && t.width == g_info[2] && t.height == g_info[3] && t.textureType == MTLTextureType2D &&
+		       t.sampleCount == 1 &&
+		       (t.pixelFormat == MTLPixelFormatBGRA8Unorm || t.pixelFormat == MTLPixelFormatBGRA8Unorm_sRGB);
+	}
+	if (take) {
+		NSMutableArray *sources = objc_getAssociatedObject(self, &g_sources_key);
+		if (!sources) {
+			sources = [NSMutableArray array];
+			objc_setAssociatedObject(self, &g_sources_key, sources, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+		}
+		if (![sources containsObject:t])
+			[sources addObject:t];
+	}
+	return encoder;
+}
+
+static void commit_hook(id self, SEL cmd)
+{
+	NSArray *sources = objc_getAssociatedObject(self, &g_sources_key);
+	std::vector<uint32_t> pairs;
+	if (sources.count) {
+		objc_setAssociatedObject(self, &g_sources_key, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+		bool scale = false;
+		{
+			std::lock_guard<std::mutex> lock(g_lock);
+			scale = info_locked() && !(g_info[0] == g_info[2] && g_info[1] == g_info[3]);
+		}
+		for (id<MTLTexture> src in sources)
+			if (scale)
+				draw_shadow(self, src, surface_of(src), pairs);
+		pace();
+		/* a snapshot of this frame once the GPU has drawn it */
+		const uint64_t now = now_us();
+		bool snap = false;
+		{
+			std::lock_guard<std::mutex> lock(g_lock);
+			if (now - g_snap_last_us >= 20000000ull && g_snaps.load() < 8 && access("/var/sweet/air-nosnap", F_OK) != 0) {
+				g_snap_last_us = now;
+				snap = true;
+			}
+		}
+		const uint32_t sid = snap ? surface_of(sources.firstObject) : 0;
+		if (sid) {
+			const int n = g_snaps.fetch_add(1);
+			[(id<MTLCommandBuffer>)self addCompletedHandler:^(id<MTLCommandBuffer> done) {
+				(void)done;
+				snapshot(sid, n);
+			}];
+		}
+	}
+	((void (*)(id, SEL))g_commit)(self, cmd);
+	for (size_t i = 0; i + 1 < pairs.size(); i += 2) {   /* the kernel copies the shadow one to one at the src's next swap */
+		const uint32_t pair[2] = { pairs[i], pairs[i + 1] };
+		(void)sysctlbyname("sweetmali.fbshadow", NULL, NULL, (void *)pair, sizeof(pair));
+	}
+}
+
+/* a method of `cls` itself (not inherited) replaced by `imp`; its old IMP, or NULL */
+static IMP replace_own(Class cls, SEL sel, IMP imp)
+{
+	unsigned n = 0;
+	IMP old = NULL;
+	Method *methods = class_copyMethodList(cls, &n);
+	for (unsigned i = 0; i < n && !old; i++)
+		if (method_getName(methods[i]) == sel)
+			old = method_setImplementation(methods[i], imp);
+	free(methods);
+	return old;
+}
+
+static void install(id device, void *lib)
+{
+	g_device = device;
+	g_in_place = (uint32_t (*)(void *))dlsym(lib, "rwm_texture_in_place");
+	g_snap_last_us = now_us();
+	Class cls = objc_getClass("HakiosMetalCommandBuffer");
+	if (!cls || !g_in_place) {
+		sm2_log("air2: no shadows or snapshots (HakiosMetalCommandBuffer %p, rwm_texture_in_place %p)", (__bridge void *)cls,
+			(void *)g_in_place);
+		return;
+	}
+	g_rce = replace_own(cls, @selector(renderCommandEncoderWithDescriptor:), (IMP)rce_hook);
+	if (!g_rce) {
+		sm2_log("air2: HakiosMetalCommandBuffer has no -renderCommandEncoderWithDescriptor: of its own: no shadows");
+		return;
+	}
+	g_commit = replace_own(cls, @selector(commit), (IMP)commit_hook);
+	if (!g_commit) {
+		replace_own(cls, @selector(renderCommandEncoderWithDescriptor:), g_rce);
+		sm2_log("air2: HakiosMetalCommandBuffer has no -commit of its own: no shadows");
+		return;
+	}
+	sm2_log("air2: panel-sized shadows and snapshots hooked into HakiosMetalCommandBuffer");
+}
+} // namespace airhook
+
 @interface _MTLDevice : NSObject
 @end
 
@@ -1414,6 +1812,8 @@ static void start_telemetry(void)
 				if (specialize && access("/var/sweet/air-nospecialize", F_OK) != 0)
 					specialize();
 				air = [[cls alloc] initWithAcceleratorPort:port];
+				if (air)
+					airhook::install(air, lib);     /* air2: shadows and snapshots */
 			}
 			sm2_log("air1: device %s (%s), asked %.0f ms after exec, made in %.0f ms; its log: /var/tmp/sweetair.log",
 			    air ? [[air name] UTF8String] : "NOT MADE (metal2 instead)", air ? object_getClassName(air) : "-", asked_ms,

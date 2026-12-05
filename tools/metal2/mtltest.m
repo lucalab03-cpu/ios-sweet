@@ -20,6 +20,9 @@
 #import <objc/runtime.h>
 #import <IOSurface/IOSurfaceRef.h>
 #include <signal.h>
+#include <spawn.h>
+#include <mach-o/dyld.h>
+#include <sys/sysctl.h>
 #include <sys/mman.h>
 #include <stdio.h>
 #include <time.h>
@@ -28,6 +31,7 @@
 #define LIB "/usr/local/share/sweet/mtltest.metallib"
 
 static FILE *out;
+extern char **environ;
 static const char *volatile g_step = "start";     /* what was being done, for the crash line */
 
 static void say(NSString *fmt, ...) NS_FORMAT_FUNCTION(1, 2);
@@ -358,8 +362,47 @@ static void quartzcore_check(id<MTLDevice> dev)
 	    kok, kok + kbad, fok, fok + fbad, fleft, (unsigned long)verts.count, now() - t0);
 }
 
+/* air2: is a process of that name running? */
+static BOOL running(const char *name)
+{
+	int mib[3] = { CTL_KERN, KERN_PROC, KERN_PROC_ALL };
+	size_t size = 0;
+	BOOL found = NO;
+	if (sysctl(mib, 3, NULL, &size, NULL, 0) != 0 || size == 0)
+		return NO;
+	size += size / 4;
+	struct kinfo_proc *procs = malloc(size);
+	if (procs && sysctl(mib, 3, procs, &size, NULL, 0) == 0)
+		for (size_t i = 0; i < size / sizeof(struct kinfo_proc) && !found; i++)
+			found = strcmp(procs[i].kp_proc.p_comm, name) == 0;
+	free(procs);
+	return found;
+}
+
 int main(void)
 {
+	/*
+	 * air2: root.cmd runs mtltest, mtltest-air and mtltest-airqc before Metal's accelerator is up (air1: "device nil" in
+	 * 24 ms, sweetaccel-d started a moment later). Then a copy of this program starts in the background and this one
+	 * returns at once, so the boot goes on; the copy waits for sweetaccel-d (at most 4 minutes), then 10 s more
+	 * (mtltest-air 40 s, mtltest-airqc 80 s: one after the other, so the benches do not share the GPU), then runs.
+	 */
+	if (getenv("SWEET_MTLTEST_CHILD") == NULL) {
+		char path[1024];
+		uint32_t size = sizeof(path);
+		pid_t child;
+		if (!running("sweetaccel-d") && _NSGetExecutablePath(path, &size) == 0) {
+			char *args[] = { path, NULL };
+			setenv("SWEET_MTLTEST_CHILD", "1", 1);
+			if (posix_spawn(&child, path, NULL, NULL, args, environ) == 0)
+				return 0;
+			unsetenv("SWEET_MTLTEST_CHILD");
+		}
+	} else {
+		for (int i = 0; i < 240 && !running("sweetaccel-d"); i++)
+			sleep(1);
+		sleep(strstr(getprogname(), "qc") != NULL ? 80 : strstr(getprogname(), "-air") != NULL ? 40 : 10);
+	}
 	@autoreleasepool {
 		out = fopen("/var/tmp/sweetmtltest.log", "a");
 		if (!out)

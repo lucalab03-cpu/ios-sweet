@@ -3199,3 +3199,37 @@ shader-compile stutter).
   restarts until the phase's time is up; phase 3 is metal2 again). Read: sweetmtltest.log (RESULT lines of mtltest and
   mtltest-air, bench lines, qc RESULT), sweetair.log, sweetmtl2.log "air1: device", the presenter's frames shown per
   10 s and the metal18/19 cpu rows per phase.
+
+### 2026-12-05 17:30 — air1 observed (air_fetch1): CoreAnimation runs on air, ~45 % more frames, a fifth of the CPU; air2
+- Boot: payload-metal15 + drop-air1 (abtest "150 base;120 air;0 base;replay 45 10"); phases ran: base pid 214, air pids
+  301 (23 s) and 322 (97 s, the replay), base 351.
+- **mtltest-air / mtltest-airqc**: "device nil" in 1669 / 24 ms -- root.cmd's `run` comes before sweetaccel-d starts
+  (pids 220/222, sweetaccel-d 223). No bench, no QuartzCore check. (The phone's sweet-boot.list is now only sweetroot,
+  install-wrap, sweetsvc: no metal2 mtltest this boot either.)
+- **backboardd on air** (sweetair.log, sweetmtl2.log, kernel log):
+  - device made in 123-215 ms ("the compiler library Mali-G52 r1 (Panfrost)"); QuartzCore's pipeline library read
+    ("451 modules, 986 pipelines" -- specialized AIR modules, no constants needed); the frame surface drawn in place
+    (surface 81/96, 828x1792, 3328 bytes a row); one 'LA08' (format 30) surface copied in instead.
+  - pid 301 died after 23 s: **"Metal failed to build render pipeline"** (CRASH sig 6) -- their library refused
+    fixed_frag_lph_cph (label ..._TimgA2Xhf_IsrcN3Oc3mtc4) for storing [[depth]] without a depth attachment. pid 322 ran
+    to the phase's end without meeting it.
+  - **Frames shown (presenter, 10 s windows)**: air 151-165 (one 100, one 116 at the edges) against metal2's
+    103-113 in phases 1 and 3, the same scripted touches: **~1.45x**. metal2's CA frames in those windows 124-140
+    ("moving 27-29 fps"); air ~16-19 command buffers/s over 5 s windows.
+  - **CPU**: backboardd 44-49 % of a CPU on air vs 61-67 % on metal2; the display thread **433-489 samples of 2 ms per
+    10 s (~9 %) vs 1760 (~35 %)** -- ~5 ms a frame against ~27 ms. The sampler thread (sweet-waitprof) is ~7.5 % in both.
+  - Their perf lines in steady replay: 81-106 cb / 5 s, ~6000-6900 draws / 5 s (~70 a cb), "cpu" (work run at
+    commit) 9.6-10.8 ms/cb, **gpu wait 9.4-12.2 ms/cb** (every commit finished the GPU: no job numbers without their
+    kernel), between commits 34-46 ms; per draw: state ~30 us, draw_vbo ~90-100 us.
+  - GPU: 0 faults, 0 resets; busy ~10-20 % of the time (256 chains per 0.25-1.7 s, ~0.5-1 ms each).
+  - Presenter on air: "GPU wait 0, scaled here" -- the CPU scaled every frame (copy ~15.3 ms) since metal10's shadows
+    are metal2's; scan wait ~7.5 ms.
+  - Pipelines built when first used: 370-600 ms each ("slow pipeline"), ~30 in the first 10 s of each window server.
+- **air2** (tools/air/README.md "air2"): depth stores dropped instead of refused; commits not waited for (Gallium
+  fences as job numbers; token `airsync` / `air_sync=1` = air1's way); GPU-scaled shadows and snapshots for air in
+  SweetMTLDriver (`airhook`, swizzled HakiosMetalCommandBuffer; metal2.yml links -lz); `air2: pace` line;
+  rwm-recipes.txt (83 recipes rebuilt from air1's rwr lines) + warm-up reading QuartzCore's own default.metallib;
+  mtltest-air(qc) wait for sweetaccel-d in a background copy.
+- Round plan: payload-metal15; drop from metal2 + air-ios; abtest "90 base;150 air;150 air+airsync;0 base;replay 45 10"
+  (air with async commits, then air as in air1, then metal2). Read: `air2: pace` vs metal2's pace, presenter frames
+  and GPU wait per phase, sweetshot-air-*.txt, crashes, mtltest bench (metal2 vs air) and qc RESULT.

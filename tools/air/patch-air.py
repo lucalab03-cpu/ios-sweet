@@ -143,6 +143,158 @@ void sweet_drm_forget_fd(int fd);
       sweet_drm_forget_fd(sweet_fd);
 #endif
 """)
+
+    # air2: command buffers sent off and not waited for. rwm_submit (their command.cpp) waits for the GPU at every commit
+    # unless rwa_flush_seq gives a job number -- their kernel's (hakios_drm_last_seq), absent here, so in air1 every
+    # command buffer of the window server waited ~10 ms for its own frame ("gpu wait 9.4-12.2 ms/cb", fetch air_fetch1).
+    # Here the numbers are Gallium's fences, kept in a ring: the window server goes on to its next frame while the GPU
+    # draws this one; -waitUntilCompleted and the completed handlers wait for the fence (rwa_wait_seq); the display waits
+    # for the frame's GPU chains in our kernel as it does for metal2. air.args "air_sync=1" or the abtest token "airsync":
+    # the air1 way.
+    sub_once(a, "uint64_t\nrwa_flush_seq(struct rwa_device *device)\n{\n   RWA_GUARD();\n   if (!hakios_drm_last_seq)\n      return 0;\n",
+             """#ifdef SWEET_IOS
+/* ios-sweet (tools/air/patch-air.py): job numbers made of Gallium fences, in a ring of 64 */
+#define SWEET_SEQ_RING 64
+static pthread_mutex_t sweet_seq_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct pipe_fence_handle *sweet_seq_fence[SWEET_SEQ_RING];
+static uint64_t sweet_seq_last;
+static struct pipe_screen *sweet_seq_screen;
+
+static int
+sweet_seq_on(void)
+{
+   static int on = -1;
+
+   if (on < 0) {
+      char args[1024] = "";
+      size_t n = sizeof(args) - 1;
+
+      /* (SWEET_AIR_SYNC: the abtest token "airsync", set by SweetMTLDriver) */
+      on = getenv("SWEET_AIR_SYNC") == NULL &&
+           !(sysctlbyname("kern.bootargs", args, &n, NULL, 0) == 0 && strstr(args, "air_sync=1") != NULL);
+   }
+   return on;
+}
+
+static uint64_t
+sweet_flush_seq(struct rwa_device *device)
+{
+   struct pipe_fence_handle *fence = NULL, *old = NULL;
+   uint64_t seq;
+
+   if (!sweet_seq_on())
+      return 0;
+   device->pipe->flush(device->pipe, &fence, 0);
+   if (!fence)
+      return 0;
+   pthread_mutex_lock(&sweet_seq_lock);
+   sweet_seq_screen = device->screen;
+   seq = ++sweet_seq_last;
+   old = sweet_seq_fence[seq % SWEET_SEQ_RING];
+   sweet_seq_fence[seq % SWEET_SEQ_RING] = fence;
+   pthread_mutex_unlock(&sweet_seq_lock);
+   if (old) {
+      /* the job 64 buffers ago: done long since, and waited for if not, so no number outlives an unfinished fence */
+      device->screen->fence_finish(device->screen, NULL, old, OS_TIMEOUT_INFINITE);
+      device->screen->fence_reference(device->screen, &old, NULL);
+   }
+   return seq;
+}
+
+static int
+sweet_wait_seq(uint64_t seq, int64_t timeout_ns)
+{
+   struct pipe_fence_handle *fence = NULL;
+   struct pipe_screen *screen;
+   bool done;
+
+   pthread_mutex_lock(&sweet_seq_lock);
+   screen = sweet_seq_screen;
+   if (screen != NULL && seq != 0 && seq <= sweet_seq_last && sweet_seq_last - seq < SWEET_SEQ_RING)
+      screen->fence_reference(screen, &fence, sweet_seq_fence[seq % SWEET_SEQ_RING]);
+   pthread_mutex_unlock(&sweet_seq_lock);
+   if (fence == NULL)
+      return 0;   /* older than the ring: waited for when its place was taken */
+   done = screen->fence_finish(screen, NULL, fence, timeout_ns < 0 ? OS_TIMEOUT_INFINITE : (uint64_t)timeout_ns);
+   screen->fence_reference(screen, &fence, NULL);
+   return done ? 0 : -1;
+}
+#endif
+
+uint64_t
+rwa_flush_seq(struct rwa_device *device)
+{
+   RWA_GUARD();
+   if (!hakios_drm_last_seq)
+#ifdef SWEET_IOS
+      return sweet_flush_seq(device);
+#else
+      return 0;
+#endif
+""")
+    sub_once(a, "   return hakios_drm_wait_seq ? hakios_drm_wait_seq(seq, timeout_ns) : 0;\n",
+             "#ifdef SWEET_IOS\n   return hakios_drm_wait_seq ? hakios_drm_wait_seq(seq, timeout_ns) : sweet_wait_seq(seq, timeout_ns);\n"
+             "#else\n   return hakios_drm_wait_seq ? hakios_drm_wait_seq(seq, timeout_ns) : 0;\n#endif\n")
+
+    # air2: a fragment function that stores to [[depth]] in a pipeline without a depth attachment. They refused it (on
+    # their Adreno such a draw never came back); QuartzCore makes one (fixed_frag_lph_cph, label ..._IsrcN3Oc3mtc4) and
+    # aborts when it is refused: "Metal failed to build render pipeline" ended the first window server of air1's phase
+    # after 23 s. Apple's driver keeps the pipeline and the store goes nowhere: here the stores are taken out of the
+    # shader, so it writes no depth at all and draws what it draws in colour.
+    sub_once(a, """   if (out.fragment_writes_depth && !shape->depth_format) {
+      say(why, why_size, "%s stores to [[depth]] and this pipeline has no depth attachment, "
+                         "so there is nowhere for that store to go",
+          render->finfo.entry_point ? render->finfo.entry_point : "the fragment function");
+      goto fail;
+   }
+""", """   if (out.fragment_writes_depth && !shape->depth_format) {
+#ifdef SWEET_IOS
+      /* ios-sweet (tools/air/patch-air.py): the stores to [[depth]] taken out, as Apple's driver lets them go nowhere */
+      unsigned dropped = 0;
+
+      nir_foreach_function_impl(impl, fs) {
+         nir_foreach_block(block, impl) {
+            nir_foreach_instr_safe(instr, block) {
+               if (instr->type != nir_instr_type_intrinsic)
+                  continue;
+               nir_intrinsic_instr *in = nir_instr_as_intrinsic(instr);
+               if (in->intrinsic != nir_intrinsic_store_deref)
+                  continue;
+               nir_deref_instr *d = nir_src_as_deref(in->src[0]);
+               if (d && d->deref_type == nir_deref_type_var && d->var->data.location == FRAG_RESULT_DEPTH) {
+                  nir_instr_remove(instr);
+                  dropped++;
+               }
+            }
+         }
+         nir_metadata_preserve(impl, nir_metadata_control_flow);
+      }
+      /* and the output itself, so nothing downstream believes the shader writes a depth */
+      nir_foreach_variable_with_modes(var, fs, nir_var_shader_out) {
+         if (var->data.location == FRAG_RESULT_DEPTH)
+            var->data.mode = nir_var_shader_temp;
+      }
+      nir_fixup_deref_modes(fs);
+      fs->info.outputs_written &= ~BITFIELD64_BIT(FRAG_RESULT_DEPTH);
+      out.fragment_writes_depth = 0;
+      {
+         static unsigned said;
+         char line[200];
+
+         if (said++ < 8) {
+            snprintf(line, sizeof(line), "!rwm %s: %u stores to [[depth]] dropped (no depth attachment)",
+                     render->finfo.entry_point ? render->finfo.entry_point : "a fragment function", dropped);
+            sysctlbyname("kern.hakios.say", NULL, NULL, line, strlen(line));
+         }
+      }
+#else
+      say(why, why_size, "%s stores to [[depth]] and this pipeline has no depth attachment, "
+                         "so there is nowhere for that store to go",
+          render->finfo.entry_point ? render->finfo.entry_point : "the fragment function");
+      goto fail;
+#endif
+   }
+""")
     print("patch-air mesa: ok")
 
 
@@ -206,6 +358,11 @@ def plugin(hk, out, air):
 """ + s[end + len(end_mark):]
     wr(d, s)
     # (the rest of their file stays: rwd_shared_connection and the kernel calls are no longer reached from here)
+
+    # air2: the pipeline warm-up reads QuartzCore's functions from its own library here, not from the macOS copy their
+    # port carried (camtl=1); the recipes come from tools/air/rwm-recipes.txt (air-ios.yml installs it)
+    sub_once(os.path.join(out, 'hakiosmetal.m'), '@"/usr/local/share/sweet/air/QuartzCore-default.metallib"',
+             '@"/System/Library/Frameworks/QuartzCore.framework/default.metallib"')
 
     # The Mali does not snoop the processor's caches. Their kernel kept surfaces coherent for them; ours does not (metal2
     # cleans every shared surface at commit). So at -commit: a surface the buffer READS in place (another process's layer,
