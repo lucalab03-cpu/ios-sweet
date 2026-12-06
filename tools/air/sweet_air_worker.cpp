@@ -64,6 +64,10 @@
  *    stale blend descriptors. Frames (buffers drawing into the display's surfaces) more than 20 ms apart are put down to
  *    the late commit, our encoding, the GPU or the rest ("air10 10s" lines, frame_done_locked).
  *
+ * 9. air11: the shipped quarantine applies without the guard (air10's Isqr draws hung the GPU 35 times), the guard's
+ *    learned lists only with it; up to 4 quarantined pipelines' NIR dumped; the libraries' load addresses printed once
+ *    for the profiler.
+ *
  * Every 10 s a line "air3 10s: ..." in sweetair.log: commits, what was cleaned and in how long, what was left to the
  * kernel, and the kept threads' calls; "air4 10s: ..." the guard's and the invalidation's.
  */
@@ -381,6 +385,20 @@ guard_on(void)
 	return on;
 }
 
+/* air11: the shipped quarantine (air-quarantine.txt) applies whether or not the guard runs: air10 drew the Isqr
+ * pipelines again and the GPU hung 35 times (AS0 page faults on instruction fetches at one address, 0x6970000).
+ * SWEET_AIR_NOQUARANTINE / air_noquarantine=1: nothing quarantined. */
+bool
+quarantine_on(void)
+{
+	static int on = -1;
+
+	if (on < 0) {
+		on = !wanted("SWEET_AIR_NOQUARANTINE", "air_noquarantine=1");
+	}
+	return on;
+}
+
 const char quarantine_shipped[] = "/var/sweet/air-quarantine";
 const char quarantine_learned[] = "/var/tmp/sweetair-quarantine.txt";
 const char known_learned[] = "/var/tmp/sweetair-known.txt";
@@ -502,9 +520,15 @@ load_locked(void)
 	}
 	q_loaded = true;
 	(void)intern_locked("");
-	load_list_locked(known_learned, F_KNOWN);
-	load_list_locked(quarantine_shipped, F_QUARANTINED);
-	load_list_locked(quarantine_learned, F_QUARANTINED);
+	if (quarantine_on()) {
+		load_list_locked(quarantine_shipped, F_QUARANTINED);
+	}
+	if (guard_on()) {
+		/* air11: what the guard learned, only with the guard (the learned lists of the hang era name pipelines that
+		 * were never the cause) */
+		load_list_locked(known_learned, F_KNOWN);
+		load_list_locked(quarantine_learned, F_QUARANTINED);
+	}
 }
 
 void
@@ -733,6 +757,15 @@ report_maybe(void)
 	if (!forgot) {
 		forgot = true;
 		forget_old_hangs();
+
+		/* air11: where the two libraries are, for the kernel profiler's samples (PRF lines, sweetprof) */
+		Dl_info lib = {}, plugin = {};
+		void *draw = dlsym(rwm_air()->handle, "rwa_render_draw");
+
+		if (draw != nullptr && dladdr(draw, &lib) != 0 && dladdr((const void *)&sweet_air_commit, &plugin) != 0) {
+			rwm_print("air11: images: %s at %p, %s at %p (rwa_render_draw %p)\n", lib.dli_fname, lib.dli_fbase,
+				  plugin.dli_fname, plugin.dli_fbase, draw);
+		}
 	}
 
 	/* air7: constant buffers past the 64 KB a uniform buffer descriptor reaches (patch-air.py, air_metal.c) */
@@ -987,7 +1020,7 @@ sweet_air_commit(struct rwm_command *cmd, struct rwm_work *const *works, unsigne
 				cur->labels[cur->nlabels++] = id;
 			}
 		}
-		if (!guard_on()) {
+		if (!quarantine_on()) {
 			continue;
 		}
 		uint8_t &flags = (*q_flags)[id];
@@ -1000,6 +1033,9 @@ sweet_air_commit(struct rwm_command *cmd, struct rwm_work *const *works, unsigne
 				rwm_print("air4: %s is quarantined: its draws are kept, not rasterized\n", l);
 			}
 			continue;
+		}
+		if (!guard_on()) {
+			continue;               /* air11: new pipelines waited for only with the guard */
 		}
 
 		unsigned k;
@@ -1227,7 +1263,7 @@ extern "C" void
 sweet_air_compile_label(const char *label)
 {
 	dump_path[0] = 0;
-	if (label == nullptr || !guard_on()) {
+	if (label == nullptr || !quarantine_on()) {
 		return;
 	}
 
@@ -1247,7 +1283,7 @@ sweet_air_compile_label(const char *label)
 	}
 	pthread_mutex_unlock(&q_lock);
 	/* (one a window server: they sort early in sweet-boot's outbox) */
-	if (!quarantined || already || dumps >= 1 || dump_next() == nullptr) {
+	if (!quarantined || already || dumps >= 4 || dump_next() == nullptr) {       /* air11: the Isqr ones, 4 */
 		return;
 	}
 	/* (named by this boot, as SweetMTLDriver names its snapshots, which removes earlier boots' files) */

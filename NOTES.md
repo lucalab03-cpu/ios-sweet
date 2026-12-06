@@ -3448,3 +3448,19 @@ shader-compile stutter).
   chosen, reuse on; a GPU whose UPDATE refreshes: reuse off). payload-metal18 when the kernel is in.
 - Meanwhile: payload-metal17-noreuse with drop-air10 tells whether the moire is the Isqr pipelines (air10 draws them
   again) and gives clean timing.
+
+### 2026-12-06 14:00 — air10 on payload-metal17-noreuse (air_fetch10): no more 0x51, the Isqr draws hang; air11
+- Boot: payload-metal17-noreuse (sweetmalivareuse=0 sweetmaliflush=0) + drop-air10, ~7 minutes.
+- **0 chains ended 0x51**: air_fetch9's invalid instructions came with the address reuse (0183) -- 0184's test decides.
+- **35 hangs**, every one with 0182: MMU irq 0x1, AS0 fault 0x1c2 / 0x20001c2 = translation fault level 2 on an
+  instruction fetch, always at **0x6970000** -- inside backboardd's 128 MB tiler heap (0x1000000-0x9000000), past its
+  32 MB of backing (0181). Hung batches: 828x1792 main passes (d18-d48, pool p1/1). The only user-space change from air9
+  that draws something: the Isqr pipelines out of quarantine (air10). air3 saw the same pipelines hang the GPU every
+  frame before any other fix. Not the stale blend descriptors (air8 holds, 8 written).
+- Snapshots (one pixel in 4): home, lock screen, transitions drawn right; no Control Center.
+- Late frames (first 8 lines a 10 s, 200 in all): our encoding 89 (8.6-20 ms for 13-16 passes, 46-114 draws: ~0.2 ms a
+  draw on the CPU), the GPU 56 (14-37 ms executed->done, 11-16 passes, 55-107 draws), the commit late 36, the rest 19.
+  Totals: 3607 frames, 1039 over 20 ms apart (29%). Display: copy ~3 ms, scan wait ~5 ms a frame, 0 missed.
+- **air11**: the shipped quarantine (Isqr) applies without the guard; the guard (new-pipeline waits) and its learned
+  lists only with SWEET_AIR_GUARD; up to 4 quarantined pipelines' NIR dumped; the two air libraries' load addresses
+  printed once ("air11: images"), for the PRF samples of the next look at the encoding cost.
