@@ -4,10 +4,15 @@
 # air_fetch3 (and air_fetch2's airsync phase): its first draws left a fragment chain running until the kernel reset the
 # GPU, every frame again (42 resets, 0.3 frames a second); fixed_vert_lph_spc / fixed_frag_lph_cph with the constants
 # of ...TmuaA2Xhfn_Isrc_Isqr, which draws. Its NIR is written to /var/tmp/sweetair-nir-*.txt when it is built.
-com.apple.coreanimation.draw.PBGRABsovXm_TmuaA2Xhf_Ixrg_Isqr
+# com.apple.coreanimation.draw.PBGRABsovXm_TmuaA2Xhf_Ixrg_Isqr   (air10: out, see the end)
 #
 # air5 (air_fetch4): with that one quarantined, 24 command buffers still took 2 s (a GPU reset each) in two window
 # servers; every one of them drew the other "Isqr" pipelines (PBGRABsovXm_TmuaA2Xhf_Isrc_Isqr, ..._TmuaA2Xhfn_Isrc_Isqr,
 # ..._TmuaA2S1Xhf_Isrc_Isqr, PBGRABsapXm_TmuaA2S1Xhf_Ixrg_Isqr), which finish on other frames: the hang depends on what
 # they draw. The whole family until the shader is understood ("*TEXT": every label containing TEXT).
-*_Isqr
+# *_Isqr   (air10: out, see the end)
+#
+# air10 (air_fetch7, kernel 0182): the hangs were the GPU fetching code from closed buffers, through blend descriptors
+# panfrost never wrote (a shader writing a colour target past the framebuffer's: stale pool memory). air8 writes them;
+# air_fetch7_1 and air_fetch8 had no GPU reset at all. The Isqr pipelines draw again, and the guard that read this file
+# is off unless asked (SWEET_AIR_GUARD / air_guard=1).

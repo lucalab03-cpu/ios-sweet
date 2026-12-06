@@ -60,6 +60,10 @@
  *    blend shader's address) and keeps executable buffers; "air8 10s" lines count such draws; the hang file adds the
  *    shim's buffer history (sweet_drm_bo_history). All in patch-air.py and sweet-drm.
  *
+ * 8. air10: the pipeline guard and quarantine off unless asked (SWEET_AIR_GUARD / air_guard=1): what they fenced was air8's
+ *    stale blend descriptors. Frames (buffers drawing into the display's surfaces) more than 20 ms apart are put down to
+ *    the late commit, our encoding, the GPU or the rest ("air10 10s" lines, frame_done_locked).
+ *
  * Every 10 s a line "air3 10s: ..." in sweetair.log: commits, what was cleaned and in how long, what was left to the
  * kernel, and the kept threads' calls; "air4 10s: ..." the guard's and the invalidation's.
  */
@@ -371,7 +375,8 @@ guard_on(void)
 	static int on = -1;
 
 	if (on < 0) {
-		on = !wanted("SWEET_AIR_NOGUARD", "air_noguard=1");
+		/* air10: off unless asked (SWEET_AIR_GUARD / air_guard=1): the hangs it fenced were stale blend descriptors (air8) */
+		on = wanted("SWEET_AIR_GUARD", "air_guard=1") && !wanted("SWEET_AIR_NOGUARD", "air_noguard=1");
 	}
 	return on;
 }
@@ -400,6 +405,8 @@ struct record {
 	uint32_t drawn[8];
 	pass passes[16];
 	const void *last_target;
+	bool frame;                     /* air10: draws into a surface the display shows */
+	uint64_t ran_ns;                /* air10: its works executed (sweet_air_ran) */
 };
 
 pthread_mutex_t q_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -410,6 +417,9 @@ std::vector<std::string> *q_patterns;   /* air5: "*TEXT" lines, every label cont
 record q_ring[128];
 unsigned q_next;
 bool q_loaded;
+/* air10: frames and late frames (frame_done_locked, below) */
+std::atomic<uint64_t> g_frames{0}, g_frames_late{0}, g_late_commit{0}, g_late_encode{0}, g_late_gpu{0}, g_late_other{0};
+std::atomic<unsigned> g_late_told{0};
 std::atomic<uint64_t> g_probes{0}, g_probe_ns{0}, g_unrasterized{0}, g_slow{0}, g_quarantined{0}, g_invalidated{0},
 	g_invalidated_bytes{0};
 
@@ -704,6 +714,20 @@ report_maybe(void)
 		  (unsigned long long)(inval_bytes >> 20), (unsigned long long)probes, probe_wait / 1e6,
 		  (unsigned long long)quarantined, (unsigned long long)unrast, (unsigned long long)slow);
 
+	{
+		const uint64_t frames = g_frames.exchange(0), late = g_frames_late.exchange(0);
+		const uint64_t lc = g_late_commit.exchange(0), le = g_late_encode.exchange(0), lg = g_late_gpu.exchange(0),
+			       lo = g_late_other.exchange(0);
+
+		g_late_told = 0;
+		if (frames != 0) {
+			rwm_print("air10 %.0fs: %llu frames, %llu of them over 20 ms after the previous (%.0f%%): the commit late %llu, "
+				  "our encoding %llu, the GPU %llu, the rest %llu\n",
+				  secs, (unsigned long long)frames, (unsigned long long)late, 100.0 * late / frames,
+				  (unsigned long long)lc, (unsigned long long)le, (unsigned long long)lg, (unsigned long long)lo);
+		}
+	}
+
 	static bool forgot;
 
 	if (!forgot) {
@@ -818,7 +842,7 @@ sweet_air_commit(struct rwm_command *cmd, struct rwm_work *const *works, unsigne
 				      : "the display's own left to the kernel, the rest shared among the cores from 2 MB");
 		rwm_print("air4: imported pages kept coherent by %s; pipeline guard %s\n",
 			  self_coherent() ? "this process (kernel mode 3)" : "the kernel (mode 1: airkclean, or no SWEET_MALI_SELF_COHERENT)",
-			  guard_on() ? "on" : "off (airnoguard / air_noguard=1)");
+			  guard_on() ? "on (SWEET_AIR_GUARD / air_guard=1)" : "off (air10: SWEET_AIR_GUARD or air_guard=1 to have it)");
 	}
 
 	const uint64_t from = now_ns();
@@ -826,7 +850,7 @@ sweet_air_commit(struct rwm_command *cmd, struct rwm_work *const *works, unsigne
 	range ranges[64];
 	unsigned nids = 0, nranges = 0, ndrawn = 0;
 	uint64_t total = 0;
-	bool over = false;
+	bool over = false, frame = false;
 
 	/* a surface read or drawn in place: cleaned now unless it is the display's; `target`: drawn into, so invalidated
 	 * when the GPU is done with the buffer (mode 3), unless it is the display's */
@@ -859,6 +883,7 @@ sweet_air_commit(struct rwm_command *cmd, struct rwm_work *const *works, unsigne
 			if (mode != 2 && display_surface(s, id, base, size, &first)) {
 				c_left++;
 				c_left_bytes += size;
+				frame |= target;        /* air10 */
 			} else {
 				c_first += first ? 1 : 0;
 				if (mode != 0) {
@@ -915,6 +940,7 @@ sweet_air_commit(struct rwm_command *cmd, struct rwm_work *const *works, unsigne
 	*r = record{};
 	r->c = cmd;
 	r->committed_ns = from;
+	r->frame = frame;
 	r->ndrawn = self_coherent() ? ndrawn : 0;
 	memcpy(r->drawn, drawn, sizeof(uint32_t) * r->ndrawn);
 	for (unsigned n = 0; n < count; n++) {
@@ -1002,6 +1028,9 @@ sweet_air_ran(struct rwm_command *cmd, bool sent)
 
 	record *r = find_locked(cmd);
 
+	if (r != nullptr) {
+		r->ran_ns = now_ns();           /* air10 */
+	}
 	if (r != nullptr && r->nfresh != 0) {
 		nfresh = r->nfresh;
 		memcpy(fresh, r->fresh, sizeof(int) * nfresh);
@@ -1041,12 +1070,69 @@ sweet_air_ran(struct rwm_command *cmd, bool sent)
 	pthread_mutex_unlock(&q_lock);
 }
 
+/*
+ * air10 (air_fetch7_1/8: 53-56 fps moving, yet 25% of frames a refresh late and 5% later still -- "fluid but it
+ * stutters"): the frames, command buffers drawing into a surface the display shows, timed from -commit to done. One
+ * more than 20 ms (and under 250 ms: not idle) after the previous is put down to the first of: the GPU (executed to
+ * done, 14 ms or more, the queue's wait included), our encoding (-commit to executed, 8 ms or more), the commit came
+ * late (CoreAnimation's own frame, 18 ms or more after the previous frame's commit), else the rest (the wait for
+ * completion, the hand-over). Counted in "air10 10s" lines; up to 8 a 10 s with their times, on the kernel's clock (us) to set
+ * beside its chain lines.
+ */
+static uint64_t f_prev_commit, f_prev_done;
+
+/* with q_lock */
+static void
+frame_done_locked(const record &r, std::string &text)
+{
+	const uint64_t done = now_ns();
+	const uint64_t gap = f_prev_done ? done - f_prev_done : 0, commit_gap = f_prev_commit ? r.committed_ns - f_prev_commit : 0;
+	const uint64_t encode = r.ran_ns > r.committed_ns ? r.ran_ns - r.committed_ns : 0;
+	const uint64_t gpu = r.ran_ns && done > r.ran_ns ? done - r.ran_ns : 0;
+
+	g_frames++;
+	if (gap > 20000000ull && gap < 250000000ull) {
+		const char *why;
+
+		g_frames_late++;
+		if (gpu >= 14000000ull) {
+			g_late_gpu++;
+			why = "the GPU";
+		} else if (encode >= 8000000ull) {
+			g_late_encode++;
+			why = "our encoding";
+		} else if (commit_gap >= 18000000ull) {
+			g_late_commit++;
+			why = "the commit came late";
+		} else {
+			g_late_other++;
+			why = "the rest";
+		}
+		if (g_late_told++ < 8) {
+			char line[300];
+			unsigned draws = 0;
+
+			for (unsigned i = 0; i < r.npasses; i++) {
+				draws += r.passes[i].draws;
+			}
+			snprintf(line, sizeof(line),
+				 "air10: a frame %.1f ms after the last, done at %llu us: commit %.1f ms after the last frame's, "
+				 "encoding %.1f ms, GPU %.1f ms (queue included); %u passes, %u draws: %s\n",
+				 gap / 1e6, (unsigned long long)(done / 1000), commit_gap / 1e6, encode / 1e6, gpu / 1e6, r.npasses,
+				 draws, why);
+			text += line;
+		}
+	}
+	f_prev_commit = r.committed_ns;
+	f_prev_done = done;
+}
+
 /* the GPU done with the buffer (their rwm_command_wait_completed, once): its own targets invalidated (mode 3) */
 extern "C" void
 sweet_air_completed(struct rwm_command *cmd)
 {
 	static unsigned told, hangs;
-	std::string hang_text;
+	std::string hang_text, late_text;
 	uint32_t drawn[8];
 	unsigned ndrawn = 0;
 
@@ -1054,6 +1140,9 @@ sweet_air_completed(struct rwm_command *cmd)
 
 	record *r = find_locked(cmd);
 
+	if (r != nullptr && r->frame) {
+		frame_done_locked(*r, late_text);       /* air10 */
+	}
 	if (r != nullptr) {
 		const uint64_t took = now_ns() - r->committed_ns;
 
@@ -1086,6 +1175,9 @@ sweet_air_completed(struct rwm_command *cmd)
 		r->c = nullptr;
 	}
 	pthread_mutex_unlock(&q_lock);
+	if (!late_text.empty()) {
+		rwm_print("%s", late_text.c_str());
+	}
 	if (!hang_text.empty()) {
 		write_hang(hang_text);
 	}

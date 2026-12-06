@@ -201,3 +201,16 @@ home, lock screen and App Library drawn right.
 air9: `air.allow` ships with `backboardd.orig`, so backboardd is on air at every boot (metal2 still if the air library
 cannot be loaded); earlier boots' hang files are removed at a process's first 10 s line.
 
+## air10 (after air_fetch8, the air9 round)
+
+air_fetch8: air9's first boot with air as backboardd's driver: 0 resets; Settings, the widget page and the App Library
+drawn right; moving 46-50 fps with apps open, yet 69% of frames on time, 25% a refresh late, 5% later still (the same
+as air8's boot: the stutter). GPU addresses: 1.5 GB used up in 5 minutes (13 GB in 25 in air7's boot).
+
+air10: (1) the Isqr pipelines draw again and the pipeline guard is off unless asked (`SWEET_AIR_GUARD` /
+`air_guard=1`); (2) frames (buffers drawing into the display's surfaces) more than 20 ms apart are put down to the GPU,
+our encoding, the late commit or the rest ("air10 10s" lines, up to 8 "air10: a frame ..." lines a 10 s with their
+times on the kernel's clock); (3) kernel 0183: GPU addresses handed out again 30 s after their buffer was unmapped,
+and the whole address space locked and flushed (FLUSH_MEM) before each update (payload-metal17; payload-metal17-noreuse
+has sweetmalivareuse=0 sweetmaliflush=0).
+

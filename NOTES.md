@@ -3400,7 +3400,7 @@ shader-compile stutter).
   whose fragment shader writes past the framebuffer; (4) sweet-drm keeps the last 2048 CREATE_BO/GEM_CLOSE with GPU
   addresses (kernel clock) plus the live buffers, copied into the hang file. Kernel unchanged (payload-metal16).
 
-### 2026-12-06 12:30 — air8 observed (air_fetch7_1): no GPU hang in a whole boot; air9 makes air backboardd's driver
+### 2026-12-06 12:20 — air8 observed (air_fetch7_1): no GPU hang in a whole boot; air9 makes air backboardd's driver
 - Boot: payload-metal16 + drop-air8 (with the panvk-ios run that rebuilt sweet-drm with the buffer history); abtest
   "60 base;150 air;90 base;0 air;replay 45 10"; phases: base 55, air 282, base 322, air 351 (635 s, 10+ minutes idle).
 - **0 resets, 0 faults** in all 665 of the kernel's 256-chain lines. The last phase: AegirPoster/PosterBoard/
@@ -3411,3 +3411,18 @@ shader-compile stutter).
   screen, App Library). The three hang files in the fetch were air7's (boot 1620A541): removed only at a new hang.
 - **air9**: air.allow ships with backboardd.orig (backboardd on air at every boot; metal2 if the library cannot be
   loaded); earlier boots' hang files go at a process's first 10 s line. abtest "0 air;replay 45 10" (one phase).
+
+### 2026-12-06 12:40 — air9 observed (air_fetch8): air as backboardd's driver, 0 resets; air10 (stutter timing, Isqr back, kernel 0183)
+- Boot: payload-metal16 + drop-air9 (air.allow with backboardd.orig, abtest "0 air;replay 45 10"), ~5.5 minutes.
+- 0 resets (222 lines); snapshots: Settings (General, Language & Region, Measurement System), the widget page (battery
+  100%), App Library, lock screen: drawn right. Moving 46-50 fps with apps open. Frame pacing: 69% on time, 25% a
+  refresh late, 5% later (air8's boot: 70/25/5): the "fluid but stutters" the user sees. No Control Center snapshot.
+- GPU addresses: highest 0x5e89b500 after ~5.5 minutes (1.5 GB) with no poster process starting over; air7's boot 13 GB
+  in 25 minutes (PridePosterExtension, 265 MB a start). 32 GB last an hour or two.
+- **air10**: (1) Isqr pipelines out of quarantine, pipeline guard off unless SWEET_AIR_GUARD / air_guard=1; (2) frame
+  timeline: frames more than 20 ms apart put down to the GPU (>= 14 ms executed->done), our encoding (>= 8 ms
+  commit->executed), the late commit (>= 18 ms after the previous commit) or the rest; "air10 10s" counts, up to 8
+  detailed lines a 10 s (kernel clock); (3) kernel 0183: GPU address ranges back in a list at unmap, out again 30 s
+  later (exact size, else split); every address-space update preceded by LOCK(whole space) + FLUSH_MEM (Linux's
+  panfrost_mmu_enable sequence); a line every 2048 ranges; boot-args sweetmalivareuse=0 / sweetmaliflush=0.
+  payload-metal17 (scripts/mk17.sh), and payload-metal17-noreuse with both off as the way back.

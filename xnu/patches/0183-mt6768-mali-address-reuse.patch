@@ -1,0 +1,215 @@
+Patch 0183 (air10, air_fetch7/8): GPU addresses handed out again, and the address space flushed at each update.
+
+Until 0182 a GPU address was never given out twice and the 32 GB ran out within an hour or two (air_fetch7: 13 GB in
+25 minutes, most of it PridePosterExtension starting over and over with 265 MB of heap buffers each; air_fetch8:
+1.5 GB in 5 minutes), after which no buffer can be made. A range unmapped by sweet_mali_unmap (its buffer closed, not
+kept by 0173; a client gone; a failed creation) goes into a list and out again 30 s later at the earliest, exact size
+first, else split from a larger one. Every address-space update now locks the whole space and runs FLUSH_MEM before
+UPDATE (Linux panfrost_mmu_enable's sequence), so a TLB never keeps a mapping that was taken out. A line every 2048
+ranges: used up, handed out again, waiting. Boot-args: sweetmalivareuse=0 (never again, as 0182), sweetmaliflush=0
+(no flush).
+
+diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
+index de32057..6a524a6 100644
+--- a/bsd/dev/sweet_mali.c
++++ b/bsd/dev/sweet_mali.c
+@@ -422,18 +422,129 @@ sweet_mali_parameter(uint32_t which, uint64_t *value)
+ 	}
+ }
+ 
+-/* `size` bytes of GPU addresses, never given out twice (there are 32 GB), 64 KB apart. 0: none left. */
++/*
++ * Patch 0183 (air10, air_fetch7/8): GPU addresses handed out again. Until 0182 an address was never given out twice, and
++ * the 32 GB ran out within an hour or two (air_fetch7: 13 GB in 25 minutes, most of it PridePosterExtension starting
++ * over and over with 265 MB of heap buffers each; air_fetch8: 1.5 GB in 5 minutes without it), after which no buffer
++ * can be made. A range comes back here when its buffer is unmapped (sweet_mali_unmap: the GPU's tables cleared, then
++ * the whole address space locked and flushed, TLBs and L2 included, with no chain running) and goes out again only
++ * ADDR_REUSE_SECS later: a chain that still named it has long finished or been reset, and a stale address left in some
++ * process's memory has had time to fault on an empty page rather than read a new owner's. Exact size first, then the
++ * first old enough range that is larger (split). A range is never in the list twice. Boot-arg sweetmalivareuse=0: never
++ * again, as before. A line every 2048 ranges handed out.
++ */
++#define ADDR_FREE               4096
++#define ADDR_REUSE_SECS         30
++static struct {
++	uint64_t address, size, freed;
++} addr_free[ADDR_FREE];
++static uint32_t addr_free_count;
++static uint64_t addr_made, addr_reused, addr_reused_bytes;
++static int addr_reuse = -1;
++
++static uint64_t
++addr_reserved(uint64_t size)
++{
++	return (size + 0xffff) & ~0xffffull;
++}
++
++/* With mali_lock held: a freed range of `reserved` bytes, freed ADDR_REUSE_SECS ago or more; 0: none. */
++static uint64_t
++addr_take(uint64_t reserved)
++{
++	uint64_t now = mach_absolute_time(), age, address;
++	int32_t fit = -1;
++
++	nanoseconds_to_absolutetime((uint64_t)ADDR_REUSE_SECS * NSEC_PER_SEC, &age);
++	for (uint32_t i = 0; i < addr_free_count; i++) {
++		if (now - addr_free[i].freed < age || addr_free[i].size < reserved) {
++			continue;
++		}
++		if (addr_free[i].size == reserved) {
++			fit = (int32_t)i;
++			break;
++		}
++		if (fit < 0) {
++			fit = (int32_t)i;
++		}
++	}
++	if (fit < 0) {
++		return 0;
++	}
++	address = addr_free[fit].address;
++	if (addr_free[fit].size == reserved) {
++		addr_free[fit] = addr_free[--addr_free_count];
++	} else {
++		addr_free[fit].address += reserved;
++		addr_free[fit].size -= reserved;
++	}
++	return address;
++}
++
++/* With mali_lock held: an unmapped (and flushed) range, for addr_take later. */
++static void
++addr_release(uint64_t gpu, uint64_t size)
++{
++	const uint64_t reserved = addr_reserved(size);
++	uint32_t oldest = 0;
++
++	if (gpu < GPU_ADDRESS_FIRST || reserved == 0 || gpu + reserved > next_address || (gpu & 0xffff) != 0) {
++		return;
++	}
++	for (uint32_t i = 0; i < addr_free_count; i++) {
++		if (gpu < addr_free[i].address + addr_free[i].size && addr_free[i].address < gpu + reserved) {
++			return;                 /* already free: never in the list twice */
++		}
++		if (addr_free[i].freed < addr_free[oldest].freed) {
++			oldest = i;
++		}
++	}
++	if (addr_free_count == ADDR_FREE) {
++		addr_free[oldest] = addr_free[--addr_free_count];       /* full: the oldest range stays unused for good */
++	}
++	addr_free[addr_free_count].address = gpu;
++	addr_free[addr_free_count].size = reserved;
++	addr_free[addr_free_count].freed = mach_absolute_time();
++	addr_free_count++;
++}
++
++/* `size` bytes of GPU addresses, 64 KB aligned: a range freed long enough ago (0183), else new ones. 0: none left. */
+ uint64_t
+ sweet_mali_address(uint64_t size)
+ {
+-	uint64_t address;
++	const uint64_t reserved = addr_reserved(size);
++	uint64_t address = 0;
+ 
++	if (addr_reuse < 0) {
++		int on = 1;
++
++		(void)PE_parse_boot_argn("sweetmalivareuse", &on, sizeof(on));
++		addr_reuse = on != 0;
++	}
+ 	lck_mtx_lock(&mali_lock);
+-	address = next_address;
+-	if (address + size > GPU_ADDRESS_END) {
+-		address = 0;
+-	} else {
+-		next_address += (size + 0xffff) & ~0xffffull;
++	if (addr_reuse) {
++		address = addr_take(reserved);
++	}
++	if (address != 0) {
++		addr_reused++;
++		addr_reused_bytes += reserved;
++	} else if (next_address + size <= GPU_ADDRESS_END) {
++		address = next_address;
++		next_address += reserved;
++	}
++	if (++addr_made % 2048 == 0) {
++		uint64_t waiting = 0;
++
++		for (uint32_t i = 0; i < addr_free_count; i++) {
++			waiting += addr_free[i].size;
++		}
++		printf("SWEET MALI: GPU addresses (0183): %llu MB of %llu used up, %llu of the last 2048 ranges handed out again "
++		    "(%llu MB), %u freed ranges (%llu MB) in the list%s\n", (unsigned long long)((next_address - GPU_ADDRESS_FIRST) >> 20),
++		    (unsigned long long)((GPU_ADDRESS_END - GPU_ADDRESS_FIRST) >> 20), (unsigned long long)addr_reused,
++		    (unsigned long long)(addr_reused_bytes >> 20), addr_free_count, (unsigned long long)(waiting >> 20),
++		    addr_reuse ? "" : " (sweetmalivareuse=0)");
++		addr_reused = 0;
++		addr_reused_bytes = 0;
+ 	}
+ 	lck_mtx_unlock(&mali_lock);
+ 	return address;
+@@ -476,6 +587,36 @@ static bool queue_on(void);
+ static void queue_hold_idle(void);
+ static void queue_release(void);
+ 
++/*
++ * Patch 0183: with addresses handed out again, what the MMU remembers of an old mapping must go for certain: the whole
++ * address space locked (AS_LOCKADDR 0x10/0x14: from 0, 2^64 bytes, Linux's lock_region for 0..~0), then FLUSH_MEM (5:
++ * the L2 written back and invalidated, then the locked region's TLB entries; it ends the lock), the sequence Linux's
++ * panfrost runs before each address-space update (panfrost_mmu_enable). Boot-arg sweetmaliflush=0: not done (as 0182).
++ */
++static void
++as0_flush_all(void)
++{
++	static int flush = -1;
++
++	if (flush < 0) {
++		int on = 1;
++
++		(void)PE_parse_boot_argn("sweetmaliflush", &on, sizeof(on));
++		flush = on != 0;
++		printf("SWEET MALI: address-space flush before each update (0183): %s\n", flush ? "on" : "off (sweetmaliflush=0)");
++	}
++	if (!flush) {
++		return;
++	}
++	(void)wait_for(mali, AS0 + AS_STATUS, 1, 0, 50);
++	wr(mali, AS0 + 0x10, 63);               /* AS_LOCKADDR_LO: region width 63 (2^64 bytes) from 0 */
++	wr(mali, AS0 + 0x14, 0);                /* AS_LOCKADDR_HI */
++	wr(mali, AS0 + AS_COMMAND, 2);          /* LOCK */
++	(void)wait_for(mali, AS0 + AS_STATUS, 1, 0, 50);
++	wr(mali, AS0 + AS_COMMAND, 5);          /* FLUSH_MEM */
++	(void)wait_for(mali, AS0 + AS_STATUS, 1, 0, 50);
++}
++
+ /*
+  * After entries were added: the MMU forgets what it remembered. The address space is set up again from the top, with
+  * no job running (with the job queue: new jobs wait meanwhile, the running ones are let finish).
+@@ -486,6 +627,7 @@ sweet_mali_mapped(void)
+ 	if (queue_on()) {
+ 		queue_hold_idle();
+ 		lck_mtx_lock(&mali_lock);
++		as0_flush_all();                /* 0183 */
+ 		as0_update(pt_top_phys, TRANSCFG_AARCH64_4K);
+ 		lck_mtx_unlock(&mali_lock);
+ 		queue_release();
+@@ -493,6 +635,7 @@ sweet_mali_mapped(void)
+ 	}
+ 	lck_mtx_lock(&mali_job_lock);
+ 	lck_mtx_lock(&mali_lock);
++	as0_flush_all();                        /* 0183 */
+ 	as0_update(pt_top_phys, TRANSCFG_AARCH64_4K);
+ 	lck_mtx_unlock(&mali_lock);
+ 	lck_mtx_unlock(&mali_job_lock);
+@@ -518,6 +661,9 @@ sweet_mali_unmap(uint64_t gpu, uint64_t size)
+ 	}
+ 	lck_mtx_unlock(&mali_lock);
+ 	sweet_mali_mapped();                    /* an entry taken out: the TLB may hold it */
++	lck_mtx_lock(&mali_lock);
++	addr_release(gpu, size);                /* 0183: the range, for later (unmapped and flushed now) */
++	lck_mtx_unlock(&mali_lock);
+ }
+ 
+ /* What a program wrote to memory the GPU reads: out of the processor's caches. */
