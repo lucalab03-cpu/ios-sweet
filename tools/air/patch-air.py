@@ -290,6 +290,29 @@ make_stage_cso(struct rwa_device *device, nir_shader *nir, struct air_shader_inf
              "   finalize_for_gallium(clone, device->screen);\n#ifdef SWEET_IOS\n   sweet_air_dump_stage(clone);\n#endif\n"
              "   if (info)\n      note_constant_reads(clone, info);\n")
 
+    # air6: each batch panfrost sends is tagged in the shim's chain log ("jc <address> fragment air b<seq> WxH f<format>
+    # d<draws>"), so the kernel's "chain 0x... did not end" names the pass; the driver copies the log's tail when a
+    # command buffer hangs (tools/air/sweet_air_worker.cpp)
+    pj = os.path.join(tree, 'src/gallium/drivers/panfrost/pan_job.c')
+    sub_once(pj, "static void\npanfrost_batch_submit(struct panfrost_context *ctx,\n",
+             "#ifdef SWEET_IOS\nvoid sweet_drm_chain_tag(const char *tag);    /* ios-sweet: the shim (sweet-drm) */\n#endif\n\n"
+             "static void\npanfrost_batch_submit(struct panfrost_context *ctx,\n")
+    sub_once(pj, "   ret = screen->vtbl.submit_batch(batch, &fb);\n",
+             "#ifdef SWEET_IOS\n"
+             "   {\n"
+             "      char tag[96];\n"
+             "      const struct pipe_surface *c0 = batch->key.nr_cbufs ? batch->key.cbufs[0] : NULL;\n"
+             "      snprintf(tag, sizeof(tag), \"air b%llu %ux%u f%d d%u%s%s\", (unsigned long long)batch->seqnum,\n"
+             "               (unsigned)batch->key.width, (unsigned)batch->key.height, c0 ? (int)c0->format : -1,\n"
+             "               (unsigned)batch->draw_count, batch->clear ? \" clear\" : \"\", batch->key.zsbuf ? \" zs\" : \"\");\n"
+             "      sweet_drm_chain_tag(tag);\n"
+             "   }\n"
+             "#endif\n"
+             "   ret = screen->vtbl.submit_batch(batch, &fb);\n"
+             "#ifdef SWEET_IOS\n"
+             "   sweet_drm_chain_tag(NULL);\n"
+             "#endif\n")
+
     # air2: a fragment function that stores to [[depth]] in a pipeline without a depth attachment. They refused it (on
     # their Adreno such a draw never came back); QuartzCore makes one (fixed_frag_lph_cph, label ..._IsrcN3Oc3mtc4) and
     # aborts when it is refused: "Metal failed to build render pipeline" ended the first window server of air1's phase
@@ -460,6 +483,14 @@ def plugin(hk, out, air):
              "\tsweet_air_compile_dump(false);\n")
     tx = os.path.join(metal, 'texture.cpp')
     sub_once(tx, '#include "rwm.h"\n', '#include "rwm.h"\n\nextern "C" void sweet_air_before_cpu_read(const struct rwm_texture *texture);\n')
+    # air6: a texture's size and format, for the lines about a hung command buffer
+    with open(tx, 'a') as f:
+        f.write('\n/* ios-sweet (tools/air/patch-air.py, air6): a texture\'s size and Metal pixel format */\n'
+                'extern "C" void\nsweet_air_texture_shape(const struct rwm_texture *texture, unsigned *width, unsigned *height,\n'
+                '\t\t\tunsigned *format)\n{\n'
+                '\t*width = texture != nullptr ? texture->shape.width : 0;\n'
+                '\t*height = texture != nullptr ? texture->shape.height : 0;\n'
+                '\t*format = texture != nullptr ? texture->shape.pixel_format : 0;\n}\n')
     sub_once(tx, '\trwm_worker_drain("getBytes");\n', '\trwm_worker_drain("getBytes");\n\tsweet_air_before_cpu_read(texture);       /* ios-sweet (air4) */\n')
 
     # air3: the compiler library's big stack on a thread kept for each caller, the display thread's bound to its core

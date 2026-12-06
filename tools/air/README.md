@@ -140,3 +140,20 @@ air4:
   N buffers with new pipelines waited for (X ms), N pipelines quarantined, N draws not rasterized, N buffers over 1.5 s`;
 - snapshots renamed `/var/tmp/sweetair-shot-<boot>-<pid>-<n>.txt` (early in sweet-boot's 32 MB outbox, which was full
   before air_fetch3's later snapshots) and those of earlier boots removed (by kern.bootsessionuuid).
+
+## air5 (after air_fetch4) and air6 (after air_fetch5)
+
+air4's first air window server: **moving 52-54 fps**, 0 resets; the user: "perfect, fluid". The later ones hung on
+buffers holding the "Isqr" pipelines, so air5 quarantined the family (`*_Isqr` in air-quarantine.txt: a "*TEXT" line
+takes every label containing TEXT) and wrote the shader dump as "<indent>|text". air_fetch5: the first air window
+server again 52-56 fps, 0 resets; the second, with every Isqr draw unrasterized, still hung (46 resets), its slow
+buffers drawing only pipelines the first had drawn at 55 fps. Four boots out of four: the first air window server of a
+boot is clean, every later one hangs soon after the touch replay starts (air2's airsync phase included).
+
+air6 is a test round: abtest `60 base;150 air;90 base;0 air;replay 45 10` (an air window server after a metal2 one,
+not after an air one: does it hang?), and the hang traced to its pass: panfrost tags every batch it sends in the
+shim's chain log (`jc <address> fragment air b<seq> WxH f<format> d<draws>`, pan_job.c, patch-air.py), and when a
+command buffer takes over 1.5 s the driver writes its passes (target size, Metal pixel format, draws, pipelines) and the
+log's last 256 KB to `/var/tmp/sweetair-hang-<boot>-<pid>-<n>.txt` (3 a process; the kernel's "chain 0x... did not end"
+is one of those jc lines). The chain log is truncated past 4 MB.
+

@@ -47,6 +47,11 @@
  *    more than 1.5 s from -commit to done is named with its pipelines. SWEET_AIR_NOGUARD ("airnoguard") or
  *    "air_noguard=1": none of this.
  *
+ * 5. air6 (air_fetch5: with the Isqr pipelines quarantined the second air window server of a boot still hung, on buffers
+ *    whose pipelines all drew in the first one): a hung buffer's passes (target size and format, draws, pipelines) and
+ *    the last 256 KB of the shim's chain log -- panfrost tags each batch it sends ("air b<seq> WxH f<format> d<draws>"),
+ *    so the kernel's "chain 0x... did not end" names the pass -- go to /var/tmp/sweetair-hang-<boot>-<pid>-<n>.txt.
+ *
  * Every 10 s a line "air3 10s: ..." in sweetair.log: commits, what was cleaned and in how long, what was left to the
  * kernel, and the kept threads' calls; "air4 10s: ..." the guard's and the invalidation's.
  */
@@ -54,6 +59,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <dirent.h>
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
 #include <pthread.h>
@@ -82,6 +88,9 @@ extern "C" void sweet_air_completed(struct rwm_command *c);
 extern "C" void sweet_air_before_cpu_read(const struct rwm_texture *texture);
 extern "C" void sweet_air_compile_label(const char *label);
 extern "C" void sweet_air_compile_dump(bool before);
+/* texture.cpp (patch-air.py, air6) */
+extern "C" void sweet_air_texture_shape(const struct rwm_texture *texture, unsigned *width, unsigned *height,
+					unsigned *format);
 
 namespace {
 
@@ -368,13 +377,21 @@ enum { F_KNOWN = 1, F_QUARANTINED = 2, F_SAID = 4, F_DUMPED = 8 };
 
 /* one command buffer from -commit to done: the pipelines it draws with and the surfaces it draws into in place that
  * the display does not clean itself */
+/* air6: a pass of a command buffer as it was recorded (works drawing into the same first target, in a row) */
+struct pass {
+	unsigned kind, width, height, format, draws, nlabels;
+	int labels[6];
+};
+
 struct record {
 	const void *c;
 	uint64_t committed_ns;
-	unsigned nlabels, nfresh, ndrawn;
+	unsigned nlabels, nfresh, ndrawn, npasses;
 	int labels[32];
 	int fresh[32];
 	uint32_t drawn[8];
+	pass passes[16];
+	const void *last_target;
 };
 
 pthread_mutex_t q_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -537,6 +554,66 @@ void (*dump_next(void))(const char *)
 	return fn;
 }
 
+/* air6: the shim's chain log (sweet-drm's chain_tag: panfrost's batches tag it, patch-air.py) */
+const char chains_log[] = "/var/tmp/sweetdrm-chains.log";
+
+void
+write_hang(const std::string &text)
+{
+	static unsigned n;
+	char uuid[64] = "", path[160];
+	size_t ulen = sizeof(uuid) - 1;
+
+	if (sysctlbyname("kern.bootsessionuuid", uuid, &ulen, nullptr, 0) != 0 || uuid[0] == 0) {
+		strlcpy(uuid, "0", sizeof(uuid));
+	}
+	if (n == 0 && strcmp(uuid, "0") != 0) {
+		/* the first of this process: earlier boots' ones go (SweetMTLDriver does it for snapshots and dumps) */
+		DIR *d = opendir("/var/tmp");
+		char tag[16];
+
+		snprintf(tag, sizeof(tag), "%.8s", uuid);
+		for (struct dirent *e; d != nullptr && (e = readdir(d)) != nullptr;) {
+			if (strncmp(e->d_name, "sweetair-hang-", 14) == 0 && strncmp(e->d_name + 14, tag, strlen(tag)) != 0) {
+				snprintf(path, sizeof(path), "/var/tmp/%s", e->d_name);
+				unlink(path);
+			}
+		}
+		if (d != nullptr) {
+			closedir(d);
+		}
+	}
+	snprintf(path, sizeof(path), "/var/tmp/sweetair-hang-%.8s-%d-%u.txt", uuid, getpid(), n++);
+
+	FILE *out = fopen(path, "w");
+
+	if (out == nullptr) {
+		return;
+	}
+	fputs(text.c_str(), out);
+
+	FILE *in = fopen(chains_log, "r");
+
+	if (in != nullptr) {
+		/* the last 256 KB: the hung chain was sent ~2 s before the buffer was done */
+		fseek(in, 0, SEEK_END);
+
+		const long size = ftell(in), from = size > (256 << 10) ? size - (256 << 10) : 0;
+		char buffer[16384];
+		size_t got;
+
+		fprintf(out, "the last %ld bytes of %s:\n", size - from, chains_log);
+		fseek(in, from, SEEK_SET);
+		while ((got = fread(buffer, 1, sizeof(buffer), in)) > 0) {
+			fwrite(buffer, 1, got, out);
+		}
+		fclose(in);
+	}
+	fclose(out);
+	chmod(path, 0666);
+	rwm_print("air6: a hung command buffer's passes and chains: %s\n", path);
+}
+
 void
 report_maybe(void)
 {
@@ -555,6 +632,13 @@ report_maybe(void)
 
 	report_ns = now;
 	pthread_mutex_unlock(&report_lock);
+
+	/* air6: the chain log kept small (the shim appends; a hang copies its last 256 KB) */
+	struct stat st;
+
+	if (stat(chains_log, &st) == 0 && st.st_size > (4 << 20) && truncate(chains_log, 0) != 0) {
+		rwm_print("air6: %s not truncated\n", chains_log);
+	}
 
 	const uint64_t commits = c_commits.exchange(0), surfaces = c_surfaces.exchange(0), bytes = c_bytes.exchange(0);
 	const uint64_t left = c_left.exchange(0), left_bytes = c_left_bytes.exchange(0), first = c_first.exchange(0);
@@ -744,10 +828,30 @@ sweet_air_commit(struct rwm_command *cmd, struct rwm_work *const *works, unsigne
 	r->committed_ns = from;
 	r->ndrawn = self_coherent() ? ndrawn : 0;
 	memcpy(r->drawn, drawn, sizeof(uint32_t) * r->ndrawn);
-	for (unsigned n = 0; n < count && guard_on() && label != nullptr; n++) {
+	for (unsigned n = 0; n < count; n++) {
 		struct rwm_work *w = works[n];
+		const void *target = w->kind == RWM_WORK_DRAW && w->target_count ? (const void *)w->targets[0] : nullptr;
 
-		if (w->kind != RWM_WORK_DRAW || w->pipeline == nullptr) {
+		/* air6: the buffer's passes, for the lines about it if the GPU hangs on it */
+		if (w->kind != RWM_WORK_DRAW || target != r->last_target || r->npasses == 0) {
+			if (r->npasses < 16) {
+				pass &p = r->passes[r->npasses++];
+
+				p = pass{};
+				p.kind = w->kind;
+				if (target != nullptr) {
+					sweet_air_texture_shape(w->targets[0], &p.width, &p.height, &p.format);
+				}
+			}
+			r->last_target = target;
+		}
+
+		pass *cur = r->npasses ? &r->passes[r->npasses - 1] : nullptr;
+
+		if (cur != nullptr && w->kind == RWM_WORK_DRAW) {
+			cur->draws++;
+		}
+		if (w->kind != RWM_WORK_DRAW || w->pipeline == nullptr || label == nullptr) {
 			continue;
 		}
 
@@ -758,6 +862,19 @@ sweet_air_commit(struct rwm_command *cmd, struct rwm_work *const *works, unsigne
 		}
 
 		const int id = intern_locked(l);
+
+		if (cur != nullptr && cur->nlabels < 6) {
+			unsigned j;
+
+			for (j = 0; j < cur->nlabels && cur->labels[j] != id; j++) {
+			}
+			if (j == cur->nlabels) {
+				cur->labels[cur->nlabels++] = id;
+			}
+		}
+		if (!guard_on()) {
+			continue;
+		}
 		uint8_t &flags = (*q_flags)[id];
 
 		if (flags & F_QUARANTINED) {
@@ -839,7 +956,8 @@ sweet_air_ran(struct rwm_command *cmd, bool sent)
 extern "C" void
 sweet_air_completed(struct rwm_command *cmd)
 {
-	static unsigned told;
+	static unsigned told, hangs;
+	std::string hang_text;
 	uint32_t drawn[8];
 	unsigned ndrawn = 0;
 
@@ -858,10 +976,30 @@ sweet_air_completed(struct rwm_command *cmd)
 				rwm_print("air4: a command buffer took %.0f ms from -commit to done (a GPU reset?): %s\n", took / 1e6,
 					  joined_locked(r->labels, r->nlabels).c_str());
 			}
+			if (hangs < 3) {
+				/* air6: its passes, and the shim's last chains (panfrost tags each batch: kernel's "chain 0x... did
+				 * not end" is one of these jc lines) */
+				char line[160];
+
+				hang_text = "air6: a command buffer took " + std::to_string((unsigned long long)(took / 1000000)) +
+					    " ms from -commit to done; its passes (kind 1 = draws; size, Metal pixel format, draws, "
+					    "pipelines):\n";
+				for (unsigned i = 0; i < r->npasses; i++) {
+					const pass &p = r->passes[i];
+
+					snprintf(line, sizeof(line), "  #%u kind %u %ux%u fmt %u, %u draws: ", i, p.kind, p.width,
+						 p.height, p.format, p.draws);
+					hang_text += line + joined_locked(p.labels, p.nlabels) + "\n";
+				}
+				hangs++;
+			}
 		}
 		r->c = nullptr;
 	}
 	pthread_mutex_unlock(&q_lock);
+	if (!hang_text.empty()) {
+		write_hang(hang_text);
+	}
 	for (unsigned i = 0; i < ndrawn; i++) {
 		IOSurfaceRef s = IOSurfaceLookup(drawn[i]);
 

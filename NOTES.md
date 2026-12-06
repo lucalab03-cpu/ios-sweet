@@ -3332,3 +3332,18 @@ shader-compile stutter).
   draws were (snapshots), whether anything is missing on screen without them.
 - Round plan: same payload, GPU OPP check; drop from metal2 (unchanged) + air-ios; abtest "60 base;150 air;0 air;replay 45
   10"; Control Center held open 25 s in the last phase.
+
+### 2026-12-06 09:55 — air5 observed (air_fetch5): only the first air window server of a boot is clean; air6 (test round)
+- Boot: payload-metal15, GPU 823 MHz; abtest "60 base;150 air;0 air;replay 45 10"; phases: base 212, air 283, air 324.
+- **283**: moving 52-56 fps (13 windows), 0 resets; Isqr draws unrasterized (6 labels), nothing missing in its 6
+  snapshots (home, lock, App Library).
+- **324** hung from ~1 s after the replay started (swipe up from the bottom edge, "exec Spotlight"): 46 resets, its 12
+  slow buffers ("took 2012-4075 ms") draw only pipelines 283 drew (common: PBGRAXm_A2Xhf, ..._TimgA2Xhf(n)_Isrc,
+  ..._TatcA2S1Xhf, ..._TcimA2Xhf_IsrcM1, PBGRAXm_TimgBdsoA2Xhfn_Isrc, PBGRABsapXm_TimgA2S1Xhf_Ixrg); snapshots: App
+  Library behind blur, frames mixed with the lock screen. The Isqr quarantine was not the fix.
+- Across air2-air5 (4 boots): the first air backboardd is clean (294, 285, 276, 283), every later one hangs (333; 325,
+  445; 316, 441; 324), whatever the mode (1/3), the thread model or the guard. GPU addresses are never handed out twice
+  (sweet_mali_address), buffer reuse is per client (0173): not those.
+- **air6** (test): abtest "60 base;150 air;90 base;0 air;replay 45 10" (air after metal2 instead of after air); hang
+  trace: panfrost tags each batch in the shim's chain log, a buffer over 1.5 s writes its passes + the log's last 256 KB
+  to /var/tmp/sweetair-hang-<boot>-<pid>-<n>.txt (earlier boots' removed). metal2 unchanged (air4's build).
