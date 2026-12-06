@@ -102,7 +102,7 @@ jobs:
           install_name_tool -id /usr/local/lib/libsweet-air.dylib "$L"
           nm -gU "$L" > obj/air-exports.txt
           for s in _rwa_device_open _rwa_render_create _rwa_render_draw _rwa_compute_create _rwa_texture_from_surface \
-                   _rwa_texture_create _rwa_finish _rwa_dispatch _OSMesaCreateContextExt _sweet_air_dump_next; do
+                   _rwa_texture_create _rwa_finish _rwa_dispatch _OSMesaCreateContextExt _sweet_air_dump_next _sweet_air_ubo_stats; do
             grep -q " $s\$" obj/air-exports.txt || { echo "::error::libsweet-air does not export $s"; exit 1; }
           done
           echo "::notice::libsweet-air exports $(grep -c ' _rwa_' obj/air-exports.txt) rwa_ calls"
