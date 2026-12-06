@@ -12,7 +12,7 @@ small C contract (`rwa_*`). air puts that driver on our kernel, beside metal2, p
 |---|---|---|
 | `/usr/local/lib/libsweet-air.dylib` | Mesa 25.0.7 + `tools/mesa-ios/patch-mesa.py` + `patch-air.py mesa` | libOSMesa with their AIR frontend and `air_metal.c` (the `rwa_*` contract); Gallium panfrost on our SweetMali shim, the same as the OpenGL library |
 | `/usr/local/lib/libsweet-air-metal.dylib` | their `userland/src/hakiosmetal.m` + `src/metal/*.cpp` + `patch-air.py plugin` | the Metal driver (HakiosMetalDevice and the rest) |
-| `/var/sweet/air.allow` | air-ios.yml | processes that get it (one name a line); default `mtltest-air`, `mtltest-airqc` |
+| `/var/sweet/air.allow` | air-ios.yml | processes that get it (one name a line); default `backboardd.orig` (air9), `mtltest-air`, `mtltest-airqc` |
 | `/var/sweet/air.args` | (optional, by hand) | words added to their boot-argument switches: `rwm_finish=1`, `air_inplace=0`, ... |
 | `/var/tmp/sweetair.log` | | everything the driver and the library say (their `kern.hakios.say`), "[process pid] text" |
 | `/var/sweet/air-quarantine` | `tools/air/air-quarantine.txt` | render pipelines whose draws are kept but not rasterized (air4) |
@@ -190,4 +190,14 @@ A shader writing a target the framebuffer lacks reads whatever the reused pool m
 executable buffers never closed (`SWEET_AIR_EXEC_EVICT=1`: as before), "air8 10s" lines count the draws that write
 past the framebuffer, and the hang file ends with the shim's buffer history (`sweet_drm_bo_history`: made/closed with
 GPU addresses, on the kernel's clock).
+
+## air9 (after air_fetch7_1, the air8 round): air is backboardd's driver
+
+air_fetch7_1: **0 GPU resets in the whole boot** (both air phases, the replays, the poster processes starting at +428 s
+of the last phase, ten minutes on). Moving 53-56 fps on air (metal2: 25-32). "air8 10s": about one draw in ten has a
+fragment shader writing a colour target past the framebuffer's -- the stale blend descriptors air8 replaced. Snapshots:
+home, lock screen and App Library drawn right.
+
+air9: `air.allow` ships with `backboardd.orig`, so backboardd is on air at every boot (metal2 still if the air library
+cannot be loaded); earlier boots' hang files are removed at a process's first 10 s line.
 

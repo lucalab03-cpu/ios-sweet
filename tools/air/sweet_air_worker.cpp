@@ -562,6 +562,31 @@ void (*dump_next(void))(const char *)
 	return fn;
 }
 
+/* air6/air9: earlier boots' hang files go, once a process (at its first 10 s line: a fetch shows this boot's only) */
+void
+forget_old_hangs(void)
+{
+	char uuid[64] = "", path[300], tag[16];
+	size_t ulen = sizeof(uuid) - 1;
+
+	if (sysctlbyname("kern.bootsessionuuid", uuid, &ulen, nullptr, 0) != 0 || uuid[0] == 0) {
+		return;
+	}
+	snprintf(tag, sizeof(tag), "%.8s", uuid);
+
+	DIR *d = opendir("/var/tmp");
+
+	for (struct dirent *e; d != nullptr && (e = readdir(d)) != nullptr;) {
+		if (strncmp(e->d_name, "sweetair-hang-", 14) == 0 && strncmp(e->d_name + 14, tag, strlen(tag)) != 0) {
+			snprintf(path, sizeof(path), "/var/tmp/%s", e->d_name);
+			unlink(path);
+		}
+	}
+	if (d != nullptr) {
+		closedir(d);
+	}
+}
+
 /* air6: the shim's chain log (sweet-drm's chain_tag: panfrost's batches tag it, patch-air.py) */
 const char chains_log[] = "/var/tmp/sweetdrm-chains.log";
 
@@ -574,22 +599,6 @@ write_hang(const std::string &text)
 
 	if (sysctlbyname("kern.bootsessionuuid", uuid, &ulen, nullptr, 0) != 0 || uuid[0] == 0) {
 		strlcpy(uuid, "0", sizeof(uuid));
-	}
-	if (n == 0 && strcmp(uuid, "0") != 0) {
-		/* the first of this process: earlier boots' ones go (SweetMTLDriver does it for snapshots and dumps) */
-		DIR *d = opendir("/var/tmp");
-		char tag[16];
-
-		snprintf(tag, sizeof(tag), "%.8s", uuid);
-		for (struct dirent *e; d != nullptr && (e = readdir(d)) != nullptr;) {
-			if (strncmp(e->d_name, "sweetair-hang-", 14) == 0 && strncmp(e->d_name + 14, tag, strlen(tag)) != 0) {
-				snprintf(path, sizeof(path), "/var/tmp/%s", e->d_name);
-				unlink(path);
-			}
-		}
-		if (d != nullptr) {
-			closedir(d);
-		}
 	}
 	snprintf(path, sizeof(path), "/var/tmp/sweetair-hang-%.8s-%d-%u.txt", uuid, getpid(), n++);
 
@@ -694,6 +703,13 @@ report_maybe(void)
 		  secs, self_coherent() ? "this process (mode 3)" : "the kernel (mode 1)", (unsigned long long)inval,
 		  (unsigned long long)(inval_bytes >> 20), (unsigned long long)probes, probe_wait / 1e6,
 		  (unsigned long long)quarantined, (unsigned long long)unrast, (unsigned long long)slow);
+
+	static bool forgot;
+
+	if (!forgot) {
+		forgot = true;
+		forget_old_hangs();
+	}
 
 	/* air7: constant buffers past the 64 KB a uniform buffer descriptor reaches (patch-air.py, air_metal.c) */
 	static void (*ubo_stats)(unsigned long *, unsigned long *, unsigned long *);

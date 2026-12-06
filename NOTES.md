@@ -3399,3 +3399,15 @@ shader-compile stutter).
   executable buffers for the process's life (SWEET_AIR_EXEC_EVICT=1: closed as before); (3) "air8 10s" lines: draws
   whose fragment shader writes past the framebuffer; (4) sweet-drm keeps the last 2048 CREATE_BO/GEM_CLOSE with GPU
   addresses (kernel clock) plus the live buffers, copied into the hang file. Kernel unchanged (payload-metal16).
+
+### 2026-12-06 12:30 — air8 observed (air_fetch7_1): no GPU hang in a whole boot; air9 makes air backboardd's driver
+- Boot: payload-metal16 + drop-air8 (with the panvk-ios run that rebuilt sweet-drm with the buffer history); abtest
+  "60 base;150 air;90 base;0 air;replay 45 10"; phases: base 55, air 282, base 322, air 351 (635 s, 10+ minutes idle).
+- **0 resets, 0 faults** in all 665 of the kernel's 256-chain lines. The last phase: AegirPoster/PosterBoard/
+  PridePosterExtension opened the GPU at +428..+441 s (air7 hung there) and nothing happened.
+- Moving 53-56 fps on air (phase starts ~30 fps while pipelines compile; one 10 s window at 10 fps when the posters
+  started). "air8 10s": ~10% of draws write a colour target past the framebuffer's (2192 of 22280 in one window) --
+  before air8 their blend descriptor was stale pool memory: the instruction-fetch faults. Snapshots all right (home, lock
+  screen, App Library). The three hang files in the fetch were air7's (boot 1620A541): removed only at a new hang.
+- **air9**: air.allow ships with backboardd.orig (backboardd on air at every boot; metal2 if the library cannot be
+  loaded); earlier boots' hang files go at a process's first 10 s line. abtest "0 air;replay 45 10" (one phase).
