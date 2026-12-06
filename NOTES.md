@@ -3347,3 +3347,29 @@ shader-compile stutter).
 - **air6** (test): abtest "60 base;150 air;90 base;0 air;replay 45 10" (air after metal2 instead of after air); hang
   trace: panfrost tags each batch in the shim's chain log, a buffer over 1.5 s writes its passes + the log's last 256 KB
   to /var/tmp/sweetair-hang-<boot>-<pid>-<n>.txt (earlier boots' removed). metal2 unchanged (air4's build).
+
+### 2026-12-06 10:50 — air6 observed (air_fetch6): the hang is not a carry-over; air7
+- Boot: payload-metal15 + drop-air6, GPU 823 MHz; abtest "60 base;150 air;90 base;0 air;replay 45 10"; phases: base
+  210, air 283, base 323, air 362. Kernel: 71 "did not end in 2000 ms (status 0x8)", all on slot 0.
+- **283** (the boot's FIRST air window server) hung from +13.7 s (the base phase's replay still running: it started at
+  base+45 s and ran 79 s), then one hang every ~2 s to the end of the phase (63): 6 commits / 10 s, 5 of them over 1.5 s.
+  Snapshots: lock screen drawn wrong (black, a strip of wallpaper at the bottom), App Library greyed.
+- **362** (air after metal2): clean through its replay and five idle minutes (one frame a minute), then hung at +440 s,
+  just after AegirPoster and PridePosterExtension (PanVK) opened the GPU, and at every later minute (the status bar
+  clock redraw: +500, +560, +620, +680, +740 s), 8 in all. In air5 too the second air phase hung right after
+  AegirPoster/PridePosterExtension opened; in air6's 283 only PosterBoard had opened.
+- So "only the first air window server of a boot is clean" (air2-air5) was chance: the first one hangs too.
+- Chain tags (air6): the 10 hung chains found in the log are all **fragment** chains of 828x1792 "load" passes (f54,
+  d12-d33, no clear). The fragment job's address minus the first vertex/tiler job's (how much batch pool the batch
+  used): under 64 KB in 8970 batches, 0 hung; 64 KB or more in ~95 batches, 10 hung. The big pools: air_metal.c uploads
+  a constant buffer the shader reads at a run-time offset (note_constant_reads: unknown) whole, the rest of the Metal
+  buffer (175-650 KB a draw, out of write-combined memory) into panfrost's batch pool. The GPU reaches 64 KB of a
+  uniform buffer at most (panfrost_emit_ubo: 4096 entries of 16 bytes).
+- Ruled out this round: the tiler heap (Gallium's: the GPU wrote 36 KB of the 32 MB backed); MMU updates after new
+  buffers (sweet_mali_mapped holds the queue idle); start/end cache flushes (JS_CONFIG flushes both ends).
+- **air7**: (1) a constant buffer read at a run-time offset is bound in place at a 16-byte aligned offset (the Metal
+  buffer itself, no copy) or uploaded 64 KB (SWEET_AIR_UBO_UPLOAD=1: as before); "air7 10s" lines count them. CPU win
+  too (each such draw copied 175+ KB out of uncached memory). (2) chain tags add " p<pool>/<varying pool>" buffers.
+  (3) kernel 0182: at a hang, MMU irq, AS0 fault status/address, GPU fault, and each slot's chain, JS_HEAD/JS_TAIL and
+  status (a page fault stalls AS0 and also shows as status 0x8). payload-metal16 = metal15 + 0182 (scripts/mk16.sh
+  once the xnu artifact is in). abtest unchanged from air6.

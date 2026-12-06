@@ -157,3 +157,18 @@ command buffer takes over 1.5 s the driver writes its passes (target size, Metal
 log's last 256 KB to `/var/tmp/sweetair-hang-<boot>-<pid>-<n>.txt` (3 a process; the kernel's "chain 0x... did not end"
 is one of those jc lines). The chain log is truncated past 4 MB.
 
+## air7 (after air_fetch6)
+
+air_fetch6 (abtest `60 base;150 air;90 base;0 air;replay 45 10`): the first air window server of the boot hung too
+(from 14 s in, then one buffer in two seconds for the whole phase), and the one after metal2 ran clean for seven
+minutes, then hung once a minute (the status bar clock) after AegirPoster and PridePosterExtension opened the GPU: not
+a carry-over from an earlier air process. The chain tags matched 10 hung chains: all fragment chains of 828x1792
+passes, all in batches whose pool went past one 64 KB slab (about 95 of 9800 batches did; none of the 8970 others
+hung). A pool goes past 64 KB when air_metal.c uploads a constant buffer the shader reads at a run-time offset: the
+whole rest of the Metal buffer, 175-650 KB a draw, read out of write-combined memory.
+
+air7: the GPU reads 64 KB of a uniform buffer at most (panfrost's descriptor), so such a buffer is bound in place at a
+16-byte aligned offset (no copy) or 64 KB of it are uploaded (`SWEET_AIR_UBO_UPLOAD=1`: the whole upload, as before);
+"air7 10s" lines count them. Chain tags add ` p<pool buffers>/<varying pool buffers>`. Kernel patch 0182 prints the
+MMU's and both slots' state when a chain hangs (a page fault stalls the address space and shows as status 0x8 too).
+

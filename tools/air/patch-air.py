@@ -290,8 +290,72 @@ make_stage_cso(struct rwa_device *device, nir_shader *nir, struct air_shader_inf
              "   finalize_for_gallium(clone, device->screen);\n#ifdef SWEET_IOS\n   sweet_air_dump_stage(clone);\n#endif\n"
              "   if (info)\n      note_constant_reads(clone, info);\n")
 
+    # air7: a constant buffer the shader reads at a run-time offset (note_constant_reads: unknown) was uploaded whole --
+    # the rest of the Metal buffer, 175-650 KB a draw, read out of write-combined memory into panfrost's batch pool. Every
+    # GPU hang of air_fetch6 (10 of 10) was in a batch whose pool went past 64 KB that way (0 hangs in 8970 batches that
+    # stayed under it). The GPU sees 64 KB of a uniform buffer at most (panfrost's descriptor: 4096 entries of 16 bytes),
+    # so more is never needed: at a 16-byte aligned offset the Metal buffer itself is bound (no copy), otherwise 64 KB are
+    # uploaded. SWEET_AIR_UBO_UPLOAD=1: the old whole upload. Counted for the driver's 10 s line (sweet_air_ubo_stats).
+    sub_once(a, "static int\nbind_stage(struct rwa_device *device, enum pipe_shader_type stage,\n",
+             """#ifdef SWEET_IOS
+/* ios-sweet (tools/air/patch-air.py, air7): constant buffers past the 64 KB a uniform buffer descriptor reaches */
+#define SWEET_UBO_WINDOW 65536u
+static unsigned long sweet_ubo_in_place, sweet_ubo_capped, sweet_ubo_largest;
+__attribute__((visibility("default"))) void sweet_air_ubo_stats(unsigned long *in_place, unsigned long *capped,
+                                                                unsigned long *largest);
+void
+sweet_air_ubo_stats(unsigned long *in_place, unsigned long *capped, unsigned long *largest)
+{
+   *in_place = __atomic_load_n(&sweet_ubo_in_place, __ATOMIC_RELAXED);
+   *capped = __atomic_load_n(&sweet_ubo_capped, __ATOMIC_RELAXED);
+   *largest = __atomic_load_n(&sweet_ubo_largest, __ATOMIC_RELAXED);
+}
+
+static bool
+sweet_ubo_upload_whole(void)
+{
+   static int whole = -1;
+   if (whole < 0) {
+      const char *e = getenv("SWEET_AIR_UBO_UPLOAD");
+      whole = e != NULL && e[0] == '1';
+   }
+   return whole;
+}
+#endif
+
+static int
+bind_stage(struct rwa_device *device, enum pipe_shader_type stage,
+""")
+    sub_once(a, """            cb.user_buffer = (const char *)b->map + boffset;
+            cb.buffer_offset = 0;
+            cb.buffer_size = (unsigned)want;
+""", """#ifdef SWEET_IOS
+            if (want > SWEET_UBO_WINDOW && !sweet_ubo_upload_whole()) {
+               unsigned long largest = __atomic_load_n(&sweet_ubo_largest, __ATOMIC_RELAXED);
+               while (want > largest &&
+                      !__atomic_compare_exchange_n(&sweet_ubo_largest, &largest, (unsigned long)want, false,
+                                                   __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+               }
+               if (boffset % 16 == 0) {
+                  /* the Metal buffer itself: panfrost pushes from its mapping as from a user buffer's */
+                  __atomic_fetch_add(&sweet_ubo_in_place, 1, __ATOMIC_RELAXED);
+                  cb.buffer = b->res;
+                  cb.buffer_offset = (unsigned)boffset;
+                  cb.buffer_size = SWEET_UBO_WINDOW;
+                  pipe->set_constant_buffer(pipe, stage, r->index, false, &cb);
+                  break;
+               }
+               __atomic_fetch_add(&sweet_ubo_capped, 1, __ATOMIC_RELAXED);
+               want = SWEET_UBO_WINDOW;
+            }
+#endif
+            cb.user_buffer = (const char *)b->map + boffset;
+            cb.buffer_offset = 0;
+            cb.buffer_size = (unsigned)want;
+""")
+
     # air6: each batch panfrost sends is tagged in the shim's chain log ("jc <address> fragment air b<seq> WxH f<format>
-    # d<draws>"), so the kernel's "chain 0x... did not end" names the pass; the driver copies the log's tail when a
+    # d<draws>", air7: " p<pool buffers>/<varying pool buffers>"), so the kernel's "chain 0x... did not end" names the pass; the driver copies the log's tail when a
     # command buffer hangs (tools/air/sweet_air_worker.cpp)
     pj = os.path.join(tree, 'src/gallium/drivers/panfrost/pan_job.c')
     sub_once(pj, "static void\npanfrost_batch_submit(struct panfrost_context *ctx,\n",
@@ -302,9 +366,10 @@ make_stage_cso(struct rwa_device *device, nir_shader *nir, struct air_shader_inf
              "   {\n"
              "      char tag[96];\n"
              "      const struct pipe_surface *c0 = batch->key.nr_cbufs ? batch->key.cbufs[0] : NULL;\n"
-             "      snprintf(tag, sizeof(tag), \"air b%llu %ux%u f%d d%u%s%s\", (unsigned long long)batch->seqnum,\n"
+             "      snprintf(tag, sizeof(tag), \"air b%llu %ux%u f%d d%u%s%s p%u/%u\", (unsigned long long)batch->seqnum,\n"
              "               (unsigned)batch->key.width, (unsigned)batch->key.height, c0 ? (int)c0->format : -1,\n"
-             "               (unsigned)batch->draw_count, batch->clear ? \" clear\" : \"\", batch->key.zsbuf ? \" zs\" : \"\");\n"
+             "               (unsigned)batch->draw_count, batch->clear ? \" clear\" : \"\", batch->key.zsbuf ? \" zs\" : \"\",\n"
+             "               panfrost_pool_num_bos(&batch->pool), panfrost_pool_num_bos(&batch->invisible_pool));\n"
              "      sweet_drm_chain_tag(tag);\n"
              "   }\n"
              "#endif\n"

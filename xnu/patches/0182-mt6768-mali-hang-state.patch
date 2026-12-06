@@ -1,0 +1,45 @@
+Patch 0182 (air7, air_fetch6): what the GPU was doing when a chain hangs. Every hang of the air rounds was a fragment
+chain of backboardd's window that "did not end in 2000 ms (status 0x8)": JS_STATUS 0x8 is ACTIVE, which a shader that
+never stops and a page fault that stalls the address space (the MMU waits for the driver, the job never ends) both
+show. Before the reset, one line with the MMU's interrupt and AS0's fault status and address (and the GPU's own fault
+registers), and a line a slot with its chain, the job it is on (JS_HEAD) and its status. A fault address names the
+buffer: the "a buffer of ... GPU 0x...-0x..." lines and the shim's chain log give the ranges.
+
+diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
+--- a/bsd/dev/sweet_mali.c
++++ b/bsd/dev/sweet_mali.c
+@@ -880,7 +880,34 @@ poll_running(void)
+ 		} else if (now - q->jobs[q->head].started > queue_timeout) {
+ 			/* a chain that has not ended in 2 s hangs */
+ 			printf("SWEET MALI: chain %#llx on slot %u did not end in %u ms (status %#x)\n", q->jobs[q->head].chain, s,
+ 			    JOB_TIMEOUT_MS, rd(mali, q->js + JS_STATUS));
++			{
++				/*
++				 * Patch 0182: before the reset loses it. MMU_INT_RAWSTAT bit 0: AS0 page fault, bit 16: AS0 bus
++				 * error; AS0 FAULTSTATUS bits 0-7 the exception (0xc0-0xc7 translation fault at level 0-7 & 3, 0xc8
++				 * permission, 0xd8 access flag, 0xe0 address size), 8-9 the access (1 execute, 2 read, 3 write),
++				 * 16-31 the source; FAULTADDRESS at 0x20/0x24, AS_STATUS bit 0: a command still running. A slot's
++				 * JS_HEAD (0x00/0x04) is the job it is on, JS_TAIL (0x08/0x0c) the last one it ran.
++				 */
++				const uint64_t asFault = rd(mali, AS0 + 0x20) | ((uint64_t)rd(mali, AS0 + 0x24) << 32);
++				const uint64_t gpuFault = rd(mali, 0x40) | ((uint64_t)rd(mali, 0x44) << 32);
++
++				printf("SWEET MALI: at the hang (0182): MMU irq %#x, AS0 fault status %#x at %#llx, AS0 status %#x; "
++				    "GPU fault status %#x at %#llx, GPU irq %#x\n", rd(mali, MMU_INT_RAWSTAT), rd(mali, AS0 + AS_FAULTSTATUS),
++				    (unsigned long long)asFault, rd(mali, AS0 + AS_STATUS), rd(mali, 0x3c), (unsigned long long)gpuFault,
++				    rd(mali, 0x20));
++				for (uint32_t o = 0; o < 2; o++) {
++					const uint32_t js = slots[o].js;
++					const uint64_t head = rd(mali, js + 0x00) | ((uint64_t)rd(mali, js + 0x04) << 32);
++					const uint64_t tail = rd(mali, js + 0x08) | ((uint64_t)rd(mali, js + 0x0c) << 32);
++
++					printf("SWEET MALI: at the hang (0182): slot %u %s chain %#llx (#%llu), on job %#llx, last job %#llx, "
++					    "status %#x, %u queued\n", o, slots[o].running ? "runs" : "is idle; its oldest",
++					    (unsigned long long)slots[o].jobs[slots[o].head].chain,
++					    (unsigned long long)slots[o].jobs[slots[o].head].seq, (unsigned long long)head,
++					    (unsigned long long)tail, rd(mali, js + JS_STATUS), slots[o].count);
++				}
++			}
+ 			for (uint32_t o = 0; o < 2; o++) {
+ 				if (slots[o].running) {
+ 					finish_job(o, 0xff, now);       /* the reset ends whatever runs */

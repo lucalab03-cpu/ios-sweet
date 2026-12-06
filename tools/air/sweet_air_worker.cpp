@@ -52,6 +52,9 @@
  *    the last 256 KB of the shim's chain log -- panfrost tags each batch it sends ("air b<seq> WxH f<format> d<draws>"),
  *    so the kernel's "chain 0x... did not end" names the pass -- go to /var/tmp/sweetair-hang-<boot>-<pid>-<n>.txt.
  *
+ * 6. air7 (air_fetch6: all 10 hung batches had a batch pool past 64 KB, from constant buffers uploaded whole): the library
+ *    binds such a buffer in place or uploads 64 KB (patch-air.py); "air7 10s" lines count them.
+ *
  * Every 10 s a line "air3 10s: ..." in sweetair.log: commits, what was cleaned and in how long, what was left to the
  * kernel, and the kept threads' calls; "air4 10s: ..." the guard's and the invalidation's.
  */
@@ -663,6 +666,27 @@ report_maybe(void)
 		  secs, self_coherent() ? "this process (mode 3)" : "the kernel (mode 1)", (unsigned long long)inval,
 		  (unsigned long long)(inval_bytes >> 20), (unsigned long long)probes, probe_wait / 1e6,
 		  (unsigned long long)quarantined, (unsigned long long)unrast, (unsigned long long)slow);
+
+	/* air7: constant buffers past the 64 KB a uniform buffer descriptor reaches (patch-air.py, air_metal.c) */
+	static void (*ubo_stats)(unsigned long *, unsigned long *, unsigned long *);
+	static bool ubo_looked;
+	static unsigned long ubo_in_place, ubo_capped;
+
+	if (!ubo_looked) {
+		ubo_looked = true;
+		ubo_stats = (void (*)(unsigned long *, unsigned long *, unsigned long *))dlsym(rwm_air()->handle,
+											      "sweet_air_ubo_stats");
+	}
+	if (ubo_stats != nullptr) {
+		unsigned long in_place, capped, largest;
+
+		ubo_stats(&in_place, &capped, &largest);
+		rwm_print("air7 %.0fs: constant buffers read at a run-time offset, past 64 KB: %lu bound in place, %lu "
+			  "uploaded 64 KB (largest %lu KB; air6 uploaded all of it)\n", secs, in_place - ubo_in_place,
+			  capped - ubo_capped, largest >> 10);
+		ubo_in_place = in_place;
+		ubo_capped = capped;
+	}
 }
 
 } // namespace
