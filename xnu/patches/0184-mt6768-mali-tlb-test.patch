@@ -1,0 +1,224 @@
+Patch 0184 (air_fetch9): which way makes the GPU forget a moved mapping, tested at bring-up; addresses reused only then.
+
+With 0183 the window server's fragment chains ended with status 0x51 (invalid instruction encoding) 661 times and its
+frames showed old contents (black boxes, stale tiles, garbled text): code and textures fetched from old pages through
+stale TLB entries, 0183's lock of the whole 2^64 space being (likely) ignored -- kbase locks at most 2^48. tlb_test()
+runs after the first jobs: for each way (UPDATE alone, 0183's, LOCK 2^35 + FLUSH_MEM / FLUSH_PT / UNLOCK) a job
+through an address on page A, the entry moved to page B, the way run, a job through the same address: which page it
+reached is printed. The first working way runs before every address-space update; addresses are handed out again only
+when UPDATE alone and 0183's way both reached the old page and that way the new one. Boot-args: sweetmaliflush=0 (no
+way), sweetmalivareuse=0 (never again), sweetmalivareuse=2 (again whatever the test says).
+
+diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
+index 6a524a6..af47759 100644
+--- a/bsd/dev/sweet_mali.c
++++ b/bsd/dev/sweet_mali.c
+@@ -440,7 +440,7 @@ static struct {
+ } addr_free[ADDR_FREE];
+ static uint32_t addr_free_count;
+ static uint64_t addr_made, addr_reused, addr_reused_bytes;
+-static int addr_reuse = -1;
++static int addr_reuse;                      /* 0184: set by tlb_test() at bring-up, off until then */
+ 
+ static uint64_t
+ addr_reserved(uint64_t size)
+@@ -515,14 +515,8 @@ sweet_mali_address(uint64_t size)
+ 	const uint64_t reserved = addr_reserved(size);
+ 	uint64_t address = 0;
+ 
+-	if (addr_reuse < 0) {
+-		int on = 1;
+-
+-		(void)PE_parse_boot_argn("sweetmalivareuse", &on, sizeof(on));
+-		addr_reuse = on != 0;
+-	}
+ 	lck_mtx_lock(&mali_lock);
+-	if (addr_reuse) {
++	if (addr_reuse > 0) {
+ 		address = addr_take(reserved);
+ 	}
+ 	if (address != 0) {
+@@ -542,7 +536,7 @@ sweet_mali_address(uint64_t size)
+ 		    "(%llu MB), %u freed ranges (%llu MB) in the list%s\n", (unsigned long long)((next_address - GPU_ADDRESS_FIRST) >> 20),
+ 		    (unsigned long long)((GPU_ADDRESS_END - GPU_ADDRESS_FIRST) >> 20), (unsigned long long)addr_reused,
+ 		    (unsigned long long)(addr_reused_bytes >> 20), addr_free_count, (unsigned long long)(waiting >> 20),
+-		    addr_reuse ? "" : " (sweetmalivareuse=0)");
++		    addr_reuse > 0 ? "" : " (not handed out again: see the TLB test, 0184)");
+ 		addr_reused = 0;
+ 		addr_reused_bytes = 0;
+ 	}
+@@ -588,35 +582,66 @@ static void queue_hold_idle(void);
+ static void queue_release(void);
+ 
+ /*
+- * Patch 0183: with addresses handed out again, what the MMU remembers of an old mapping must go for certain: the whole
+- * address space locked (AS_LOCKADDR 0x10/0x14: from 0, 2^64 bytes, Linux's lock_region for 0..~0), then FLUSH_MEM (5:
+- * the L2 written back and invalidated, then the locked region's TLB entries; it ends the lock), the sequence Linux's
+- * panfrost runs before each address-space update (panfrost_mmu_enable). Boot-arg sweetmaliflush=0: not done (as 0182).
++ * Patch 0184 (air_fetch9): 0183's flush (LOCK of the whole 2^64 space + FLUSH_MEM) did not make the GPU forget an old
++ * mapping: with addresses handed out again the window server's fragment chains ended with status 0x51 (invalid
++ * instruction encoding: code fetched from an old page through a stale TLB entry) 661 times, and its frames showed old
++ * contents (black boxes, stale tiles, garbled text). kbase locks at most 2^48 bytes (LOCKADDR size field 14..47); a
++ * size of 63 is likely ignored, and with it the region flush. So tlb_test() below tries the ways at bring-up, each on its
++ * own address: the GPU uses an address, the table entry is moved to another page, the way is run, and a job at the
++ * same address shows which page it reached. The first way that reaches the new page is used before every
++ * address-space update from then on (tlb_mode), and addresses are handed out again only when UPDATE alone and 0183's
++ * way both reached the OLD page and that way the new one -- which is what explains air_fetch9. Boot-args:
++ * sweetmaliflush=0 no way at all, sweetmalivareuse=0 never again, sweetmalivareuse=2 again whatever the test says.
+  */
++#define TLB_WAYS 5
++static int tlb_mode = -1;                   /* the way run before each update; -1: none */
++
+ static void
+-as0_flush_all(void)
++as0_lock(uint32_t size_field)
+ {
+-	static int flush = -1;
+-
+-	if (flush < 0) {
+-		int on = 1;
+-
+-		(void)PE_parse_boot_argn("sweetmaliflush", &on, sizeof(on));
+-		flush = on != 0;
+-		printf("SWEET MALI: address-space flush before each update (0183): %s\n", flush ? "on" : "off (sweetmaliflush=0)");
+-	}
+-	if (!flush) {
+-		return;
+-	}
+ 	(void)wait_for(mali, AS0 + AS_STATUS, 1, 0, 50);
+-	wr(mali, AS0 + 0x10, 63);               /* AS_LOCKADDR_LO: region width 63 (2^64 bytes) from 0 */
++	wr(mali, AS0 + 0x10, size_field);       /* AS_LOCKADDR_LO: base 0, 2^(size_field + 1) bytes */
+ 	wr(mali, AS0 + 0x14, 0);                /* AS_LOCKADDR_HI */
+ 	wr(mali, AS0 + AS_COMMAND, 2);          /* LOCK */
+ 	(void)wait_for(mali, AS0 + AS_STATUS, 1, 0, 50);
+-	wr(mali, AS0 + AS_COMMAND, 5);          /* FLUSH_MEM */
++}
++
++/* way 0: nothing (UPDATE alone); 1: 0183's; 2: LOCK 2^35 + FLUSH_MEM; 3: LOCK 2^35 + FLUSH_PT; 4: LOCK 2^35 + UNLOCK */
++static void
++as0_invalidate(int way)
++{
++	uint32_t command;
++
++	switch (way) {
++	case 1:
++		as0_lock(63);
++		command = 5;
++		break;
++	case 2:
++		as0_lock(34);
++		command = 5;
++		break;
++	case 3:
++		as0_lock(34);
++		command = 4;
++		break;
++	case 4:
++		as0_lock(34);
++		command = 3;
++		break;
++	default:
++		return;
++	}
++	wr(mali, AS0 + AS_COMMAND, command);
+ 	(void)wait_for(mali, AS0 + AS_STATUS, 1, 0, 50);
+ }
+ 
++static void
++as0_flush_all(void)
++{
++	as0_invalidate(tlb_mode);
++}
++
+ /*
+  * After entries were added: the MMU forgets what it remembered. The address space is set up again from the top, with
+  * no job running (with the job queue: new jobs wait meanwhile, the running ones are let finish).
+@@ -666,6 +691,80 @@ sweet_mali_unmap(uint64_t gpu, uint64_t size)
+ 	lck_mtx_unlock(&mali_lock);
+ }
+ 
++/* 0184: at bring-up, which way makes the GPU forget a mapping that was moved (see as0_invalidate) */
++#define TLB_TEST_GPU        0x00200000ull
++
++static void
++tlb_test(void)
++{
++	static const char *const names[TLB_WAYS] = {
++		"UPDATE alone", "LOCK 2^64 + FLUSH_MEM (0183)", "LOCK 2^35 + FLUSH_MEM", "LOCK 2^35 + FLUSH_PT",
++		"LOCK 2^35 + UNLOCK",
++	};
++	uint64_t phys_a = 0, phys_b = 0;
++	vm_offset_t page_a = phys_page(&phys_a), page_b = phys_page(&phys_b);
++	int result[TLB_WAYS];                   /* 1 the new page, 0 the old one, -1 neither or not tried */
++	int flush = 1, reuse = 1;
++
++	(void)PE_parse_boot_argn("sweetmaliflush", &flush, sizeof(flush));
++	(void)PE_parse_boot_argn("sweetmalivareuse", &reuse, sizeof(reuse));
++	for (int w = 0; w < TLB_WAYS; w++) {
++		result[w] = -1;
++	}
++	for (int w = 0; w < TLB_WAYS && page_a != 0 && page_b != 0; w++) {
++		const uint64_t at = TLB_TEST_GPU + (uint64_t)w * 0x10000;
++		volatile uint32_t *target_a = (volatile uint32_t *)(page_a + 0x800);
++		bool reached_b, reached_a;
++
++		/* the GPU uses `at` on page A (its TLB now knows at -> A) */
++		if (!map_page(at, phys_a)) {
++			break;
++		}
++		as0_update(pt_top_phys, TRANSCFG_AARCH64_4K);
++		if (!run_write_job(page_a, at, "TLB test (0184): a job through the address on page A")) {
++			continue;
++		}
++		/* the entry moved to page B, the way run; on page A the same job again, fresh, its word cleared (what a stale
++		 * TLB entry would run) */
++		(void)map_page(at, phys_b);
++		as0_invalidate(w);
++		as0_update(pt_top_phys, TRANSCFG_AARCH64_4K);
++		{
++			volatile uint32_t *job = (volatile uint32_t *)page_a;
++
++			bzero((void *)page_a, PAGE_SIZE);
++			job[4] = (2u << 1) | 1u | (1u << 16);   /* as run_write_job's: write value, 64-bit, index 1 */
++			job[8] = (uint32_t)(at + 0x800);
++			job[9] = (uint32_t)((at + 0x800) >> 32);
++			job[10] = 6;
++			job[12] = 0xc0ffee01u;
++		}
++		FlushPoC_DcacheRegion(page_a, PAGE_SIZE);
++		reached_b = run_write_job(page_b, at, "TLB test (0184): the same address, the entry moved to page B");
++		FlushPoC_DcacheRegion(page_a, PAGE_SIZE);
++		reached_a = *target_a == 0xc0ffee01u;
++		result[w] = reached_b && !reached_a ? 1 : reached_a && !reached_b ? 0 : -1;
++		printf("SWEET MALI: TLB test (0184), %s: %s\n", names[w],
++		    result[w] == 1 ? "the new page -- the old mapping is forgotten" :
++		    result[w] == 0 ? "the OLD page -- the TLB kept the old mapping" : "neither page (inconclusive)");
++		/* the test address out of the tables (below GPU_ADDRESS_FIRST: never handed out) */
++		sweet_mali_unmap(at, 4096);
++	}
++	tlb_mode = -1;
++	for (int w = 1; w < TLB_WAYS && flush != 0; w++) {
++		if (result[w] == 1 && (tlb_mode < 0 || tlb_mode == 1)) {
++			tlb_mode = w;               /* the first that works, 0183's own only when nothing else does */
++		}
++	}
++	addr_reuse = reuse == 2 || (reuse != 0 && tlb_mode >= 2 && result[0] == 0 && result[1] == 0);
++	printf("SWEET MALI: TLB (0184): %s before each update; GPU addresses %s\n",
++	    tlb_mode >= 0 ? names[tlb_mode] : "nothing", addr_reuse ? "handed out again 30 s after their buffer goes" :
++	    reuse == 0 ? "never handed out again (sweetmalivareuse=0)" :
++	    "never handed out again (the test did not show the stale TLB that a working way fixes)");
++	as0_invalidate(tlb_mode);
++	as0_update(pt_top_phys, TRANSCFG_AARCH64_4K);
++}
++
+ /* What a program wrote to memory the GPU reads: out of the processor's caches. */
+ void
+ sweet_mali_to_memory(const void *start, uint64_t size)
+@@ -1601,6 +1700,7 @@ mali_up(int mode)
+ 	switch (first_jobs()) {
+ 	case 2:
+ 		reached = 6;
++		tlb_test();                     /* 0184 */
+ 		break;
+ 	case 1:
+ 		reached = 5;

@@ -3426,3 +3426,25 @@ shader-compile stutter).
   later (exact size, else split); every address-space update preceded by LOCK(whole space) + FLUSH_MEM (Linux's
   panfrost_mmu_enable sequence); a line every 2048 ranges; boot-args sweetmalivareuse=0 / sweetmaliflush=0.
   payload-metal17 (scripts/mk17.sh), and payload-metal17-noreuse with both off as the way back.
+
+### 2026-12-06 13:45 — air10 observed (air_fetch9, payload-metal17): address reuse breaks the picture; kernel 0184
+- Boot: payload-metal17 (0183 on: GPU addresses reused 30 s after unmap, LOCK 2^64 + FLUSH_MEM before each update) +
+  drop-air10. The user's photos: big black boxes over the home screen, icons and labels misplaced, stale tiles in the
+  lock screen's wallpaper, fine stripes (moire) over the wallpaper, a doubled home indicator, "flashes and blurred,
+  pixelated text" going back home from the App Library.
+- Kernel: 661 chains "ended with status 0x51" (INSTR_INVALID_ENC: an instruction encoding the shader core does not
+  know -- code fetched from the wrong page), "MMU irq 0, fault 0": no page fault, the pages were mapped. 267 of the 404
+  chains are found in the air chain log: window-server fragment chains (828x1792, d25-d46), at low, reused addresses
+  (0xab5f600, 0x10b4f600, ...). The first came ~4 s after the replay started, about 30 s after the first ranges went
+  back to the list. In air8/air9 (no reuse) not one fault: nothing still pointed at a closed buffer.
+- Reading: the GPU went on using old mappings of reused addresses (a stale TLB): 0183's LOCK covered 2^64 bytes, and
+  kbase never locks more than 2^48 (LOCKADDR size field 14..47) -- likely ignored, and the region flush with it.
+- air10's frame timeline (distorted by the faults): 2910 frames, 871 over 20 ms apart (30%): the commit late 144, our
+  encoding 141, the GPU 489, the rest 97. Before the first fault our encoding led (10-29 ms with 13 passes, 45-65 draws).
+- **0184**: tlb_test() at bring-up tries five ways (UPDATE alone, 0183's, LOCK 2^35 + FLUSH_MEM / FLUSH_PT / UNLOCK) on
+  their own addresses (a job through an address on page A, the entry moved to page B, the way, a job again: which page
+  it reached); the first working way runs before every update; addresses are reused only when UPDATE alone and 0183's
+  way reached the old page and that way the new one. Simulated both ways round (a GPU ignoring the 2^64 lock: way 2
+  chosen, reuse on; a GPU whose UPDATE refreshes: reuse off). payload-metal18 when the kernel is in.
+- Meanwhile: payload-metal17-noreuse with drop-air10 tells whether the moire is the Isqr pipelines (air10 draws them
+  again) and gives clean timing.
