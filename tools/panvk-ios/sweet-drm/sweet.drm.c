@@ -1351,6 +1351,81 @@ local_ioctl(unsigned long request, void *arg)
 
 static void map_forget(uint32_t handle);     /* metal8c, below */
 
+/*
+ * air8 (air_fetch7): the kernel's 0182 line at a GPU hang showed AS0 page faults on instruction fetches ("execute",
+ * translation fault, level 3) at the first byte of a 64 KB address slot. Which buffer was there, and when was it made
+ * or closed: the last BO_HISTORY CREATE_BOs and GEM_CLOSEs of this process, with their GPU addresses, for the Metal
+ * driver to copy into its hang file (sweet_drm_bo_history). Times: us of mach_absolute_time, the kernel's lines' clock.
+ */
+#define BO_HISTORY 2048
+static struct { uint64_t us, gpu; uint32_t size, flags, handle; char op; } bo_history[BO_HISTORY];
+static struct { uint64_t gpu; uint32_t size, flags; } bo_info[4096];
+static unsigned long bo_history_at;
+static pthread_mutex_t bo_history_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void
+bo_history_note(char op, uint32_t handle, uint64_t gpu, uint32_t size, uint32_t flags)
+{
+	pthread_mutex_lock(&bo_history_lock);
+	if (op == 'C' && handle < 4096) {
+		bo_info[handle].gpu = gpu;
+		bo_info[handle].size = size;
+		bo_info[handle].flags = flags;
+	} else if (op == 'X' && handle < 4096) {
+		gpu = bo_info[handle].gpu;
+		size = bo_info[handle].size;
+		flags = bo_info[handle].flags;
+		bo_info[handle].gpu = 0;
+	}
+	bo_history[bo_history_at % BO_HISTORY].us = chain_us();      /* the kernel's clock, as its lines */
+	bo_history[bo_history_at % BO_HISTORY].gpu = gpu;
+	bo_history[bo_history_at % BO_HISTORY].size = size;
+	bo_history[bo_history_at % BO_HISTORY].flags = flags;
+	bo_history[bo_history_at % BO_HISTORY].handle = handle;
+	bo_history[bo_history_at % BO_HISTORY].op = op;
+	bo_history_at++;
+	pthread_mutex_unlock(&bo_history_lock);
+}
+
+/* The history as text, oldest first ("C" made, "X" closed; flags: 1 NOEXEC, 2 HEAP), and the buffers alive now. */
+__attribute__((visibility("default"))) size_t sweet_drm_bo_history(char *out, size_t size);
+size_t
+sweet_drm_bo_history(char *out, size_t size)
+{
+	size_t at = 0;
+	int n;
+
+	if (out == NULL || size == 0) {
+		return 0;
+	}
+	out[0] = 0;
+	pthread_mutex_lock(&bo_history_lock);
+	for (unsigned long i = bo_history_at > BO_HISTORY ? bo_history_at - BO_HISTORY : 0; i < bo_history_at; i++) {
+		const unsigned k = i % BO_HISTORY;
+
+		n = snprintf(out + at, size - at, "%c %llu us handle %u gpu %#llx-%#llx size %#x flags %#x\n", bo_history[k].op,
+		    (unsigned long long)bo_history[k].us, bo_history[k].handle, (unsigned long long)bo_history[k].gpu,
+		    (unsigned long long)(bo_history[k].gpu + bo_history[k].size), bo_history[k].size, bo_history[k].flags);
+		if (n < 0 || (size_t)n >= size - at) {
+			break;
+		}
+		at += (size_t)n;
+	}
+	for (unsigned h = 0; h < 4096; h++) {
+		if (bo_info[h].gpu == 0) {
+			continue;
+		}
+		n = snprintf(out + at, size - at, "alive handle %u gpu %#llx-%#llx flags %#x\n", h,
+		    (unsigned long long)bo_info[h].gpu, (unsigned long long)(bo_info[h].gpu + bo_info[h].size), bo_info[h].flags);
+		if (n < 0 || (size_t)n >= size - at) {
+			break;
+		}
+		at += (size_t)n;
+	}
+	pthread_mutex_unlock(&bo_history_lock);
+	return at;
+}
+
 int
 drmIoctl(int fd, unsigned long request, void *arg)
 {
@@ -1474,11 +1549,17 @@ drmIoctl(int fd, unsigned long request, void *arg)
 		}
 		return error == 0 ? 0 : fail(error);
 	}
+	if (number == 0x09 && IOCPARM_LEN(request) >= 4) {
+		bo_history_note('X', *(const uint32_t *)arg, 0, 0, 0);     /* air8 */
+	}
 	error = call(number, arg, IOCPARM_LEN(request));
 	if (number == 0x42) {
 		const uint32_t *r = arg;
 		trace("sweetdrm: CREATE_BO size %#x flags %#x -> err %d, handle %u gpu %#x%08x", before[0], before[1],
 		    error, r[2], r[5], r[4]);
+		if (error == 0) {
+			bo_history_note('C', r[2], ((uint64_t)r[5] << 32) | r[4], before[0], before[1]);   /* air8 */
+		}
 	} else if (error != 0) {
 		trace("sweetdrm: request %#x (%lu bytes) -> err %d", number, (unsigned long)IOCPARM_LEN(request), error);
 	}

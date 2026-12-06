@@ -172,3 +172,22 @@ air7: the GPU reads 64 KB of a uniform buffer at most (panfrost's descriptor), s
 "air7 10s" lines count them. Chain tags add ` p<pool buffers>/<varying pool buffers>`. Kernel patch 0182 prints the
 MMU's and both slots' state when a chain hangs (a page fault stalls the address space and shows as status 0x8 too).
 
+## air8 (after air_fetch7)
+
+air_fetch7 (payload-metal16 = kernel 0182, same abtest): the first air window server ran its whole phase, replay
+included, without a reset (air6's hung from 14 s in); moving 51-54 fps; ~4500 constant buffers every 10 s bound in
+place instead of copied. The last one ran clean through its replay and seven idle minutes, then hung 15 times from
++440 s (AegirPoster and PridePosterExtension had just opened the GPU). Kernel 0182 at every hang: an AS0 page fault,
+translation fault at level 3 on an **instruction fetch**, at the first byte of a 64 KB address slot (0x215a70000,
+0x215c10000 three times, 0x2189e0000 four times, ...), addresses much older than the hung batch's; slot 0 on the air
+fragment chain's first job, slot 1 idle.
+
+Code at the first byte of a buffer is where panfrost puts a draw's blend shader (a 4 KB executable buffer per draw).
+On Bifrost a fragment shader's BLEND for colour target n reads the n-th blend descriptor after the renderer state,
+and panfrost writes as many as the framebuffer has colour buffers; CoreAnimation's pipelines declare two attachments.
+A shader writing a target the framebuffer lacks reads whatever the reused pool memory held: often an older draw's
+"blend shader at X", X a buffer since closed. air8: eight blend descriptors always (those past the framebuffer off),
+executable buffers never closed (`SWEET_AIR_EXEC_EVICT=1`: as before), "air8 10s" lines count the draws that write
+past the framebuffer, and the hang file ends with the shim's buffer history (`sweet_drm_bo_history`: made/closed with
+GPU addresses, on the kernel's clock).
+

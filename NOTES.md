@@ -3373,3 +3373,29 @@ shader-compile stutter).
   (3) kernel 0182: at a hang, MMU irq, AS0 fault status/address, GPU fault, and each slot's chain, JS_HEAD/JS_TAIL and
   status (a page fault stalls AS0 and also shows as status 0x8). payload-metal16 = metal15 + 0182 (scripts/mk16.sh
   once the xnu artifact is in). abtest unchanged from air6.
+
+### 2026-12-06 12:10 — air7 observed (air_fetch7): GPU page faults on instruction fetches; air8
+- Boot: payload-metal16 (kernel 0182) + drop-air7, GPU 823 MHz; abtest "60 base;150 air;90 base;0 air;replay 45 10";
+  phases: base 215, air 286, base 325, air 362.
+- **286** (first air): 0 resets for the whole phase, replay included (air6's first air hung from +14 s). Moving 51-54
+  fps. air7 counters: ~4500 constant buffers a 10 s bound in place (each used to be a copy of up to 255 KB out of
+  write-combined memory), 20-35 uploaded 64 KB (unaligned).
+- **362**: clean through its replay and seven idle minutes; first hang at +440.2 s (AegirPoster opened at +425.6 s,
+  PridePosterExtension five times from +429 s), then +487.7, +547.7, +607.6, +667.6 (once a minute) and 9 more at
+  +690..+731 s: 15. Batches: 828x1792 load passes, d12-d44, pool "p1/1" (the big pools are gone, the hangs are not).
+- **0182 at every hang**: MMU irq 0x1 (AS0 page fault), AS0 fault status 0x1c3 / 0x20001c3 = translation fault level
+  3, access 1 = instruction fetch, at 0x215a70000, 0x215ac0000, 0x215b30000, 0x215b90000, 0x215c10000 (3 times),
+  0x218430000, 0x215b00000, 0x2189e0000 (4 times): all the first byte of a 64 KB slot, all much older than the hung
+  batches (0x2a8c..., 0x315...); GPU fault 0; slot 0 runs the air fragment chain, on its first job; slot 1 idle.
+- Reading: the GPU fetched code from the start of a buffer that is no longer mapped (GPU addresses are never handed
+  out twice). Code at offset 0 of a buffer: a draw's blend shader (panfrost puts each in a 4 KB executable buffer).
+  Bifrost's BLEND for colour target n reads the n-th blend descriptor after the renderer state; panfrost writes
+  nr_cbufs of them (pan_cmdstream.c); CoreAnimation's pipelines declare two attachments ("A2", some write only
+  attachment 1). A shader writing a target the framebuffer lacks reads stale pool memory: an older draw's blend
+  descriptor pointing at a blend-shader buffer closed since (panfrost's cache closes buffers unused for 2 s: after
+  an idle minute, after the 2 s hang frames). Fits: the old addresses, offset 0, the same address on consecutive
+  frames, the first faults after idle time.
+- **air8**: (1) eight blend descriptors per draw on Bifrost, the ones past the framebuffer "off"; (2) panfrost keeps
+  executable buffers for the process's life (SWEET_AIR_EXEC_EVICT=1: closed as before); (3) "air8 10s" lines: draws
+  whose fragment shader writes past the framebuffer; (4) sweet-drm keeps the last 2048 CREATE_BO/GEM_CLOSE with GPU
+  addresses (kernel clock) plus the live buffers, copied into the hang file. Kernel unchanged (payload-metal16).

@@ -55,6 +55,11 @@
  * 6. air7 (air_fetch6: all 10 hung batches had a batch pool past 64 KB, from constant buffers uploaded whole): the library
  *    binds such a buffer in place or uploads 64 KB (patch-air.py); "air7 10s" lines count them.
  *
+ * 7. air8 (air_fetch7: kernel 0182 showed AS0 page faults on instruction fetches at the first byte of a 64 KB slot): panfrost
+ *    writes eight blend descriptors (a shader writing a target past the framebuffer's read stale pool memory: an old
+ *    blend shader's address) and keeps executable buffers; "air8 10s" lines count such draws; the hang file adds the
+ *    shim's buffer history (sweet_drm_bo_history). All in patch-air.py and sweet-drm.
+ *
  * Every 10 s a line "air3 10s: ..." in sweetair.log: commits, what was cleaned and in how long, what was left to the
  * kernel, and the kept threads' calls; "air4 10s: ..." the guard's and the invalidation's.
  */
@@ -612,6 +617,29 @@ write_hang(const std::string &text)
 		}
 		fclose(in);
 	}
+
+	/* air8: the shim's last CREATE_BOs and GEM_CLOSEs with their GPU addresses (the kernel's 0182 line names a fault
+	 * address: which buffer was there, made or closed when) */
+	static size_t (*history)(char *, size_t);
+	static bool looked;
+
+	if (!looked) {
+		looked = true;
+		history = (size_t (*)(char *, size_t))dlsym(rwm_air()->handle, "sweet_drm_bo_history");
+	}
+	if (history != nullptr) {
+		const size_t room = 512 << 10;
+		char *text = (char *)malloc(room);
+
+		if (text != nullptr) {
+			const size_t got = history(text, room);
+
+			fprintf(out, "\nthis process's buffers (sweet-drm, air8: C made, X closed, alive; flags 1 NOEXEC 2 HEAP; us "
+				     "of the kernel's clock):\n");
+			fwrite(text, 1, got, out);
+			free(text);
+		}
+	}
 	fclose(out);
 	chmod(path, 0666);
 	rwm_print("air6: a hung command buffer's passes and chains: %s\n", path);
@@ -686,6 +714,27 @@ report_maybe(void)
 			  capped - ubo_capped, largest >> 10);
 		ubo_in_place = in_place;
 		ubo_capped = capped;
+	}
+
+	/* air8: draws whose fragment shader writes a colour target past the framebuffer's (patch-air.py, pan_cmdstream.c:
+	 * their blend descriptor was whatever the pool memory held before air8) */
+	static void (*blend_stats)(unsigned long *, unsigned long *);
+	static bool blend_looked;
+	static unsigned long blend_draws, blend_beyond;
+
+	if (!blend_looked) {
+		blend_looked = true;
+		blend_stats = (void (*)(unsigned long *, unsigned long *))dlsym(rwm_air()->handle, "sweet_air_blend_stats");
+	}
+	if (blend_stats != nullptr) {
+		unsigned long draws, beyond;
+
+		blend_stats(&draws, &beyond);
+		rwm_print("air8 %.0fs: %lu draws, %lu of them with a fragment shader writing a colour target past the "
+			  "framebuffer's (now an \"off\" blend descriptor there, before air8 stale pool memory)\n", secs,
+			  draws - blend_draws, beyond - blend_beyond);
+		blend_draws = draws;
+		blend_beyond = beyond;
 	}
 }
 

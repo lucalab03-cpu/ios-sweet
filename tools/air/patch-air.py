@@ -354,6 +354,114 @@ bind_stage(struct rwa_device *device, enum pipe_shader_type stage,
             cb.buffer_size = (unsigned)want;
 """)
 
+    # air8: kernel 0182's line at every hang of air_fetch7: an AS0 page fault on an instruction fetch (translation fault,
+    # level 3) at the first byte of a 64 KB address slot -- where a buffer starts, and where panfrost puts the first
+    # blend shader of a draw (a 4 KB executable buffer each) or a shader bigger than its 4 KB slab. A GPU address is
+    # never handed out twice, so a code address that is not mapped any more is a buffer that was closed while something
+    # still ran or was about to run its code. panfrost's cache closes a buffer unused for 2 s; executable ones are now
+    # kept (and reused) for the process's life instead: the GPU cannot fetch code from a closed buffer. A few MB at most
+    # (blend shaders reuse them through the cache). SWEET_AIR_EXEC_EVICT=1: closed as before.
+    bo = os.path.join(tree, 'src/gallium/drivers/panfrost/pan_bo.c')
+    sub_once(bo, "#include <stdio.h>\n", "#include <stdio.h>\n#include <stdlib.h>    /* ios-sweet (air8): getenv */\n")
+    sub_once(bo, """      if (time.tv_sec - entry->last_used <= 2)
+         break;
+""", """#ifdef SWEET_IOS
+      /* ios-sweet (patch-air.py, air8): executable buffers stay (the GPU fetched code from a closed one) */
+      static int exec_evict = -1;
+      if (exec_evict < 0) {
+         const char *e = getenv("SWEET_AIR_EXEC_EVICT");
+         exec_evict = e != NULL && e[0] == '1';
+      }
+      if ((entry->flags & PAN_BO_EXECUTE) && !exec_evict)
+         continue;
+#endif
+      if (time.tv_sec - entry->last_used <= 2)
+         break;
+""")
+
+    # air8: where such a code address can come from. On Bifrost a fragment shader's BLEND instruction for render target
+    # n reads the n-th blend descriptor after the renderer state, and panfrost emits as many as the framebuffer has
+    # colour buffers. CoreAnimation's pipelines declare two colour attachments ("A2" in nearly every label; air4's blend
+    # lines: some write only attachment 1). A shader writing a target past the framebuffer's last one makes the GPU read
+    # a descriptor panfrost never wrote: whatever an earlier batch left in that pool memory, often an earlier draw's
+    # blend descriptor -- "blend shader at <a 4 KB executable buffer, offset 0>" -- long since closed: an instruction
+    # fetch fault at the first byte of a 64 KB slot, the GPU stalled. Eight descriptors always (Bifrost has eight
+    # targets), the ones past the framebuffer's off; counted for the driver's 10 s line (sweet_air_blend_stats).
+    cs = os.path.join(tree, 'src/gallium/drivers/panfrost/pan_cmdstream.c')
+    sub_once(cs, """   unsigned rt_count = MAX2(ctx->pipe_framebuffer.nr_cbufs, 1);
+
+   xfer =
+      pan_pool_alloc_desc_aggregate(&batch->pool.base, PAN_DESC(RENDERER_STATE),
+                                    PAN_DESC_ARRAY(rt_count, BLEND));
+#endif
+""", """   unsigned rt_count = MAX2(ctx->pipe_framebuffer.nr_cbufs, 1);
+#if defined(SWEET_IOS) && PAN_ARCH >= 6
+   /* ios-sweet (patch-air.py, air8): a descriptor for each of the eight targets a shader may write */
+   const unsigned rt_alloc = MAX2(rt_count, 8);
+#else
+   const unsigned rt_alloc = rt_count;
+#endif
+
+   xfer =
+      pan_pool_alloc_desc_aggregate(&batch->pool.base, PAN_DESC(RENDERER_STATE),
+                                    PAN_DESC_ARRAY(rt_alloc, BLEND));
+#endif
+""")
+    sub_once(cs, """#if PAN_ARCH >= 5
+   panfrost_emit_blend(batch, xfer.cpu + pan_size(RENDERER_STATE),
+                       blend_shaders);
+#endif
+
+   return xfer.gpu;
+}
+""", """#if PAN_ARCH >= 5
+   panfrost_emit_blend(batch, xfer.cpu + pan_size(RENDERER_STATE),
+                       blend_shaders);
+#endif
+#if defined(SWEET_IOS) && PAN_ARCH >= 6
+   for (unsigned i = MAX2(batch->key.nr_cbufs, 1); i < rt_alloc; ++i) {
+      struct mali_blend_packed *off =
+         xfer.cpu + pan_size(RENDERER_STATE) + i * pan_size(BLEND);
+
+      pan_pack(off, BLEND, cfg) {
+         cfg.enable = false;
+         cfg.internal.mode = MALI_BLEND_MODE_OFF;
+      }
+   }
+#if PAN_ARCH == 7
+   {
+      const uint64_t written = ss->info.outputs_written >> FRAG_RESULT_DATA0;
+
+      __atomic_fetch_add(&sweet_blend_draws, 1, __ATOMIC_RELAXED);
+      if (rt_count < 64 && (written >> rt_count) != 0)
+         __atomic_fetch_add(&sweet_blend_beyond, 1, __ATOMIC_RELAXED);
+   }
+#endif
+#endif
+
+   return xfer.gpu;
+}
+""")
+    sub_once(cs, """static uint64_t
+panfrost_emit_frag_shader_meta(struct panfrost_batch *batch)
+{
+""", """#if defined(SWEET_IOS) && PAN_ARCH == 7
+/* ios-sweet (patch-air.py, air8): draws, and draws whose fragment shader writes a target past the framebuffer's */
+static unsigned long sweet_blend_draws, sweet_blend_beyond;
+__attribute__((visibility("default"))) void sweet_air_blend_stats(unsigned long *draws, unsigned long *beyond);
+void
+sweet_air_blend_stats(unsigned long *draws, unsigned long *beyond)
+{
+   *draws = __atomic_load_n(&sweet_blend_draws, __ATOMIC_RELAXED);
+   *beyond = __atomic_load_n(&sweet_blend_beyond, __ATOMIC_RELAXED);
+}
+#endif
+
+static uint64_t
+panfrost_emit_frag_shader_meta(struct panfrost_batch *batch)
+{
+""")
+
     # air6: each batch panfrost sends is tagged in the shim's chain log ("jc <address> fragment air b<seq> WxH f<format>
     # d<draws>", air7: " p<pool buffers>/<varying pool buffers>"), so the kernel's "chain 0x... did not end" names the pass; the driver copies the log's tail when a
     # command buffer hangs (tools/air/sweet_air_worker.cpp)
