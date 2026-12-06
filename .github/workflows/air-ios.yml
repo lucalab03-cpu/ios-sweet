@@ -179,7 +179,8 @@ jobs:
           codesign -s - --force out/usr/local/lib/libsweet-air.dylib out/usr/local/lib/libsweet-air-metal.dylib \
             out/usr/local/bin/mtltest out/usr/local/bin/mtltest-air out/usr/local/bin/mtltest-airqc
           # who gets the air driver (SweetMTLDriver reads it; metal.allow stays as it is on the phone)
-          printf 'mtltest-air\nmtltest-airqc\n' > out/var/sweet/air.allow
+          # air9: backboardd on air at every boot (air_fetch7_1, the air8 round: 0 GPU resets in a whole boot, 53-56 fps moving; metal2 25-32)
+          printf 'backboardd.orig\nmtltest-air\nmtltest-airqc\n' > out/var/sweet/air.allow
           # air4: pipelines whose draws are not rasterized on air (they hang the GPU)
           cp tools/air/air-quarantine.txt out/var/sweet/air-quarantine
           cp hk/LICENSES/MIT.txt out/usr/local/share/sweet/air/LICENSE-hakios-MIT.txt
