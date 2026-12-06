@@ -106,6 +106,10 @@ jobs:
             grep -q " $s\$" obj/air-exports.txt || { echo "::error::libsweet-air does not export $s"; exit 1; }
           done
           echo "::notice::libsweet-air exports $(grep -c ' _rwa_' obj/air-exports.txt) rwa_ calls"
+          grep -q " _sweet_drm_bo_history\$" obj/air-exports.txt && echo "::notice::libsweet-air exports sweet_drm_bo_history (air8)" \
+            || echo "::warning::libsweet-air does not export sweet_drm_bo_history: hang files without the buffer history"
+          grep -q " _sweet_air_blend_stats\$" obj/air-exports.txt && echo "::notice::libsweet-air exports sweet_air_blend_stats (air8)" \
+            || echo "::warning::libsweet-air does not export sweet_air_blend_stats: no air8 10 s blend counts"
           nm -u "$L" | grep -E "hakios|sweet" || true
           cp "$L" symbols/libsweet-air.unstripped.dylib
           strip -x "$L"
