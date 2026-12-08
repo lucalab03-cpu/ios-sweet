@@ -4,13 +4,13 @@
 # air_fetch3 (and air_fetch2's airsync phase): its first draws left a fragment chain running until the kernel reset the
 # GPU, every frame again (42 resets, 0.3 frames a second); fixed_vert_lph_spc / fixed_frag_lph_cph with the constants
 # of ...TmuaA2Xhfn_Isrc_Isqr, which draws. Its NIR is written to /var/tmp/sweetair-nir-*.txt when it is built.
-com.apple.coreanimation.draw.PBGRABsovXm_TmuaA2Xhf_Ixrg_Isqr
+# (air12: no longer quarantined) com.apple.coreanimation.draw.PBGRABsovXm_TmuaA2Xhf_Ixrg_Isqr
 #
 # air5 (air_fetch4): with that one quarantined, 24 command buffers still took 2 s (a GPU reset each) in two window
 # servers; every one of them drew the other "Isqr" pipelines (PBGRABsovXm_TmuaA2Xhf_Isrc_Isqr, ..._TmuaA2Xhfn_Isrc_Isqr,
 # ..._TmuaA2S1Xhf_Isrc_Isqr, PBGRABsapXm_TmuaA2S1Xhf_Ixrg_Isqr), which finish on other frames: the hang depends on what
 # they draw. The whole family until the shader is understood ("*TEXT": every label containing TEXT).
-*_Isqr
+# (air12: no longer quarantined) *_Isqr
 #
 # air10 (air_fetch7, kernel 0182): the hangs were the GPU fetching code from closed buffers, through blend descriptors
 # panfrost never wrote (a shader writing a colour target past the framebuffer's: stale pool memory). air8 writes them;
@@ -21,4 +21,12 @@ com.apple.coreanimation.draw.PBGRABsovXm_TmuaA2Xhf_Ixrg_Isqr
 # translation fault (level 2) on an instruction fetch at the same address, 0x6970000 -- inside the window server's
 # 128 MB tiler heap, past its 32 MB of backing. Not the stale blend descriptors (air8 holds). Back in quarantine; their
 # NIR is dumped (/var/tmp/sweetair-nir-*) for the next look.
-
+#
+# air12 (air_fetch11, kernel 0185): the hangs blamed on the Isqr pipelines were blend shaders in another 4 GB than
+# their fragment shader. Bifrost's BLEND descriptor holds only the low 32 bits of a blend shader's address; the GPU
+# takes the upper 32 from the fragment shader's. With the Isqr pipelines quarantined air_fetch11 still hung 23 times,
+# each an instruction fetch at 0x185e0000, 24 ms after a blend shader was made at 0x1185e0000 (and air_fetch10's
+# 0x6970000 inside the tiler heap fits the same). It happens only once the GPU addresses pass 4 GB, minutes into a
+# boot: why the first window server of a boot looked clean (air2-air5) and later ones hung. Kernel 0185 gives
+# executable buffers their own 4 GB, patch-air.py turns off any target whose blend shader still differs. Nothing is
+# quarantined now; a label line here (or "*TEXT") puts a pipeline back.

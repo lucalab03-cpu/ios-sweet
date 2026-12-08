@@ -3464,3 +3464,61 @@ shader-compile stutter).
 - **air11**: the shipped quarantine (Isqr) applies without the guard; the guard (new-pipeline waits) and its learned
   lists only with SWEET_AIR_GUARD; up to 4 quarantined pipelines' NIR dumped; the two air libraries' load addresses
   printed once ("air11: images"), for the PRF samples of the next look at the encoding cost.
+
+### 2026-12-08 10:30 — air11 observed (air+fetch11, payload-metal18): the hangs are blend shaders past 4 GB; air12
+- Boot 835C52D2: payload-metal18 (kernel 0184) + drop-air11 (abtest.drop-air11 written 2026-12-06 12:58), backboardd.orig
+  pid 55 on air ("air11: images": libsweet-air 0x10c92c000, libsweet-air-metal 0x10a584000).
+- **0184's TLB test**: all five ways (UPDATE alone, LOCK 2^64 + FLUSH_MEM, LOCK 2^35 + FLUSH_MEM / FLUSH_PT / UNLOCK)
+  reached the new page; "LOCK 2^35 + FLUSH_MEM before each update; GPU addresses never handed out again (the test did
+  not show the stale TLB that a working way fixes)". The bring-up test does not reproduce air_fetch9's 0x51.
+- **23 GPU hangs** (kernel 819-876 s; backboardd's buffers from 759 s), every one with 0182: MMU irq 0x1, AS0 fault
+  0x1c2 / 0x20001c2 (translation fault **level 2**, instruction fetch) at **0x185e0000**; slot 0 on an air fragment
+  chain (828x1792, f54, d36-d42, p1/1), slot 1 idle. (log-area's other fault lines, 0x1c3 at 0x2189e0000 /
+  0x218430000 / 0x215b00000, are an older boot's: the area is a ring, this boot runs from its "SWEET FB: AppleCLCD" line.)
+- **Cause, from the hang file's buffer history** (sweet-drm, 638 ranges): backboardd's first buffer above 4 GB at
+  813.7 s (h678, 0x1000f0000); **h715, a 4 KB executable buffer (flags 0) at 0x1185e0000, made at 819.461 s**; the first
+  hung chain started at 819.485 s. 0x185e0000 is that address without its upper 32 bits. Bifrost's BLEND descriptor
+  holds only the low 32 bits of a blend shader's address (and of its return); the GPU takes the upper 32 from the
+  fragment shader's. Mesa relies on it (pan_cmdstream.c panfrost_emit_blend: "The blend shader's address needs to be at
+  the same top 32 bit as the fragment shader. TODO: Ensure that's always the case." -- an assert, gone in release
+  builds); Linux's panfrost meets it because its GPU address space ends at 4 GB ("4G enough for now"); kbase keeps
+  executable memory in an EXEC_VA zone of at most 4 GB. Ours is one 32 GB space for every process, never reused: some
+  minutes into a boot (here 13.5) new executable buffers land above 4 GB while older shaders are below. Explains, with
+  one cause: "only the first air window server of a boot is clean" (air2-air5: later ones ran past 4 GB); the "Isqr"
+  hangs "by content" (draws with blend shaders: the quarantine never helped, air11 hung with it on); air10-noreuse's
+  0x6970000 (likely a blend shader at 0x106970000 -- not checked, air_fetch10 is not here); air7's level-3 faults at old
+  0x2_xxxx addresses possibly too (not checked) -- air8's eight descriptors and kept executable buffers may have only
+  made it rarer. air_fetch9's 0x51 with 0183's reuse may be the same thing landing on mapped data (no fault, invalid
+  encoding) rather than a stale TLB: open.
+- 0x219f0000-0x21a00000 given to h241 (closed 779.46 s) and again to h333 (780.72 s): 0173's kept buffers (per client,
+  same size, still mapped, zeroed), not 0183's reuse. 0173 matched by size only: an executable request could get a
+  data buffer's address and the other way round (fixed in 0185).
+- Quarantine on (air11): 5329 draws not rasterized in the boot. Frames (air10 lines, pid 55): 1567, 409 over 20 ms
+  apart (26%): commit late 58, our encoding 199, the GPU 151 (hang frames included). Kernel calls: up to ~13000
+  SUBMITs / 10 s on the render thread, ~0.2 ms each with the ahead-limit waits (sweetmaliahead=64) inside.
+- **air12** (one boot, three changes):
+  1. **Kernel 0185** (xnu/patches/0185-mt6768-mali-exec-window.patch): buffers made without PANFROST_BO_NOEXEC get
+     addresses from 0x700000000-0x800000000 (one 4 GB-aligned block: every blend shader shares its fragment shader's
+     upper 32 bits), none across a 16 MB boundary (Linux's panfrost_gem.c: "Executable buffers cannot cross a 16MB
+     boundary as the program counter is 24-bits"); everything else from below 0x700000000 (28 GB). 0173's kept buffers
+     go only to a CREATE_BO of the same kind, 0183's reuse takes ranges from the same part. Window used up (65536
+     ranges): executable buffers from the rest again, with a line. Lines: "the first executable buffer at 0x700000000
+     (0185 ...)", the 2048-range line ends "executable (0185): N MB of 4096, M ranges". Allocator tested on the build
+     machine (extracted with stubs: window, 16 MB rule, fallback, reuse by part); the patch applies after 0001-0184
+     (the rebuilt sweet_mali.c / SweetMali.cpp match the series' blob ids af47759 / 1075eca). payload-metal19 =
+     repayload payload-metal18 + that kernel, `--expect "0185: executable buffers"`.
+  2. **patch-air.py (air12)**: in panfrost_emit_frag_shader_meta (v7) every blend shader is compared with the fragment
+     shader's upper 32 bits; where they differ (an older kernel) that target's descriptor is "off" instead of a GPU
+     hang. sweet_air_exec_stats -> "air12 10s: N draws with a blend shader, M of them in another 4 GB ..." and once
+     "air12: the first blend shader at 0x..., its fragment shader at 0x...: the same 4 GB" (0x7........ with 0185).
+  3. **air-quarantine.txt** empty (comments only): the Isqr draws are back (possibly the missing Control Center glyphs
+     and battery outline of air3's photos: to be seen).
+- Round plan: upload; xnu.yml and air-ios.yml by hand (runner macos-15-intel; cancel the push-started twins);
+  drop-metal.yml with metal2_run = the last green metal2 run, air_run = the new air-ios run, panvk_run empty (the
+  phone's stays), abtest "0 air;replay 45 10", name drop-air12; payload-metal19 as above. Boot payload-metal19 +
+  drop-air12 and use the phone **at least 20 minutes** (past the 13.5 minutes at which air11's boot crossed 4 GB:
+  apps, widget page, Control Center, switcher, posters) before the fetch. Read: "first executable buffer" line;
+  "did not end in 2000 ms" and 0182 fault lines (expected none on instruction fetch); "air12 10s" (M = 0) and the
+  first-blend line (0x7....... both); air10 late-frame counts; photos of Control Center / battery / switcher.
+- Next after air12: GPU addresses still run out (data 28 GB, never reused; posters ~265 MB of heap VA a start) -- reuse
+  for data ranges with 0185's split, or smaller heap reservations; then the encoding cost (~0.2 ms a draw).

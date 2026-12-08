@@ -436,6 +436,37 @@ bind_stage(struct rwa_device *device, enum pipe_shader_type stage,
       if (rt_count < 64 && (written >> rt_count) != 0)
          __atomic_fetch_add(&sweet_blend_beyond, 1, __ATOMIC_RELAXED);
    }
+   /* ios-sweet (patch-air.py, air12): the BLEND descriptor holds the low 32 bits of a blend shader's address, the GPU
+    * takes the upper 32 from the fragment shader's (panfrost_emit_blend asserts it, release builds do not). In another
+    * 4 GB the GPU fetches code elsewhere and hangs (air_fetch11: 23 times). Kernel 0185 gives executable buffers one
+    * 4 GB; under an older kernel such a target is turned off instead of hanging the GPU. Counted for the 10 s line. */
+   {
+      bool with_shader = false;
+
+      for (unsigned i = 0; i < rt_count && i < PIPE_MAX_COLOR_BUFS; ++i) {
+         if (blend_shaders[i] == 0)
+            continue;
+         with_shader = true;
+
+         uint64_t none = 0;
+
+         if (__atomic_compare_exchange_n(&sweet_exec_first_blend, &none, blend_shaders[i], false, __ATOMIC_RELAXED,
+                                         __ATOMIC_RELAXED))
+            __atomic_store_n(&sweet_exec_first_fs, ss->bin.gpu, __ATOMIC_RELAXED);
+         if (ss->bin.bo != NULL && (blend_shaders[i] >> 32) != (ss->bin.gpu >> 32)) {
+            struct mali_blend_packed *off =
+               xfer.cpu + pan_size(RENDERER_STATE) + i * pan_size(BLEND);
+
+            pan_pack(off, BLEND, cfg) {
+               cfg.enable = false;
+               cfg.internal.mode = MALI_BLEND_MODE_OFF;
+            }
+            __atomic_fetch_add(&sweet_exec_split, 1, __ATOMIC_RELAXED);
+         }
+      }
+      if (with_shader)
+         __atomic_fetch_add(&sweet_exec_blend_draws, 1, __ATOMIC_RELAXED);
+   }
 #endif
 #endif
 
@@ -454,6 +485,21 @@ sweet_air_blend_stats(unsigned long *draws, unsigned long *beyond)
 {
    *draws = __atomic_load_n(&sweet_blend_draws, __ATOMIC_RELAXED);
    *beyond = __atomic_load_n(&sweet_blend_beyond, __ATOMIC_RELAXED);
+}
+
+/* ios-sweet (patch-air.py, air12): draws with a blend shader, those whose blend shader is in another 4 GB than the
+ * fragment shader (that target turned off), and the first blend shader's address with its fragment shader's */
+static unsigned long sweet_exec_blend_draws, sweet_exec_split;
+static uint64_t sweet_exec_first_blend, sweet_exec_first_fs;
+__attribute__((visibility("default"))) void sweet_air_exec_stats(unsigned long *blend_draws, unsigned long *split,
+                                                                 uint64_t *first_blend, uint64_t *first_fs);
+void
+sweet_air_exec_stats(unsigned long *blend_draws, unsigned long *split, uint64_t *first_blend, uint64_t *first_fs)
+{
+   *blend_draws = __atomic_load_n(&sweet_exec_blend_draws, __ATOMIC_RELAXED);
+   *split = __atomic_load_n(&sweet_exec_split, __ATOMIC_RELAXED);
+   *first_blend = __atomic_load_n(&sweet_exec_first_blend, __ATOMIC_RELAXED);
+   *first_fs = __atomic_load_n(&sweet_exec_first_fs, __ATOMIC_RELAXED);
 }
 #endif
 

@@ -214,3 +214,31 @@ times on the kernel's clock); (3) kernel 0183: GPU addresses handed out again 30
 and the whole address space locked and flushed (FLUSH_MEM) before each update (payload-metal17; payload-metal17-noreuse
 has sweetmalivareuse=0 sweetmaliflush=0).
 
+
+## air11 (after air_fetch10, payload-metal17-noreuse)
+
+air_fetch10: with the Isqr pipelines drawn the GPU hung 35 times, each an AS0 translation fault (level 2) on an
+instruction fetch at 0x6970000. air11: the shipped quarantine applies without the guard, up to 4 quarantined
+pipelines' NIR dumped, the two libraries' load addresses printed once ("air11: images").
+
+## air12 (after air_fetch11, payload-metal18 + drop-air11)
+
+air_fetch11: the Isqr pipelines quarantined (5329 draws not rasterized) and still **23 GPU hangs**, each an AS0
+translation fault (level 2) on an instruction fetch at **0x185e0000**. The window server's buffer history (sweet-drm,
+in the hang file) has a 4 KB *executable* buffer at **0x1185e0000**, made at 819.46 s; the first hung chain started at
+819.49 s. Bifrost's BLEND descriptor holds only the low 32 bits of a blend shader's address and the GPU takes the upper
+32 from the fragment shader's (Mesa, pan_cmdstream.c `panfrost_emit_blend`: "The blend shader's address needs to be at
+the same top 32 bit as the fragment shader. TODO: Ensure that's always the case."). Linux's panfrost never meets the
+case (its GPU address space ends at 4 GB); kbase keeps executable memory in a 4 GB EXEC_VA zone. Ours is one 32 GB
+space for every process, never reused: past 4 GB (here at 813 s) a new blend shader and an older fragment shader
+differ in the upper bits, and the GPU fetches code at the wrong address. That is why the first window server of a boot
+looked clean (air2-air5) and later ones hung "by content" (draws with blend shaders), and why air11's quarantine did not
+help.
+
+air12: (1) kernel **0185**: buffers made without PANFROST_BO_NOEXEC get addresses from 0x700000000-0x800000000 (one
+4 GB, the same upper 32 bits), none across a 16 MB boundary (Linux's panfrost: the program counter is 24 bits);
+everything else below (payload-metal19); (2) patch-air.py: every draw's blend shaders are checked against the fragment
+shader's upper 32 bits; where they differ (an older kernel) that target is turned off instead of hanging the GPU;
+"air12 10s" lines count draws with blend shaders and those turned off, "air12: the first blend shader at 0x..."
+says where they are (0x7........ with 0185); (3) `air-quarantine.txt` empty again (comments only): the Isqr draws are
+back on screen.

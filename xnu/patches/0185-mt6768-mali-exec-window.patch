@@ -1,0 +1,256 @@
+Patch 0185 (air_fetch11): executable buffers from their own 4 GB; none across 16 MB.
+
+On Bifrost a BLEND descriptor holds only the low 32 bits of its blend shader's address (and of the return into the
+fragment shader); the GPU takes the upper 32 from the fragment shader's. Mesa relies on it (pan_cmdstream.c,
+panfrost_emit_blend: "The blend shader's address needs to be at the same top 32 bit as the fragment shader. TODO:
+Ensure that's always the case."); Linux's panfrost meets it because its GPU address space ends at 4 GB, kbase keeps
+executable memory in an EXEC_VA zone of at most 4 GB. Ours is 32 GB with one counter for every process: air_fetch11's
+window server made a 4 KB executable buffer (a blend shader) at 0x1185e0000 at 819.46 s, and from 819.49 s on the GPU
+hung 23 times, each an AS0 translation fault (level 2) on an instruction fetch at 0x185e0000 -- the same address
+without its upper bits. Buffers made without PANFROST_BO_NOEXEC now get addresses from 0x700000000-0x800000000 (all
+the same upper 32 bits), everything else from below 0x700000000; no executable range crosses a 16 MB boundary (Linux's
+panfrost_gem.c: the program counter is 24 bits). 0173's kept buffers go only to a CREATE_BO of the same kind; 0183's
+reuse takes ranges from the same part. When the 4 GB are used up (65536 ranges), executable buffers come from the rest
+again, with a line. Lines: "the first executable buffer at 0x700000000 (0185 ...)" and the 2048-range line's
+"executable (0185): N MB of 4096".
+
+diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
+index af47759..7bdf9d1 100644
+--- a/bsd/dev/sweet_mali.c
++++ b/bsd/dev/sweet_mali.c
+@@ -345,6 +345,9 @@ first_jobs(void)
+ #define JS0                 0x1800u         /* fragment jobs; everything else goes to slot 1 */
+ #define GPU_ADDRESS_FIRST   0x01000000ull
+ #define GPU_ADDRESS_END     (1ull << 35)
++/* Patch 0185: executable buffers from the last 4 GB of the 32 GB (one 4 GB-aligned block), the rest below it */
++#define EXEC_ADDRESS_FIRST  (GPU_ADDRESS_END - (4ull << 30))
++#define EXEC_SPAN           (16ull << 20)   /* no executable buffer across a multiple of this (Linux's panfrost) */
+ 
+ static LCK_GRP_DECLARE(mali_lock_group, "sweet.mali");
+ /* The page tables and the address counter. */
+@@ -352,6 +355,7 @@ static LCK_MTX_DECLARE(mali_lock, &mali_lock_group);
+ /* Held while a job runs and while the address space is rewritten; taken before mali_lock, never after. */
+ static LCK_MTX_DECLARE(mali_job_lock, &mali_lock_group);
+ static uint64_t next_address = GPU_ADDRESS_FIRST;
++static uint64_t next_exec = EXEC_ADDRESS_FIRST;        /* 0185 */
+ 
+ bool
+ sweet_mali_ready(void)
+@@ -441,6 +445,44 @@ static struct {
+ static uint32_t addr_free_count;
+ static uint64_t addr_made, addr_reused, addr_reused_bytes;
+ static int addr_reuse;                      /* 0184: set by tlb_test() at bring-up, off until then */
++static uint64_t exec_made;                  /* 0185: executable ranges handed out from their own 4 GB */
++static bool exec_full_said;                 /* 0185: those 4 GB used up, said once */
++
++/*
++ * Patch 0185 (air_fetch11): executable buffers -- made without PANFROST_BO_NOEXEC -- from their own 4 GB. On Bifrost a
++ * BLEND descriptor holds only the low 32 bits of its blend shader's address (and of the return into the fragment
++ * shader): the GPU takes the upper 32 from the fragment shader's. Mesa relies on it (pan_cmdstream.c,
++ * panfrost_emit_blend: "The blend shader's address needs to be at the same top 32 bit as the fragment shader. TODO:
++ * Ensure that's always the case."), and Linux's panfrost meets it because its address space ends at 4 GB; kbase keeps
++ * executable memory in an EXEC_VA zone of at most 4 GB. Ours is 32 GB with one counter for every process, so after
++ * some minutes new buffers are above 4 GB while older shaders are below: air_fetch11's window server made a 4 KB
++ * executable buffer (a blend shader) at 0x1185e0000 at 819.46 s, and from 819.49 s on the GPU hung 23 times, each an
++ * AS0 translation fault (level 2) on an instruction fetch at 0x185e0000 -- the same address without its upper bits.
++ * Executable ranges now come from 0x700000000-0x800000000, all with the same upper 32 bits, the rest from below
++ * 0x700000000. No executable range crosses a 16 MB boundary (Linux's panfrost_gem.c: the program counter is 24 bits).
++ * When those 4 GB are used up (65536 ranges of 64 KB), executable buffers come from the rest again, with a line.
++ */
++static bool
++exec_crosses(uint64_t address, uint64_t reserved)
++{
++	return reserved <= EXEC_SPAN && address / EXEC_SPAN != (address + reserved - 1) / EXEC_SPAN;
++}
++
++/* With mali_lock held (0185): `reserved` bytes of new executable addresses; 0: the 4 GB are used up. */
++static uint64_t
++exec_address(uint64_t reserved)
++{
++	uint64_t address = next_exec;
++
++	if (exec_crosses(address, reserved)) {
++		address = (address + EXEC_SPAN) & ~(EXEC_SPAN - 1);     /* from the next 16 MB boundary */
++	}
++	if (address + reserved > GPU_ADDRESS_END) {
++		return 0;
++	}
++	next_exec = address + reserved;
++	return address;
++}
+ 
+ static uint64_t
+ addr_reserved(uint64_t size)
+@@ -448,16 +490,19 @@ addr_reserved(uint64_t size)
+ 	return (size + 0xffff) & ~0xffffull;
+ }
+ 
+-/* With mali_lock held: a freed range of `reserved` bytes, freed ADDR_REUSE_SECS ago or more; 0: none. */
++/* With mali_lock held: a freed range of `reserved` bytes, freed ADDR_REUSE_SECS ago or more, executable or not as
++ * asked (0185: from the same part of the space); 0: none. */
+ static uint64_t
+-addr_take(uint64_t reserved)
++addr_take(uint64_t reserved, bool exec)
+ {
+ 	uint64_t now = mach_absolute_time(), age, address;
+ 	int32_t fit = -1;
+ 
+ 	nanoseconds_to_absolutetime((uint64_t)ADDR_REUSE_SECS * NSEC_PER_SEC, &age);
+ 	for (uint32_t i = 0; i < addr_free_count; i++) {
+-		if (now - addr_free[i].freed < age || addr_free[i].size < reserved) {
++		if (now - addr_free[i].freed < age || addr_free[i].size < reserved ||
++		    (addr_free[i].address >= EXEC_ADDRESS_FIRST) != exec ||
++		    (exec && exec_crosses(addr_free[i].address, reserved))) {
+ 			continue;
+ 		}
+ 		if (addr_free[i].size == reserved) {
+@@ -486,9 +531,10 @@ static void
+ addr_release(uint64_t gpu, uint64_t size)
+ {
+ 	const uint64_t reserved = addr_reserved(size);
++	const uint64_t top = gpu >= EXEC_ADDRESS_FIRST ? next_exec : next_address;     /* 0185 */
+ 	uint32_t oldest = 0;
+ 
+-	if (gpu < GPU_ADDRESS_FIRST || reserved == 0 || gpu + reserved > next_address || (gpu & 0xffff) != 0) {
++	if (gpu < GPU_ADDRESS_FIRST || reserved == 0 || gpu + reserved > top || (gpu & 0xffff) != 0) {
+ 		return;
+ 	}
+ 	for (uint32_t i = 0; i < addr_free_count; i++) {
+@@ -508,21 +554,36 @@ addr_release(uint64_t gpu, uint64_t size)
+ 	addr_free_count++;
+ }
+ 
+-/* `size` bytes of GPU addresses, 64 KB aligned: a range freed long enough ago (0183), else new ones. 0: none left. */
++/*
++ * `size` bytes of GPU addresses, 64 KB aligned: a range freed long enough ago (0183), else new ones. 0: none left.
++ * 0185: `exec` (a buffer made without PANFROST_BO_NOEXEC) from the last 4 GB, everything else from below them.
++ */
+ uint64_t
+-sweet_mali_address(uint64_t size)
++sweet_mali_address(uint64_t size, bool exec)
+ {
+ 	const uint64_t reserved = addr_reserved(size);
+ 	uint64_t address = 0;
+ 
+ 	lck_mtx_lock(&mali_lock);
+ 	if (addr_reuse > 0) {
+-		address = addr_take(reserved);
++		address = addr_take(reserved, exec);
+ 	}
+ 	if (address != 0) {
+ 		addr_reused++;
+ 		addr_reused_bytes += reserved;
+-	} else if (next_address + size <= GPU_ADDRESS_END) {
++	} else if (exec && (address = exec_address(reserved)) != 0) {
++		if (exec_made++ == 0) {
++			printf("SWEET MALI: the first executable buffer at 0x%llx (0185: executable buffers from 0x%llx-0x%llx, "
++			    "the rest below: a blend shader has its fragment shader's upper 32 address bits)\n",
++			    (unsigned long long)address, (unsigned long long)EXEC_ADDRESS_FIRST, (unsigned long long)GPU_ADDRESS_END);
++		}
++	} else if (next_address + reserved <= EXEC_ADDRESS_FIRST) {
++		if (exec && !exec_full_said) {
++			exec_full_said = true;
++			printf("SWEET MALI: the 4 GB of executable addresses are used up after %llu ranges (0185): executable "
++			    "buffers from the rest now (a blend shader there may not share its fragment shader's upper bits)\n",
++			    (unsigned long long)exec_made);
++		}
+ 		address = next_address;
+ 		next_address += reserved;
+ 	}
+@@ -533,10 +594,13 @@ sweet_mali_address(uint64_t size)
+ 			waiting += addr_free[i].size;
+ 		}
+ 		printf("SWEET MALI: GPU addresses (0183): %llu MB of %llu used up, %llu of the last 2048 ranges handed out again "
+-		    "(%llu MB), %u freed ranges (%llu MB) in the list%s\n", (unsigned long long)((next_address - GPU_ADDRESS_FIRST) >> 20),
+-		    (unsigned long long)((GPU_ADDRESS_END - GPU_ADDRESS_FIRST) >> 20), (unsigned long long)addr_reused,
++		    "(%llu MB), %u freed ranges (%llu MB) in the list%s; executable (0185): %llu MB of %llu, %llu ranges\n",
++		    (unsigned long long)((next_address - GPU_ADDRESS_FIRST) >> 20),
++		    (unsigned long long)((EXEC_ADDRESS_FIRST - GPU_ADDRESS_FIRST) >> 20), (unsigned long long)addr_reused,
+ 		    (unsigned long long)(addr_reused_bytes >> 20), addr_free_count, (unsigned long long)(waiting >> 20),
+-		    addr_reuse > 0 ? "" : " (not handed out again: see the TLB test, 0184)");
++		    addr_reuse > 0 ? "" : " (not handed out again: see the TLB test, 0184)",
++		    (unsigned long long)((next_exec - EXEC_ADDRESS_FIRST) >> 20),
++		    (unsigned long long)((GPU_ADDRESS_END - EXEC_ADDRESS_FIRST) >> 20), (unsigned long long)exec_made);
+ 		addr_reused = 0;
+ 		addr_reused_bytes = 0;
+ 	}
+diff --git a/iokit/Kernel/arm/SweetMali.cpp b/iokit/Kernel/arm/SweetMali.cpp
+index 1075eca..884a407 100644
+--- a/iokit/Kernel/arm/SweetMali.cpp
++++ b/iokit/Kernel/arm/SweetMali.cpp
+@@ -38,7 +38,7 @@ extern "C" {
+ /* bsd/dev/sweet_mali.c */
+ bool sweet_mali_ready(void);
+ bool sweet_mali_parameter(uint32_t which, uint64_t * value);
+-uint64_t sweet_mali_address(uint64_t size);
++uint64_t sweet_mali_address(uint64_t size, bool exec);  /* 0185: exec = made without PANFROST_BO_NOEXEC */
+ bool sweet_mali_map(uint64_t gpu, uint64_t phys);
+ bool sweet_mali_map_run(uint64_t gpu, uint64_t phys, uint64_t size);   /* 0173: a whole run, one lock */
+ void sweet_mali_mapped(void);
+@@ -175,6 +175,7 @@ struct sweet_mali_buffer {
+ 	bool readOnly;                          /* imported pages the caller may only read */
+ 	bool freeing;                           /* GEM_CLOSE waits for the chains that may use it (job queue) */
+ 	bool heap;                              /* 0180: made with PANFROST_BO_HEAP (Mesa's "allocate on fault") */
++	bool exec;                              /* 0185: made without PANFROST_BO_NOEXEC: an address in the executable 4 GB */
+ 	uint64_t backing;                       /* 0181: the bytes of memory behind it (a heap buffer: maybe less than size) */
+ 	uint64_t used[2];                       /* the newest chain on each slot that named it, or 0 */
+ };
+@@ -255,6 +256,7 @@ class SweetMaliUserClient : public IOUserClient
+ 	struct {                                /* 0173: what a GEM_CLOSE gave back, unmapped, for the next CREATE_BO of that size */
+ 		IOBufferMemoryDescriptor * memory;
+ 		uint64_t size, address;         /* address: still in the GPU's tables, handed out again with the memory */
++		bool exec;                      /* 0185: an executable buffer's (its address goes only to an executable one) */
+ 	} fFree[SWEET_MALI_FREE];
+ 	bool                       fImportedStored;     /* 0173: the imported pages are in memory for the chains queued since */
+ 	char                       fName[24];   /* 0180: the process that opened it, for the heap lines */
+@@ -423,6 +425,7 @@ SweetMaliUserClient::freeBuffer(struct sweet_mali_buffer * b)
+ 					fFree[k].memory = b->memory;
+ 					fFree[k].size = b->size;
+ 					fFree[k].address = b->address;
++					fFree[k].exec = b->exec;      /* 0185 */
+ 					b->memory = NULL;
+ 					b->address = 0;       /* the address stays in the tables for the buffer that takes it */
+ 					kept = true;
+@@ -507,7 +510,7 @@ SweetMaliUserClient::importHost(struct sweet_import_host * request)
+ 		IOLog("SweetMali: the pages at %#llx (%llu bytes) are wired for reading only (%#x for writing)\n",
+ 		    request->address, request->size, wired);
+ 	}
+-	b->address = sweet_mali_address(request->size);
++	b->address = sweet_mali_address(request->size, false);        /* 0185: the caller's pages: data */
+ 	/* Patch 0173: whole physical runs, as in createBO (the caller's pages are a few large runs too). */
+ 	for (uint64_t offset = 0; offset < request->size && mapped && b->address != 0; ) {
+ 		IOByteCount length = 0;
+@@ -587,6 +590,7 @@ SweetMaliUserClient::createBO(struct sweet_panfrost_create_bo * request)
+ 	bool mapped = true, reused;
+ 	uint64_t t0 = mach_absolute_time(), tPages = 0, tTables = 0;     /* 0180 */
+ 	uint64_t backing;
++	const bool exec = (request->flags & 1) == 0;    /* 0185: no PANFROST_BO_NOEXEC: the GPU may run code from it */
+ 
+ 	if (size == 0 || size > SWEET_MALI_BUFFER_MAX) {
+ 		return kIOReturnBadArgument;
+@@ -611,7 +615,7 @@ SweetMaliUserClient::createBO(struct sweet_panfrost_create_bo * request)
+ 	reused = false;
+ 	memory = NULL;
+ 	for (uint32_t k = 0; backing == size && k < SWEET_MALI_FREE; k++) {
+-		if (fFree[k].memory != NULL && fFree[k].size == size) {
++		if (fFree[k].memory != NULL && fFree[k].size == size && fFree[k].exec == exec) {   /* 0185: same kind */
+ 			memory = fFree[k].memory;
+ 			b->address = fFree[k].address;
+ 			fFree[k].memory = NULL;
+@@ -630,7 +634,7 @@ SweetMaliUserClient::createBO(struct sweet_panfrost_create_bo * request)
+ 	}
+ 	tPages = mach_absolute_time();
+ 	if (!reused) {
+-		b->address = sweet_mali_address(size);
++		b->address = sweet_mali_address(size, exec);    /* 0185 */
+ 		/*
+ 		 * Patch 0173: a whole physical run at a time. getPhysicalSegment says how long the run at this offset is (the
+ 		 * kernel's pages are 16 KB, the GPU's 4 KB), so a 6 MB buffer is a handful of calls into the tables, not 1536.
+@@ -679,6 +683,7 @@ SweetMaliUserClient::createBO(struct sweet_panfrost_create_bo * request)
+ 	b->size = size;
+ 	b->backing = backing;
+ 	b->heap = (request->flags & 2) != 0;    /* 0180: PANFROST_BO_HEAP */
++	b->exec = exec;                         /* 0185 */
+ 	request->offset = b->address;
+ 	if (size >= (32ull << 20) && gSweetBigBuffers < 32) {
+ 		uint64_t t1 = mach_absolute_time();

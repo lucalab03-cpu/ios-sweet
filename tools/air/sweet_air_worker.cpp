@@ -68,6 +68,11 @@
  *    learned lists only with it; up to 4 quarantined pipelines' NIR dumped; the libraries' load addresses printed once
  *    for the profiler.
  *
+ * 10. air12 (air_fetch11: 23 hangs, each an instruction fetch at 0x185e0000 right after a blend shader was made at
+ *    0x1185e0000): a blend shader runs at its fragment shader's upper 32 address bits. Kernel 0185 gives executable
+ *    buffers their own 4 GB; patch-air.py checks every draw and turns a target off where they differ; "air12 10s"
+ *    lines count it. The shipped quarantine is empty again: the Isqr hangs were these.
+ *
  * Every 10 s a line "air3 10s: ..." in sweetair.log: commits, what was cleaned and in how long, what was left to the
  * kernel, and the kept threads' calls; "air4 10s: ..." the guard's and the invalidation's.
  */
@@ -808,6 +813,37 @@ report_maybe(void)
 			  draws - blend_draws, beyond - blend_beyond);
 		blend_draws = draws;
 		blend_beyond = beyond;
+	}
+
+	/* air12: blend shaders against their fragment shader's upper 32 address bits (patch-air.py, pan_cmdstream.c; kernel
+	 * 0185 gives executable buffers one 4 GB, from 0x700000000) */
+	static void (*exec_stats)(unsigned long *, unsigned long *, uint64_t *, uint64_t *);
+	static bool exec_looked, exec_said;
+	static unsigned long exec_draws, exec_split;
+
+	if (!exec_looked) {
+		exec_looked = true;
+		exec_stats = (void (*)(unsigned long *, unsigned long *, uint64_t *, uint64_t *))dlsym(rwm_air()->handle,
+												      "sweet_air_exec_stats");
+		if (exec_stats == nullptr) {
+			rwm_print("air12: this libsweet-air has no sweet_air_exec_stats: no blend shader check\n");
+		}
+	}
+	if (exec_stats != nullptr) {
+		unsigned long draws, split;
+		uint64_t first_blend, first_fs;
+
+		exec_stats(&draws, &split, &first_blend, &first_fs);
+		if (!exec_said && first_blend != 0) {
+			exec_said = true;
+			rwm_print("air12: the first blend shader at 0x%llx, its fragment shader at 0x%llx: %s\n",
+				  (unsigned long long)first_blend, (unsigned long long)first_fs,
+				  (first_blend >> 32) == (first_fs >> 32) ? "the same 4 GB" : "ANOTHER 4 GB (that target off)");
+		}
+		rwm_print("air12 %.0fs: %lu draws with a blend shader, %lu of them in another 4 GB than their fragment shader "
+			  "(that target off; before air12 a GPU hang)\n", secs, draws - exec_draws, split - exec_split);
+		exec_draws = draws;
+		exec_split = split;
 	}
 }
 
