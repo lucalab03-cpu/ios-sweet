@@ -58,7 +58,10 @@ for base, _, names in os.walk(tree):
         p = rel.encode()
         payload += struct.pack('<IIQ', len(p), mode, len(data)) + p + data
         count += 1
-head = b'SWDROP01' + struct.pack('<QQ', int(time.time()), len(payload)) + hashlib.sha256(payload).digest() + b'\0' * 8
+# generation in milliseconds: the phone's /var/sweet/applied.gen holds the packer's milliseconds from earlier
+# rounds (e.g. 1796561660765), and sweet-boot installs only a generation above it; seconds (1796734948, round
+# air12's first try) looked older and were skipped as 'already applied'.
+head = b'SWDROP01' + struct.pack('<QQ', int(time.time() * 1000), len(payload)) + hashlib.sha256(payload).digest() + b'\0' * 8
 blob = head + bytes(payload)
 print('%d file(s), %d bytes, dropbox holds %d' % (count, len(blob), cap))
 if len(blob) > cap:

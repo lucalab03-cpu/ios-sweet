@@ -3522,3 +3522,25 @@ shader-compile stutter).
   first-blend line (0x7....... both); air10 late-frame counts; photos of Control Center / battery / switcher.
 - Next after air12: GPU addresses still run out (data 28 GB, never reused; posters ~265 MB of heap VA a start) -- reuse
   for data ranges with 0185's split, or smaller heap reservations; then the encoding cost (~0.2 ms a draw).
+
+### 2026-12-08 14:00 — air12 first try observed (air+fetch12, payload-metal19): 0185 alone, no hang; drop not installed
+- **The drop was not installed** (observed, sweetboot.log): "dropbox generation 1796734948 already applied". The
+  packer used this time (tools/sweetboot/pack-dropbox.py, copied to the PC) writes the generation in **seconds**;
+  every earlier round's packer wrote **milliseconds** (1796561660765 = drop-air11, the value in
+  /var/sweet/applied.gen), and sweet-boot.c installs only `generation > applied`. So this boot ran **kernel 0185 with
+  drop-air11's userland**: air11 Mesa (no air12 check, no "air12" lines) and air11's quarantine (2 Isqr lines,
+  "4 pipelines quarantined ... not rasterized"). Fixed: pack-dropbox.py writes `int(time.time() * 1000)`.
+- Kernel (log-area, boot from "SWEET FB: AppleCLCD", ~1880 s): "the first executable buffer at 0x700000000 (0185 ...)";
+  400 "256 chains" lines, **all "0 faults, 0 resets"**; no "did not end" line; longest chains ~12 ms. One 2048-range
+  line: "4802 MB of 28656 used up ... executable (0185): 4 MB of 4096, 69 ranges" -- data past 4 GB with no fault,
+  where air11 hung from 13.5 minutes on.
+- Air (sweetair.log, backboardd.orig pid 55, the 1225 lines after air+fetch11's end): 40 periods, 1503 s; **0
+  "took ... ms from -commit to done", 0 "buffers over 1.5 s"** (air11's boot: 24 hangs, 83 buffers over 1.5 s in
+  1033 s). No backboardd crash in the kernel log (CRASH lines: PridePosterExten 9, AegirPoster 4, assetsd 3,
+  Preferences 1 -- as before). Frames (air10): 4216, 1023 over 20 ms (24%): commit late 143, our encoding 775, the
+  GPU 100, the rest 5 -- the encoding cost stays the main item.
+- Reading: with every executable buffer in one 4 GB block, the blend shader / fragment shader split cannot happen,
+  and the hangs went with it, Isqr still quarantined (observed for this boot; one boot, so not yet "never").
+- Next (no CI needed): repack the same drop-air12.zip with the fixed packer (milliseconds), boot payload-metal19
+  again: this time air12's Mesa check ("air12 10s ... 0 of them in another 4 GB") and the empty quarantine (Isqr
+  draws back) are the test; same reading list as in the entry above.
