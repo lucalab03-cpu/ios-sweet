@@ -3544,3 +3544,51 @@ shader-compile stutter).
 - Next (no CI needed): repack the same drop-air12.zip with the fixed packer (milliseconds), boot payload-metal19
   again: this time air12's Mesa check ("air12 10s ... 0 of them in another 4 GB") and the empty quarantine (Isqr
   draws back) are the test; same reading list as in the entry above.
+
+### 2026-12-08 14:50 — air12 observed (air+fetch13, payload-metal19 + drop-air12): no hang, Isqr back
+- Drop installed (sweetboot.log): "dropbox generation 1796736958871 ... 14 file(s) installed, 0 problem(s)" with the
+  millisecond packer; air-quarantine 2897 bytes (the comments-only one): "air4: 0 pipelines quarantined".
+- Kernel (log-area, ~1158 s): "the first executable buffer at 0x700000000 (0185 ...)"; 187 "256 chains" lines, all
+  "0 faults, 0 resets"; no "did not end"; no 2048-range line this boot. CRASH lines: PridePosterExten 8, assetsd 3,
+  contextstored 1 (no backboardd).
+- Air (backboardd.orig pid 213, its 742 lines; air until 1157 s): "air12: the first blend shader at 0x7001c0000, its
+  fragment shader at 0x7000d0480: the same 4 GB"; 20 "air12" periods: 4134 draws with a blend shader, **0 in another 4
+  GB**; **0 "from -commit to done", 0 buffers over 1.5 s, 0 draws not rasterized** (Isqr draws rasterized again, no
+  hang). Frames (air10): 2114, 269 over 20 ms (12.7%): commit late 94, our encoding 83, the GPU 89, the rest 3 (the
+  0185-only boot: 24%, encoding 775 of 1023; a different, shorter use, so not yet a measured encoding gain).
+- Reading: the hangs of air4-air11 are closed by 0185 (two boots, ~45 min of air, 0 hangs); air12's check is the
+  safety net and counted 0. To be seen in photos: Control Center glyphs, battery outline (Isqr draws).
+- Next: (1) data GPU addresses never reused (28 GB; ~4.8 GB in 12 minutes in the 0185-only boot) -- a long session
+  will run out: reuse for data ranges below 0x700000000 only, with 0184's TLB handling; (2) the encoding cost
+  (~0.2 ms a draw: PRF offsets in libsweet-air / libsweet-air-metal).
+- **User (air12 boot, 3 photos): "fluid but you see nothing, it does strange things"**: lock screen wallpaper in
+  vertical bands, "Swipe up to open" on a sharp unblurred rectangle; battery widget a cyan square (no material, no
+  ring); App Library only its search field (no folders, no icons). The air snapshots agree (decoded one pixel in 4):
+  fetch13 pid 213 -- lock screen black but for the camera button, home right; fetch12 (0185 + air11 userland, Isqr
+  quarantined) pid 55 -- App Library search field only, several black frames. Earlier snapshots (pid 285, 2026-12-05,
+  air8 era; air9's) drew App Library and lock screen right. So it came with 0185 or with air10/air11's userland
+  (guard off since air10): not yet told apart (air11's own boot has no App Library snapshot). Not Isqr (quarantined in
+  fetch12) and not air12's check (0 targets turned off).
+- Next boot, no build: payload-metal18 (kernel 0184) with the drop-air12 userland already installed (air12's check
+  turns a split blend target off instead of a hang): App Library / lock screen / widgets right -> 0185 is the cause;
+  still wrong -> the userland since air10.
+
+### 2026-12-08 15:20 — payload-metal18 + drop-air12: drawn right again -> 0185 draws wrong; kernel 0186
+- User: with payload-metal18 (kernel 0184) and the same installed drop-air12 "everything shows again". So the wrong
+  drawing of the air12 boots comes from 0185, not from the userland since air10.
+- 0185 changed two things: (a) executable addresses at 0x700000000+ (bit 34 set in every shader address); (b) 0173's
+  kept buffers handed out by kind: a closed 4 KB executable buffer (Mesa's per-batch blend-shader BOs, flags 0; 111 in
+  air_fetch11's history against 1815 NOEXEC ones) went straight to the next executable CREATE_BO with its address --
+  new code where the GPU had just run other code. Before 0185 such a buffer mostly went to a data buffer. Which one
+  draws wrong is not known (guess: (b), a stale shader at a reused address; (a) possible if something keeps fewer
+  address bits for code).
+- **0186** (xnu/patches/0186-mt6768-mali-exec-low.patch), boot-arg sweetmaliexec: 2 (default) executable buffers from
+  0x1000000-0x80000000 (upper 32 bits 0, as on Linux), the rest from 0x80000000 up, an executable CREATE_BO never
+  takes a kept buffer (always a new address), any other takes one of its size (0184); 3 = that layout with 0185's kind
+  matching; 1 = 0185; 0 = 0184. Window used up (32512 ranges): from the rest again, with a line (air12's check then
+  turns a split target off). Allocator extracted and tested on the build machine (all four modes, default, 16 MB rule,
+  fallback, reuse by part, layout fixed once addresses went out, the kept-buffer choice); applies after 0185.
+- Round: xnu.yml (macos-15-intel) -> payload-metal20 = repayload payload-metal18 + kernel `--expect "executable buffers
+  (0186)"`, and payload-metal20-x3 with `--set sweetmaliexec=3`. drop-air12 stays installed (no drop). Boot metal20:
+  App Library / lock screen / widgets right and no hang -> done; then metal20-x3 once: wrong -> (b) was the cause,
+  right -> (a).

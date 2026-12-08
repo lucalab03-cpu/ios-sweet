@@ -1,0 +1,222 @@
+Patch 0186 (air+fetch13): executable buffers back below 4 GB; an executable buffer always gets a new address.
+
+With 0185 (executable buffers from 0x700000000) the GPU hangs were gone, but the window server drew wrong: App Library
+without folders or icons, lock screen wallpaper in bands, materials unblurred, the battery widget a plain square. The
+same userland (drop-air12) on 0184 drew right (user, 2026-12-08, payload-metal18). 0185 changed two things: executable
+addresses above 4 GB, and 0173's kept buffers handed out by kind (a closed executable buffer's address and memory went
+straight to the next executable buffer: a new shader at an address the GPU had just run other code from; before 0185
+such a buffer mostly went to one of the far more numerous data buffers). Not yet known which one draws wrong, so the
+default (sweetmaliexec=2) changes both back towards what drew right and keeps 0185's point (every shader in one 4 GB):
+executable buffers from 0x1000000-0x80000000 (upper 32 bits 0, as on Linux, whose space ends at 4 GB), the rest from
+0x80000000 up; an executable CREATE_BO never takes a kept buffer, any other takes one of its size as in 0184. Boot-arg
+sweetmaliexec=3: that layout with 0185's kind matching; 1: 0185 as it was; 0: 0184. Lines: "executable buffers (0186):
+sweetmaliexec=N -- ..." at bring-up, the first executable buffer's line names the mode and both parts.
+
+diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
+index 7bdf9d1..7a1583b 100644
+--- a/bsd/dev/sweet_mali.c
++++ b/bsd/dev/sweet_mali.c
+@@ -348,6 +348,8 @@ first_jobs(void)
+ /* Patch 0185: executable buffers from the last 4 GB of the 32 GB (one 4 GB-aligned block), the rest below it */
+ #define EXEC_ADDRESS_FIRST  (GPU_ADDRESS_END - (4ull << 30))
+ #define EXEC_SPAN           (16ull << 20)   /* no executable buffer across a multiple of this (Linux's panfrost) */
++/* Patch 0186: by default executable buffers from the bottom 2 GB (below 4 GB, as on Linux), the rest above them */
++#define EXEC_LOW_END        (2ull << 30)
+ 
+ static LCK_GRP_DECLARE(mali_lock_group, "sweet.mali");
+ /* The page tables and the address counter. */
+@@ -356,6 +358,14 @@ static LCK_MTX_DECLARE(mali_lock, &mali_lock_group);
+ static LCK_MTX_DECLARE(mali_job_lock, &mali_lock_group);
+ static uint64_t next_address = GPU_ADDRESS_FIRST;
+ static uint64_t next_exec = EXEC_ADDRESS_FIRST;        /* 0185 */
++/*
++ * Patch 0186: where executable buffers and the rest go, set once at bring-up (exec_setup) from boot-arg sweetmaliexec:
++ * 0 one counter for all (0184), 1 executable from the top 4 GB (0185), 2 executable from the bottom 2 GB (default),
++ * 3 as 2 but 0173's kept buffers by kind as in 0185 (for telling the two apart). Until then: 0184's (exec_mode 0).
++ */
++static int exec_mode;
++static uint64_t exec_first = EXEC_ADDRESS_FIRST, exec_end = GPU_ADDRESS_END;      /* the executable part */
++static uint64_t data_first = GPU_ADDRESS_FIRST, data_end = GPU_ADDRESS_END;      /* the rest: next_address in it */
+ 
+ bool
+ sweet_mali_ready(void)
+@@ -462,6 +472,13 @@ static bool exec_full_said;                 /* 0185: those 4 GB used up, said on
+  * 0x700000000. No executable range crosses a 16 MB boundary (Linux's panfrost_gem.c: the program counter is 24 bits).
+  * When those 4 GB are used up (65536 ranges of 64 KB), executable buffers come from the rest again, with a line.
+  */
++/* 0186: an address in the executable part (none with sweetmaliexec=0) */
++static bool
++exec_part(uint64_t address)
++{
++	return exec_mode != 0 && address >= exec_first && address < exec_end;
++}
++
+ static bool
+ exec_crosses(uint64_t address, uint64_t reserved)
+ {
+@@ -477,7 +494,7 @@ exec_address(uint64_t reserved)
+ 	if (exec_crosses(address, reserved)) {
+ 		address = (address + EXEC_SPAN) & ~(EXEC_SPAN - 1);     /* from the next 16 MB boundary */
+ 	}
+-	if (address + reserved > GPU_ADDRESS_END) {
++	if (address + reserved > exec_end) {
+ 		return 0;
+ 	}
+ 	next_exec = address + reserved;
+@@ -501,7 +518,7 @@ addr_take(uint64_t reserved, bool exec)
+ 	nanoseconds_to_absolutetime((uint64_t)ADDR_REUSE_SECS * NSEC_PER_SEC, &age);
+ 	for (uint32_t i = 0; i < addr_free_count; i++) {
+ 		if (now - addr_free[i].freed < age || addr_free[i].size < reserved ||
+-		    (addr_free[i].address >= EXEC_ADDRESS_FIRST) != exec ||
++		    exec_part(addr_free[i].address) != exec ||
+ 		    (exec && exec_crosses(addr_free[i].address, reserved))) {
+ 			continue;
+ 		}
+@@ -531,7 +548,7 @@ static void
+ addr_release(uint64_t gpu, uint64_t size)
+ {
+ 	const uint64_t reserved = addr_reserved(size);
+-	const uint64_t top = gpu >= EXEC_ADDRESS_FIRST ? next_exec : next_address;     /* 0185 */
++	const uint64_t top = exec_part(gpu) ? next_exec : next_address;      /* 0185, 0186 */
+ 	uint32_t oldest = 0;
+ 
+ 	if (gpu < GPU_ADDRESS_FIRST || reserved == 0 || gpu + reserved > top || (gpu & 0xffff) != 0) {
+@@ -554,6 +571,56 @@ addr_release(uint64_t gpu, uint64_t size)
+ 	addr_free_count++;
+ }
+ 
++/*
++ * Patch 0186 (air+fetch13): with 0185 (executable buffers from 0x700000000) the window server drew wrong -- App Library
++ * without folders or icons, lock screen wallpaper in bands, materials unblurred, the battery widget a plain square --
++ * while the same userland on 0184 drew right (user, 2026-12-08). Not yet known which of 0185's two changes does it: the
++ * executable addresses above 4 GB, or 0173's kept buffers handed out by kind (an executable buffer's address and memory
++ * going straight to the next executable buffer -- a new shader at an address the GPU just ran other code from). The
++ * default (2) changes both back towards what drew right, keeping 0185's point (all shaders in one 4 GB): executable
++ * buffers from 0x1000000-0x80000000 (upper 32 bits 0, as on Linux, whose space ends at 4 GB), the rest from 0x80000000
++ * up, and an executable CREATE_BO never takes a kept buffer (always a new address) while any other takes one of its
++ * size as in 0184. sweetmaliexec=3: the same layout with 0185's kind matching; 1: 0185 as it was; 0: 0184.
++ */
++static void
++exec_setup(void)
++{
++	int mode = 2;
++
++	(void)PE_parse_boot_argn("sweetmaliexec", &mode, sizeof(mode));
++	if (mode < 0 || mode > 3) {
++		mode = 2;
++	}
++	lck_mtx_lock(&mali_lock);
++	if (addr_made == 0) {                   /* nothing handed out yet: the layout may change */
++		exec_mode = mode;
++		if (mode == 1) {
++			exec_first = EXEC_ADDRESS_FIRST;
++			exec_end = GPU_ADDRESS_END;
++			data_end = EXEC_ADDRESS_FIRST;
++		} else if (mode >= 2) {
++			exec_first = GPU_ADDRESS_FIRST;
++			exec_end = EXEC_LOW_END;
++			data_first = EXEC_LOW_END;
++			data_end = GPU_ADDRESS_END;
++			next_address = EXEC_LOW_END;
++		}
++		next_exec = exec_first;
++	}
++	lck_mtx_unlock(&mali_lock);
++	printf("SWEET MALI: executable buffers (0186): sweetmaliexec=%d -- %s\n", exec_mode,
++	    exec_mode == 0 ? "one counter for all (0184)" : exec_mode == 1 ? "from 0x700000000-0x800000000, kept buffers by kind (0185)" :
++	    exec_mode == 2 ? "from 0x1000000-0x80000000, the rest above; an executable buffer always gets a new address" :
++	    "from 0x1000000-0x80000000, the rest above; kept buffers by kind (0185's)");
++}
++
++/* 0186: for SweetMali.cpp's kept buffers: 0 by size (0184), 1 by kind (0185), 2 an executable one never takes one */
++int
++sweet_mali_exec_keep(void)
++{
++	return exec_mode == 0 ? 0 : exec_mode == 2 ? 2 : 1;
++}
++
+ /*
+  * `size` bytes of GPU addresses, 64 KB aligned: a range freed long enough ago (0183), else new ones. 0: none left.
+  * 0185: `exec` (a buffer made without PANFROST_BO_NOEXEC) from the last 4 GB, everything else from below them.
+@@ -565,6 +632,9 @@ sweet_mali_address(uint64_t size, bool exec)
+ 	uint64_t address = 0;
+ 
+ 	lck_mtx_lock(&mali_lock);
++	if (exec_mode == 0) {
++		exec = false;                   /* 0186: sweetmaliexec=0, one counter for all as in 0184 */
++	}
+ 	if (addr_reuse > 0) {
+ 		address = addr_take(reserved, exec);
+ 	}
+@@ -573,14 +643,15 @@ sweet_mali_address(uint64_t size, bool exec)
+ 		addr_reused_bytes += reserved;
+ 	} else if (exec && (address = exec_address(reserved)) != 0) {
+ 		if (exec_made++ == 0) {
+-			printf("SWEET MALI: the first executable buffer at 0x%llx (0185: executable buffers from 0x%llx-0x%llx, "
+-			    "the rest below: a blend shader has its fragment shader's upper 32 address bits)\n",
+-			    (unsigned long long)address, (unsigned long long)EXEC_ADDRESS_FIRST, (unsigned long long)GPU_ADDRESS_END);
++			printf("SWEET MALI: the first executable buffer at 0x%llx (0185/0186, sweetmaliexec=%d: executable buffers "
++			    "from 0x%llx-0x%llx, the rest from 0x%llx-0x%llx)\n", (unsigned long long)address, exec_mode,
++			    (unsigned long long)exec_first, (unsigned long long)exec_end, (unsigned long long)data_first,
++			    (unsigned long long)data_end);
+ 		}
+-	} else if (next_address + reserved <= EXEC_ADDRESS_FIRST) {
++	} else if (next_address + reserved <= data_end) {
+ 		if (exec && !exec_full_said) {
+ 			exec_full_said = true;
+-			printf("SWEET MALI: the 4 GB of executable addresses are used up after %llu ranges (0185): executable "
++			printf("SWEET MALI: the executable addresses are used up after %llu ranges (0185/0186): executable "
+ 			    "buffers from the rest now (a blend shader there may not share its fragment shader's upper bits)\n",
+ 			    (unsigned long long)exec_made);
+ 		}
+@@ -594,13 +665,13 @@ sweet_mali_address(uint64_t size, bool exec)
+ 			waiting += addr_free[i].size;
+ 		}
+ 		printf("SWEET MALI: GPU addresses (0183): %llu MB of %llu used up, %llu of the last 2048 ranges handed out again "
+-		    "(%llu MB), %u freed ranges (%llu MB) in the list%s; executable (0185): %llu MB of %llu, %llu ranges\n",
+-		    (unsigned long long)((next_address - GPU_ADDRESS_FIRST) >> 20),
+-		    (unsigned long long)((EXEC_ADDRESS_FIRST - GPU_ADDRESS_FIRST) >> 20), (unsigned long long)addr_reused,
++		    "(%llu MB), %u freed ranges (%llu MB) in the list%s; executable (0185/0186): %llu MB of %llu, %llu ranges\n",
++		    (unsigned long long)((next_address - data_first) >> 20),
++		    (unsigned long long)((data_end - data_first) >> 20), (unsigned long long)addr_reused,
+ 		    (unsigned long long)(addr_reused_bytes >> 20), addr_free_count, (unsigned long long)(waiting >> 20),
+ 		    addr_reuse > 0 ? "" : " (not handed out again: see the TLB test, 0184)",
+-		    (unsigned long long)((next_exec - EXEC_ADDRESS_FIRST) >> 20),
+-		    (unsigned long long)((GPU_ADDRESS_END - EXEC_ADDRESS_FIRST) >> 20), (unsigned long long)exec_made);
++		    (unsigned long long)((next_exec - exec_first) >> 20),
++		    (unsigned long long)((exec_end - exec_first) >> 20), (unsigned long long)exec_made);
+ 		addr_reused = 0;
+ 		addr_reused_bytes = 0;
+ 	}
+@@ -1760,6 +1831,7 @@ mali_up(int mode)
+ 		return;
+ 	}
+ 
++	exec_setup();                           /* 0186 */
+ 	/* 5 and 6 */
+ 	switch (first_jobs()) {
+ 	case 2:
+diff --git a/iokit/Kernel/arm/SweetMali.cpp b/iokit/Kernel/arm/SweetMali.cpp
+index 884a407..eac99c5 100644
+--- a/iokit/Kernel/arm/SweetMali.cpp
++++ b/iokit/Kernel/arm/SweetMali.cpp
+@@ -39,6 +39,7 @@ extern "C" {
+ bool sweet_mali_ready(void);
+ bool sweet_mali_parameter(uint32_t which, uint64_t * value);
+ uint64_t sweet_mali_address(uint64_t size, bool exec);  /* 0185: exec = made without PANFROST_BO_NOEXEC */
++int sweet_mali_exec_keep(void);         /* 0186: kept buffers -- 0 by size, 1 by kind, 2 none for an executable one */
+ bool sweet_mali_map(uint64_t gpu, uint64_t phys);
+ bool sweet_mali_map_run(uint64_t gpu, uint64_t phys, uint64_t size);   /* 0173: a whole run, one lock */
+ void sweet_mali_mapped(void);
+@@ -614,8 +615,9 @@ SweetMaliUserClient::createBO(struct sweet_panfrost_create_bo * request)
+ 	 */
+ 	reused = false;
+ 	memory = NULL;
+-	for (uint32_t k = 0; backing == size && k < SWEET_MALI_FREE; k++) {
+-		if (fFree[k].memory != NULL && fFree[k].size == size && fFree[k].exec == exec) {   /* 0185: same kind */
++	const int keep = sweet_mali_exec_keep();        /* 0186 */
++	for (uint32_t k = 0; backing == size && k < SWEET_MALI_FREE && !(keep == 2 && exec); k++) {
++		if (fFree[k].memory != NULL && fFree[k].size == size && (keep != 1 || fFree[k].exec == exec)) {   /* 0185, 0186 */
+ 			memory = fFree[k].memory;
+ 			b->address = fFree[k].address;
+ 			fFree[k].memory = NULL;
