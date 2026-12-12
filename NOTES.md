@@ -3803,3 +3803,35 @@ shader-compile stutter).
 - Round: air-ios (macos-15-intel), drop-metal name drop-air15. Boot A: air.args "rwm_xm_blend=0" -> glyphs and the
   status bar right = solved. Else boot B (repack only): air.args "air_fetchtest=1" -> photo: graded reds = the read
   works (look elsewhere), flat red = it reads 0.
+
+### 2026-12-12 22:35 — air15 observed (user's words, no photos yet)
+- Boot A (rwm_xm_blend=0, with swz-h8 + b8csel + sampler-in-every-slot): "come prima" -- the glyphs still missing.
+  So the two compiler fixes do not bring the destination read back.
+- Boot B (air_fetchtest=1): "tutto rosso". To be told: flat red everywhere (the read gives 0) or icons/glyphs a lighter
+  red than the wallpaper (the read works). Asked for a photo.
+- Next: read Mesa 25.0.7's panfrost framebuffer-fetch path (Bifrost LD_TILE and its conversion descriptor:
+  load_rt_conversion_pan / the RT-conversion sysval, the shader key's rt_formats) against what air does: the
+  Mesa archive is not reachable from this machine, asked the user to download mesa-25.0.7.tar.xz to Downloads.
+- air_fetch20 (boot B, air_fetchtest=1): the three snapshots are raw BGRA (0,0,255,255) in every kept pixel. Not
+  decisive as built: the test's 0.5 red goes through the hardware blend (source-over: CoreAnimation's B pipelines and
+  rwm_xm_blend's), so layers saturate to 255 whether the read works or not. A decisive form needs blending off with it
+  (next build: air_noblend=1 beside air_fetchtest=1 and rwm_xm_blend=0 -> flat 128 = reads 0, steps 128/192/224 =
+  works). Boot A's black status-bar band with rwm_xm_blend=0 already points to "reads 0" (an in-shader source-over
+  with dst 0 writes the layer's transparent part black).
+
+### 2026-12-12 22:50 — air16: the decisive fetch test + Mesa-side logs
+- Read Mesa 25.0.7 (user's tarball, sha 592272df...) on the Bifrost fetch path once more: air_to_nir's [[color(n)]]
+  -> load_output (fb_fetch, location DATA0+n) and air_metal.c's nir_shader_gather_info before create_fs_state ->
+  outputs_read and uses_fbfetch_output set; bifrost_preprocess_nir -> bi_lower_load_output -> load_rt_conversion_pan
+  (sysval RT_CONVERSION, uploaded from batch->key.cbufs[rt]->format, else memory format NONE) + LD_TILE, which waits
+  on slot 7 (ELDEST_COLOUR, bi_schedule.c; wait_7 into the RSD when in the first clause); can_fpk is off when
+  outputs_read is set (lib/pan_shader.c). No NIR pass after the create calls gather_info again (checked). No culprit
+  on paper; three candidates left that only the phone can tell: the conversion descriptor (NONE / wrong format), FPK
+  allowed at the draw (earlier fragments killed: the read sees the clear), the wait. air16 logs all three.
+- air16 (patch-air.py): air.args "air_noblend=1" in rwm_xm_blend_apply (all pipelines, warm-up included) and
+  air16_mesa_logs (rt conversion uploads, fetch shaders as compiled, draws reading their targets).
+- Checked here: Mesa 25.0.7 + patch-mesa.py + patch-air.py mesa step on a real tree: all anchors found; the changed
+  files (pan_cmdstream.c v7, pan_shader.c, bifrost_compile.c, bi_lower_swizzle.c) compile natively (Linux, gcc,
+  -Werror set of Mesa's meson, a stub sys/sysctl.h for our pushubo switch). Plugin step clean.
+- Round: air-ios, drop-metal name drop-air16. One boot with air.args "air_fetchtest=1 air_noblend=1 rwm_xm_blend=0"
+  (photo of the home + fetch + log-area), then the normal boot again without air.args.
