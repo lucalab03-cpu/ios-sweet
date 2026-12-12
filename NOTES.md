@@ -3835,3 +3835,23 @@ shader-compile stutter).
   -Werror set of Mesa's meson, a stub sys/sysctl.h for our pushubo switch). Plugin step clean.
 - Round: air-ios, drop-metal name drop-air16. One boot with air.args "air_fetchtest=1 air_noblend=1 rwm_xm_blend=0"
   (photo of the home + fetch + log-area), then the normal boot again without air.args.
+
+### 2026-12-12 23:20 — air16 observed: the fetch reads real values; air17 asks whether it sees its own pass
+- User's photo (23:00, air_fetchtest=1 air_noblend=1 rwm_xm_blend=0): uniform bright red. air_fetch21: the air
+  snapshots (sweetair-shot-3DAC2CE0-217-0/1, surface 2 828x1792) are BGRA (0,0,255,255) in all 92736 kept pixels.
+  With hardware blending off a read of 0 gives exactly 128 red; 255 (and alpha 255) means 0.5 x what was read + 0.5
+  grew over the frames: THE READ RETURNS REAL VALUES. HakiOS-MTK's "the Mali read gives 0" does not hold here as such.
+- air16 lines (pid 217): rt conversion rt 0 size 32, format 54 = PIPE_FORMAT_B8G8R8A8_UNORM, 828x1792 with 2 cbufs
+  (26) and 720x1604 with 1 (6, the panel copy), descriptor 0x010ed000 (register format F32, a BGRA8 memory format):
+  right. Fetch shaders: reads 0x1, fbfetch 1, fpk 0, wait_6 0 wait_7 1 (LD_TILE waits for the eldest colour), 32
+  registers. Draws: fpk 0, kill/update 2 (weak early, nothing to test), reads dest 0 (blending off as asked);
+  enabled 0x1 (17), 0x2 (2: a shader reading target 0 in a draw that writes only attachment 1), 0xff (4, panel).
+- So the three suspects are cleared. What is left: a pass loads the previous frame, so the test proves only that the
+  read sees the PRELOADED picture; rwm_xm_blend=0's black status bar (an in-shader source-over over 0) says it does
+  not see what earlier draws of the same pass wrote. air17: air_forceclear=1 (no preload, each batch from 0) makes
+  the test answer exactly that, plus per-combination logs of the batches with a fetch (preload, valid, clear, read).
+- Checked here: Mesa 25.0.7 (re-extracted clean from the user's tarball) + patch-mesa.py + patch-air.py mesa step:
+  all anchors found; pan_job.c, pan_cmdstream.c (v7), pan_shader.c, bifrost_compile.c, bi_lower_swizzle.c compile.
+- Round: air-ios, drop-metal drop-air17. Boot 1 (test, phone not usable): "air_fetchtest=1 air_noblend=1
+  rwm_xm_blend=0 air_forceclear=1" -> fetch + log-area. Boot 2: "rwm_xm_blend=0" -> photos (home with the status bar,
+  Control Center, widget page) + fetch + log-area: the air17 lines in the configuration that shows the bug.
