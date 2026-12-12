@@ -3716,3 +3716,32 @@ shader-compile stutter).
   checks empty. Pack with the millisecond packer. Boot payload-metal21 + drop-air13, after the replay (~1 minute):
   Control Center open ~20 s, widget page ~20 s, home <-> app and App Library a few times; **30+ minutes in all**
   (0187's walk). Fetch + log-area.
+- 2026-12-12 20:53: the air-ios run failed in "Tools": Homebrew builds no Intel bottles any more (Tier 3), "brew install
+  meson ..." built OpenSSL, CMake (18 min), Python 3.15 from source and failed linking python@3.15 (idle3.15 exists).
+  air-ios.yml and mesa-ios.yml: meson/ninja/setuptools/mako from pip, bison from its bottle, flex/pkg-config as the
+  image has them, HOMEBREW_NO_INSTALL_UPGRADE (nothing installed is upgraded). Same reason as xnu.yml's gum.
+
+### 2026-12-12 21:30 — drop-air13 observed (air_fetch16 + log-area, payload-metal21): 0187 reuse works; 4 suspects out
+- Drop installed ("dropbox generation 1797105791121: 14 file(s) installed, 0 problem(s)").
+- **0187 verified**: "GPU addresses (0187): a walk came round for the first time, after 689 buffers (873 MB in use, 322
+  buffers freed); freed addresses are handed out again from now on" -- and 264 of the boot's 282 "256 chains" lines
+  come after it, all 0 faults / 0 resets; no "did not end"; longest chains 20 ms (one 131 ms). CRASH PridePosterExten
+  32, assetsd 16. Frames (air10): 1324, 231 over 20 ms (17%): commit 41, encoding 42, GPU 148.
+- air13 (98 lines in this boot): **0 of ~24000 render passes had a depth or stencil attachment** (CoreAnimation 16 does
+  not clip with the stencil: not the cause). One LA08 surface (162x126, format 30), made by the copy-in road (road 2):
+  not the cause. 0 pipelines quarantined, 0 draws not rasterized: not the cause. Samplers: 4 (two nearest, two
+  linear, mip filter none in all). Mipmaps asked 3 times (776x24 fmt 80/43, 512x16 fmt 80). Textures in A8 (fmt 1):
+  CoreAnimation's CPU-made masks (text, shapes): 377x53, 5xx x 258, 86x39 ... (the 48 cut-off reached early).
+- So the missing vector content is drawn by draws that run and are not refused: wrong output, not missing work.
+  Lead: the glyphs missing in Control Center are the off-state ones drawn with vibrancy (pipelines "Bvcm" = vibrant
+  colour matrix, "Bdso"/"Bdot"/"Bsap"... reading the destination); Scion's open bug on Mali-G71 is the same family
+  (App Library folder tile flat gray, vibrantColorMatrix). The battery ring (green arc) is not obviously vibrant: open.
+- GPU clock this boot: 822/823 MHz (796 sometimes). Whether this chip (Helio G81 Extreme) has a 950 MHz OPP is to be
+  read from the phone's own table before any 950 test.
+
+### 2026-12-12 21:50 — drop-air14 (census of pipelines + air_black)
+- tools/air/patch-air.py air14_census_and_black (tools/air/README.md "air14"). Anchors checked against fa0e15f (plugin
+  step ran clean); the census compiled and run on its own here (clang -Wall -Wextra, no warning).
+- First run: /var/sweet/air.args "air_black=Bvcm,Tcma" (put into the drop folder as var/sweet/air.args before
+  pack-dropbox): Bvcm = the vibrant-colour-matrix pipelines (Control Center's off glyphs?), Tcma...Lln = coverage/line
+  pipelines (the battery ring's stroked arc?). Photos of Control Center and the widget page tell which come out black.
