@@ -3592,3 +3592,61 @@ shader-compile stutter).
   (0186)"`, and payload-metal20-x3 with `--set sweetmaliexec=3`. drop-air12 stays installed (no drop). Boot metal20:
   App Library / lock screen / widgets right and no hang -> done; then metal20-x3 once: wrong -> (b) was the cause,
   right -> (a).
+
+### 2026-12-12 16:50 — payload-metal20 and payload-metal20-x3 built (kernel 0186)
+- Kernel: xnu run 48128825895 (workflow_dispatch, 2026-12-08, the one after a28ebfc = 0186), xnu-kernel artifact;
+  kernel.development.sweet sha256 707f8f15ab477ee690476c332ab0ad2ab4f11f5bc0d67eb853c09424505fb1ff (as its SHA256SUMS),
+  contains "executable buffers (0186)".
+- `repayload.py payload-metal18.bin KERNEL payload-metal20.bin --expect "executable buffers (0186)"`:
+  16812928 bytes, sha256 5ddb8b5266dd4c07959f2b5eb59b5065946c9c73d6df6b8483c163b3c07b4b99; ADT (12916 bytes) and
+  boot-args of metal18 unchanged (sweetmaliexec not set: default 2). The user's payload-nuovo.bin (2026-12-09) is the
+  same file byte for byte.
+- payload-metal20-x3.bin: the same with `--set sweetmaliexec=3`: sha256
+  f8f9abf3b5ab356e5f5a5b43a04c531cc9cd893942e9103d44d749a76ce11c91.
+- No new drop (drop-air12 stays installed). Boot metal20, use the phone at least 20 minutes (App Library, lock screen,
+  widget page, Control Center, switcher, posters), then photos + fetch + log-area. Read: "executable buffers (0186):
+  sweetmaliexec=2" line; no "did not end", no instruction-fetch 0182 faults; "air12: the first blend shader at 0x..."
+  with both addresses below 0x80000000, "air12 10s ... 0 of them in another 4 GB". If drawn right: one short boot of
+  metal20-x3 (wrong -> 0185's kind matching / reused executable addresses was the cause; right -> the 0x7... addresses).
+
+### 2026-12-12 17:20 — payload-metal20 observed (air_fetch14 + log-area): 0186 draws right, no hang
+- Boot (kernel log from "SWEET FB: AppleCLCD", ~1290 s; air backboardd.orig pid 55, boot 23F1AF13): "executable buffers
+  (0186): sweetmaliexec=2 -- from 0x1000000-0x80000000, the rest above"; "the first executable buffer at 0x1000000".
+  drop-air12 already installed (generation 1796736958871 "already applied").
+- Kernel: 338 "256 chains" lines, **all 0 faults, 0 resets**; no "did not end", no 0182 fault line; GPU 822 MHz;
+  longest chains ~20 ms. CRASH lines: PridePosterExten 24, assetsd 20 (as before); no backboardd / SpringBoard.
+- Air: "air12: the first blend shader at 0x11c0000, its fragment shader at 0x10d0480: the same 4 GB"; 8 "air12 10s"
+  periods, **0 draws in another 4 GB**; 0 "from -commit to done", 0 quarantined, 0 draws not rasterized (Isqr back).
+- Snapshots (8, 07:57-08:02 on the phone's clock, one pixel in 4): App Library with its folders and icons, home with
+  widgets and dock, lock screen with date, clock and blurred wallpaper -- all drawn right (air12/0185 boots: App
+  Library search field only, lock screen black). So 0185's wrong drawing is gone with 0186's layout.
+- Frames (air10, 8 windows): 1922, 456 over 20 ms (24%): commit late 79, our encoding 97, **the GPU 273**, the rest 7.
+- Next: metal20-x3 (which half of 0185 drew wrong) is optional: 0187 below avoids both. **0187** (from Scion's
+  drivers/gpu/hakios.mali_va.h, olivia-hye/scion-greatlte, Mali-G71): every GPU buffer between 32 MB and 4 GB as Linux
+  (Mesa assumes 32-bit: blend shader upper bits, workgroup storage must not cross 4 GB), addresses taken back at unmap
+  but handed out by a walk that goes on from where it stopped (a freed address not given again at once) with one empty
+  64 KB granule after each buffer; a range is free only after an AS UPDATE (0184: UPDATE alone refreshes), done with
+  the job queue empty (Scion runs jobs one at a time; ours has the ahead queue). Closes the 28 GB never-reused limit.
+- User (2026-12-12 17:19, metal20 boot): **the battery widget's ring is missing** (widget drawn, no ring). Not in the
+  snapshots (none of the widget page). Isqr draws are rasterized again (air12), so not the quarantine; open.
+
+### 2026-12-12 17:40 — kernel 0187: every GPU buffer below 4 GB, addresses handed out again
+- xnu/patches/0187-mt6768-mali-low-reuse.patch (default sweetmalilow=1): 64 KB granules from 0x2000000 to 0x100000000
+  (Linux's panfrost range), two walks (under 16 MB from 32 MB-2 GB, 16 MB and up -- tiler heaps -- from 2-4 GB), each
+  going on from where it stopped and round again only at the top of its part; a range is free once sweet_mali_unmap has
+  cleared it and updated the address space with the queue idle (GEM_CLOSE waits for the chains that named the buffer).
+  Executable: not across 16 MB, never a kept buffer (0186). Full: from 4 GB up, none across a 4 GB line, with a line.
+  Boot-args: sweetmalilow=0 (0186 as it was), sweetmaliguard=N, sweetmalivareuse=0. Method from Scion
+  (olivia-hye/scion-greatlte, hakios.mali_va.h), none of its code.
+- Tested on the build machine: allocator extracted (150000 random CREATE/CLOSE with this boot's sizes against a model:
+  no overlap, bitmap = live buffers, executable under 4 GB and not across 16 MB, wrong/double frees refused; with 2.5
+  GB alive nothing above 4 GB, one walk for all left 25 of 75000 at 2 GB); sweet_mali.c syntax-checked with clang
+  (-Wall -Wextra -Wshorten-64-to-32, stub headers: no warning); the patch applies after 0001-0186 (sweet_mali.c blob
+  8124889).
+- Round: upload; xnu.yml by hand (macos-15-intel), cancel the push twin; payload-metal21 = repayload payload-metal20 +
+  kernel `--expect "GPU addresses (0187)"`. No drop (drop-air12 stays). Use the phone **30+ minutes** (apps opened and
+  closed, widget page, Control Center, switcher, posters) so a walk comes round. Read: the 0187 bring-up line, "TLB
+  (0184): ... handed out again when the walk comes round", "a walk came round for the first time", the 2048-buffer
+  lines (MB in use, frees), no "below 4 GB used up", no "did not end" / 0182 faults, "air12: the first blend shader"
+  (both below 0x100000000), "air12 10s ... 0 in another 4 GB"; photos (widget page battery ring, Control Center,
+  switcher). Way back: payload-metal20.
