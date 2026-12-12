@@ -3855,3 +3855,24 @@ shader-compile stutter).
 - Round: air-ios, drop-metal drop-air17. Boot 1 (test, phone not usable): "air_fetchtest=1 air_noblend=1
   rwm_xm_blend=0 air_forceclear=1" -> fetch + log-area. Boot 2: "rwm_xm_blend=0" -> photos (home with the status bar,
   Control Center, widget page) + fetch + log-area: the air17 lines in the configuration that shows the bug.
+
+### 2026-12-12 23:50 — air17 observed: the fetch works; the second colour attachment is the lead -> air18
+- Boot 1 (air_fetch22, "air_fetchtest=1 air_noblend=1 rwm_xm_blend=0 air_forceclear=1", pid 212): the air snapshots
+  hold reds 128, 191, 223, 239 (alpha the same) inside batches with nothing preloaded -> the fetch sees the earlier
+  draws of its own pass. With air16 (it sees the preloaded picture) THE FRAMEBUFFER FETCH WORKS on our stack.
+- Boot 2 (air_fetch23, "rwm_xm_blend=0", pid 55): as before (user: same as the earlier rwm_xm_blend=0 photos).
+- What the air17 lines show: CoreAnimation's passes have TWO colour attachments, both BGRA8 (54), the second as large
+  as the first (828x1792 screen passes; 64x64, 128x64, 517x290, 144x182... offscreen ones), and its fetch shaders
+  read one and write the other (reads 0x2 writes 0x1; reads 0x1 writes 0x2; reads/writes 0x7 with 2 attachments, the
+  third read as NONE 0x0005f0e7). Batches: "clear 0x3fc" when attachment 0 clears (every attachment cleared with its
+  colour), "clear 0 preloaded 0x3" when it loads (attachment 1 preloaded with what the last pass left). One format
+  404 (416x899) attachment 0 seen.
+- The pinned plug-in (render.cpp rwm_render_color) keeps attachment 0's load action for all attachments. Metal starts
+  each attachment as its own descriptor says. HakiOS-MTK's later driver has each attachment's own load/store action
+  (rwa_draw.color_actions, November). -> air18: the same for our Mesa path (rwa_draw.sweet_clear_mask), passes of
+  more than one colour attachment only, air.args air_actions=0 to go back; plus "air18: pass ..." lines (formats,
+  sizes, load/store actions, storage mode of each attachment, once per kind).
+- Checked here: both patch steps run on a clean Mesa 25.0.7; air_metal.c, render.cpp, draw.cpp syntax-clean (stub
+  Apple headers); Panfrost files compile.
+- Round: air-ios, drop-metal drop-air18. Boot A (no air.args): photos CC, widget page, home. Boot B (air.args
+  "rwm_xm_blend=0"): same photos. Fetch + log-area of both.
