@@ -3650,3 +3650,69 @@ shader-compile stutter).
   lines (MB in use, frees), no "below 4 GB used up", no "did not end" / 0182 faults, "air12: the first blend shader"
   (both below 0x100000000), "air12 10s ... 0 in another 4 GB"; photos (widget page battery ring, Control Center,
   switcher). Way back: payload-metal20.
+
+### 2026-12-12 17:31 — order of work (user): "finiamo una cosa alla volta, prima gpu poi il resto"
+- GPU first, to the end; hardware only after. oosexgang/xnu-kernel-mtk-helio (Infinix Hot 20 x6826b: MT6768, Mali-G52
+  MC2, MT6358, MT6631; MIT) has Wi-Fi, BT scan, real battery, SCP sensors on the same chips: the source for the
+  hardware phase, ported piece by piece (their boot via boot_a/xnusys, read-only eMMC, TOML+overlay on xnu-8796.121.2
+  differ from ours). For the GPU only their MT6768 clock table (mali_mhz=950 vs our 822 MHz) is of use now.
+- User (2026-12-12 18:04): a code clean-up when everything is done. Agreed: a first clean-up at the end of the GPU phase
+  (before the hardware), the full one before the flashable zip (see "Clean-up" in the next handoff).
+
+### 2026-12-12 18:10 — payload-metal21 built (kernel 0187)
+- Kernel from the manual xnu run after 8a98f36 (xnu.yml without Homebrew's gum), sha256
+  33f49b21dff46df607c4ca2cbfc22dd21952f70b9a50ae0e68c41753bafe1eea, contains "GPU addresses (0187)".
+- `repayload.py payload-metal20.bin KERNEL payload-metal21.bin --expect "GPU addresses (0187)"`: 16813264 bytes, sha256
+  38d31173371411f878b20eacca00c98f422fd6af5ac343eb960ceb5432cc0cc7; ADT and boot-args of metal20 (no sweetmalilow:
+  default 1). Way back: payload-metal20. Reading list: the 0187 entry above.
+- User's photos (2026-12-12 18:08, phone clock 09:07; payload not stated, likely metal21 just booted): lock screen,
+  home, App Library drawn right. **Missing**: the battery widgets' rings (icon, bolt and % drawn); in Control Center the
+  Wi-Fi / Bluetooth glyphs (only their "off" slash drawn), orientation lock, screen mirroring (a small rectangle),
+  flashlight, the Focus moon, the volume slider's speaker; drawn: airplane, AirDrop, camera, NFC, record, the sun,
+  "Not Playing". Reading: what is missing is vector content -- CAShapeLayer paths (the ring is a stroked arc) and
+  Control Center's CAPackage glyphs (shape layers); bitmap content draws. One cause, likely: CA's shape/path
+  rendering on our Metal path. Next GPU item after 0187's check. Also fine diagonal stripes over blurred areas and the
+  wallpaper in the photos: to be told apart from the camera's own moire (ask the user).
+- User (18:10): the photos are payload-metal21; the diagonal stripes are not seen by eye (camera moire, not ours).
+  New: **going back to home, the text turns grainy/pixelated for a moment**. air10's boot (0183 reuse) had "blurred,
+  pixelated text going back home from the App Library"; to tell apart: does metal20 do it too? If yes, not 0187:
+  candidates scaled layers sampled without filtering/mipmaps during the zoom (sampler translation in air), or CA's
+  rasterized snapshots during the animation.
+- User (18:11): metal20 does it too, going home from an app and from the App Library, only during the animation. So
+  not 0187: a drawing matter of the zoom (scaled layers). Into the next drop with the shape layers.
+
+### 2026-12-12 18:20 — payload-metal21 observed (air_fetch15 + log-area): 0187 up, no fault; the walk not yet round
+- Kernel: "GPU addresses (0187): every buffer from 0x2000000-0x100000000 ..."; "TLB (0184): LOCK 2^35 + FLUSH_MEM before
+  each update; GPU addresses below 4 GB (0187) handed out again when the walk comes round"; first executable buffer at
+  0x2010000. 382 "256 chains" lines, all 0 faults / 0 resets; no "did not end"; one chain 131 ms (once), else <= 20 ms.
+  **No 2048-buffer line and no "a walk came round"**: a short boot (~5 minutes of use), the reuse itself not yet run.
+  CRASH: PridePosterExten 24, assetsd 16, PhotosFileProvid 4, fileproviderd 4, MobileSlideShow 3.
+- Air (pid 55): "air12: the first blend shader at 0x9840000, its fragment shader at 0x3320a80"; 0 in another 4 GB, 0
+  "from -commit to done". Frames 2199, 434 over 20 ms (20%): commit late 119, encoding 144, GPU 167, rest 4.
+- Found: air is HakiOS-MTK's Metal driver at their main fa0e15f (2026-11-12). Their mali-native/ios27 branches
+  (db32d08, 2026-11-22) carry ~4000 lines more in userland/src/metal + hakiosmetal.m (pipeline.cpp +878, texture.cpp
+  +680, render.cpp +382; on Mesa's panfrost path: "a draw waiting only for its own pipeline", "backboardd's memory from
+  2.3 GB to 0.47", "a sampler in every slot"), and moved on to a native Mali library and iOS 27 (25-29 fps swipes, CC
+  up to 36). Candidate source for the shape-layer glyphs and the zoom; to be read before writing our own fix.
+- Read of HakiOS-MTK db32d08 vs our pin (2026-12-12 18:30): not a drop-in (built for iOS 27 / arm64e and their native
+  Mali library; Mesa's panfrost only as fallback). Clues for our two GPU symptoms: their 15 November notes "the icons'
+  draws make no fragment, and CoreAnimation clips with the stencil" (shape/glyph masks: stencil clipping a candidate,
+  depth/stencil always stored since), new logs of depth/stencil states, samplers (filters, mip filter, LOD range) and
+  texture copies into A8/format-115 targets, and mipmaps made by the GPU. Static reading does not decide; next drop =
+  those logs (ported into patch-air.py) + snapshots taken later in the boot (Control Center, widget page), with
+  payload-metal21's long boot for 0187's reuse.
+
+### 2026-12-12 18:50 — drop-air13 (diagnostics for the missing vector content and the grainy zoom)
+- Seen in air_fetch14/15 (every boot): "!rwm surface texture: format 30, surface 'LA08' 162x126 ...: pixel format 30
+  is not one this import can lay over a single linear plane" -- RG8 (luminance+alpha) IOSurfaces are not imported in
+  place; import.cpp's copy-in road does take 30 (read-only), so not proof of a missing draw. The line is said once per
+  kind, so how many LA08 surfaces there are is not known. Control Center / widget pipelines with "S1" in their labels
+  (stencil) are built and known to finish; no stencil refusal in the logs.
+- tools/air/patch-air.py air13_diagnostics (tools/air/README.md "air13"): depth/stencil states, passes with
+  depth/stencil, samplers, mipmap requests, mask-format textures, R8/RG8 surface textures with their road. Anchors
+  checked here against HakiOS-MTK fa0e15f (patch-air.py plugin ran clean).
+- Round: air-ios.yml by hand (macos-15-intel), cancel the push twin; drop-metal.yml with metal2_run = the same metal2
+  run as drop-air12, air_run = the new air-ios run, panvk_run empty, abtest "0 air;replay 45 10", name drop-air13,
+  checks empty. Pack with the millisecond packer. Boot payload-metal21 + drop-air13, after the replay (~1 minute):
+  Control Center open ~20 s, widget page ~20 s, home <-> app and App Library a few times; **30+ minutes in all**
+  (0187's walk). Fetch + log-area.
