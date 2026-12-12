@@ -60,10 +60,19 @@ jobs:
 
       - name: Deps
         run: |
-          brew install jq gum bash cmake ninja
-          # build.sh only checks that xcodes exists (Xcode is preinstalled); no bottle on macOS 14
+          # Only what is missing (jq and cmake come with the runner image). gum is not installed: build.sh only checks
+          # that it exists and asks with it only when MACOS_VERSION is unset (here it is set), and on the Intel image
+          # Homebrew had no bottle and compiled Go from source for it (2026-12-12: "./make.bash" for minutes, then the
+          # Deps step failed)
+          export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1
+          for f in jq cmake ninja bash; do
+            if [ "$f" = bash ] || ! command -v "$f" >/dev/null; then brew install "$f"; fi
+          done
+          # build.sh only checks that xcodes and gum exist (Xcode is preinstalled; MACOS_VERSION is given)
           printf '#!/bin/sh\nexit 0\n' | sudo tee /usr/local/bin/xcodes >/dev/null
           sudo chmod +x /usr/local/bin/xcodes
+          printf '#!/bin/sh\nexit 0\n' | sudo tee /usr/local/bin/gum >/dev/null
+          sudo chmod +x /usr/local/bin/gum
           sw_vers
           ls -d /Applications/Xcode*.app
           XC=$(ls -d /Applications/Xcode_*.app | sort -V | head -1)
