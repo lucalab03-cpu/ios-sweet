@@ -277,3 +277,17 @@ missing glyphs' draws run and come out wrong or transparent. `air14_census_and_b
 - air_to_nir.c: `/var/sweet/air.args` "air_fetchtest=1" makes colour 0 of every fragment shader 0.5 x what the target
   holds (read through the framebuffer fetch) + half red: layers over layers grow redder where the read works, a flat
   0.5 red where it reads 0 (their rwa_tint=4).
+
+## air16 (2026-12-12): the fetch test without hardware blending, and Mesa-side logs of the read
+
+- `/var/sweet/air.args` "air_noblend=1" (plugin, `metal/recipes.cpp` rwm_xm_blend_apply, which the warm-up's recipes
+  and the pipelines made at a draw both go through): every pipeline's colour attachments without hardware blending.
+  With "air_fetchtest=1 air_noblend=1 rwm_xm_blend=0" the test is decisive: a flat 128 red everywhere = the read gives
+  0; reds growing with the layers (128, 192, 224...) = the read works. The phone is not usable in that boot.
+- `air16_mesa_logs` (mesa step), bounded lines into sweetair.log through `sweet_air_line`:
+  - pan_cmdstream.c panfrost_upload_rt_conversion_sysval, first 32: "air16: rt conversion rt R size S: N cbuf(s),
+    cbuf bound|NONE, format F (WxH) -> 0x..." (the descriptor LD_TILE converts with; NONE = no colour buffer there);
+  - pan_shader.c after compile_shader, first 32 fragment shaders with a fetch: "air16: fragment shader with a fetch:
+    reads targets, fbfetch, fpk, wait_6, wait_7, sysvals, registers, bytes";
+  - pan_cmdstream.c panfrost_prepare_fs_state (v6/v7), first 24 draws whose shader reads its targets: forward pixel
+    kill, early-zs kill/update, the blend's enabled and reads-dest masks, the colour buffers.

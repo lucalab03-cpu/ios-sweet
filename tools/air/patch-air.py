@@ -64,6 +64,97 @@ def without_files(patch_text, drop):
     return ''.join(out)
 
 
+def air16_mesa_logs(tree):
+    """air16 (2026-12-12): why the framebuffer fetch reads 0 here (rwm_xm_blend=0: the status bar's transparent part
+    black; HakiOS-MTK's run 342). Mesa 25.0.7's Bifrost path, read: load_output -> load_rt_conversion_pan +
+    load_converted_output_pan (bifrost_compile.c bi_lower_load_output) -> LD_TILE with the conversion descriptor from
+    the RT_CONVERSION sysval (pan_cmdstream.c panfrost_upload_rt_conversion_sysval: the batch's cbuf format, or
+    PIPE_FORMAT_NONE when the batch has no colour buffer at that index) and the shader's wait_6/wait_7 into the renderer
+    state (pan_shader.h). Two bounded lines into sweetair.log, through sweet_air_line (sweet_air_say.c, same dylib):
+    - "air16: rt conversion ..." for the first 32 uploads: rt, size, the batch's cbufs, the format, the value;
+    - "air16: fragment shader with a fetch ..." for the first 32 such compiles: what it reads, fpk, wait_6/7, sysvals;
+    - "air16: draw reading its targets ..." for the first 24 such draws: forward pixel kill, early-zs, blend masks."""
+    cs = os.path.join(tree, 'src/gallium/drivers/panfrost/pan_cmdstream.c')
+    sub_once(cs, """   } else {
+      pan_cast_and_pack(&uniform->u[0], INTERNAL_CONVERSION, cfg)
+         cfg.memory_format =
+            GENX(panfrost_format_from_pipe_format)(PIPE_FORMAT_NONE)->hw;
+   }
+}
+#endif
+""", """   } else {
+      pan_cast_and_pack(&uniform->u[0], INTERNAL_CONVERSION, cfg)
+         cfg.memory_format =
+            GENX(panfrost_format_from_pipe_format)(PIPE_FORMAT_NONE)->hw;
+   }
+   {  /* ios-sweet air16: what the tile read is told about the target */
+      extern void sweet_air_line(const char *text, size_t len);
+      static unsigned said;
+
+      if (said++ < 32) {
+         char line[220];
+         const bool has = rt < batch->key.nr_cbufs && batch->key.cbufs[rt];
+         int n = snprintf(line, sizeof(line),
+                          "air16: rt conversion rt %u size %u: %u cbuf(s), cbuf %s, format %u (%ux%u) -> 0x%08x",
+                          rt, size, batch->key.nr_cbufs, has ? "bound" : "NONE",
+                          has ? (unsigned)batch->key.cbufs[rt]->format : 0,
+                          has ? (unsigned)batch->key.width : 0, has ? (unsigned)batch->key.height : 0,
+                          uniform->u[0]);
+         if (n > 0)
+            sweet_air_line(line, (size_t)MIN2(n, (int)sizeof(line) - 1));
+      }
+   }
+}
+#endif
+""")
+    sub_once(cs, """         cfg.properties.allow_forward_pixel_to_kill =
+            pan_allow_forward_pixel_to_kill(ctx, fs);
+#else""", """         cfg.properties.allow_forward_pixel_to_kill =
+            pan_allow_forward_pixel_to_kill(ctx, fs);
+         if (fs->info.fs.outputs_read) {  /* ios-sweet air16: a draw whose shader reads its targets */
+            extern void sweet_air_line(const char *text, size_t len);
+            static unsigned said;
+
+            if (said++ < 24) {
+               char line[200];
+               int n = snprintf(line, sizeof(line),
+                                "air16: draw reading its targets 0x%x: fpk %d, kill %d update %d, blend on 0x%x "
+                                "reads dest 0x%x, %u cbuf(s)",
+                                (unsigned)fs->info.fs.outputs_read, (int)cfg.properties.allow_forward_pixel_to_kill,
+                                (int)earlyzs.kill, (int)earlyzs.update, (unsigned)ctx->blend->enabled_mask,
+                                (unsigned)ctx->blend->load_dest_mask, rt_count);
+               if (n > 0)
+                  sweet_air_line(line, (size_t)MIN2(n, (int)sizeof(line) - 1));
+            }
+         }
+#else""")
+    sh = os.path.join(tree, 'src/gallium/drivers/panfrost/pan_shader.c')
+    sub_once(sh, "   screen->vtbl.compile_shader(s, &inputs, &out->binary, &out->info);\n",
+             """   screen->vtbl.compile_shader(s, &inputs, &out->binary, &out->info);
+   {  /* ios-sweet air16: a fragment shader that reads its targets, as compiled */
+      extern void sweet_air_line(const char *text, size_t len);
+      static unsigned said;
+
+      if (s->info.stage == MESA_SHADER_FRAGMENT && (s->info.fs.uses_fbfetch_output || out->info.fs.outputs_read) &&
+          said++ < 32) {
+         char line[240];
+         int n = snprintf(line, sizeof(line),
+                          "air16: fragment shader with a fetch: reads targets 0x%x (writes 0x%x), fbfetch %d, fpk %d, "
+                          "wait_6 %d wait_7 %d, %u sysval(s), %u work registers, %u bytes",
+                          (unsigned)out->info.fs.outputs_read, (unsigned)out->info.fs.outputs_written,
+                          (int)s->info.fs.uses_fbfetch_output, (int)out->info.fs.can_fpk,
+                          (int)out->info.bifrost.wait_6, (int)out->info.bifrost.wait_7,
+                          (unsigned)out->sysvals.sysval_count, (unsigned)out->info.work_reg_count,
+                          (unsigned)out->binary.size);
+         if (n > 0)
+            sweet_air_line(line, (size_t)MIN2(n, (int)sizeof(line) - 1));
+      }
+   }
+""")
+    sub_once(sh, '#include "pan_context.h"\n', '#include "pan_context.h"\n#include <stdio.h>   /* ios-sweet air16 */\n')
+    print("patch-air mesa: air16 logs in (rt conversion, fetch shaders as compiled, draws that read their targets)")
+
+
 def air15_mesa_fixes(tree, a, air):
     """air15 (2026-12-12): fixes HakiOS-MTK made after our pin (fa0e15f), taken from db32d08 (MIT), all three on the
     Mali-G52 r1 and Mesa 25.0.7's panfrost, the path we run:
@@ -149,6 +240,7 @@ store_output(struct air_ctx *c, nir_variable *var, nir_def *v)
    }
 """)
     print("patch-air mesa: air15 fixes in (swz-h8, b8csel, a sampler in every declared slot, air_fetchtest)")
+    air16_mesa_logs(tree)
 
 
 def mesa(tree, hk, air):
@@ -1090,6 +1182,17 @@ def plugin(hk, out, air):
 
     air13_diagnostics(os.path.join(out, 'hakiosmetal.m'))
     air14_census_and_black(os.path.join(out, 'hakiosmetal.m'))
+    # air16: air.args "air_noblend=1" -- every pipeline's colour attachments without hardware blending (with
+    # rwm_xm_blend=0 and air_fetchtest=1 the decisive fetch test: flat 128 red = the read gives 0, steps = it works).
+    # In rwm_xm_blend_apply, which the warm-up's recipes and the pipelines made at a draw both go through.
+    sub_once(os.path.join(out, 'metal', 'recipes.cpp'),
+             "rwm_xm_blend_apply(const char *label, struct rwa_render_shape *shape)\n{\n\tstatic int on = -1;\n",
+             "rwm_xm_blend_apply(const char *label, struct rwa_render_shape *shape)\n{\n\tstatic int on = -1;\n"
+             "\tstatic int noblend = -1;     /* ios-sweet air16: air_noblend=1 */\n\n"
+             "\tif (noblend < 0) {\n\t\tnoblend = rwm_boot_arg(\"air_noblend=1\") ? 1 : 0;\n"
+             "\t\tif (noblend) {\n\t\t\trwm_print(\"air16: hardware blending off in every pipeline (air_noblend=1)\\n\");\n\t\t}\n\t}\n"
+             "\tif (noblend) {\n\t\tfor (unsigned i = 0; i < 8; i++) {\n\t\t\tshape->color_blend[i].blending_enabled = 0;\n\t\t}\n"
+             "\t\treturn;\n\t}\n")
 
     # air3: the compiler library's big stack on a thread kept for each caller, the display thread's bound to its core
     # (sweet_air_worker.cpp); theirs, a thread made and joined for every call, stays as rwm_on_big_stack_percall
