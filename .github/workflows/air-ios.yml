@@ -40,9 +40,24 @@ jobs:
           sparse-checkout-cone-mode: true
       - name: Tools
         run: |
-          brew install meson ninja bison flex pkg-config python-setuptools
-          pip3 install --break-system-packages mako pyyaml packaging || pip3 install mako pyyaml packaging
+          # Homebrew builds no bottles for Intel macOS any more (Tier 3 since 2026-09): "brew install meson" built
+          # Python 3.15, OpenSSL, CMake... from source for 50 minutes and failed linking python@3.15 (2026-12-12).
+          # So: meson, ninja and setuptools from pip; bison from its bottle (it has no dependencies); flex and
+          # pkg-config as the image has them; nothing already installed upgraded.
+          export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
+          export HOMEBREW_NO_INSTALL_CLEANUP=1
+          PIP="python3 -m pip install --break-system-packages"
+          $PIP meson ninja setuptools mako pyyaml packaging || python3 -m pip install --user meson ninja setuptools mako pyyaml packaging
+          SCRIPTS=$(python3 -c 'import sysconfig; print(sysconfig.get_path("scripts"))')
+          USERBIN=$(python3 -m site --user-base)/bin
+          export PATH="$SCRIPTS:$USERBIN:$PATH"
+          echo "$SCRIPTS" >> $GITHUB_PATH
+          echo "$USERBIN" >> $GITHUB_PATH
+          brew list bison >/dev/null 2>&1 || brew install bison
+          command -v flex >/dev/null || brew install flex
+          command -v pkg-config >/dev/null || command -v pkgconf >/dev/null || brew install pkgconf
           echo "$(brew --prefix)/opt/bison/bin:$(brew --prefix)/opt/flex/bin" >> $GITHUB_PATH
+          meson --version && ninja --version && "$(brew --prefix)/opt/bison/bin/bison" --version | head -1 && flex --version
           test -f hk/tools/mesa/air/air_metal.c && test -f hk/userland/src/hakiosmetal.m
           echo "::notice::HakiOS-MTK at $(git -C hk rev-parse HEAD)"
       - name: Mesa 25.0.7, ours, then air
