@@ -242,3 +242,13 @@ shader's upper 32 bits; where they differ (an older kernel) that target is turne
 "air12 10s" lines count draws with blend shaders and those turned off, "air12: the first blend shader at 0x..."
 says where they are (0x7........ with 0185); (3) `air-quarantine.txt` empty again (comments only): the Isqr draws are
 back on screen.
+
+## air13 (2026-12-12, after air_fetch15): diagnostics only
+
+payload-metal21 (kernel 0187) draws right, but vector content is missing (the battery widgets' rings, most of Control
+Center's glyphs) and text turns grainy while home zooms. `patch-air.py` (`air13_diagnostics`) adds bounded lines,
+"air13:" first, to sweetair.log, with no change of behaviour: the first 32 depth/stencil states and samplers (with
+their labels), the first 48 render passes with a depth or stencil texture (formats, sizes, load/store actions) and a
+count every 512 passes, mipmap generation (the first 24, then every 64th), the first 48 textures made in A8/R8/RG8 or
+a stencil format, and the first 48 IOSurface textures in R8/RG8 ('LA08', whose in-place import is refused) with the
+road they took (0 in place, 2 copied in, ...; -1 none).

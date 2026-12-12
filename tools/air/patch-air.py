@@ -594,6 +594,114 @@ panfrost_emit_frag_shader_meta(struct panfrost_batch *batch)
     print("patch-air mesa: ok")
 
 
+def air13_diagnostics(hm):
+    """air13 (2026-12-12): what CoreAnimation asks for where vector content is missing (the battery widget's ring, Control
+    Center's glyphs) and where text turns grainy during the zoom. Bounded lines, "air13:" first, in sweetair.log:
+    depth/stencil states (CoreAnimation clips with the stencil: HakiOS-MTK's notes of 15 November), render passes with a
+    stencil or depth attachment (formats, sizes, load/store actions), samplers (filters, mip filter, LOD range), mipmap
+    generation, textures made in the mask formats (A8 1, R8 10, RG8 30, stencil 253/260) and IOSurface textures in the
+    formats 10/30 ('LA08': its in-place import is refused, air_fetch14/15) with the road they took. A count of each every
+    512 passes. No behaviour changes."""
+    # depth/stencil states: the first 32
+    sub_once(hm, "\tstruct rwa_depth_stencil *made = mesa.depth_stencil_create(_mesa, &state, why,\n"
+                 "\t\t\t\t\t\t\t\t   sizeof(why));\n",
+             "\tstruct rwa_depth_stencil *made = mesa.depth_stencil_create(_mesa, &state, why,\n"
+             "\t\t\t\t\t\t\t\t   sizeof(why));\n"
+             "\t{\t/* ios-sweet air13 */\n"
+             "\t\tstatic unsigned air13_ds;\n"
+             "\t\tif (air13_ds++ < 32) {\n"
+             "\t\t\trw_print(\"air13: depthstencil %u%s: depth cmp %u write %u; front cmp %u fail/zfail/pass %u/%u/%u \"\n"
+             "\t\t\t\t \"r%x w%x; back cmp %u %u/%u/%u r%x w%x; label %s\\n\", air13_ds, made == NULL ? \" REFUSED\" : \"\",\n"
+             "\t\t\t\t state.depth_compare_function, state.depth_write_enabled, state.front.compare_function,\n"
+             "\t\t\t\t state.front.stencil_fail_operation, state.front.depth_fail_operation,\n"
+             "\t\t\t\t state.front.depth_stencil_pass_operation, state.front.read_mask, state.front.write_mask,\n"
+             "\t\t\t\t state.back.compare_function, state.back.stencil_fail_operation, state.back.depth_fail_operation,\n"
+             "\t\t\t\t state.back.depth_stencil_pass_operation, state.back.read_mask, state.back.write_mask,\n"
+             "\t\t\t\t [descriptor label] != nil ? [[descriptor label] UTF8String] : \"(none)\");\n"
+             "\t\t}\n"
+             "\t}\n")
+    # render passes: the first 48 with a stencil or depth texture, and a count every 512 passes
+    sub_once(hm, "\trwm_render_depth(&_state, ztex, rw_core_of(ztex), [za loadAction] == MTLLoadActionClear, [za clearDepth], stex,\n",
+             "\t{\t/* ios-sweet air13 */\n"
+             "\t\tstatic unsigned air13_passes, air13_zs, air13_said;\n"
+             "\t\tid<MTLTexture> c0 = (id<MTLTexture>)[[[descriptor colorAttachments] objectAtIndexedSubscript:0] texture];\n"
+             "\t\tid<MTLTexture> zt = (id<MTLTexture>)ztex, st = (id<MTLTexture>)stex;\n"
+             "\t\tair13_passes++;\n"
+             "\t\tif (ztex != nil || stex != nil) {\n"
+             "\t\t\tair13_zs++;\n"
+             "\t\t\tif (air13_said++ < 48) {\n"
+             "\t\t\t\trw_print(\"air13: pass %u with depth/stencil: colour0 %lux%lu fmt %lu; depth %s %lux%lu fmt %lu load %lu store %lu \"\n"
+             "\t\t\t\t\t \"clear %g; stencil %s %lux%lu fmt %lu load %lu store %lu clear %u%s\\n\", air13_passes,\n"
+             "\t\t\t\t\t (unsigned long)[c0 width], (unsigned long)[c0 height], (unsigned long)[c0 pixelFormat],\n"
+             "\t\t\t\t\t ztex != nil ? \"yes\" : \"no\", (unsigned long)[zt width], (unsigned long)[zt height],\n"
+             "\t\t\t\t\t (unsigned long)[zt pixelFormat], (unsigned long)[za loadAction], (unsigned long)[za storeAction],\n"
+             "\t\t\t\t\t [za clearDepth], stex != nil ? \"yes\" : \"no\", (unsigned long)[st width],\n"
+             "\t\t\t\t\t (unsigned long)[st height], (unsigned long)[st pixelFormat], (unsigned long)[sa loadAction],\n"
+             "\t\t\t\t\t (unsigned long)[sa storeAction], (unsigned)[sa clearStencil],\n"
+             "\t\t\t\t\t ztex != nil && stex != nil && ztex != stex ? \" (two textures)\" : \"\");\n"
+             "\t\t\t}\n"
+             "\t\t}\n"
+             "\t\tif (air13_passes % 512 == 0) {\n"
+             "\t\t\trw_print(\"air13: %u passes, %u of them with depth/stencil\\n\", air13_passes, air13_zs);\n"
+             "\t\t}\n"
+             "\t}\n"
+             "\trwm_render_depth(&_state, ztex, rw_core_of(ztex), [za loadAction] == MTLLoadActionClear, [za clearDepth], stex,\n")
+    # samplers: the first 32
+    sub_once(hm, "\tstruct rwa_sampler *sampler = mesa.sampler_create(_mesa, &state, why, sizeof(why));\n",
+             "\tstruct rwa_sampler *sampler = mesa.sampler_create(_mesa, &state, why, sizeof(why));\n"
+             "\t{\t/* ios-sweet air13 */\n"
+             "\t\tstatic unsigned air13_smp;\n"
+             "\t\tif (air13_smp++ < 32) {\n"
+             "\t\t\trw_print(\"air13: sampler %u%s: min %u mag %u mip %u address %u/%u/%u norm %u aniso %u cmp %u lod %g..%g; label %s\\n\",\n"
+             "\t\t\t\t air13_smp, sampler == NULL ? \" REFUSED\" : \"\", state.min_filter, state.mag_filter, state.mip_filter,\n"
+             "\t\t\t\t state.address[0], state.address[1], state.address[2], state.normalized_coordinates,\n"
+             "\t\t\t\t state.max_anisotropy, state.compare_function, state.lod_min, state.lod_max,\n"
+             "\t\t\t\t [descriptor label] != nil ? [[descriptor label] UTF8String] : \"(none)\");\n"
+             "\t\t}\n"
+             "\t}\n")
+    # mipmaps: the first 24 asked for, and a count every 64
+    sub_once(hm, "- (void)generateMipmapsForTexture:(id)texture\n{\n",
+             "- (void)generateMipmapsForTexture:(id)texture\n{\n"
+             "\t{\t/* ios-sweet air13 */\n"
+             "\t\tstatic unsigned air13_mips;\n"
+             "\t\tair13_mips++;\n"
+             "\t\tif (air13_mips <= 24 || air13_mips % 64 == 0) {\n"
+             "\t\t\trw_print(\"air13: mipmaps %u asked: %lux%lu fmt %lu, %lu levels, ours %d\\n\", air13_mips,\n"
+             "\t\t\t\t (unsigned long)[(id<MTLTexture>)texture width], (unsigned long)[(id<MTLTexture>)texture height], (unsigned long)[(id<MTLTexture>)texture pixelFormat],\n"
+             "\t\t\t\t (unsigned long)[(id<MTLTexture>)texture mipmapLevelCount], [texture isKindOfClass:[HakiosMetalTexture class]] ? 1 : 0);\n"
+             "\t\t}\n"
+             "\t}\n")
+    # textures in the mask and stencil formats: the first 48
+    sub_once(hm, "\tstruct rwa_texture *texture = mesa.texture_create(_mesa, &shape, why, sizeof(why));\n\n"
+                 "\tif (texture == NULL) {\n\t\trw_print(\"%s\\n\", why);\n\t\treturn nil;\n\t}\n"
+                 "\treturn [[HakiosMetalTexture alloc] initWithHakiosDevice:self\n",
+             "\tstruct rwa_texture *texture = mesa.texture_create(_mesa, &shape, why, sizeof(why));\n\n"
+             "\t{\t/* ios-sweet air13 */\n"
+             "\t\tstatic unsigned air13_tex;\n"
+             "\t\tconst unsigned f = shape.pixel_format;\n"
+             "\t\tif ((f == 1 || f == 10 || f == 30 || f == 252 || f == 253 || f == 255 || f == 260 || f == 261) &&\n"
+             "\t\t    air13_tex++ < 48) {\n"
+             "\t\t\trw_print(\"air13: texture fmt %u %ux%u, %u levels, usage %#x, storage %lu%s\\n\", f, shape.width, shape.height,\n"
+             "\t\t\t\t shape.mip_levels, shape.usage, (unsigned long)[descriptor storageMode],\n"
+             "\t\t\t\t texture == NULL ? \" REFUSED\" : \"\");\n"
+             "\t\t}\n"
+             "\t}\n"
+             "\tif (texture == NULL) {\n\t\trw_print(\"%s\\n\", why);\n\t\treturn nil;\n\t}\n"
+             "\treturn [[HakiosMetalTexture alloc] initWithHakiosDevice:self\n")
+    # IOSurface textures in 10 and 30 (LA08): every one of the first 48, with the road
+    sub_once(hm, "\tstruct rwm_texture *core = rwm_surface_import(_mesa, (IOSurfaceRef)s, (unsigned)p, &shape, rw_in_place, NULL,\n"
+                 "\t\t\t\t\t\t      &road, why, sizeof(why));\n",
+             "\tstruct rwm_texture *core = rwm_surface_import(_mesa, (IOSurfaceRef)s, (unsigned)p, &shape, rw_in_place, NULL,\n"
+             "\t\t\t\t\t\t      &road, why, sizeof(why));\n"
+             "\t{\t/* ios-sweet air13 */\n"
+             "\t\tstatic unsigned air13_sfc;\n"
+             "\t\tif ((shape.pixel_format == 10 || shape.pixel_format == 30) && air13_sfc++ < 48) {\n"
+             "\t\t\trw_print(\"air13: surface texture fmt %u %ux%u usage %#x: %s (road %d)\\n\", shape.pixel_format, shape.width,\n"
+             "\t\t\t\t shape.height, shape.usage, core == NULL ? \"NONE\" : \"made\", core == NULL ? -1 : (int)road.kind);\n"
+             "\t\t}\n"
+             "\t}\n")
+
+
 def plugin(hk, out, air):
     src = os.path.join(hk, 'userland', 'src')
     os.makedirs(out, exist_ok=True)
@@ -711,6 +819,8 @@ def plugin(hk, out, air):
                 '\t*height = texture != nullptr ? texture->shape.height : 0;\n'
                 '\t*format = texture != nullptr ? texture->shape.pixel_format : 0;\n}\n')
     sub_once(tx, '\trwm_worker_drain("getBytes");\n', '\trwm_worker_drain("getBytes");\n\tsweet_air_before_cpu_read(texture);       /* ios-sweet (air4) */\n')
+
+    air13_diagnostics(os.path.join(out, 'hakiosmetal.m'))
 
     # air3: the compiler library's big stack on a thread kept for each caller, the display thread's bound to its core
     # (sweet_air_worker.cpp); theirs, a thread made and joined for every call, stays as rwm_on_big_stack_percall
