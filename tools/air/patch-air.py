@@ -702,6 +702,186 @@ def air13_diagnostics(hm):
              "\t}\n")
 
 
+def air14_census_and_black(hm):
+    """air14 (2026-12-12, after air_fetch16: no stencil, no LA08, nothing quarantined -- the draws of the missing glyphs
+    run and come out wrong or transparent). Two things, both in hakiosmetal.m:
+
+    1. A census: every 10 s of a process that drew, "air14 census Ns: N binds, K pipelines: label=count ..." (labels
+       without "com.apple.coreanimation.draw.", the 48 most bound), printed only when the window has a pipeline not
+       seen before in the process or one named in air_black; at most 150 windows a process. Opening Control Center or
+       the widget page then shows which pipelines draw them, with no clock needed.
+    2. air.args "air_black=SUB1,SUB2,..." (up to 8 substrings of 31 characters): a pipeline whose label contains one is
+       built with its colour attachments' blending forced to rgb Zero/Zero, alpha One/Zero -- every fragment it makes
+       writes opaque black. If the missing glyphs come out black, their draws make fragments and the colour is what is
+       wrong; if nothing shows, the fragments are lost before. Said once a pipeline ("air14: black: LABEL")."""
+    sub_once(hm, "\tshape.color_blend_count = 8;\n",
+             "\tshape.color_blend_count = 8;\n"
+             "\t{\t/* ios-sweet air14: air_black=SUB,... -- this pipeline's fragments written as opaque black */\n"
+             "\t\tstatic char subs[8][32];\n"
+             "\t\tstatic int nsubs = -1;\n"
+             "\t\tconst char *lab = [[descriptor label] UTF8String];\n"
+             "\t\tif (nsubs < 0) {\n"
+             "\t\t\tconst char *args = rwm_boot_args(), *at = strstr(args, \"air_black=\");\n"
+             "\t\t\tnsubs = 0;\n"
+             "\t\t\tif (at != NULL && (at == args || at[-1] == ' ')) {\n"
+             "\t\t\t\tat += strlen(\"air_black=\");\n"
+             "\t\t\t\twhile (*at != '\\0' && *at != ' ' && nsubs < 8) {\n"
+             "\t\t\t\t\tsize_t n = strcspn(at, \", \");\n"
+             "\t\t\t\t\tif (n > 0 && n < sizeof(subs[0])) {\n"
+             "\t\t\t\t\t\tmemcpy(subs[nsubs], at, n);\n"
+             "\t\t\t\t\t\tsubs[nsubs++][n] = '\\0';\n"
+             "\t\t\t\t\t}\n"
+             "\t\t\t\t\tat += n;\n"
+             "\t\t\t\t\tif (*at == ',') {\n"
+             "\t\t\t\t\t\tat++;\n"
+             "\t\t\t\t\t}\n"
+             "\t\t\t\t}\n"
+             "\t\t\t}\n"
+             "\t\t\tif (nsubs > 0) {\n"
+             "\t\t\t\trw_print(\"air14: black: pipelines whose label contains one of %d substring(s) write opaque black (air_black)\\n\", nsubs);\n"
+             "\t\t\t}\n"
+             "\t\t}\n"
+             "\t\tfor (int k = 0; lab != NULL && k < nsubs; k++) {\n"
+             "\t\t\tif (strstr(lab, subs[k]) != NULL) {\n"
+             "\t\t\t\tfor (unsigned i = 0; i < 8; i++) {\n"
+             "\t\t\t\t\tif (shape.color_format[i] == 0) {\n"
+             "\t\t\t\t\t\tcontinue;\n"
+             "\t\t\t\t\t}\n"
+             "\t\t\t\t\tshape.color_blend[i].blending_enabled = 1;\n"
+             "\t\t\t\t\tshape.color_blend[i].rgb_blend_operation = 0;            /* MTLBlendOperationAdd */\n"
+             "\t\t\t\t\tshape.color_blend[i].alpha_blend_operation = 0;\n"
+             "\t\t\t\t\tshape.color_blend[i].source_rgb_blend_factor = 0;        /* MTLBlendFactorZero */\n"
+             "\t\t\t\t\tshape.color_blend[i].destination_rgb_blend_factor = 0;\n"
+             "\t\t\t\t\tshape.color_blend[i].source_alpha_blend_factor = 1;      /* MTLBlendFactorOne */\n"
+             "\t\t\t\t\tshape.color_blend[i].destination_alpha_blend_factor = 0;\n"
+             "\t\t\t\t}\n"
+             "\t\t\t\trw_print(\"air14: black: %s (matches %s)\\n\", lab, subs[k]);\n"
+             "\t\t\t\tbreak;\n"
+             "\t\t\t}\n"
+             "\t\t}\n"
+             "\t}\n")
+    sub_once(hm, "#include <string.h>\n", "#include <string.h>\n#include <time.h>          /* ios-sweet air14 */\n")
+    sub_once(hm, "- (void)setRenderPipelineState:(id)state\n{\n\tHakiosMetalRenderPipeline *p = state;\n\n",
+             "- (void)setRenderPipelineState:(id)state\n{\n\tHakiosMetalRenderPipeline *p = state;\n\n"
+             "\tsweet_air14_census([[p label] UTF8String]);       /* ios-sweet air14 */\n")
+    # the census itself, a C function before the class that calls it
+    sub_once(hm, "@implementation HakiosMetalRenderPipeline\n", r'''/* ios-sweet (tools/air/patch-air.py, air14): which pipelines draw, 10 s at a time (see air14_census_and_black) */
+#define AIR14_MAX 256
+static pthread_mutex_t air14_lock = PTHREAD_MUTEX_INITIALIZER;
+static char *air14_label[AIR14_MAX];
+static unsigned air14_count[AIR14_MAX];
+static unsigned air14_n, air14_binds, air14_windows;
+static int air14_new;
+static time_t air14_start;
+
+static int
+air14_black_named(const char *label)
+{
+	const char *args = rwm_boot_args(), *at = strstr(args, "air_black=");
+
+	if (at == NULL || (at != args && at[-1] != ' ')) {
+		return 0;
+	}
+	at += strlen("air_black=");
+	while (*at != '\0' && *at != ' ') {
+		size_t n = strcspn(at, ", ");
+		char sub[32];
+
+		if (n > 0 && n < sizeof(sub)) {
+			memcpy(sub, at, n);
+			sub[n] = '\0';
+			if (strstr(label, sub) != NULL) {
+				return 1;
+			}
+		}
+		at += n;
+		if (*at == ',') {
+			at++;
+		}
+	}
+	return 0;
+}
+
+static void
+sweet_air14_census(const char *label)
+{
+	static const char prefix[] = "com.apple.coreanimation.draw.";
+	const time_t now = time(NULL);
+	unsigned i;
+
+	if (label == NULL) {
+		label = "(none)";
+	}
+	if (strncmp(label, prefix, sizeof(prefix) - 1) == 0) {
+		label += sizeof(prefix) - 1;
+	}
+	pthread_mutex_lock(&air14_lock);
+	if (air14_start == 0) {
+		air14_start = now;
+	}
+	if (now - air14_start >= 10 && air14_binds > 0) {
+		int named = 0;
+
+		for (i = 0; i < air14_n; i++) {
+			if (air14_count[i] != 0 && air14_black_named(air14_label[i])) {
+				named = 1;
+			}
+		}
+		if ((air14_new || named) && air14_windows < 150) {
+			char line[3600];
+			int len = snprintf(line, sizeof(line), "air14 census %lds: %u binds:", (long)(now - air14_start), air14_binds);
+			unsigned said = 0;
+
+			air14_windows++;
+			while (said < 48 && len > 0 && (size_t)len < sizeof(line) - 80) {
+				unsigned best = AIR14_MAX;
+
+				for (i = 0; i < air14_n; i++) {
+					if (air14_count[i] != 0 && (best == AIR14_MAX || air14_count[i] > air14_count[best])) {
+						best = i;
+					}
+				}
+				if (best == AIR14_MAX) {
+					break;
+				}
+				len += snprintf(line + len, sizeof(line) - len, " %s=%u", air14_label[best], air14_count[best]);
+				air14_count[best] = 0;
+				said++;
+			}
+			rw_print("%s\n", line);
+		}
+		for (i = 0; i < air14_n; i++) {
+			air14_count[i] = 0;
+		}
+		air14_binds = 0;
+		air14_new = 0;
+		air14_start = now;
+	}
+	for (i = 0; i < air14_n; i++) {
+		if (strcmp(air14_label[i], label) == 0) {
+			break;
+		}
+	}
+	if (i == air14_n && air14_n < AIR14_MAX) {
+		air14_label[air14_n] = strdup(label);
+		if (air14_label[air14_n] != NULL) {
+			air14_n++;
+			air14_new = 1;
+		} else {
+			i = AIR14_MAX;
+		}
+	}
+	if (i < air14_n) {
+		air14_count[i]++;
+	}
+	air14_binds++;
+	pthread_mutex_unlock(&air14_lock);
+}
+
+@implementation HakiosMetalRenderPipeline
+''')
+
+
 def plugin(hk, out, air):
     src = os.path.join(hk, 'userland', 'src')
     os.makedirs(out, exist_ok=True)
@@ -821,6 +1001,7 @@ def plugin(hk, out, air):
     sub_once(tx, '\trwm_worker_drain("getBytes");\n', '\trwm_worker_drain("getBytes");\n\tsweet_air_before_cpu_read(texture);       /* ios-sweet (air4) */\n')
 
     air13_diagnostics(os.path.join(out, 'hakiosmetal.m'))
+    air14_census_and_black(os.path.join(out, 'hakiosmetal.m'))
 
     # air3: the compiler library's big stack on a thread kept for each caller, the display thread's bound to its core
     # (sweet_air_worker.cpp); theirs, a thread made and joined for every call, stays as rwm_on_big_stack_percall

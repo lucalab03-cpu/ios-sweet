@@ -252,3 +252,15 @@ their labels), the first 48 render passes with a depth or stencil texture (forma
 count every 512 passes, mipmap generation (the first 24, then every 64th), the first 48 textures made in A8/R8/RG8 or
 a stencil format, and the first 48 IOSurface textures in R8/RG8 ('LA08', whose in-place import is refused) with the
 road they took (0 in place, 2 copied in, ...; -1 none).
+
+## air14 (2026-12-12, after air_fetch16): which pipelines draw, and a black switch
+
+air13 put out the stencil (no pass has one), the LA08 surface (one, copied in) and the quarantine (empty): the
+missing glyphs' draws run and come out wrong or transparent. `air14_census_and_black` in `patch-air.py`:
+- a census every 10 s of a process that drew: "air14 census Ns: N binds: label=count ..." (the 48 most bound, labels
+  without "com.apple.coreanimation.draw."), only for windows with a pipeline new to the process or one named in
+  air_black, at most 150 a process;
+- `/var/sweet/air.args` "air_black=SUB1,SUB2" (up to 8 substrings): pipelines whose label contains one are built with
+  blending rgb Zero/Zero, alpha One/Zero -- their fragments come out opaque black. Said once a pipeline ("air14:
+  black: LABEL (matches SUB)"). Glyphs that come out black make fragments (the colour is wrong); still nothing means the
+  fragments are lost before. The substrings are changed by repacking the drop with another air.args, no build.
