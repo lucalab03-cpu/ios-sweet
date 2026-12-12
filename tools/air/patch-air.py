@@ -64,6 +64,93 @@ def without_files(patch_text, drop):
     return ''.join(out)
 
 
+def air15_mesa_fixes(tree, a, air):
+    """air15 (2026-12-12): fixes HakiOS-MTK made after our pin (fa0e15f), taken from db32d08 (MIT), all three on the
+    Mali-G52 r1 and Mesa 25.0.7's panfrost, the path we run:
+    1. tools/air/mesa-fixes/panfrost-v7-swz-h8.patch (bi_lower_swizzle.c): a halfword swizzle of an 8-bit
+       instruction's source has no SWZ.v4i8 encoding -- on a build without assertions "~0 shifted into the
+       instruction's other fields", wrong code and no fault. SWZ.v2i16 makes the same bytes.
+    2. tools/air/mesa-fixes/panfrost-v7-b8csel.patch (bifrost_compile.c, their 49da41f, run 230: 0 of 634 chains
+       failed against 67 of 280): a b8csel of 16/32-bit values is emitted as MUX.v4i8 + SWZ.v4i8, a reserved
+       encoding (status 0x51); made a csel of the values' width with the condition widened.
+    3. air_metal.c bind_stage (their 77b07a2, runs 333/334: 0 of 10556 and 0 of 2592 chains failed): a sampler in
+       every slot the shader declares one at, not only where a texture went -- panfrost writes an empty slot as 32
+       zero bytes, which the Mali refuses (0x58) or reads as garbage when the shader samples through it."""
+    fixes = os.path.join(air, 'mesa-fixes')
+    for name in ('panfrost-v7-swz-h8.patch', 'panfrost-v7-b8csel.patch'):
+        run_patch(tree, rd(os.path.join(fixes, name)), name)
+    sub_once(a, "   unsigned num_views = 0, num_images = 0, num_samplers = 0;\n",
+             "   unsigned num_views = 0, num_images = 0, num_samplers = 0;\n"
+             "   unsigned declared_samplers = 0;   /* ios-sweet air15 (HakiOS-MTK 77b07a2) */\n")
+    sub_once(a, "      case AIR_RESOURCE_SAMPLER:\n         if (r->inline_sampler) {\n",
+             "      case AIR_RESOURCE_SAMPLER:\n"
+             "         declared_samplers = MAX2(declared_samplers, r->index + 1);   /* ios-sweet air15 */\n"
+             "         if (r->inline_sampler) {\n")
+    sub_once(a, "   for (unsigned i = 0; i < num_views; i++) {\n      if (!views[i] || samplers[i])\n         continue;\n",
+             "   /* ios-sweet air15 (HakiOS-MTK 77b07a2): and in every slot the shader declares a sampler at that nothing\n"
+             "    * was bound to, and every gap below the last one -- Metal numbers samplers apart from textures, and\n"
+             "    * panfrost writes an empty slot as a descriptor of zeros */\n"
+             "   const unsigned sampler_slots = MAX3(num_views, num_samplers, declared_samplers);\n"
+             "   for (unsigned i = 0; i < sampler_slots && i < ARRAY_SIZE(samplers); i++) {\n"
+             "      if (samplers[i] || (i < num_views && !views[i] && i >= declared_samplers && i >= num_samplers))\n"
+             "         continue;\n")
+    # 4. the framebuffer fetch test (their rwa_tint=4, 15 November), off unless /var/sweet/air.args says
+    #    "air_fetchtest=1": colour 0 of every fragment shader becomes half of what the target holds under the pixel,
+    #    read through the fetch, plus half red. Where the read works, layers over layers grow redder (0.5, 0.75,
+    #    0.875...); where it reads 0, everything drawn is the same flat 0.5 red.
+    n2 = os.path.join(os.path.dirname(a), 'air_to_nir.c')
+    sub_once(n2, "/* A value into an output whose variable may be wider than the value (a widened varying). */\n"
+                 "static void\nstore_output(struct air_ctx *c, nir_variable *var, nir_def *v)\n{\n",
+             r"""/* ios-sweet air15: /var/sweet/air.args "air_fetchtest=1" (see store_output) */
+static int
+sweet_air_fetchtest(void)
+{
+   static int on = -1;
+
+   if (on < 0) {
+      char text[1024] = "";
+      FILE *f = fopen("/var/sweet/air.args", "r");
+
+      if (f != NULL) {
+         size_t n = fread(text, 1, sizeof(text) - 1, f);
+
+         text[n] = '\0';
+         fclose(f);
+      }
+      on = strstr(text, "air_fetchtest=1") != NULL;
+   }
+   return on;
+}
+
+/* A value into an output whose variable may be wider than the value (a widened varying). */
+static void
+store_output(struct air_ctx *c, nir_variable *var, nir_def *v)
+{
+   /* ios-sweet air15 (HakiOS-MTK's rwa_tint=4): colour 0 = 0.5 * what the target holds + (0.5, 0, 0, 0.5) */
+   if (sweet_air_fetchtest() && c->nir->info.stage == MESA_SHADER_FRAGMENT &&
+       var->data.location == FRAG_RESULT_DATA0 && v->num_components == 4 &&
+       glsl_get_base_type(glsl_without_array(var->type)) != GLSL_TYPE_UINT &&
+       glsl_get_base_type(glsl_without_array(var->type)) != GLSL_TYPE_INT) {
+      nir_io_semantics sem = {
+         .location = FRAG_RESULT_DATA0,
+         .num_slots = 1,
+         .fb_fetch_output = true,
+         .fb_fetch_output_coherent = true,
+      };
+      nir_def *dst = nir_load_output(&c->b, 4, 32, nir_imm_int(&c->b, 0), .dest_type = nir_type_float32,
+                                     .io_semantics = sem);
+      nir_def *t = nir_fadd(&c->b, nir_fmul_imm(&c->b, dst, 0.5), nir_imm_vec4(&c->b, 0.5, 0.0, 0.0, 0.5));
+
+      v = v->bit_size == 16 ? nir_f2f16(&c->b, t) : t;
+      c->nir->info.outputs_read |= BITFIELD64_BIT(FRAG_RESULT_DATA0);
+      c->nir->info.fs.uses_fbfetch_output = true;
+      c->nir->info.fs.fbfetch_coherent = true;
+      c->info->fbfetch_targets |= 1u;
+   }
+""")
+    print("patch-air mesa: air15 fixes in (swz-h8, b8csel, a sampler in every declared slot, air_fetchtest)")
+
+
 def mesa(tree, hk, air):
     hk_mesa = os.path.join(hk, 'tools', 'mesa')
 
@@ -591,6 +678,7 @@ panfrost_emit_frag_shader_meta(struct panfrost_batch *batch)
 #endif
    }
 """)
+    air15_mesa_fixes(tree, a, air)
     print("patch-air mesa: ok")
 
 

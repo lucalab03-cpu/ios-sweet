@@ -264,3 +264,16 @@ missing glyphs' draws run and come out wrong or transparent. `air14_census_and_b
   blending rgb Zero/Zero, alpha One/Zero -- their fragments come out opaque black. Said once a pipeline ("air14:
   black: LABEL (matches SUB)"). Glyphs that come out black make fragments (the colour is wrong); still nothing means the
   fragments are lost before. The substrings are changed by repacking the drop with another air.args, no build.
+
+## air15 (2026-12-12): HakiOS-MTK's later fixes for the Mali-G52 r1, and a fetch test
+
+`air15_mesa_fixes` in `patch-air.py`, in the mesa step, from HakiOS-MTK db32d08 (MIT; our pin is fa0e15f):
+- `mesa-fixes/panfrost-v7-swz-h8.patch`: a halfword swizzle of an 8-bit instruction's source has no SWZ.v4i8
+  encoding; without assertions the compiler wrote garbage into the instruction's other fields (wrong code, no fault).
+- `mesa-fixes/panfrost-v7-b8csel.patch`: a b8csel of 16/32-bit values emitted as MUX.v4i8 + SWZ.v4i8, a reserved
+  encoding (status 0x51); now a csel of the values' width.
+- air_metal.c bind_stage: a default sampler in every slot the shader declares a sampler at (their 77b07a2): an empty
+  slot is 32 zero bytes to panfrost.
+- air_to_nir.c: `/var/sweet/air.args` "air_fetchtest=1" makes colour 0 of every fragment shader 0.5 x what the target
+  holds (read through the framebuffer fetch) + half red: layers over layers grow redder where the read works, a flat
+  0.5 red where it reads 0 (their rwa_tint=4).
