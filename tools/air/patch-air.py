@@ -64,6 +64,100 @@ def without_files(patch_text, drop):
     return ''.join(out)
 
 
+def air17_mesa_batches(tree):
+    """air17 (2026-12-12): air16 showed the fetch reads real values once every pipeline draws without hardware blending
+    (the panel's snapshot: (0,0,255,255) everywhere = 0.5 x what was read + 0.5 red, grown over the frames -- a read of
+    0 would stay at 128). But a pass loads what the frame before left (CoreAnimation redraws what changed), so that
+    proves only that the read sees the PRELOADED picture, not what earlier draws of the same pass wrote -- and
+    rwm_xm_blend=0's black status bar says the second fails. pan_job.c panfrost_batch_to_fb_info:
+    - air.args "air_forceclear=1": no colour target is preloaded, each starts at (0,0,0,0) (a clear of 0 in its
+      place). With air_fetchtest=1 air_noblend=1 a pixel then shows how many draws of ITS batch it saw: 128, 192,
+      224... if the read sees earlier draws of the batch, 128 only if it does not;
+    - "air17: batch with a fetch ..." once per combination (48): size, colour buffers and formats, the clear / read /
+      draws masks, which targets are preloaded and valid -- for the batches that a draw reading its targets went into
+      (pan_cmdstream.c marks them)."""
+    pj = os.path.join(tree, 'src/gallium/drivers/panfrost/pan_job.c')
+    sub_once(pj, '#include "pan_util.h"\n', """#include "pan_util.h"
+#include <stdio.h>   /* ios-sweet air17 */
+
+/* ios-sweet air17: the batch the last draw reading its targets went into (pan_cmdstream.c), and air_forceclear=1 */
+const void *sweet_air17_fetch_batch;
+extern void sweet_air_line(const char *text, size_t len);
+
+static bool
+sweet_air17_forceclear(void)
+{
+   static int on = -1;
+
+   if (on < 0) {
+      char text[1024] = "";
+      FILE *f = fopen("/var/sweet/air.args", "r");
+
+      if (f != NULL) {
+         size_t n = fread(text, 1, sizeof(text) - 1, f);
+
+         text[n] = '\\0';
+         fclose(f);
+      }
+      on = strstr(text, "air_forceclear=1") != NULL;
+      if (on)
+         sweet_air_line("air17: colour targets not preloaded (air_forceclear=1)",
+                        sizeof("air17: colour targets not preloaded (air_forceclear=1)") - 1);
+   }
+   return on;
+}
+""")
+    sub_once(pj, """            BITSET_TEST(prsrc->valid.data, fb->rts[i].view->first_level))))
+         fb->rts[i].preload = true;
+   }
+""", """            BITSET_TEST(prsrc->valid.data, fb->rts[i].view->first_level))))
+         fb->rts[i].preload = true;
+      if (fb->rts[i].preload)   /* ios-sweet air17 */
+         sweet_preloaded |= 1u << i;
+      if (BITSET_TEST(prsrc->valid.data, fb->rts[i].view->first_level))
+         sweet_valid |= 1u << i;
+      if (fb->rts[i].preload && sweet_air17_forceclear()) {
+         fb->rts[i].preload = false;
+         fb->rts[i].clear = true;
+         memset(fb->rts[i].clear_value, 0, sizeof(fb->rts[i].clear_value));
+      }
+   }
+   if (batch == sweet_air17_fetch_batch) {   /* ios-sweet air17: a batch with a draw reading its targets */
+      static uint64_t seen[48];
+      static unsigned nseen;
+      const unsigned f0 = batch->key.nr_cbufs > 0 && batch->key.cbufs[0] ? (unsigned)batch->key.cbufs[0]->format : 0;
+      const unsigned f1 = batch->key.nr_cbufs > 1 && batch->key.cbufs[1] ? (unsigned)batch->key.cbufs[1]->format : 0;
+      const uint64_t key = (uint64_t)(sweet_preloaded & 0xff) | (uint64_t)(sweet_valid & 0xff) << 8 |
+                           (uint64_t)(batch->clear & 0xff) << 16 | (uint64_t)(batch->read & 0xff) << 24 |
+                           (uint64_t)(batch->draws & 0xff) << 32 | (uint64_t)(batch->key.nr_cbufs & 0xf) << 40 |
+                           (uint64_t)(f0 & 0x3ff) << 44 | (uint64_t)(f1 & 0x3ff) << 54;
+      bool fresh = nseen < 48;
+
+      for (unsigned k = 0; fresh && k < nseen; k++)
+         fresh = seen[k] != key;
+      if (fresh) {
+         char line[240];
+         int n;
+
+         seen[nseen++] = key;
+         n = snprintf(line, sizeof(line),
+                      "air17: batch with a fetch: %ux%u (area %u,%u-%u,%u), %u cbuf(s) formats %u/%u, clear 0x%x "
+                      "read 0x%x draws 0x%x, preloaded 0x%x valid 0x%x, %u draw(s)",
+                      (unsigned)batch->key.width, (unsigned)batch->key.height, batch->minx, batch->miny,
+                      batch->maxx, batch->maxy, batch->key.nr_cbufs, f0, f1, batch->clear, batch->read,
+                      batch->draws, sweet_preloaded, sweet_valid, (unsigned)batch->draw_count);
+         if (n > 0)
+            sweet_air_line(line, (size_t)MIN2(n, (int)sizeof(line) - 1));
+      }
+      sweet_air17_fetch_batch = NULL;   /* a batch struct is reused: the next one marks itself */
+   }
+""")
+    sub_once(pj, """   static const unsigned char id_swz[] = {
+      PIPE_SWIZZLE_X,""", """   unsigned sweet_preloaded = 0, sweet_valid = 0;   /* ios-sweet air17 */
+   static const unsigned char id_swz[] = {
+      PIPE_SWIZZLE_X,""")
+
+
 def air16_mesa_logs(tree):
     """air16 (2026-12-12): why the framebuffer fetch reads 0 here (rwm_xm_blend=0: the status bar's transparent part
     black; HakiOS-MTK's run 342). Mesa 25.0.7's Bifrost path, read: load_output -> load_rt_conversion_pan +
@@ -87,15 +181,24 @@ def air16_mesa_logs(tree):
          cfg.memory_format =
             GENX(panfrost_format_from_pipe_format)(PIPE_FORMAT_NONE)->hw;
    }
-   {  /* ios-sweet air16: what the tile read is told about the target */
+   {  /* ios-sweet air16/air17: what the tile read is told about the target, each combination once */
       extern void sweet_air_line(const char *text, size_t len);
-      static unsigned said;
+      static uint64_t seen[48];
+      static unsigned nseen;
+      const bool has = rt < batch->key.nr_cbufs && batch->key.cbufs[rt];
+      const uint64_t key = ((uint64_t)uniform->u[0] << 32) | (rt & 7) | ((size & 0x3f) << 3) |
+                           ((batch->key.nr_cbufs & 0xf) << 9) |
+                           ((has ? (unsigned)batch->key.cbufs[rt]->format : 0) & 0x3ff) << 13 |
+                           (((unsigned)batch->key.width >> 4) & 0x1ff) << 23;
+      bool fresh = nseen < 48;
 
-      if (said++ < 32) {
+      for (unsigned k = 0; fresh && k < nseen; k++)
+         fresh = seen[k] != key;
+      if (fresh) {
+         seen[nseen++] = key;
          char line[220];
-         const bool has = rt < batch->key.nr_cbufs && batch->key.cbufs[rt];
          int n = snprintf(line, sizeof(line),
-                          "air16: rt conversion rt %u size %u: %u cbuf(s), cbuf %s, format %u (%ux%u) -> 0x%08x",
+                          "air17: rt conversion rt %u size %u: %u cbuf(s), cbuf %s, format %u (%ux%u) -> 0x%08x",
                           rt, size, batch->key.nr_cbufs, has ? "bound" : "NONE",
                           has ? (unsigned)batch->key.cbufs[rt]->format : 0,
                           has ? (unsigned)batch->key.width : 0, has ? (unsigned)batch->key.height : 0,
@@ -111,23 +214,42 @@ def air16_mesa_logs(tree):
             pan_allow_forward_pixel_to_kill(ctx, fs);
 #else""", """         cfg.properties.allow_forward_pixel_to_kill =
             pan_allow_forward_pixel_to_kill(ctx, fs);
-         if (fs->info.fs.outputs_read) {  /* ios-sweet air16: a draw whose shader reads its targets */
+         if (fs->info.fs.outputs_read) {  /* ios-sweet air16/air17: a draw whose shader reads its targets */
             extern void sweet_air_line(const char *text, size_t len);
-            static unsigned said;
+            extern const void *sweet_air17_fetch_batch;
+            static uint64_t seen[48];
+            static unsigned nseen;
+            const struct pipe_framebuffer_state *pfb = &ctx->pipe_framebuffer;
+            const unsigned f0 = pfb->nr_cbufs > 0 && pfb->cbufs[0] ? (unsigned)pfb->cbufs[0]->format : 0;
+            const unsigned f1 = pfb->nr_cbufs > 1 && pfb->cbufs[1] ? (unsigned)pfb->cbufs[1]->format : 0;
+            const uint64_t key = (uint64_t)(fs->info.fs.outputs_read & 0xff) |
+                                 (uint64_t)(cfg.properties.allow_forward_pixel_to_kill ? 1 : 0) << 8 |
+                                 (uint64_t)(earlyzs.kill & 3) << 9 | (uint64_t)(earlyzs.update & 3) << 11 |
+                                 (uint64_t)(ctx->blend->enabled_mask & 0xff) << 13 |
+                                 (uint64_t)(ctx->blend->load_dest_mask & 0xff) << 21 | (uint64_t)(rt_count & 0xf) << 29 |
+                                 (uint64_t)(f0 & 0x3ff) << 33 | (uint64_t)(f1 & 0x3ff) << 43 |
+                                 (uint64_t)(fs->info.fs.outputs_written & 0xff) << 53;
+            bool fresh = nseen < 48;
 
-            if (said++ < 24) {
-               char line[200];
+            sweet_air17_fetch_batch = ctx->batch;
+            for (unsigned k = 0; fresh && k < nseen; k++)
+               fresh = seen[k] != key;
+            if (fresh) {
+               seen[nseen++] = key;
+               char line[220];
                int n = snprintf(line, sizeof(line),
-                                "air16: draw reading its targets 0x%x: fpk %d, kill %d update %d, blend on 0x%x "
-                                "reads dest 0x%x, %u cbuf(s)",
-                                (unsigned)fs->info.fs.outputs_read, (int)cfg.properties.allow_forward_pixel_to_kill,
+                                "air17: draw reading its targets 0x%x (writes 0x%x): fpk %d, kill %d update %d, "
+                                "blend on 0x%x reads dest 0x%x, %u cbuf(s) formats %u/%u",
+                                (unsigned)fs->info.fs.outputs_read, (unsigned)fs->info.fs.outputs_written,
+                                (int)cfg.properties.allow_forward_pixel_to_kill,
                                 (int)earlyzs.kill, (int)earlyzs.update, (unsigned)ctx->blend->enabled_mask,
-                                (unsigned)ctx->blend->load_dest_mask, rt_count);
+                                (unsigned)ctx->blend->load_dest_mask, rt_count, f0, f1);
                if (n > 0)
                   sweet_air_line(line, (size_t)MIN2(n, (int)sizeof(line) - 1));
             }
          }
 #else""")
+    air17_mesa_batches(tree)
     sh = os.path.join(tree, 'src/gallium/drivers/panfrost/pan_shader.c')
     sub_once(sh, "   screen->vtbl.compile_shader(s, &inputs, &out->binary, &out->info);\n",
              """   screen->vtbl.compile_shader(s, &inputs, &out->binary, &out->info);
@@ -136,7 +258,7 @@ def air16_mesa_logs(tree):
       static unsigned said;
 
       if (s->info.stage == MESA_SHADER_FRAGMENT && (s->info.fs.uses_fbfetch_output || out->info.fs.outputs_read) &&
-          said++ < 32) {
+          said++ < 12) {
          char line[240];
          int n = snprintf(line, sizeof(line),
                           "air16: fragment shader with a fetch: reads targets 0x%x (writes 0x%x), fbfetch %d, fpk %d, "
@@ -152,7 +274,7 @@ def air16_mesa_logs(tree):
    }
 """)
     sub_once(sh, '#include "pan_context.h"\n', '#include "pan_context.h"\n#include <stdio.h>   /* ios-sweet air16 */\n')
-    print("patch-air mesa: air16 logs in (rt conversion, fetch shaders as compiled, draws that read their targets)")
+    print("patch-air mesa: air16/air17 logs in (rt conversion, fetch shaders, draws and batches that read their targets), air_forceclear")
 
 
 def air15_mesa_fixes(tree, a, air):

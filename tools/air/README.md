@@ -291,3 +291,16 @@ missing glyphs' draws run and come out wrong or transparent. `air14_census_and_b
     reads targets, fbfetch, fpk, wait_6, wait_7, sysvals, registers, bytes";
   - pan_cmdstream.c panfrost_prepare_fs_state (v6/v7), first 24 draws whose shader reads its targets: forward pixel
     kill, early-zs kill/update, the blend's enabled and reads-dest masks, the colour buffers.
+
+## air17 (2026-12-12): does the fetch see earlier draws of its own pass?
+
+air16's test boot read real values (the snapshot grew to (0,0,255,255), a read of 0 stays at 128), but a pass loads
+what the frame before left, so that shows only that the read sees the PRELOADED picture. `air17_mesa_batches`
+(mesa step, pan_job.c panfrost_batch_to_fb_info):
+- `/var/sweet/air.args` "air_forceclear=1": no colour target is preloaded; each batch starts from (0,0,0,0). With
+  "air_fetchtest=1 air_noblend=1 rwm_xm_blend=0 air_forceclear=1" the snapshot's reds count the draws a pixel got
+  in its own batch (128, 192, 224...) if the read sees them, and stay at 128 if it does not. Test boot only.
+- "air17: batch with a fetch ..." once per combination (48): size, area, colour buffers and formats, clear / read /
+  draws masks, preloaded and valid targets, draw count -- for batches a draw reading its targets went into.
+- air16's rt-conversion and draw lines now come once per combination (48 each, "air17: ...", the draw line with the
+  colour buffers' formats and what the shader writes); the compile line only for the first 12 shaders.
