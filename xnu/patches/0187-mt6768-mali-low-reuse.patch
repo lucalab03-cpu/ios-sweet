@@ -1,0 +1,338 @@
+Patch 0187 (air_fetch14): every GPU buffer below 4 GB, as Linux's panfrost, and its addresses handed out again.
+
+0186 drew right with no hang (payload-metal20, 2026-12-12: App Library, lock screen, home in the snapshots; 338
+"256 chains" lines, 0 faults, 0 resets), but data addresses still went from 2 GB to 32 GB and were never handed out
+twice (0184's test showed no stale TLB, so 0183's reuse stayed off): ~4.8 GB in 12 minutes of air12, 13 GB in 25
+minutes with PridePosterExtension starting over -- a day's use runs out. Mesa's panfrost assumes Linux's space (32 MB up
+to 4 GB): blend shaders share their fragment shader's upper 32 bits, workgroup storage must not cross a 4 GB line.
+Method from Scion's allocator for the Galaxy Note8's Mali-G71 (olivia-hye/scion-greatlte, drivers/gpu/hakios.mali_va.h;
+none of its code): 64 KB granules from 32 MB to 4 GB, a walk that goes on from where the last buffer ended and starts
+again from the bottom only when it reaches the top, so a freed address is not handed out again at once. Two parts with
+their own walks: buffers under 16 MB from 32 MB-2 GB, those of 16 MB or more (tiler heaps, 128-137 MB each) from 2-4 GB,
+either into the other part when its own is full (a model of the boot's sizes with 2.5 GB alive: none left without room;
+one walk for all: 25 of 75000 with 2 GB). A range is free again only in sweet_mali_unmap, after its entries are cleared
+and the address space updated with the job queue idle; a GEM_CLOSE first waits for the chains that named the buffer.
+Executable buffers: not across 16 MB, never a kept buffer (0186). Below 4 GB used up: from 4 GB up, none across a 4 GB
+line, with a line. The walk does not come round if 0184's test found no way to make the GPU forget a moved mapping.
+Boot-args: sweetmalilow=0 0186's layout as it was; sweetmaliguard=N empty granules after each buffer (default 0, as
+Linux); sweetmalivareuse=0 the walks never come round. Lines: "GPU addresses (0187): every buffer from
+0x2000000-0x100000000 ..." at bring-up, the TLB line, "the first executable buffer at 0x... (0187 ...)", "a walk came
+round for the first time ...", "below 4 GB used up ..." and every 2048 buffers "GPU addresses (0187): N MB of 4064 below
+4 GB in use ...". Allocator extracted and tested on the build machine (150000 random CREATE/CLOSE against a model:
+no overlap, bitmap = live buffers, executable not across 16 MB, wrong or double frees refused).
+
+diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
+index 7a1583b..8124889 100644
+--- a/bsd/dev/sweet_mali.c
++++ b/bsd/dev/sweet_mali.c
+@@ -571,6 +571,192 @@ addr_release(uint64_t gpu, uint64_t size)
+ 	addr_free_count++;
+ }
+ 
++/*
++ * Patch 0187 (air_fetch14: 0186 draws right, no hang; the data addresses still run out): every buffer between 32 MB
++ * and 4 GB, as Linux's panfrost (32 MB up to 4 GB), and its addresses handed out again. Mesa's panfrost assumes that
++ * space ("Lower 32MB are reserved, and the address space is limited to 32-bit"): a Bifrost blend shader's address
++ * takes its upper 32 bits from the fragment shader's (0185, 0186), and workgroup storage must not cross a 4 GB line
++ * (pan_desc.c). 0183-0186 never handed an address out twice by default (the 0184 test showed no stale TLB to fix, so
++ * reuse stayed off) and gave data the space from 2 GB to 32 GB: ~4.8 GB in 12 minutes of air12 (13 GB in 25 minutes
++ * with PridePosterExtension starting over) -- a day's use runs out. Taken from Scion's allocator for the Galaxy Note8's
++ * Mali-G71 (olivia-hye/scion-greatlte, drivers/gpu/hakios.mali_va.h; read for the method, none of its code): the
++ * space is cut into 64 KB granules, a buffer takes the granules its size covers, found by a walk that goes on from
++ * where the last one ended and starts again from the bottom when it reaches 4 GB -- so a freed address is not given
++ * out again at once, and a stale address left somewhere faults on an empty page rather than reading a new owner's
++ * memory. A range is free again only after sweet_mali_unmap has cleared its entries and updated the address space with
++ * the job queue idle (0184's test: the update makes the GPU forget the old mapping), and a GEM_CLOSE first waits for
++ * the chains that named the buffer (freeBuffer). Executable buffers do not cross a 16 MB line (Linux's panfrost_gem.c,
++ * the program counter is 24 bits) and still never take a kept buffer (0186). Below 4 GB used up: from above 4 GB as
++ * in 0186, none across a 4 GB line, with a line (air12's check then turns a split blend target off). Boot-args:
++ * sweetmalilow=0 0186's layout as it was; sweetmaliguard=N N empty granules after each buffer (default 0: Linux leaves
++ * none either); sweetmalivareuse=0 the walk never comes round (below 4 GB once, then above). Lines: one at bring-up,
++ * one when the walk first comes round, one when 4 GB are used up, and every 2048 buffers.
++ */
++#define VA_FIRST                0x02000000ull                   /* 32 MB, as Linux's panfrost */
++#define VA_END                  0x100000000ull                  /* 4 GB */
++#define VA_GRANULE              0x10000ull                      /* 64 KB */
++#define VA_GRANULES             (VA_END / VA_GRANULE)           /* 65536; the first 512 never given */
++#define VA_LINE                 (4ull << 30)                    /* above 4 GB (0187's fallback): no buffer across one */
++static int va_low;                          /* 0187: 1 every buffer below 4 GB, handed out again; 0 0186's layout */
++static int va_wrap = 1;                     /* 0187: the walk may come round (sweetmalivareuse != 0) */
++static uint32_t va_guard;                   /* 0187: empty granules after each buffer (boot-arg sweetmaliguard) */
++static uint64_t va_used[VA_GRANULES / 64];  /* a bit a granule in use (a buffer's or its guard) */
++static uint64_t va_start[VA_GRANULES / 64]; /* a bit at each buffer's first granule */
++#define VA_BIG                  (16ull << 20)                   /* from here on a buffer walks from VA_BIG_FIRST */
++#define VA_BIG_FIRST            (2ull << 30)
++static uint64_t va_next = VA_FIRST / VA_GRANULE;        /* the granule the next walk starts from */
++static uint64_t va_next_big = VA_BIG_FIRST / VA_GRANULE;        /* the same for buffers of VA_BIG or more */
++static uint64_t va_taken, va_buffers, va_wraps, va_freed, va_above, va_refused;
++
++static bool
++va_bit(const uint64_t *map, uint64_t g)
++{
++	return (map[g / 64] >> (g % 64)) & 1;
++}
++
++static void
++va_mark(uint64_t *map, uint64_t first, uint64_t count, bool on)
++{
++	for (uint64_t g = first; g < first + count; g++) {
++		if (on) {
++			map[g / 64] |= 1ull << (g % 64);
++		} else {
++			map[g / 64] &= ~(1ull << (g % 64));
++		}
++	}
++}
++
++/*
++ * With mali_lock held: the first of `count` free granules in a row from granule `from` up to `end`, whose first `size`
++ * bytes do not cross a 16 MB line when `exec` (and `size` is not more than 16 MB). 0: none.
++ */
++static uint64_t
++va_find(uint64_t from, uint64_t end, uint64_t count, uint64_t size, bool exec)
++{
++	uint64_t g = from;
++
++	while (g + count <= end) {
++		uint64_t run = 0;
++
++		if (exec && size <= EXEC_SPAN) {
++			const uint64_t at = g * VA_GRANULE;
++
++			if (at / EXEC_SPAN != (at + size - 1) / EXEC_SPAN) {
++				g = (at / EXEC_SPAN + 1) * (EXEC_SPAN / VA_GRANULE);    /* from the next 16 MB line */
++				continue;
++			}
++		}
++		while (run < count && !va_bit(va_used, g + run)) {
++			run++;
++		}
++		if (run == count) {
++			return g;
++		}
++		g += run + 1;                   /* past the granule in use */
++		while (g % 64 == 0 && g + 64 <= end && va_used[g / 64] == ~0ull) {
++			g += 64;                /* a whole word in use */
++		}
++	}
++	return 0;
++}
++
++/*
++ * With mali_lock held: `size` bytes below 4 GB (0187); 0: none free there. Two parts, each with its own walk: buffers
++ * under 16 MB from 32 MB-2 GB, those of 16 MB or more (tiler heaps: 128-137 MB of addresses each, a few at each process
++ * start) from 2-4 GB, so that the many small ones coming and going do not leave the space in pieces too small for the
++ * big ones. Either goes to the other part when its own has no room. (A model of the boot's sizes with 2 GB alive: one
++ * walk for all left 25 of 75000 buffers without room below 4 GB.)
++ */
++static uint64_t
++va_alloc(uint64_t size, bool exec)
++{
++	const uint64_t count = (size + VA_GRANULE - 1) / VA_GRANULE + va_guard;
++	const uint64_t first = VA_FIRST / VA_GRANULE, middle = VA_BIG_FIRST / VA_GRANULE;
++	const bool big = size >= VA_BIG;
++	const uint64_t from = big ? middle : first, to = big ? VA_GRANULES : middle;
++	uint64_t *next = big ? &va_next_big : &va_next;
++	uint64_t g;
++
++	if (count == 0 || count > VA_GRANULES - first) {
++		return 0;
++	}
++	g = va_find(*next, to, count, size, exec);
++	if (g == 0 && va_wrap) {
++		g = va_find(from, to, count, size, exec);       /* round again from the start of its part */
++		if (g != 0 && va_wraps++ == 0) {
++			printf("SWEET MALI: GPU addresses (0187): a walk came round for the first time, after %llu buffers (%llu MB "
++			    "in use, %llu buffers freed); freed addresses are handed out again from now on\n",
++			    (unsigned long long)va_buffers, (unsigned long long)((va_taken * VA_GRANULE) >> 20),
++			    (unsigned long long)va_freed);
++		}
++	}
++	if (g == 0) {
++		g = va_find(big ? first : middle, big ? middle : VA_GRANULES, count, size, exec);      /* the other part */
++	}
++	if (g == 0) {
++		return 0;
++	}
++	va_mark(va_used, g, count, true);
++	va_start[g / 64] |= 1ull << (g % 64);
++	va_taken += count;
++	va_buffers++;
++	if (g >= from && g < to) {
++		*next = g + count < to ? g + count : from;
++	}
++	return g * VA_GRANULE;
++}
++
++/*
++ * With mali_lock held: the granules of a buffer of `size` bytes at `gpu` free again (0187). Only a whole buffer as
++ * handed out: its first granule a start, none of the others, all in use; anything else is left as it is (false).
++ */
++static bool
++va_free(uint64_t gpu, uint64_t size)
++{
++	const uint64_t count = (size + VA_GRANULE - 1) / VA_GRANULE + va_guard;
++	const uint64_t g = gpu / VA_GRANULE;
++
++	if (gpu < VA_FIRST || gpu >= VA_END || gpu % VA_GRANULE != 0 || count == 0 || g + count > VA_GRANULES ||
++	    !va_bit(va_start, g)) {
++		return false;
++	}
++	for (uint64_t i = 0; i < count; i++) {
++		if (!va_bit(va_used, g + i) || (i != 0 && va_bit(va_start, g + i))) {
++			va_refused++;
++			return false;
++		}
++	}
++	va_mark(va_used, g, count, false);
++	va_start[g / 64] &= ~(1ull << (g % 64));
++	va_taken -= count;
++	va_freed++;
++	return true;
++}
++
++/* With mali_lock held: 0187's fallback once below 4 GB is used up, from 4 GB up, none across a 4 GB line. */
++static uint64_t
++va_high(uint64_t reserved, bool exec)
++{
++	uint64_t address = next_address;
++
++	if (exec && exec_crosses(address, reserved)) {
++		address = (address + EXEC_SPAN) & ~(EXEC_SPAN - 1);
++	}
++	if (reserved <= VA_LINE && address / VA_LINE != (address + reserved - 1) / VA_LINE) {
++		address = (address + VA_LINE) & ~(VA_LINE - 1);
++	}
++	if (address + reserved > GPU_ADDRESS_END) {
++		return 0;
++	}
++	next_address = address + reserved;
++	if (va_above++ == 0) {
++		printf("SWEET MALI: GPU addresses (0187): below 4 GB used up (%llu MB in %llu granules taken): buffers from "
++		    "above 4 GB now (a blend shader there may not share its fragment shader's upper bits)\n",
++		    (unsigned long long)((va_taken * VA_GRANULE) >> 20), (unsigned long long)va_taken);
++	}
++	return address;
++}
++
+ /*
+  * Patch 0186 (air+fetch13): with 0185 (executable buffers from 0x700000000) the window server drew wrong -- App Library
+  * without folders or icons, lock screen wallpaper in bands, materials unblurred, the battery widget a plain square --
+@@ -585,14 +771,23 @@ addr_release(uint64_t gpu, uint64_t size)
+ static void
+ exec_setup(void)
+ {
+-	int mode = 2;
++	int mode = 2, low = 1, guard = 0, reuse = 1;
+ 
+ 	(void)PE_parse_boot_argn("sweetmaliexec", &mode, sizeof(mode));
+ 	if (mode < 0 || mode > 3) {
+ 		mode = 2;
+ 	}
++	(void)PE_parse_boot_argn("sweetmalilow", &low, sizeof(low));              /* 0187 */
++	(void)PE_parse_boot_argn("sweetmaliguard", &guard, sizeof(guard));
++	(void)PE_parse_boot_argn("sweetmalivareuse", &reuse, sizeof(reuse));
++	if (guard < 0 || guard > 16) {
++		guard = 0;
++	}
+ 	lck_mtx_lock(&mali_lock);
+ 	if (addr_made == 0) {                   /* nothing handed out yet: the layout may change */
++		va_low = low != 0;
++		va_guard = (uint32_t)guard;
++		va_wrap = reuse != 0;
+ 		exec_mode = mode;
+ 		if (mode == 1) {
+ 			exec_first = EXEC_ADDRESS_FIRST;
+@@ -606,8 +801,22 @@ exec_setup(void)
+ 			next_address = EXEC_LOW_END;
+ 		}
+ 		next_exec = exec_first;
++		if (va_low) {
++			data_first = VA_END;    /* 0187: the rest only for va_high, once below 4 GB is used up */
++			data_end = GPU_ADDRESS_END;
++			next_address = VA_END;
++		}
+ 	}
+ 	lck_mtx_unlock(&mali_lock);
++	if (va_low) {
++		printf("SWEET MALI: GPU addresses (0187): every buffer from 0x%llx-0x%llx (Linux's panfrost range), executable "
++		    "ones not across 16 MB and %s; freed addresses handed out again when the walk comes round%s, %u empty "
++		    "granule(s) after each buffer (sweetmalilow=0: 0186's layout)\n", (unsigned long long)VA_FIRST,
++		    (unsigned long long)VA_END, exec_mode == 2 ? "never a kept buffer (0186)" :
++		    exec_mode == 0 ? "kept buffers by size (0184)" : "kept buffers by kind (0185)",
++		    va_wrap ? "" : " -- never (sweetmalivareuse=0)", va_guard);
++		return;
++	}
+ 	printf("SWEET MALI: executable buffers (0186): sweetmaliexec=%d -- %s\n", exec_mode,
+ 	    exec_mode == 0 ? "one counter for all (0184)" : exec_mode == 1 ? "from 0x700000000-0x800000000, kept buffers by kind (0185)" :
+ 	    exec_mode == 2 ? "from 0x1000000-0x80000000, the rest above; an executable buffer always gets a new address" :
+@@ -632,6 +841,29 @@ sweet_mali_address(uint64_t size, bool exec)
+ 	uint64_t address = 0;
+ 
+ 	lck_mtx_lock(&mali_lock);
++	if (va_low) {                           /* 0187 */
++		address = va_alloc(size, exec);
++		if (address == 0) {
++			address = va_high(reserved, exec);
++		}
++		if (exec && address != 0 && exec_made++ == 0) {
++			printf("SWEET MALI: the first executable buffer at 0x%llx (0187: every buffer below 4 GB)\n",
++			    (unsigned long long)address);
++		}
++		if (++addr_made % 2048 == 0) {
++			printf("SWEET MALI: GPU addresses (0187): %llu MB of %llu below 4 GB in use, %llu buffers freed since the "
++			    "last line, the walks at 0x%llx and 0x%llx (16 MB and up), come round %llu time(s); %llu buffers above "
++			    "4 GB (%llu MB used there)%s\n", (unsigned long long)((va_taken * VA_GRANULE) >> 20),
++			    (unsigned long long)((VA_END - VA_FIRST) >> 20), (unsigned long long)va_freed,
++			    (unsigned long long)(va_next * VA_GRANULE), (unsigned long long)(va_next_big * VA_GRANULE),
++			    (unsigned long long)va_wraps,
++			    (unsigned long long)va_above, (unsigned long long)((next_address - VA_END) >> 20),
++			    va_refused != 0 ? "; some frees did not match a buffer (left in use)" : "");
++			va_freed = 0;
++		}
++		lck_mtx_unlock(&mali_lock);
++		return address;
++	}
+ 	if (exec_mode == 0) {
+ 		exec = false;                   /* 0186: sweetmaliexec=0, one counter for all as in 0184 */
+ 	}
+@@ -822,7 +1054,12 @@ sweet_mali_unmap(uint64_t gpu, uint64_t size)
+ 	lck_mtx_unlock(&mali_lock);
+ 	sweet_mali_mapped();                    /* an entry taken out: the TLB may hold it */
+ 	lck_mtx_lock(&mali_lock);
+-	addr_release(gpu, size);                /* 0183: the range, for later (unmapped and flushed now) */
++	/* 0187: below 4 GB its granules free for the walk; else (0186's layout, 0187's fallback) 0183's list */
++	if (va_low && gpu < VA_END) {
++		(void)va_free(gpu, size);
++	} else {
++		addr_release(gpu, size);        /* 0183: the range, for later (unmapped and flushed now) */
++	}
+ 	lck_mtx_unlock(&mali_lock);
+ }
+ 
+@@ -892,10 +1129,21 @@ tlb_test(void)
+ 		}
+ 	}
+ 	addr_reuse = reuse == 2 || (reuse != 0 && tlb_mode >= 2 && result[0] == 0 && result[1] == 0);
+-	printf("SWEET MALI: TLB (0184): %s before each update; GPU addresses %s\n",
+-	    tlb_mode >= 0 ? names[tlb_mode] : "nothing", addr_reuse ? "handed out again 30 s after their buffer goes" :
+-	    reuse == 0 ? "never handed out again (sweetmalivareuse=0)" :
+-	    "never handed out again (the test did not show the stale TLB that a working way fixes)");
++	/* 0187: the walk comes round only if an update, alone or after the way, made the GPU forget a moved mapping */
++	if (va_low && va_wrap && reuse != 2 && result[0] != 1 && tlb_mode < 0) {
++		va_wrap = 0;
++	}
++	if (va_low) {
++		printf("SWEET MALI: TLB (0184): %s before each update; GPU addresses below 4 GB (0187) %s\n",
++		    tlb_mode >= 0 ? names[tlb_mode] : "nothing", va_wrap ? "handed out again when the walk comes round" :
++		    reuse == 0 ? "handed out once (sweetmalivareuse=0)" :
++		    "handed out once (no way made the GPU forget a moved mapping)");
++	} else {
++		printf("SWEET MALI: TLB (0184): %s before each update; GPU addresses %s\n",
++		    tlb_mode >= 0 ? names[tlb_mode] : "nothing", addr_reuse ? "handed out again 30 s after their buffer goes" :
++		    reuse == 0 ? "never handed out again (sweetmalivareuse=0)" :
++		    "never handed out again (the test did not show the stale TLB that a working way fixes)");
++	}
+ 	as0_invalidate(tlb_mode);
+ 	as0_update(pt_top_phys, TRANSCFG_AARCH64_4K);
+ }
