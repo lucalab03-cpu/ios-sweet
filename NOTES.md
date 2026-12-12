@@ -3745,3 +3745,61 @@ shader-compile stutter).
 - First run: /var/sweet/air.args "air_black=Bvcm,Tcma" (put into the drop folder as var/sweet/air.args before
   pack-dropbox): Bvcm = the vibrant-colour-matrix pipelines (Control Center's off glyphs?), Tcma...Lln = coverage/line
   pipelines (the battery ring's stroked arc?). Photos of Control Center and the widget page tell which come out black.
+
+### 2026-12-12 21:55 — drop-air14 observed (air_fetch17 + photos): air_black=Bvcm,Tcma
+- Drop installed (generation 1797108091773, 15 files). 15 pipelines built black (5 Tcma...Lln, 10 Bvcm). Census: 13
+  windows of backboardd; the replay windows (12-16k binds) draw no Tcma; the Control Center / widget window (30 s, 3232
+  binds) draws, beyond the home's: Tcma x4 (164/149/135/113), TimgBvcm_Isup/Icir, TmuaA2Xhf_IsrcM1_Isup 87,
+  TimgA2S1Xhf_Isrc/IsrcM0/Icir, Tc3bA2S1Xhf_Idst, Tc33A2Xhf_IsrcM1 28, TimgA2Xhf_Icir; a 13 s window (widget page?)
+  also Bpld (plus darker) and TcimBpld.
+- Photos: Control Center's platters and round buttons came out black (Bvcm = the vibrant platters/circles, not the
+  glyphs); the glyphs missing before are still missing, also where the background stays light (the volume slider's
+  white part shows no black speaker); the widget page's battery ring did not come out black either; the "Edit" pill
+  black. So the missing glyphs are not drawn by Bvcm/Tcma straight onto the screen: CoreAnimation likely draws them
+  into an offscreen mask first and composites through the "...M1"/"S1" pipelines. Next, no build: repack with
+  air_black=IsrcM1_Isup,Tc33A2Xhf_IsrcM1,Bpld,TimgA2S1Xhf_Icir (CC/widget-only composites; home untouched).
+
+### 2026-12-12 22:10 — air_black=IsrcM1_Isup,Tc33A2Xhf_IsrcM1,Bpld,TimgA2S1Xhf_Icir observed (photos) + the likely cause
+- Control Center: both sliders black (their fill and track are these composites), the sun drawn white on the black;
+  in the media module a **black square where the play glyph goes**: the glyph's own composite draw runs, over the right
+  place (the override writes rgb 0 over its whole quad), yet unblackened it shows nothing. Widget page: no change
+  (ring still absent, Edit normal).
+- Found in the pinned driver (HakiOS-MTK fa0e15f, userland/src/metal/recipes.cpp rwm_xm_blend_apply, called from
+  pipeline.cpp and the warm-up): every CoreAnimation pipeline that blends inside its fragment shader
+  ("draw.PBGRAXm_...", no B<mode> before Xm -- they read the target through [[color(0)]]) is given fixed-function
+  premultiplied source-over, because "on the Mali that read gives 0 (run 342)". Exact for source-over only: the
+  vibrant modes (vcm = vibrant colour matrix, pld = plus darker, dso, ...) compute their colour FROM the backdrop, so
+  with the read taken away the glyph comes out as f(0) -- transparent. Fits every missing piece (off-state CC glyphs,
+  volume speaker, Focus moon, the ring's track/arc), and the black square (the draw is there, its colour is not).
+  Upstream later (15 November, iOS 27 path): "framebuffer fetch works on the Mali (run 90)".
+- Test, no build: air.args "rwm_xm_blend=0" (the workaround off). Glyphs back and labels clean -> the fetch works on
+  our stack: drop the workaround (or keep it only where needed). Labels/layers in black boxes -> the read gives 0 here
+  too: make the fetch work in Mesa/air, or give these pipelines the backdrop another way.
+
+### 2026-12-12 22:15 — rwm_xm_blend=0 observed (air_fetch19 + photos): the destination read is broken here too
+- air.args "rwm_xm_blend=0" (generation 1797108968925). GPU fine (291 "256 chains", 0 faults/resets).
+- Photos: the Control Center glyphs are still missing (Wi-Fi/BT slashes only, no torch, no moon, no speaker, no play),
+  the battery rings still absent; new: the status-bar band at the top is black on the home screen and grey/white on
+  the widget page, Control Center and App Library; the volume slider all white. So with the in-shader blends left as
+  they are, their read of [[color(0)]] does not give the target's colour here either (as HakiOS-MTK's run 342): the
+  workaround is right to exist, and the glyphs need a working read.
+- Upstream since our pin (db32d08) has Bifrost v7 compiler fixes for silent miscompiles on the Mali-G52 r1:
+  userland/tools/mesa/panfrost-v7-swz-h8.patch (an 8-bit instruction's halfword swizzle: SWZ.v4i8 has no encoding,
+  "~0 shifted into the instruction's other fields on a build without assertions" -- wrong code, no fault) and
+  panfrost-v7-b8csel.patch (8-bit csel as MUX.v4i8: a reserved encoding, fault 0x51). Neither is in our Mesa.
+  Their 15 November note (iOS 27, same Mesa path): "framebuffer fetch works on the Mali (run 90: rwa_tint=4)".
+- Plan air15: those two Mesa patches + a fetch test switch (air.args), then rwm_xm_blend=0 again.
+
+### 2026-12-12 22:40 — air15: upstream compiler fixes + the fetch test
+- User (22:13): "se sai che ci sono altre correzioni mettile gia". Read HakiOS-MTK fa0e15f..db32d08 for fixes on our
+  path (Mesa 25.0.7 panfrost, Mali-G52 r1, iOS 16): taken swz-h8, b8csel (Mesa patches, tools/air/mesa-fixes/) and
+  77b07a2's sampler in every declared slot (air_metal.c). Not taken: 2d17f95 (native library only), 274cb80 (a pass
+  into a mip level: iOS 27's glass; our blurs draw right), ddb89cb (shrink_decided for every stage: the function is not
+  in our pin), the invalidate patch and discards (iOS 27 memoryless targets; c562659/614cc45 went back and forth).
+- Plus air.args "air_fetchtest=1" (their rwa_tint=4) in air_to_nir.c store_output.
+- Checked here: patch-air.py mesa step dry-run on the pinned air_metal.c/air_to_nir.c (other Mesa files skipped: no
+  Mesa tree here, archive.mesa3d.org is not reachable from this machine), plugin step clean. The two .patch files are
+  theirs for the same Mesa 25.0.7 (their mk-mesa.sh VERSION=25.0.7); CI's patch step is the check.
+- Round: air-ios (macos-15-intel), drop-metal name drop-air15. Boot A: air.args "rwm_xm_blend=0" -> glyphs and the
+  status bar right = solved. Else boot B (repack only): air.args "air_fetchtest=1" -> photo: graded reds = the read
+  works (look elsewhere), flat red = it reads 0.
