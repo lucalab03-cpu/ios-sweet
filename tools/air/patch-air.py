@@ -158,6 +158,209 @@ sweet_air17_forceclear(void)
       PIPE_SWIZZLE_X,""")
 
 
+AIR18_DRAW_FIELDS = (
+    "\tconst float *viewport;\n\tconst unsigned *scissor;\n};",
+    "\tconst float *viewport;\n\tconst unsigned *scissor;\n\n"
+    "\t/* ios-sweet air18 (appended, in both copies): each colour attachment's own load action at the pass's first\n"
+    "\t * draw. Not 0: bit i clears attachment i to sweet_clear[i], in place of clear_color for the colour\n"
+    "\t * attachments (depth and stencil as before). */\n"
+    "\tunsigned sweet_clear_mask;\n\tfloat sweet_clear[8][4];\n};")
+
+
+def air18_draw_fields(header):
+    """air18: the two fields appended to struct rwa_draw, the same in the plug-in's copy and the library's."""
+    sub_once(header, AIR18_DRAW_FIELDS[0], AIR18_DRAW_FIELDS[1])
+
+
+def air18_mesa(tree):
+    """air18 (2026-12-12): each colour attachment's own load action.
+    air17 (air_fetch22, the forced-clear test): reds 191/223/239 inside one batch with nothing preloaded -- the fetch
+    sees what earlier draws of its own pass wrote. With air16 (it sees the preloaded picture) the read works, so the
+    fetch is not why the vibrant glyphs and the status bar fail. What air17's lines show instead: CoreAnimation's passes
+    here have TWO colour attachments (both BGRA8, the second as large as the first: 828x1792 for the screen, 64x64 and
+    128x64 for the glyph-sized ones), and its shaders read one and write the other (reads 0x2 writes 0x1, reads 0x1
+    writes 0x2). Their pinned plug-in (render.cpp rwm_render_color) keeps only attachment 0's load action: a pass whose
+    attachment 0 clears clears EVERY attachment with attachment 0's colour, and one whose attachment 0 loads loads every
+    attachment -- the second attachment then starts with whatever the last pass left in it (Panfrost preloads it: the
+    "preloaded 0x3" batches), where Metal starts it as the pass says (Clear, or DontCare). HakiOS-MTK's later driver
+    keeps each attachment's own action (their rwa_draw.color_actions, November).
+    Here: struct rwa_draw.sweet_clear_mask/sweet_clear (both copies), and rwa_render_draw clears each attachment the
+    mask names to its own colour. The mask is made by the plug-in (air18_plugin) only for passes of more than one
+    colour attachment; a pass of one is drawn exactly as before."""
+    dst = os.path.join(tree, 'src', 'compiler', 'air')
+    air18_draw_fields(os.path.join(dst, 'air_metal.h'))
+    sub_once(os.path.join(dst, 'air_metal.c'), """      if (draw->clear_color)
+         mask |= PIPE_CLEAR_COLOR;
+""", """      if (draw->clear_color && !draw->sweet_clear_mask)
+         mask |= PIPE_CLEAR_COLOR;
+      /* ios-sweet air18: each colour attachment its own load action (Clear: its colour; DontCare: zero) */
+      for (unsigned i = 0; draw->sweet_clear_mask && i < draw->color_count && i < 8; i++) {
+         if (draw->sweet_clear_mask & (1u << i)) {
+            union pipe_color_union one;
+
+            for (unsigned c = 0; c < 4; c++)
+               one.f[c] = draw->sweet_clear[i][c];
+            pipe->clear(pipe, PIPE_CLEAR_COLOR0 << i, NULL, &one, 0.0, 0);
+         }
+      }
+""")
+    print("patch-air mesa: air18 in (each colour attachment's own load action)")
+
+
+def air18_plugin(out):
+    """air18, the plug-in's half (see air18_mesa): the pass keeps each colour attachment's load action and clear
+    colour (render.cpp sweet_render_action, called beside rwm_render_color), the pass's first draw carries the mask
+    (Clear: the attachment's own colour; DontCare: zero; Load: kept; attachment 0's DontCare stays a load, as before),
+    and after it the attachments load, as the rest of the pass does already. air.args "air_actions=0": off (attachment
+    0's action for all, as before).
+    And "air18: pass ..." once per kind of pass (48): each colour attachment's format, size, load and store actions and
+    storage mode."""
+    air18_draw_fields(os.path.join(out, 'air_metal.h'))
+    rh = os.path.join(out, 'metal', 'rwm.h')
+    sub_once(rh, "\tbool complained;                /* one complaint an encoder about what it cannot do */\n};",
+             "\tbool complained;                /* one complaint an encoder about what it cannot do */\n"
+             "\tunsigned sweet_clear_mask;      /* ios-sweet air18: the colour attachments the first draw clears */\n"
+             "\tfloat sweet_clear[8][4];\n};")
+    sub_once(rh, "\tint base_vertex;\n\tunsigned instance_count, base_instance;\n};",
+             "\tint base_vertex;\n\tunsigned instance_count, base_instance;\n"
+             "\tunsigned sweet_clear_mask;      /* ios-sweet air18 */\n\tfloat sweet_clear[8][4];\n};")
+    sub_once(rh, "void rwm_render_begin(struct rwm_render_state *state, struct rwa_device *device);\n",
+             "void rwm_render_begin(struct rwm_render_state *state, struct rwa_device *device);\n"
+             "/* ios-sweet air18: colour attachment `index`'s own MTLLoadAction and clear colour; and the pass, said once\n"
+             " * per kind (n attachments, 7 values each: format, width, height, load, store, storage mode, index) */\n"
+             "void sweet_render_action(struct rwm_render_state *state, unsigned index, unsigned long load,\n"
+             "\t\t\t const double color[4]);\n"
+             "void sweet_air18_pass(const unsigned long *values, unsigned n);\n")
+    rc = os.path.join(out, 'metal', 'render.cpp')
+    sub_once(rc, "\ts->clears = false;\n\ts->clears_depth = false;\n\ts->clears_stencil = false;\n}\n",
+             "\ts->clears = false;\n\ts->clears_depth = false;\n\ts->clears_stencil = false;\n"
+             "\ts->sweet_clear_mask = 0;       /* ios-sweet air18: after the first draw every attachment loads */\n}\n")
+    sub_once(rc, "\tmemcpy(w->clear_color, s->clear_color, sizeof(w->clear_color));\n\td->clear_color = s->clears ? w->clear_color : nullptr;\n\td->depth = mesa_of(s->depth.core);\n",
+             "\tmemcpy(w->clear_color, s->clear_color, sizeof(w->clear_color));\n\td->clear_color = s->clears ? w->clear_color : nullptr;\n"
+             "\tif (s->color_count > 1 && s->sweet_clear_mask != 0) {   /* ios-sweet air18 */\n"
+             "\t\td->sweet_clear_mask = s->sweet_clear_mask;\n"
+             "\t\tmemcpy(d->sweet_clear, s->sweet_clear, sizeof(d->sweet_clear));\n\t}\n"
+             "\td->depth = mesa_of(s->depth.core);\n")
+    sub_once(rc, "extern \"C\" void\nrwm_render_begin(struct rwm_render_state *s, struct rwa_device *device)\n",
+             r"""/* ios-sweet air18: each colour attachment's own load action (Metal: 0 DontCare, 1 Load, 2 Clear). Attachment 0
+ * keeps the old rule (its Clear in s->clears; its DontCare loads); another attachment is cleared to its own colour
+ * (Clear) or to zero (DontCare) and loaded only when it says Load. air.args "air_actions=0": off. */
+extern "C" void
+sweet_render_action(struct rwm_render_state *s, unsigned index, unsigned long load, const double color[4])
+{
+	static int on = -1;
+
+	if (on < 0) {
+		on = !rwm_boot_arg("air_actions=0");
+		rwm_print("air18: each colour attachment's own load action %s\n", on ? "on" : "off (air_actions=0)");
+	}
+	if (!on || index >= 8) {
+		return;
+	}
+	if (index == 0 ? load == 2 : load != 1) {
+		for (unsigned c = 0; c < 4; c++) {
+			s->sweet_clear[index][c] = load == 2 ? (float)color[c] : 0.0f;
+		}
+		s->sweet_clear_mask |= 1u << index;
+	}
+}
+
+/* ios-sweet air18: the pass's colour attachments, once per kind */
+extern "C" void
+sweet_air18_pass(const unsigned long *v, unsigned n)
+{
+	static unsigned long long seen[48];
+	static unsigned nseen;
+	static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+	unsigned long long key = n;
+	char line[400];
+	int at;
+
+	for (unsigned i = 0; i < n && i < 4; i++) {   /* format, size class, load, store, storage of each */
+		key = key * 1000003ull + v[i * 7 + 0];
+		key = key * 1000003ull + (v[i * 7 + 1] >= 700 ? 1 : v[i * 7 + 1] >= 200 ? 2 : 3);
+		key = key * 31ull + v[i * 7 + 3] * 7 + v[i * 7 + 4] * 3 + v[i * 7 + 5];
+	}
+	pthread_mutex_lock(&lock);
+	bool fresh = nseen < 48;
+	for (unsigned k = 0; fresh && k < nseen; k++) {
+		fresh = seen[k] != key;
+	}
+	if (fresh) {
+		seen[nseen++] = key;
+	}
+	pthread_mutex_unlock(&lock);
+	if (!fresh) {
+		return;
+	}
+	at = snprintf(line, sizeof(line), "air18: pass with %u colour attachment(s):", n);
+	for (unsigned i = 0; i < n && at > 0 && at < (int)sizeof(line); i++) {
+		at += snprintf(line + at, sizeof(line) - at, " [%lu] fmt %lu %lux%lu load %lu store %lu storage %lu;",
+			       v[i * 7 + 6], v[i * 7 + 0], v[i * 7 + 1], v[i * 7 + 2], v[i * 7 + 3], v[i * 7 + 4],
+			       v[i * 7 + 5]);
+	}
+	rwm_print("%s\n", line);
+}
+
+extern "C" void
+rwm_render_begin(struct rwm_render_state *s, struct rwa_device *device)
+""")
+    sub_once(rc, '#include "rwm.h"\n', '#include "rwm.h"\n#include <pthread.h>   /* ios-sweet air18 */\n#include <stdio.h>\n')
+    sub_once(os.path.join(out, 'metal', 'draw.cpp'), '#include "rwm.h"\n',
+             '#include "rwm.h"\n#include <string.h>   /* ios-sweet air18 */\n')
+    sub_once(os.path.join(out, 'metal', 'draw.cpp'), "\tdraw.clear_color = d->clear_color;\n",
+             "\tdraw.clear_color = d->clear_color;\n"
+             "\tdraw.sweet_clear_mask = d->sweet_clear_mask;   /* ios-sweet air18 */\n"
+             "\tmemcpy(draw.sweet_clear, d->sweet_clear, sizeof(draw.sweet_clear));\n")
+    hm = os.path.join(out, 'hakiosmetal.m')
+    sub_once(hm, """	/* what the pass draws into, whether it begins by clearing, and a resolve it cannot do (the core says why) */
+	for (unsigned i = 0; i < 8; i++) {
+		MTLRenderPassColorAttachmentDescriptor *attachment =
+		    [[descriptor colorAttachments] objectAtIndexedSubscript:i];
+		id texture = attachment != nil ? [attachment texture] : nil;
+		MTLClearColor c;
+
+		if (texture == nil) {
+			continue;
+		}
+		c = [attachment clearColor];
+		rwm_render_color(&_state, i, texture, rw_core_of(texture), [attachment loadAction] == MTLLoadActionClear,
+				 (const double[4]){ c.red, c.green, c.blue, c.alpha }, [attachment storeAction],
+				 [attachment resolveTexture] != nil);
+	}
+""", """	/* what the pass draws into, whether it begins by clearing, and a resolve it cannot do (the core says why) */
+	unsigned long air18_values[8 * 7];
+	unsigned air18_n = 0;
+	for (unsigned i = 0; i < 8; i++) {
+		MTLRenderPassColorAttachmentDescriptor *attachment =
+		    [[descriptor colorAttachments] objectAtIndexedSubscript:i];
+		id texture = attachment != nil ? [attachment texture] : nil;
+		MTLClearColor c;
+
+		if (texture == nil) {
+			continue;
+		}
+		c = [attachment clearColor];
+		rwm_render_color(&_state, i, texture, rw_core_of(texture), [attachment loadAction] == MTLLoadActionClear,
+				 (const double[4]){ c.red, c.green, c.blue, c.alpha }, [attachment storeAction],
+				 [attachment resolveTexture] != nil);
+		/* ios-sweet air18: each attachment's own load action, and what the pass is made of */
+		sweet_render_action(&_state, i, (unsigned long)[attachment loadAction],
+				    (const double[4]){ c.red, c.green, c.blue, c.alpha });
+		air18_values[air18_n * 7 + 0] = (unsigned long)[(id<MTLTexture>)texture pixelFormat];
+		air18_values[air18_n * 7 + 1] = (unsigned long)[(id<MTLTexture>)texture width];
+		air18_values[air18_n * 7 + 2] = (unsigned long)[(id<MTLTexture>)texture height];
+		air18_values[air18_n * 7 + 3] = (unsigned long)[attachment loadAction];
+		air18_values[air18_n * 7 + 4] = (unsigned long)[attachment storeAction];
+		air18_values[air18_n * 7 + 5] = (unsigned long)[(id<MTLTexture>)texture storageMode];
+		air18_values[air18_n * 7 + 6] = i;
+		air18_n++;
+	}
+	sweet_air18_pass(air18_values, air18_n);
+""")
+    print("patch-air plugin: air18 in (each colour attachment's own load action, passes said once per kind)")
+
+
 def air16_mesa_logs(tree):
     """air16 (2026-12-12): why the framebuffer fetch reads 0 here (rwm_xm_blend=0: the status bar's transparent part
     black; HakiOS-MTK's run 342). Mesa 25.0.7's Bifrost path, read: load_output -> load_rt_conversion_pan +
@@ -363,6 +566,7 @@ store_output(struct air_ctx *c, nir_variable *var, nir_def *v)
 """)
     print("patch-air mesa: air15 fixes in (swz-h8, b8csel, a sampler in every declared slot, air_fetchtest)")
     air16_mesa_logs(tree)
+    air18_mesa(tree)
 
 
 def mesa(tree, hk, air):
@@ -1304,6 +1508,7 @@ def plugin(hk, out, air):
 
     air13_diagnostics(os.path.join(out, 'hakiosmetal.m'))
     air14_census_and_black(os.path.join(out, 'hakiosmetal.m'))
+    air18_plugin(out)
     # air16: air.args "air_noblend=1" -- every pipeline's colour attachments without hardware blending (with
     # rwm_xm_blend=0 and air_fetchtest=1 the decisive fetch test: flat 128 red = the read gives 0, steps = it works).
     # In rwm_xm_blend_apply, which the warm-up's recipes and the pipelines made at a draw both go through.

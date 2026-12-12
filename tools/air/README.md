@@ -304,3 +304,16 @@ what the frame before left, so that shows only that the read sees the PRELOADED 
   draws masks, preloaded and valid targets, draw count -- for batches a draw reading its targets went into.
 - air16's rt-conversion and draw lines now come once per combination (48 each, "air17: ...", the draw line with the
   colour buffers' formats and what the shader writes); the compile line only for the first 12 shaders.
+
+## air18 (2026-12-12): each colour attachment's own load action
+
+air17's forced-clear boot: reds 191/223/239 inside one batch with nothing preloaded -- the fetch sees the earlier draws
+of its own pass. So the read works (preloaded picture and same-pass draws alike) and is not why the vibrant glyphs and
+the status bar fail. What the air17 lines show instead: CoreAnimation's passes here carry TWO colour attachments (both
+BGRA8, the second as large as the first), and its shaders read one and write the other. Their pinned plug-in keeps only
+attachment 0's load action, for every attachment: the second one started each pass with what the last pass left in it.
+- `air18_plugin` / `air18_mesa`: struct rwa_draw gains `sweet_clear_mask` / `sweet_clear[8][4]` (appended, both
+  copies); render.cpp `sweet_render_action` keeps each attachment's MTLLoadAction and clear colour; the pass's first
+  draw clears each attachment the mask names to its own colour (Clear) or to zero (DontCare, attachment > 0 only);
+  Load keeps. Only for passes of more than one colour attachment. air.args "air_actions=0": off.
+- "air18: pass with N colour attachment(s): [i] fmt F WxH load L store S storage M; ..." once per kind of pass (48).
