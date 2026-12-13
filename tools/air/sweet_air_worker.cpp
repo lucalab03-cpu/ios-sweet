@@ -1293,34 +1293,69 @@ sweet_air_before_cpu_read(const struct rwm_texture *texture)
 	}
 }
 
+/* air22: air.args "air_nirdump=SUB1,SUB2" -- whether `label` contains one of the words: its NIR is written out as a
+ * quarantined one's is (8 a process), to read what QuartzCore's own pipelines compute (the shape pipelines Tcma...Lln,
+ * Control Center's glyphs) */
+static bool
+nirdump_wants(const char *label)
+{
+	const char *at = strstr(rwm_boot_args(), "air_nirdump=");
+
+	if (label == nullptr || at == nullptr) {
+		return false;
+	}
+	at += 12;
+	while (*at != '\0' && *at != ' ') {
+		const char *end = at;
+
+		while (*end != '\0' && *end != ' ' && *end != ',') {
+			end++;
+		}
+		if (end > at) {
+			std::string word(at, (size_t)(end - at));
+
+			if (strstr(label, word.c_str()) != nullptr) {
+				return true;
+			}
+		}
+		at = *end == ',' ? end + 1 : end;
+	}
+	return false;
+}
+
 /* a render pipeline about to be built (their rwm_render_compile, under its compile lock): a quarantined one's NIR is
- * written out by the thread that builds it (sweet_air_compile_dump, in their compile_main) */
+ * written out by the thread that builds it (sweet_air_compile_dump, in their compile_main); air22: so is one that
+ * air_nirdump names */
 extern "C" void
 sweet_air_compile_label(const char *label)
 {
 	dump_path[0] = 0;
-	if (label == nullptr || !quarantine_on()) {
+	const bool asked = nirdump_wants(label);
+
+	if (label == nullptr || (!quarantine_on() && !asked)) {
 		return;
 	}
 
 	std::string full = std::string("com.apple.coreanimation.") + label;
 	bool quarantined = false, already = false;
 
-	pthread_mutex_lock(&q_lock);
-	load_locked();
-	for (const std::string &name : { std::string(label), full }) {
-		const int id = intern_locked(name.c_str());     /* (a family pattern applies to a label met here first) */
+	if (quarantine_on()) {         /* (air22: an air_nirdump with the quarantine off reads none of its tables) */
+		pthread_mutex_lock(&q_lock);
+		load_locked();
+		for (const std::string &name : { std::string(label), full }) {
+			const int id = intern_locked(name.c_str());     /* (a family pattern applies to a label met here first) */
 
-		if ((*q_flags)[id] & F_QUARANTINED) {
-			quarantined = true;
-			already = ((*q_flags)[id] & F_DUMPED) != 0;
-			(*q_flags)[id] |= F_DUMPED;
+			if ((*q_flags)[id] & F_QUARANTINED) {
+				quarantined = true;
+				already = ((*q_flags)[id] & F_DUMPED) != 0;
+				(*q_flags)[id] |= F_DUMPED;
+			}
 		}
+		pthread_mutex_unlock(&q_lock);
 	}
-	pthread_mutex_unlock(&q_lock);
 	/* (one a window server: they sort early in sweet-boot's outbox) */
-	if (!quarantined || already || dumps >= 4 || dump_next() == nullptr) {       /* air11: the Isqr ones, 4 */
-		return;
+	if ((!(quarantined && !already) && !asked) || dumps >= (asked ? 8u : 4u) || dump_next() == nullptr) {
+		return;     /* air11: the Isqr ones, 4; air22: 8 asked for by name */
 	}
 	/* (named by this boot, as SweetMTLDriver names its snapshots, which removes earlier boots' files) */
 	char uuid[64] = "";
@@ -1337,7 +1372,8 @@ sweet_air_compile_label(const char *label)
 		dump_path[0] = 0;
 		return;
 	}
-	fprintf(f, "air4: the NIR panfrost was given for %s (quarantined), the fragment stage first\n", label);
+	fprintf(f, "air4: the NIR panfrost was given for %s (%s), the fragment stage first\n", label,
+		asked ? "air_nirdump" : "quarantined");
 	fclose(f);
 	chmod(dump_path, 0666);
 	rwm_print("air4: %s is built: its NIR goes to %s\n", label, dump_path);

@@ -375,3 +375,22 @@ masks drawn into nothing), and their image slots are empty.
 
 Not ported: a135b47 (bytes the uber-shader's static initializer writes from constants known while translating: a
 compile-time saving; one hunk does not apply on our tree). Next if the uber pipelines build slowly.
+
+## air22 (2026-12-13): texture swizzles, and the NIR of QuartzCore's shape pipelines by name
+
+air21 brought the constants (58 a fragment stage, the S1 uber pipelines writing attachment 1 with their image bound),
+the wallpaper's red tint went, the glyphs did not. Control Center (photo and snapshot, 13 December): of the animated
+CAPackage glyphs only the straight or filled parts are drawn (the Wi-Fi/BT slashes, the lock's body, the record dot);
+the curved and stroked parts are not, nor is the battery widgets' ring. With rwm_xm_blend=0 the glyphs stay missing
+and the Photos widget's backdrop turns black (gray with it): the in-shader blends give their source only. In Control
+Center the drawing is the shape pipelines `...Tcma...Lln...` (1173 of 11214 binds in 11 s), Apple's own modules, no
+texture, position + half4 per vertex.
+- `air22_mesa` / `air22_plugin` (HakiOS-MTK 1bbe2d5): a descriptor's MTLTextureSwizzleChannels onto the library's
+  texture (`rwa_texture_set_swizzle`, exported; the plug-in finds it with dlsym), for -newTextureWithDescriptor: and
+  a surface's texture. "air22: texture fmt F WxH swizzled R G B A (descriptor|surface)" for the first 16 that are not
+  the identity -- whether CoreAnimation 16.7 swizzles at all.
+- `sweet_air_worker.cpp`: air.args **"air_nirdump=SUB1,SUB2"** -- the NIR panfrost is given for a pipeline whose label
+  contains one of the words goes to /var/tmp/sweetair-nir-<boot>-<pid>-<n>.txt as a quarantined one's (8 a process),
+  each stage ending with "# air22 info: ... needs_quad_helper_invocations N uses_discard N uses_fbfetch_output N".
+  Only pipelines built at the draw pass there: with the warm-up on, a recipe's pipeline is built without it (so the
+  test boot has rwm_warm=0).

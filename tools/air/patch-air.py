@@ -493,6 +493,69 @@ make_stage_cso_remap(struct rwa_device *device, nir_shader *nir, struct air_shad
     print("patch-air mesa: air20 in (vertex inputs without holes, phi/select folding, outputs switched off by their constants)")
 
 
+def air22_mesa(tree):
+    """air22 (2026-12-13): a texture's MTLTextureSwizzleChannels onto its sampler view (HakiOS-MTK 1bbe2d5, 15
+    November: "until 15 November it was dropped, and CoreAnimation's images whose alpha is swizzled from One -- an
+    opaque picture kept as BGRX -- read the X byte as their alpha"). The pin's plug-in answers -swizzle with the
+    identity and drops what a descriptor asks. rwa_texture_set_swizzle (exported) is theirs; the plug-in finds it with
+    dlsym (air22_plugin)."""
+    am = os.path.join(tree, 'src', 'compiler', 'air', 'air_metal.c')
+    sub_once(am, """    * frame */
+   struct pipe_surface *rt;
+};
+""", """    * frame */
+   struct pipe_surface *rt;
+
+   /* ios-sweet air22 (HakiOS-MTK 1bbe2d5): MTLTextureSwizzleChannels as Gallium swizzles, for the sampler view */
+   unsigned char sweet_swizzle[4];
+   bool sweet_swizzled;
+};
+""")
+    sub_once(am, """void
+rwa_texture_destroy(struct rwa_texture *texture)
+{
+""", """/*
+ * ios-sweet air22 (HakiOS-MTK 1bbe2d5): a texture's swizzle, MTLTextureSwizzleChannels' numbers (0 zero, 1 one,
+ * 2 red, 3 green, 4 blue, 5 alpha) for red, green, blue and alpha, onto the sampler view it is read through; 0, or -1
+ * for a channel that is none of these.
+ */
+__attribute__((visibility("default"))) int rwa_texture_set_swizzle(struct rwa_texture *t, const unsigned char channels[4]);
+int
+rwa_texture_set_swizzle(struct rwa_texture *t, const unsigned char channels[4])
+{
+   RWA_GUARD();
+   static const unsigned char map[6] = { PIPE_SWIZZLE_0, PIPE_SWIZZLE_1, PIPE_SWIZZLE_X,
+                                         PIPE_SWIZZLE_Y, PIPE_SWIZZLE_Z, PIPE_SWIZZLE_W };
+   if (!t)
+      return -1;
+   for (unsigned i = 0; i < 4; i++)
+      if (channels[i] > 5)
+         return -1;
+   for (unsigned i = 0; i < 4; i++)
+      t->sweet_swizzle[i] = map[channels[i]];
+   t->sweet_swizzled = !(channels[0] == 2 && channels[1] == 3 && channels[2] == 4 && channels[3] == 5);
+   /* a view made before is made again at the next sample, with this */
+   if (t->view)
+      pipe_sampler_view_reference(&t->view, NULL);
+   return 0;
+}
+
+void
+rwa_texture_destroy(struct rwa_texture *texture)
+{
+""")
+    sub_once(am, """            u_sampler_view_default_template(&tmpl, t->res, t->res->format);
+""", """            u_sampler_view_default_template(&tmpl, t->res, t->res->format);
+            if (t->sweet_swizzled) {      /* ios-sweet air22 */
+               tmpl.swizzle_r = t->sweet_swizzle[0];
+               tmpl.swizzle_g = t->sweet_swizzle[1];
+               tmpl.swizzle_b = t->sweet_swizzle[2];
+               tmpl.swizzle_a = t->sweet_swizzle[3];
+            }
+""")
+    print("patch-air mesa: air22 in (texture swizzles onto their sampler views)")
+
+
 def air21_mesa(tree):
     """air21 (2026-12-13): what HakiOS-MTK had to fix in the AIR front end when CoreAnimation's constants started to
     reach the uber-shader (157adaa, 14 November; 1bbe2d5, 15 November) -- with no constant (every air20 build) these
@@ -839,6 +902,73 @@ rwm_render_begin(struct rwm_render_state *s, struct rwa_device *device)
              "\tsweet_air14_census([[p label] UTF8String]);       /* ios-sweet air14 */\n"
              "\tsweet_air19_bind([p render], [[p label] UTF8String]);   /* ios-sweet air19 */\n")
     print("patch-air plugin: air19 in (pipeline labels to the compiler library)")
+
+
+def air22_plugin(out):
+    """air22, the plug-in's half (HakiOS-MTK 1bbe2d5's rw_apply_swizzle): a descriptor's swizzle onto the texture made
+    from it, for -newTextureWithDescriptor: and for a surface's texture. "air22: texture fmt F WxH swizzled R G B A"
+    for the first 16 that are not the identity, so a fetch says whether CoreAnimation 16.7 uses them at all."""
+    hm = os.path.join(out, 'hakiosmetal.m')
+    sub_once(hm, """/* whether the lookup below may settle for a pipeline that differs by a blend mode: only once""",
+             """/* ios-sweet air22 (HakiOS-MTK 1bbe2d5): a descriptor's MTLTextureSwizzleChannels onto the library's texture --
+ * dropped until now, so an image whose alpha CoreAnimation swizzles from One read its X byte as alpha */
+static void
+sweet_air22_swizzle(struct rwa_texture *texture, MTLTextureDescriptor *descriptor, unsigned format, unsigned w, unsigned h,
+		    const char *what)
+{
+	static int (*set)(struct rwa_texture *, const unsigned char *);
+	static int looked;
+	static unsigned said;
+
+	if (texture == NULL || descriptor == nil || ![descriptor respondsToSelector:@selector(swizzle)]) {
+		return;
+	}
+	MTLTextureSwizzleChannels sw = [descriptor swizzle];
+	const unsigned char channels[4] = { (unsigned char)sw.red, (unsigned char)sw.green, (unsigned char)sw.blue,
+					    (unsigned char)sw.alpha };
+
+	if (channels[0] == 2 && channels[1] == 3 && channels[2] == 4 && channels[3] == 5) {
+		return;
+	}
+	if (!looked) {
+		looked = 1;
+		set = (int (*)(struct rwa_texture *, const unsigned char *))dlsym(rwm_air()->handle, "rwa_texture_set_swizzle");
+		if (set == NULL) {
+			rwm_print("air22: the compiler library has no rwa_texture_set_swizzle: swizzles dropped\\n");
+		}
+	}
+	int rc = set != NULL ? set(texture, channels) : -1;
+	if (said < 16) {
+		said++;
+		rwm_print("air22: texture fmt %u %ux%u swizzled %u %u %u %u (%s)%s\\n", format, w, h, channels[0], channels[1],
+			  channels[2], channels[3], what, rc == 0 ? "" : " NOT TAKEN");
+	}
+}
+
+/* whether the lookup below may settle for a pipeline that differs by a blend mode: only once""")
+    sub_once(hm, """	if (texture == NULL) {
+		rw_print("%s\\n", why);
+		return nil;
+	}
+	return [[HakiosMetalTexture alloc] initWithHakiosDevice:self
+							 texture:texture
+							   shape:&shape];
+}
+""", """	if (texture == NULL) {
+		rw_print("%s\\n", why);
+		return nil;
+	}
+	sweet_air22_swizzle(texture, descriptor, shape.pixel_format, shape.width, shape.height, "descriptor");
+	return [[HakiosMetalTexture alloc] initWithHakiosDevice:self
+							 texture:texture
+							   shape:&shape];
+}
+""")
+    sub_once(hm, """	HakiosMetalTexture *made = [[HakiosMetalTexture alloc] initWithHakiosDevice:self core:core];
+""", """	sweet_air22_swizzle(rwm_texture_mesa(core), d, shape.pixel_format, shape.width, shape.height, "surface");
+	HakiosMetalTexture *made = [[HakiosMetalTexture alloc] initWithHakiosDevice:self core:core];
+""")
+    print("patch-air plugin: air22 in (descriptor swizzles onto the library's textures)")
 
 
 def air21_plugin(out):
@@ -1378,6 +1508,7 @@ store_output(struct air_ctx *c, nir_variable *var, nir_def *v)
     air19_mesa(tree)
     air20_mesa(tree)
     air21_mesa(tree)
+    air22_mesa(tree)
 
 
 def mesa(tree, hk, air):
@@ -1580,6 +1711,15 @@ sweet_air_dump_stage(nir_shader *s)
    if (!m)
       return;
    nir_print_shader(s, m);
+   /* air22: what decides the GPU's helper lanes and the tile reads, as the shader goes to panfrost */
+   fprintf(m, "# air22 info: stage %d inputs_read 0x%llx outputs_written 0x%llx outputs_read 0x%llx",
+           (int)s->info.stage, (unsigned long long)s->info.inputs_read,
+           (unsigned long long)s->info.outputs_written, (unsigned long long)s->info.outputs_read);
+   if (s->info.stage == MESA_SHADER_FRAGMENT)
+      fprintf(m, " needs_quad_helper_invocations %d uses_discard %d uses_fbfetch_output %d",
+              (int)s->info.fs.needs_quad_helper_invocations, (int)s->info.fs.uses_discard,
+              (int)s->info.fs.uses_fbfetch_output);
+   fprintf(m, "\\n");
    fclose(m);
    FILE *f = fopen(sweet_dump_path, "a");
    if (f && text) {
@@ -2408,6 +2548,7 @@ void sweet_air_specialize(void)
 }
 ''')
     air21_plugin(out)
+    air22_plugin(out)
     print("patch-air plugin: ok (%d files, sweet_air_specialize.c from %d lines of 157adaa's inject.c)" % (len(files), hooks.count("\n")))
 
 

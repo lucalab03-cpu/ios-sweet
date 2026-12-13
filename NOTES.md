@@ -3975,3 +3975,39 @@ shader-compile stutter).
   after the replay: Control Center ~20 s, widget page ~20 s, home; photos; fetch + log-area after 3-5 minutes. Read:
   "!!fc" lines (values per function), "air21: LABEL: N vertex and M fragment constants", recipes with constants,
   air19 lines of the S1 uber pipelines (writes 0x2 expected) and their texture slots, refusals/crashes, slow pipelines.
+
+### 2026-12-13 11:20 — air21 observed (air_fetch27, pid 209): the constants arrive; the glyphs are still missing
+- "!!fc fixed_frag_lph_cph: 58 values, 58 by name, 0 of those not in the function" (74 times), fixed_vert_lph_spc 4;
+  "8 hooks". air21 lines: every uber pipeline built with 4 + 58 constants; the blur/path/home shaders 0 (they have none).
+- air19: the uber S1 pipelines now "writes 0x2" (TmuaA2S1Xhf_Isrc_Isqr, TimgA2S1Xhf_Ixrg, Tc33A2S1Xhf_Idst...) with
+  their image at slot 3 (e.g. 54:656x683), as Apple's own; uber pipelines still "reads 0x7" (the third read is the
+  unfolded colour program, a135b47's matter). No refusal, 0 quarantined, no fault; slow pipelines 400-911 ms.
+- User: the wallpaper's red tint is gone (the vibrancy now right -- the GL path's "red veil" of 26 November was the same
+  effect drawn plainly). Snapshots (7, home and lock screen) right. Control Center photo (11:17): drawn -- airplane,
+  AirDrop, camera, NFC, the sun, "Not Playing", the Wi-Fi/BT slashes, the orientation lock's body, the record dot;
+  missing -- the Wi-Fi arcs, the BT rune, the lock's shackle and arrow, screen mirroring, the Focus moon, flashlight,
+  the volume speaker, the play controls, the record ring: the animated CAPackage glyphs (straight/filled parts drawn,
+  curved/stroked parts not). The path_* shaders (QuartzCore's GPU path renderer) are in no pipeline of the boot.
+- Next, no build: air.args "rwm_xm_blend=0" again -- the in-shader-blend pipelines of the vibrant glyphs (PBGRAXm_
+  TcimBpld/Bvcm/Bdso, TcmaBpld...Lln, TmpcA2S1Xhf_Idst...) are forced to source-over by the pin's rwm_xm_blend_apply;
+  tested on 12 December with NO constants (black status band), never with them. HakiOS-MTK's iOS 27 labels "Xmw"
+  do not match its "draw.PBGRAXm_" test. air22 (swizzles, 1bbe2d5) committed locally, held until this answers.
+
+### 2026-12-13 11:40 — rwm_xm_blend=0 with constants observed (air_fetch28, pid 55); air22
+- User: no change. Snapshots this time include the widget page and Control Center: glyphs as before (straight/filled
+  parts only), the battery widgets show the phone outline, the bolt and "100%" but no ring; with rwm_xm_blend=0 the
+  Photos widget's backdrop is black (gray with the workaround): the in-shader blends output their source only, so
+  rwm_xm_blend stays on (default).
+- Census of the Control Center window (11 s, 11214 binds): Tatc (a1 clear) 734, the shape pipelines Tcma...Lln 1173
+  (PBGRABsovXm_TcmaA2LlnXhf 382, PBGRABsovXm_TcmaA2S1LlnXhf 321, PBGRAXm_TcmaA2S1LlnXhf 260, PBGRAXm_TcmaA2LlnXhf 210),
+  Bvcm 356, TimgBvcm_Isup 254, ...: Apple's own modules, no texture, a float2 + half4 vertex (recipe shape c=1d,
+  15=1b). QuartzCore's path_* shaders (GPU path renderer) are in no pipeline. Straight-yes/curved-no fits analytic
+  coverage (derivatives, helper lanes) or the shapes' own arithmetic -- not knowable without the shader.
+- air22: texture swizzles (HakiOS-MTK 1bbe2d5: dropped by the pin, "CoreAnimation's images whose alpha is swizzled from
+  One ... read the X byte as their alpha"), with a line saying whether 16.7 uses them; air.args "air_nirdump=WORDS"
+  writes the NIR of the named pipelines with their helper-lane/discard/fetch info (tools/air/README.md "air22").
+- Checked here: both patch steps on a clean Mesa 25.0.7, air_metal.c compiles with and without SWEET_IOS (0 errors),
+  the worker's changed lines clean (stub headers), sweet_air_specialize.c/recipes.cpp as for air21.
+- Round: air-ios (macos-15-intel), drop-metal drop-air22; boot with air.args "rwm_warm=0 air_nirdump=Tcma"; Control
+  Center open 30 s, widget page 30 s; photos; fetch + log-area. Read the sweetair-nir-* files (the shape shaders),
+  the "air22: texture ... swizzled" lines.

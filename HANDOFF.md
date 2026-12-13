@@ -86,12 +86,15 @@ say the same as this file.
 - **Cause found (air_fetch20-26):** every recipe built from QuartzCore's own functions carries NO constant
   ("|fixed_vert_lph_spc|fixed_frag_lph_cph||"): the values reach `newFunctionWithDescriptor:` in a copy that carries
   nothing of what the hooks kept (HakiOS-MTK 157adaa, same finding on iOS 27).
-- **air21 (built 2026-12-13, to boot; NOTES.md, tools/air/README.md):** their hooks at 157adaa (copyWithZone:/
+- **air21 (booted 2026-12-13: constants arrive, glyphs still missing):** their hooks at 157adaa (copyWithZone:/
   setConstantValues:, "!!fc" counts), a8ad3e2 + 00e3adb (warm-up by constants, 128 a stage), the front-end pieces of
   157adaa/1bbe2d5 (pointer phi over a never-taken edge, null-texture zeros, AIR 2.9 read_texture_2d, NaN bias 0, unbound
   constant buffer zeros), air19's line with all 16 texture slots and sizes. Way back: air.args "air_noconst=1".
   Not ported: a135b47 (compile time; next if the uber pipelines build slowly). One normal boot with Control Center
   and the widget page opened; fetch + log-area.
+- **air22 (built 2026-12-13, to boot):** texture swizzles (HakiOS-MTK 1bbe2d5) and air.args "air_nirdump=WORDS"
+  (the NIR of QuartzCore's shape pipelines Tcma...Lln, which draw Control Center's glyphs: only their straight or filled
+  parts show). Boot with "rwm_warm=0 air_nirdump=Tcma".
 
 ## Next steps (in order)
 1. air21: Control Center glyphs, battery ring, status-bar band.
