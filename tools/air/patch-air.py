@@ -493,6 +493,250 @@ make_stage_cso_remap(struct rwa_device *device, nir_shader *nir, struct air_shad
     print("patch-air mesa: air20 in (vertex inputs without holes, phi/select folding, outputs switched off by their constants)")
 
 
+def air24_mesa(tree):
+    """air24 (2026-12-13): MTLPrimitiveTypeLine drawn as the rectangles the lines cover. air23's draw log (air_fetch30):
+    every draw of the shape pipelines ...Tcma...Lln... -- Control Center's glyphs, the battery ring -- is primitive 1,
+    LINES, 14 to 1536 vertices: CoreAnimation's spans, horizontal one-pixel lines with both ends on pixel centres
+    ((0.5, 199.5) -> (1.5, 199.5)), the coverage in the vertex alpha, added up. On the Mali they drew nothing: the
+    rasterizer state this library made had no line_width (0; panfrost puts rast->line_width into the primitive size),
+    and the GL path showed in November that even at width 1 the Mali leaves these spans out (fix38: the ring and the
+    charging glyph came back once each line was drawn as two triangles). So, as fix38: each line becomes the rectangle
+    it covers -- end to end, half a pixel either side, measured through the vertex stage's matrix ([[buffer(2)]] of
+    fixed_vert_lph_spc, 2D) and the target's size -- uploaded through the context's stream uploader and drawn as
+    triangles with the same vertex records (colour and all). Refused (drawn as lines, said): another vertex stage,
+    attributes from two streams, no float2 position at attribute 0, perspective, instancing. line_width 1 as well.
+    air.args "air_linequads=0": lines as before."""
+    am = os.path.join(tree, 'src', 'compiler', 'air', 'air_metal.c')
+    sub_once(am, "         .multisample = samples > 1 });\n",
+             "         .multisample = samples > 1, .line_width = 1.0f });   /* ios-sweet air24: Metal's lines are 1 px */\n")
+    sub_once(am, "         .multisample = samples > 1, .scissor = 1 });\n",
+             "         .multisample = samples > 1, .scissor = 1, .line_width = 1.0f });   /* ios-sweet air24 */\n")
+    sub_once(am, """int
+rwa_render_draw(struct rwa_render *render, const struct rwa_draw *draw,
+                char *why, size_t why_size)
+{""", """#ifdef SWEET_IOS
+#include <math.h>
+#include "util/u_upload_mgr.h"
+
+/* ios-sweet air24 (tools/air/README.md "air24"): a draw of MTLPrimitiveTypeLine as the rectangles its lines cover; the
+ * vertex count of the triangles that replace them (the stream at vbs[k] replaced), or 0: drawn as lines */
+static int sweet_air24_on = -1;
+
+static unsigned
+sweet_air24_lines_as_quads(struct rwa_device *device, const struct rwa_render *render, const struct rwa_draw *draw,
+                           unsigned index_size, struct pipe_vertex_buffer *vbs, unsigned nvb)
+{
+   extern void sweet_air_line(const char *text, size_t len);
+   static unsigned said, refused_said, done;
+   char line[320];
+   const char *no = NULL;
+   int n;
+
+   if (draw->primitive != 1)
+      return 0;
+   if (sweet_air24_on < 0) {
+      char text[1024] = "";
+      FILE *f = fopen("/var/sweet/air.args", "r");
+      if (f) {
+         size_t got = fread(text, 1, sizeof(text) - 1, f);
+         text[got] = 0;
+         fclose(f);
+      }
+      sweet_air24_on = strstr(text, "air_linequads=0") == NULL;
+   }
+   if (!sweet_air24_on)
+      return 0;
+
+   const struct rwa_vertex_state *vst = &render->vstate;
+   const char *entry = render->vinfo.entry_point;
+   int pos = -1;
+   unsigned k = ~0u;
+   for (unsigned e = 0; e < vst->count; e++) {
+      if (k == ~0u)
+         k = vst->element[e].vertex_buffer_index;
+      else if (vst->element[e].vertex_buffer_index != k)
+         no = "attributes from more than one stream";
+      if (vst->attribute[e] == 0 && vst->element[e].src_format == PIPE_FORMAT_R32G32_FLOAT)
+         pos = (int)e;
+   }
+   unsigned W = 0, H = 0;
+   if (draw->color_count && draw->color && draw->color[0] && draw->color[0]->res) {
+      W = draw->color[0]->res->width0;
+      H = draw->color[0]->res->height0;
+   }
+   float m[16] = { 0 };
+   if (!no && (render->generated_vertex || !entry || !strstr(entry, "fixed_vert_lph")))
+      no = "a vertex stage whose matrix this does not know";
+   if (!no && (pos < 0 || k == ~0u))
+      no = "no float2 position at attribute 0";
+   if (!no && (k >= nvb || k >= draw->vertex_stream_count || !draw->vertex_streams ||
+               !draw->vertex_streams[k].buffer || !draw->vertex_streams[k].buffer->map || !vst->stride[k] ||
+               vst->element[pos].src_offset + 8 > vst->stride[k]))
+      no = "its stream is not mapped";
+   if (!no && (!W || !H))
+      no = "no colour target";
+   if (!no && draw->instance_count > 1)
+      no = "instanced";
+   if (!no && (draw->vertex_count < 2 || draw->vertex_count / 2 > 65536))
+      no = "a line count out of range";
+   if (!no) {
+      struct rwa_buffer *mb = draw->vertex.buffers && draw->vertex.buffer_count > 2 ? draw->vertex.buffers[2] : NULL;
+      size_t off = draw->vertex_buffer_table && draw->vertex_buffer_table_count > 2
+                      ? draw->vertex_buffer_table[2].offset : 0;
+      if (!mb || !mb->map || off + sizeof(m) > mb->size)
+         no = "no matrix at buffer 2";
+      else
+         memcpy(m, (const uint8_t *)mb->map + off, sizeof(m));
+   }
+   /* object units to pixels: px = (m0 x + m4 y + m12 + 1) W/2, py = (1 - (m1 x + m5 y + m13)) H/2, w = 1 */
+   float a = 0, b = 0, c = 0, d = 0, det = 0;
+   if (!no) {
+      if (fabsf(m[3]) > 1e-6f || fabsf(m[7]) > 1e-6f || fabsf(m[15] - 1.0f) > 1e-6f) {
+         no = "a matrix with perspective";
+      } else {
+         a = m[0] * (float)W * 0.5f;
+         c = m[4] * (float)W * 0.5f;
+         b = -m[1] * (float)H * 0.5f;
+         d = -m[5] * (float)H * 0.5f;
+         det = a * d - b * c;
+         if (!(fabsf(det) > 1e-12f))
+            no = "a matrix that is not invertible";
+      }
+   }
+   if (no) {
+      if (refused_said < 8) {
+         refused_said++;
+         n = snprintf(line, sizeof(line), "air24: the lines of %s drawn as lines: %s",
+                      render->sweet_label[0] ? render->sweet_label : (entry ? entry : "?"), no);
+         if (n > 0)
+            sweet_air_line(line, (size_t)MIN2(n, (int)sizeof(line) - 1));
+      }
+      return 0;
+   }
+
+   const struct rwa_vertex_stream *st = &draw->vertex_streams[k];
+   const unsigned stride = vst->stride[k];
+   const unsigned posoff = vst->element[pos].src_offset;
+   const unsigned lines = draw->vertex_count / 2;
+   uint8_t *out = malloc((size_t)lines * 6 * stride);
+   if (!out)
+      return 0;
+   const uint8_t *src = (const uint8_t *)st->buffer->map + st->offset;
+   const size_t have = st->buffer->size - MIN2(st->buffer->size, st->offset);
+   const uint8_t *idx = index_size && draw->index_buffer
+                           ? (const uint8_t *)rwa_buffer_map(draw->index_buffer) + draw->index_buffer_offset : NULL;
+   unsigned made = 0;
+   for (unsigned i = 0; i < lines; i++) {
+      unsigned v[2];
+      for (unsigned j = 0; j < 2; j++) {
+         unsigned at = 2 * i + j;
+         if (idx) {
+            unsigned u;
+            if (index_size == 2) {
+               uint16_t h16;
+               memcpy(&h16, idx + (size_t)at * 2, 2);
+               u = h16;
+            } else {
+               uint32_t w32;
+               memcpy(&w32, idx + (size_t)at * 4, 4);
+               u = w32;
+            }
+            v[j] = (unsigned)((int)u + draw->base_vertex);
+         } else {
+            v[j] = draw->vertex_start + at;
+         }
+      }
+      if ((size_t)v[0] * stride + stride > have || (size_t)v[1] * stride + stride > have)
+         continue;
+      const uint8_t *ra = src + (size_t)v[0] * stride, *rb = src + (size_t)v[1] * stride;
+      float pa[2], pb[2];
+      memcpy(pa, ra + posoff, 8);
+      memcpy(pb, rb + posoff, 8);
+      /* in pixels: the line's direction, and half a pixel across it */
+      float dx = a * (pb[0] - pa[0]) + c * (pb[1] - pa[1]);
+      float dy = b * (pb[0] - pa[0]) + d * (pb[1] - pa[1]);
+      float len = sqrtf(dx * dx + dy * dy);
+      if (!(len > 1e-6f))
+         continue;
+      float nx = -dy / len * 0.5f, ny = dx / len * 0.5f;
+      /* back to the vertex's own units through the inverse of [[a c] [b d]] */
+      float ox = (d * nx - c * ny) / det, oy = (-b * nx + a * ny) / det;
+      const uint8_t *rec[6] = { ra, ra, rb, ra, rb, rb };
+      const float *pt[6] = { pa, pa, pb, pa, pb, pb };
+      static const float sgn[6] = { 1.0f, -1.0f, 1.0f, -1.0f, -1.0f, 1.0f };
+      for (unsigned q = 0; q < 6; q++) {
+         uint8_t *dst = out + ((size_t)made * 6 + q) * stride;
+         float np[2] = { pt[q][0] + sgn[q] * ox, pt[q][1] + sgn[q] * oy };
+         memcpy(dst, rec[q], stride);
+         memcpy(dst + posoff, np, 8);
+      }
+      made++;
+   }
+
+   struct pipe_context *pipe = device->pipe;
+   struct pipe_resource *res = NULL;
+   unsigned upoff = 0;
+   if (made && pipe->stream_uploader) {
+      u_upload_data(pipe->stream_uploader, 0, (unsigned)((size_t)made * 6 * stride), 64, out, &upoff, &res);
+      u_upload_unmap(pipe->stream_uploader);
+   }
+   free(out);
+   if (!res)
+      return 0;
+   pipe_resource_reference(&vbs[k].buffer.resource, NULL);
+   vbs[k].buffer.resource = res;    /* the uploader's reference, handed to set_vertex_buffers */
+   vbs[k].buffer_offset = upoff;
+   done++;
+   if (said < 8 || (done & 4095) == 0) {
+      said++;
+      n = snprintf(line, sizeof(line), "air24: %s: %u lines drawn as %u triangles (stride %u, target %ux%u)%s%u so far",
+                   render->sweet_label[0] ? render->sweet_label : (entry ? entry : "?"), lines, made * 2, stride, W, H,
+                   "; draws converted ", done);
+      if (n > 0)
+         sweet_air_line(line, (size_t)MIN2(n, (int)sizeof(line) - 1));
+   }
+   return made * 6;
+}
+#endif
+
+int
+rwa_render_draw(struct rwa_render *render, const struct rwa_draw *draw,
+                char *why, size_t why_size)
+{""")
+    sub_once(am, """   pipe->bind_vertex_elements_state(pipe, render->velem);
+   pipe->set_vertex_buffers(pipe, nvb, vbs);
+""", """#ifdef SWEET_IOS
+   const unsigned sweet_quads = vst->count ? sweet_air24_lines_as_quads(device, render, draw, index_size, vbs, nvb) : 0;
+#endif
+   pipe->bind_vertex_elements_state(pipe, render->velem);
+   pipe->set_vertex_buffers(pipe, nvb, vbs);
+""")
+    sub_once(am, """      struct pipe_draw_start_count_bias sc = {
+         .start = index_size ? index_start : draw->vertex_start,
+         .count = draw->vertex_count,
+         .index_bias = index_size ? draw->base_vertex : 0,
+      };
+""", """      struct pipe_draw_start_count_bias sc = {
+         .start = index_size ? index_start : draw->vertex_start,
+         .count = draw->vertex_count,
+         .index_bias = index_size ? draw->base_vertex : 0,
+      };
+#ifdef SWEET_IOS
+      if (sweet_quads) {   /* ios-sweet air24: the lines' rectangles, uploaded in place of the stream */
+         info.mode = MESA_PRIM_TRIANGLES;
+         info.index_size = 0;
+         info.index.resource = NULL;
+         info.min_index = 0;
+         info.max_index = sweet_quads - 1;
+         sc.start = 0;
+         sc.count = sweet_quads;
+         sc.index_bias = 0;
+      }
+#endif
+""")
+    print("patch-air mesa: air24 in (MTLPrimitiveTypeLine drawn as the rectangles the lines cover; line width 1)")
+
+
 def air23_mesa(tree):
     """air23 (2026-12-13): air.args "air_drawlog=WORD1,WORD2" -- the draws of the pipelines whose label holds one of the
     words, as the library sends them to panfrost: primitive, counts, index range, target, viewport and scissor, the
@@ -1748,6 +1992,7 @@ store_output(struct air_ctx *c, nir_variable *var, nir_def *v)
     air21_mesa(tree)
     air22_mesa(tree)
     air23_mesa(tree)
+    air24_mesa(tree)
 
 
 def mesa(tree, hk, air):

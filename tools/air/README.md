@@ -408,3 +408,23 @@ on the processor; if their curved or stroked parts do not show, the vertices or 
   scissor; buffer 2 (the matrix) as sixteen floats; each vertex stream's size, offset, stride and whether the last
   vertex read is past its end; and the first six vertices, each attribute decoded, with the clip position
   c0*x + c1*y + c3. 2000 lines a process, in sweetair.log.
+
+## air24 (2026-12-13): CoreAnimation's lines drawn as the rectangles they cover
+
+air23's draw log (air_fetch30) answered it: every draw of the shape pipelines `...Tcma...Lln...` is **primitive 1,
+MTLPrimitiveTypeLine** -- 14 to 1536 vertices a draw, into the screen and into 64x64, 118x182, 167x182, 122x267
+targets. They are CoreAnimation's spans: horizontal one-pixel lines with both ends on pixel centres ((0.5, 199.5) ->
+(1.5, 199.5)), the coverage in the vertex colour's alpha (0.0095, 0.031...), added up (Badd) or blended; the matrix is
+the target's pixels to clip space (2/828, -2/1792, -1, 1), right. Two reasons they drew nothing on the Mali:
+- this library's rasterizer state had no `line_width` -- 0, and panfrost puts `rast->line_width` into the primitive
+  size;
+- the GL path (26-30 November) showed that even at width 1 the Mali leaves these spans out: the battery ring and the
+  charging glyph came back only when eagl drew each line as two triangles (fix38, NOTES.md 2026-11-30 23:50).
+`air24_mesa` does what fix38 did, in the library: a LINES draw of a pipeline whose vertex stage is fixed_vert_lph_spc
+(the matrix at [[buffer(2)]], 2D) becomes TRIANGLES, each line the rectangle from end to end and half a pixel either
+side, measured in the target's pixels and taken back through the matrix's inverse; the vertex records are copied
+(colour and all) with the position moved, uploaded through the context's stream uploader in place of the stream.
+Refused, drawn as lines and said ("air24: the lines of LABEL drawn as lines: why", 8): another vertex stage, two
+streams, no float2 position at attribute 0, perspective, instancing. "air24: LABEL: N lines drawn as 2N triangles" for
+the first 8 and every 4096th. Both rasterizer states get line_width 1. air.args "air_linequads=0": lines as before.
+Cost: the vertices are rebuilt on the processor at each such draw (fix39's span masks were the GL path's next step).

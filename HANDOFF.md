@@ -95,8 +95,11 @@ say the same as this file.
 - **air22 (booted 2026-12-13: the shape shaders are trivial, no swizzle used):** texture swizzles (HakiOS-MTK 1bbe2d5) and air.args "air_nirdump=WORDS"
   (the NIR of QuartzCore's shape pipelines Tcma...Lln, which draw Control Center's glyphs: only their straight or filled
   parts show). Boot with "rwm_warm=0 air_nirdump=Tcma".
-- **air23 (built 2026-12-13, to boot):** air.args "air_drawlog=Tcma" -- the shape pipelines' draws with their matrix
+- **air23 (booted: the shapes are MTLPrimitiveTypeLine spans, geometry right):** air.args "air_drawlog=Tcma" -- the shape pipelines' draws with their matrix
   and first vertices decoded: whether the glyphs' missing parts are lost in the vertices or in the draws.
+- **air24 (built 2026-12-13, to boot):** CoreAnimation's lines (its shape spans) drawn as the rectangles they cover,
+  as the GL path's fix38 did -- the Mali does not draw them as lines (line_width was 0 here, and at width 1 the GL path
+  lost them too). Expected: Control Center's glyphs and the battery ring back. air.args "air_linequads=0" off.
 
 ## Next steps (in order)
 1. air21: Control Center glyphs, battery ring, status-bar band.

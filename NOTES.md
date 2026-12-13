@@ -4029,3 +4029,21 @@ shader-compile stutter).
   the new code (-Wall -Wextra).
 - Round: air-ios, drop-metal drop-air23; boot with air.args "air_drawlog=Tcma"; right after the replay open Control
   Center for 30 s, then the widget page 30 s; fetch + log-area.
+
+### 2026-12-13 12:20 — air23 observed (air_fetch30): the shapes are LINES; air24 draws them as rectangles
+- Boot without abtest (backboardd on air through air.allow since air9), air.args "air_drawlog=Tcma"; 828 air23 lines.
+- Every Tcma...Lln draw is **prim 1 = MTLPrimitiveTypeLine**, non-indexed, 14 to 1536 vertices, into 828x1792 and
+  offscreen 64x64 / 118x182 / 167x182 / 122x267 targets. Vertices: horizontal one-pixel spans with both ends on pixel
+  centres, e.g. (0.5,199.5) -> (1.5,199.5), colour (0.47 0.47 0.50, a 0.0095) half4; matrix 0.00241546 / -0.00111607 /
+  translate -1, 1 (the target's pixels, 1:1); streams inside their buffers. So the geometry is right and LINES are
+  what the Mali does not draw: this library's rasterizer had no line_width (0 into panfrost's primitive size), and on
+  the GL path the same spans at width 1 did not show either until fix38 drew them as triangles (2026-11-30: the battery
+  ring and the charging glyph came back). Same cause as November's ring, met again on the Metal path.
+- air24 (tools/air/README.md "air24"): the lines of a fixed_vert_lph_spc pipeline as the rectangles they cover, rebuilt
+  on the processor and uploaded (fix38's construction); line_width 1. air.args "air_linequads=0" off.
+- Checked here: both patch steps on a clean Mesa 25.0.7; air_metal.c compiles with and without SWEET_IOS, no warning in
+  the new code (-Wall -Wextra); the construction checked by hand on the logged span: rectangle x 0.5..1.5, y 199..200,
+  one pixel by the top-left rule, as fix38's span 312.5..349.5 -> one row.
+- Round: air-ios, drop-metal drop-air24 (abtest empty), no air.args; Control Center and the widget page; photos +
+  fetch + log-area. Expected: the glyphs' curved/stroked parts and the battery ring back; cost to watch (vertices
+  rebuilt per draw: fix39's masks if it shows).
