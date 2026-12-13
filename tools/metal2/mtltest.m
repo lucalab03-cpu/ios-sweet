@@ -14,6 +14,9 @@
  * draw as CoreAnimation does -- the number that decides the frame rate on this phone. "mtltest-airqc" runs only the
  * QuartzCore check: every function of QuartzCore's own default.metallib made, kernels into compute pipelines, fragments
  * into render pipelines with a vertex function of the library (the one sharing the longest name prefix first).
+
+ * air19: "mtltest-airmrt" runs only the two-colour-attachment tests (mrt_tests: reads and writes of attachment 1, as
+ * CoreAnimation's "S1"/"M1" pipelines do), each with every texel compared; "mtltest: RESULT mrt N of 8 failed".
  */
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
@@ -25,6 +28,7 @@
 #include <sys/sysctl.h>
 #include <sys/mman.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -379,6 +383,167 @@ static BOOL running(const char *name)
 	return found;
 }
 
+/*
+ * air19 (mtltest-airmrt): two colour attachments, as CoreAnimation's passes have them on this phone -- its "A2"
+ * pipelines draw a group or a mask into attachment 1 ("S1") and read it back into attachment 0 ("M1"), and Control
+ * Center's glyphs and the widgets' battery ring, which go that way, are missing. Each test is one command buffer over two
+ * 16x16 BGRA8 targets, both read back by a blit; every texel is compared with what Metal says it must be (2 off allowed).
+ */
+static id<MTLRenderPipelineState> mrt_pipe(id<MTLDevice> dev, id<MTLLibrary> lib, NSString *frag, MTLColorWriteMask mask0,
+					   MTLColorWriteMask mask1, BOOL blend0, BOOL blend1)
+{
+	MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
+	d.vertexFunction = [lib newFunctionWithName:@"full_vertex"];
+	d.fragmentFunction = [lib newFunctionWithName:frag];
+	for (NSUInteger i = 0; i < 2; i++) {
+		MTLRenderPipelineColorAttachmentDescriptor *a = d.colorAttachments[i];
+		a.pixelFormat = MTLPixelFormatBGRA8Unorm;
+		a.writeMask = i ? mask1 : mask0;
+		if (i ? blend1 : blend0) {     /* premultiplied source-over */
+			a.blendingEnabled = YES;
+			a.sourceRGBBlendFactor = MTLBlendFactorOne;
+			a.destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+			a.sourceAlphaBlendFactor = MTLBlendFactorOne;
+			a.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+		}
+	}
+	NSError *err = nil;
+	id<MTLRenderPipelineState> ps =
+	    d.vertexFunction && d.fragmentFunction ? [dev newRenderPipelineStateWithDescriptor:d error:&err] : nil;
+	if (!ps)
+		say(@"mtltest: mrt: no pipeline for %@ (%@)", frag, err ? (id)err : @"function missing from the library");
+	return ps;
+}
+
+/* one pass over t0 and t1: an attachment with a colour is cleared to it, one without is loaded; the pipelines in order */
+static BOOL mrt_pass(id<MTLCommandBuffer> cb, id<MTLTexture> t0, id<MTLTexture> t1, const double *clear0, const double *clear1,
+		     NSArray *pipes)
+{
+	MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+	for (NSUInteger i = 0; i < 2; i++) {
+		const double *c = i ? clear1 : clear0;
+		pass.colorAttachments[i].texture = i ? t1 : t0;
+		pass.colorAttachments[i].loadAction = c ? MTLLoadActionClear : MTLLoadActionLoad;
+		pass.colorAttachments[i].storeAction = MTLStoreActionStore;
+		if (c)
+			pass.colorAttachments[i].clearColor = MTLClearColorMake(c[0], c[1], c[2], c[3]);
+	}
+	id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:pass];
+	if (!e)
+		return NO;
+	for (id<MTLRenderPipelineState> p in pipes) {
+		[e setRenderPipelineState:p];
+		[e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+	}
+	[e endEncoding];
+	return YES;
+}
+
+static NSString *mrt_bgra(const uint8_t *p)
+{
+	return p ? [NSString stringWithFormat:@"%u %u %u %u", p[0], p[1], p[2], p[3]] : @"-";
+}
+
+/* one test: `encode` makes its passes, both targets are read back, every texel compared; returns 1 for a failure */
+static int mrt_run(id<MTLCommandQueue> q, id<MTLTexture> t0, id<MTLTexture> t1, id<MTLBuffer> rb, const char *name,
+		   BOOL (^encode)(id<MTLCommandBuffer>), const uint8_t *want0, const uint8_t *want1)
+{
+	g_step = name;
+	memset(rb.contents, 0x5a, rb.length);
+	id<MTLCommandBuffer> cb = [q commandBuffer];
+	if (!encode(cb)) {
+		say(@"mtltest: mrt %s: no render encoder", name);
+		return 1;
+	}
+	for (NSUInteger i = 0; i < 2; i++) {
+		id<MTLBlitCommandEncoder> be = [cb blitCommandEncoder];
+		[be copyFromTexture:i ? t1 : t0 sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+			 sourceSize:MTLSizeMake(16, 16, 1) toBuffer:rb destinationOffset:i * 1024 destinationBytesPerRow:64
+		   destinationBytesPerImage:1024];
+		[be endEncoding];
+	}
+	if (!wait_ok(cb, [NSString stringWithFormat:@"mrt %s", name], NULL))
+		return 1;
+	const uint8_t *px = rb.contents;
+	int wrong[2] = { 0, 0 };
+	for (int i = 0; i < 2; i++) {
+		const uint8_t *want = i ? want1 : want0;
+		for (int t = 0; want && t < 256; t++)
+			for (int c = 0; c < 4; c++)
+				if (abs((int)px[i * 1024 + t * 4 + c] - (int)want[c]) > 2) {
+					wrong[i]++;
+					break;
+				}
+	}
+	const uint8_t *mid0 = px + 8 * 64 + 8 * 4, *mid1 = px + 1024 + 8 * 64 + 8 * 4;
+	say(@"mtltest: mrt %s: attachment 0 BGRA %@ (%d of 256 wrong), attachment 1 BGRA %@ (%d of 256 wrong); want %@ / %@: %s",
+	    name, mrt_bgra(mid0), wrong[0], mrt_bgra(mid1), wrong[1], mrt_bgra(want0), mrt_bgra(want1),
+	    wrong[0] || wrong[1] ? "FAIL" : "PASS");
+	return wrong[0] || wrong[1] ? 1 : 0;
+}
+
+/* the tests; the number that failed, or -1 when they could not run */
+static int mrt_tests(id<MTLDevice> dev, id<MTLCommandQueue> q, id<MTLLibrary> lib)
+{
+	g_step = "mrt pipelines";
+	const MTLColorWriteMask all = MTLColorWriteMaskAll, none = MTLColorWriteMaskNone;
+	id<MTLRenderPipelineState> both = mrt_pipe(dev, lib, @"mrt_write_both", all, all, NO, NO);
+	id<MTLRenderPipelineState> read1 = mrt_pipe(dev, lib, @"mrt_read1", all, none, NO, NO);
+	id<MTLRenderPipelineState> read1h = mrt_pipe(dev, lib, @"mrt_read1_half", all, none, NO, NO);
+	id<MTLRenderPipelineState> read1sov = mrt_pipe(dev, lib, @"mrt_read1", all, none, YES, NO);
+	id<MTLRenderPipelineState> copy01 = mrt_pipe(dev, lib, @"mrt_copy01", none, all, NO, NO);
+	id<MTLRenderPipelineState> write1 = mrt_pipe(dev, lib, @"mrt_write1", none, all, NO, NO);
+	id<MTLRenderPipelineState> write1sov = mrt_pipe(dev, lib, @"mrt_write1", none, all, NO, YES);
+	id<MTLRenderPipelineState> mask = mrt_pipe(dev, lib, @"mrt_mask", all, none, NO, NO);
+	if (!both || !read1 || !read1h || !read1sov || !copy01 || !write1 || !write1sov || !mask)
+		return -1;
+	MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:16
+										      height:16 mipmapped:NO];
+	td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+	td.storageMode = MTLStorageModePrivate;
+	id<MTLTexture> t0 = [dev newTextureWithDescriptor:td];
+	id<MTLTexture> t1 = [dev newTextureWithDescriptor:td];
+	id<MTLBuffer> rb = [dev newBufferWithLength:2048 options:MTLResourceStorageModeShared];
+	if (!t0 || !t1 || !rb) {
+		say(@"mtltest: mrt: no targets");
+		return -1;
+	}
+	static const double blue[4] = { 0, 0, 1, 1 }, red[4] = { 1, 0, 0, 1 }, zero[4] = { 0, 0, 0, 0 }, white[4] = { 1, 1, 1, 1 };
+	/* BGRA bytes */
+	static const uint8_t B_RED[4] = { 0, 0, 255, 255 }, B_GREEN[4] = { 0, 255, 0, 255 }, B_BLUE[4] = { 255, 0, 0, 255 };
+	static const uint8_t B_CYAN_HALF[4] = { 128, 128, 0, 128 };     /* (0, 0.5, 0.5, 0.5) */
+	static const uint8_t B_OVER_WHITE[4] = { 255, 255, 128, 255 };  /* (0, .5, .5, .5) over white: (.5, 1, 1, 1) */
+	static const uint8_t B_RED_HALF[4] = { 0, 0, 128, 128 };        /* red x 0.5 */
+	static const uint8_t B_OVER_BLUE[4] = { 255, 128, 0, 255 };     /* (0, .5, .5, .5) over blue: (0, .5, 1, 1) */
+	int failed = 0;
+
+	failed += mrt_run(q, t0, t1, rb, "1 both written", ^BOOL(id<MTLCommandBuffer> cb) {
+		return mrt_pass(cb, t0, t1, blue, zero, @[ both ]);
+	}, B_RED, B_GREEN);
+	failed += mrt_run(q, t0, t1, rb, "2 attachment 1 read in its pass", ^BOOL(id<MTLCommandBuffer> cb) {
+		return mrt_pass(cb, t0, t1, blue, zero, @[ both, read1 ]);
+	}, B_GREEN, B_GREEN);
+	failed += mrt_run(q, t0, t1, rb, "3 attachment 1 read after a load", ^BOOL(id<MTLCommandBuffer> cb) {
+		return mrt_pass(cb, t0, t1, blue, zero, @[ both ]) && mrt_pass(cb, t0, t1, NULL, NULL, @[ read1 ]);
+	}, B_GREEN, B_GREEN);
+	failed += mrt_run(q, t0, t1, rb, "4 attachment 1 read as half", ^BOOL(id<MTLCommandBuffer> cb) {
+		return mrt_pass(cb, t0, t1, blue, zero, @[ both, read1h ]);
+	}, B_GREEN, B_GREEN);
+	failed += mrt_run(q, t0, t1, rb, "5 attachment 0 copied into 1", ^BOOL(id<MTLCommandBuffer> cb) {
+		return mrt_pass(cb, t0, t1, red, zero, @[ copy01 ]);
+	}, B_RED, B_RED);
+	failed += mrt_run(q, t0, t1, rb, "6 attachment 1 alone, blended", ^BOOL(id<MTLCommandBuffer> cb) {
+		return mrt_pass(cb, t0, t1, blue, white, @[ write1sov ]);
+	}, B_BLUE, B_OVER_WHITE);
+	failed += mrt_run(q, t0, t1, rb, "7 attachment 1's alpha as a mask", ^BOOL(id<MTLCommandBuffer> cb) {
+		return mrt_pass(cb, t0, t1, red, zero, @[ write1, mask ]);
+	}, B_RED_HALF, B_CYAN_HALF);
+	failed += mrt_run(q, t0, t1, rb, "8 attachment 1 over attachment 0", ^BOOL(id<MTLCommandBuffer> cb) {
+		return mrt_pass(cb, t0, t1, blue, zero, @[ write1, read1sov ]);
+	}, B_OVER_BLUE, B_CYAN_HALF);
+	return failed;
+}
+
 int main(void)
 {
 	/*
@@ -439,6 +604,14 @@ int main(void)
 			return 1;
 		}
 		id<MTLCommandQueue> q = [dev newCommandQueue];
+		if (strstr(getprogname(), "mrt") != NULL) {   /* air19: mtltest-airmrt runs the two-attachment tests only */
+			const int failed = mrt_tests(dev, q, lib);
+			if (failed < 0)
+				say(@"mtltest: RESULT mrt could not run");
+			else
+				say(@"mtltest: RESULT mrt %d of 8 failed", failed);
+			return 0;
+		}
 		int compute_bad = -1, render_bad = -1;
 		double compute_ms = 0, render_ms = 0, repeat_ms = -1;
 
