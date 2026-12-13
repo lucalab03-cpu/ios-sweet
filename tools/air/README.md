@@ -347,3 +347,31 @@ ported by `air20_mesa`:
 - `scalar_known` folds a phi of equal known sources and a select with a known condition.
 - an output whose air.function_constant predicate folds to false is not written. air.args "air_nopred=1": off.
   "air20: output N (location L) of ENTRY switched off by its function constant" (40 lines).
+
+## air21 (2026-12-13): CoreAnimation's function constants reach the compiler library
+
+air20 changed nothing on screen, and the recipes said why: every pipeline built from QuartzCore's own functions --
+the 26 of the uber-shader (`|fixed_vert_lph_spc|fixed_frag_lph_cph||`) and the blurs -- was built with **no
+constant at all** in every fetch (air_fetch20-26). CoreAnimation 16.7 asks `-[_MTLLibrary newFunctionWithDescriptor:
+error:]`, and the descriptor holds a copy of the MTLFunctionConstantValues, which carries nothing of what the hooks
+kept on the original. HakiOS-MTK found the same on iOS 27 (157adaa: "fixed_frag_lph_cph built with no constant at
+all: every fc_has_image, the image count and the blend were zero, so no layer sampled an image"). It fits what the
+air19 lines show here: the uber S1 pipelines write colour 0 where Apple's own S1 pipelines write colour 1 (the glyph
+masks drawn into nothing), and their image slots are empty.
+- `sweet_air_specialize.c` is made from `hk-inject-fc-157adaa.c` (their hooks at 157adaa, MIT) instead of the pin's
+  inject.c: a copy of the values keeps what was kept (`copyWithZone:`), so does a descriptor (`setConstantValues:`),
+  and "!!fc" lines (80 a process) say how many values reached each function. `fc_generic` is made 0 as theirs
+  (air.args "rwm_generic=1" keeps it).
+- `air21_plugin` (their a8ad3e2 and 00e3adb): the warm-up hands over a pipeline only for the same constants, a recipe
+  is recorded by its whole text, up to 128 constants a stage. "air21: LABEL: N vertex and M fragment constants" for
+  the first 60 pipelines built from QuartzCore's functions. **air.args "air_noconst=1": every pipeline with no
+  constant again** (air20's builds) -- the way back without a build.
+- `air21_mesa`, what the front end met when real constants arrived (157adaa, 1bbe2d5): a pointer phi over an edge never
+  taken, a sample of the null texture (zeros), AIR 2.9's read_texture_2d, a NaN LOD bias (0: CoreAnimation samples
+  every image with bias(unused_lod_bias), a NaN, and the Mali returns zeros for it), an unbound `constant` buffer
+  (zeros).
+- air19's per-label line names all fragment texture slots (16) with their sizes ("format:WxH"; a 1x1 of format 53 is
+  air_metal.c's blank for an empty slot).
+
+Not ported: a135b47 (bytes the uber-shader's static initializer writes from constants known while translating: a
+compile-time saving; one hunk does not apply on our tree). Next if the uber pipelines build slowly.

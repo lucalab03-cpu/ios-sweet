@@ -493,6 +493,230 @@ make_stage_cso_remap(struct rwa_device *device, nir_shader *nir, struct air_shad
     print("patch-air mesa: air20 in (vertex inputs without holes, phi/select folding, outputs switched off by their constants)")
 
 
+def air21_mesa(tree):
+    """air21 (2026-12-13): what HakiOS-MTK had to fix in the AIR front end when CoreAnimation's constants started to
+    reach the uber-shader (157adaa, 14 November; 1bbe2d5, 15 November) -- with no constant (every air20 build) these
+    paths were never translated, with real ones they are, and each was a refused pipeline (backboardd aborts) or an
+    empty image there:
+    1. a phi of pointers whose other edge a branch decided while translating never takes (fc_has_attachment_0 ?
+       texture : null) is the taken side's value, not a refusal (157adaa, air_to_nir.c);
+    2. a sample of the null texture gives zeros instead of a refusal: apply_color_opcode's switch samples
+       `fc_has_lut_tex ? lut : null` and that case dies only when NIR folds the switch (157adaa, air_intrinsics.c);
+    3. AIR 2.9's read_texture_2d (a vector and two words after the coordinate) read as level 0 when all zero
+       (157adaa);
+    4. a bias of NaN is no bias: without fc_has_lod_bias the uber-shader samples with bias(unused_lod_bias), a NaN,
+       and the Mali returns zeros for it -- every icon and label empty on 27 (1bbe2d5, air_intrinsics.c);
+    5. a `constant` buffer nothing was bound to reads zeros: the vertex stage reads a texture matrix for coordinates the
+       fragment stage of the same pipeline never reads, which Metal drops and CoreAnimation does not bind (157adaa,
+       air_metal.c check_bindings and bind_stage);
+    6. air19's per-label line names every fragment texture slot (16), not 0-3: the uber pipelines' slots 0-3 were
+       empty and the image was not seen."""
+    dst = os.path.join(tree, 'src', 'compiler', 'air')
+    tx = os.path.join(dst, 'air_to_nir.c')
+    sub_once(tx, """ * a missing operand from a reachable block is a refusal and only an edge the
+ * entry cannot reach at all is passed over.
+ */
+static bool
+resolve_pointer_phi(struct air_ctx *c, const struct air_inst *in, const bool *reachable)
+{
+   struct air_val *first = NULL;
+   for (unsigned k = 0; k < in->num_operands; k++) {
+      if (!in->targets[k] || !reachable[in->targets[k]->index])
+         continue;
+""", """ * a missing operand from a reachable block is a refusal and only an edge the
+ * entry cannot reach at all is passed over.
+ *
+ * Nor is an edge this translation never TAKES (ios-sweet air21, HakiOS-MTK 157adaa): a
+ * branch on a function constant is decided while translating (scalar_known), and only its
+ * taken side is translated. An operand from a block EARLIER in the order (a forward edge,
+ * so that block's fate is settled) comes in over an edge that is never taken when that
+ * block was left out or when its branch, decided now, went elsewhere -- and that operand is
+ * skipped: `fc_has_attachment_0 ? texture : get_null_texture_2d()` as a phi, with the
+ * window server's real constants. An operand from a LATER block comes in over a back edge
+ * and is refused as before.
+ */
+#define AIR_BLOCK_NOT_TRANSLATED (-2)
+
+/* whether `from`, translated with `only` (-1: every target; k: only target k), goes to block `to` */
+static bool
+edge_taken(const struct air_block *from, unsigned to, int only)
+{
+   const struct air_inst *term = from->num_insts ? from->insts[from->num_insts - 1] : NULL;
+
+   for (unsigned t = 0; term && t < term->num_targets; t++)
+      if (term->targets[t] && term->targets[t]->index == to && (only < 0 || only == (int)t))
+         return true;
+   return false;
+}
+
+static bool
+resolve_pointer_phi(struct air_ctx *c, const struct air_inst *in, unsigned here, const bool *reachable,
+                    const unsigned *position, const int *only_of)
+{
+   struct air_val *first = NULL;
+   for (unsigned k = 0; k < in->num_operands; k++) {
+      const struct air_block *from = in->targets[k];
+      if (!from || !reachable[from->index])
+         continue;
+      if (position[from->index] < position[here] &&
+          (only_of[from->index] == AIR_BLOCK_NOT_TRANSLATED ||
+           !edge_taken(from, here, only_of[from->index])))
+         continue;
+""")
+    sub_once(tx, """   for (unsigned oi = 0; oi < num_order; oi++)
+      reachable[order[oi]] = true;
+""", """   for (unsigned oi = 0; oi < num_order; oi++)
+      reachable[order[oi]] = true;
+   /* ios-sweet air21 (157adaa): where each block is in that order (unreachable ones last), and for a translated
+    * block which of its targets it went to (-1 all of them): resolve_pointer_phi tells a never-taken edge by them */
+   unsigned *position = ralloc_array(c->mem_ctx, unsigned, MAX2(f->num_blocks, 1));
+   int *only_of = ralloc_array(c->mem_ctx, int, MAX2(f->num_blocks, 1));
+   for (unsigned bi = 0; bi < f->num_blocks; bi++) {
+      position[bi] = UINT_MAX;
+      only_of[bi] = AIR_BLOCK_NOT_TRANSLATED;
+   }
+   for (unsigned oi = 0; oi < num_order; oi++)
+      position[order[oi]] = oi;
+""")
+    sub_once(tx, "            if (!resolve_pointer_phi(c, in, reachable))\n",
+             "            if (!resolve_pointer_phi(c, in, bi, reachable, position, only_of))\n")
+    sub_once(tx, """      for (unsigned k = 0; k < term->num_targets; k++)
+         if (term->targets[k] && (only < 0 || (int)k == only))
+            live[term->targets[k]->index] = true;
+""", """      for (unsigned k = 0; k < term->num_targets; k++)
+         if (term->targets[k] && (only < 0 || (int)k == only))
+            live[term->targets[k]->index] = true;
+      only_of[bi] = only;
+""")
+
+    ti = os.path.join(dst, 'air_intrinsics.c')
+    sub_once(ti, """static bool
+texture_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *n)
+{
+""", """/* ios-sweet air21 (HakiOS-MTK 157adaa): zeros of `t`, for what an access to the null texture gives (texture_op): a
+ * sample's result is a struct as often as a vector (the value and its residency byte), so the aggregate is built
+ * member by member; NULL for a type with a pointer in it */
+static struct air_val *
+null_texture_zero(struct air_ctx *c, const struct air_type *t)
+{
+   if (t->kind == AIR_TYPE_STRUCT || t->kind == AIR_TYPE_ARRAY) {
+      unsigned n = t->kind == AIR_TYPE_STRUCT ? t->num_members : t->count;
+      struct air_val *v = rzalloc(c->mem_ctx, struct air_val);
+      v->kind = AIR_VAL_AGG;
+      v->num_elems = n;
+      v->elems = rzalloc_array(c->mem_ctx, struct air_val *, MAX2(n, 1));
+      for (unsigned i = 0; i < n; i++)
+         if (!(v->elems[i] = null_texture_zero(c, t->kind == AIR_TYPE_STRUCT ? t->members[i]
+                                                                              : t->elem)))
+            return NULL;
+      return v;
+   }
+   if (t->kind == AIR_TYPE_POINTER || t->kind == AIR_TYPE_VOID)
+      return NULL;
+   return air_val_ssa(c, nir_imm_zero(&c->b, air_nir_components(t), air_nir_bit_size(c, t)));
+}
+
+static bool
+texture_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *n)
+{
+""")
+    sub_once(ti, """   if (tex.binding == AIR_NULL_TEXTURE_BINDING)
+      return air_error(c, "intrinsic: air.%s of a null texture (texture2d<T>()) that the "
+                          "pipeline's constants did not choose away", n->part[0]);
+""", """   /* ios-sweet air21 (HakiOS-MTK 157adaa): an access to the null texture (texture2d<T>()) gives zeros and a write
+    * to it nothing. The uber-shader's apply_color_opcode is a switch over the colour program's opcode, translated
+    * once as a function whose opcode is a parameter, and its 3D look-up case samples `fc_has_lut_tex ? lut : null`
+    * -- dead only when the call is inlined with the constant opcode and NIR folds the switch, after this. */
+   if (tex.binding == AIR_NULL_TEXTURE_BINDING) {
+      const struct air_type *rt = in->base.type;
+      if (!rt || rt->kind == AIR_TYPE_VOID)
+         return true;
+      struct air_val *zero = null_texture_zero(c, rt);
+      if (!zero)
+         return air_error(c, "intrinsic: air.%s of a null texture (texture2d<T>()) that the "
+                             "pipeline's constants did not choose away, whose result has a "
+                             "pointer in it", n->part[0]);
+      air_note(c, "air.%s of the null texture is zeros: its branch dies when the "
+                  "constants fold, or it reads nothing", n->part[0]);
+      air_set(c, &in->base, zero);
+      return true;
+   }
+""")
+    sub_once(ti, """      which = nir_u2u32(&c->b, which);
+      op = t.is_ms ? nir_texop_txf_ms : nir_texop_txf;
+""", """      /* ios-sweet air21 (HakiOS-MTK 157adaa): AIR 2.9's form, a VECTOR after the coordinate and two words after it,
+       * where 2.8 had the level alone; understood only for all three zero (a read of level 0) */
+      if (which->num_components > 1 && !t.is_ms) {
+         nir_def *w0 = in->num_operands > arg ? air_get_ssa(c, in->operands[arg]) : NULL;
+         nir_def *w1 = in->num_operands > arg + 1 ? air_get_ssa(c, in->operands[arg + 1]) : NULL;
+         if (!all_zero(which) || !w0 || !w1 || !all_zero(w0) || !all_zero(w1))
+            return air_error(c, "intrinsic: air.%s with a %u-component argument after the "
+                                "coordinate and two words after it, not all zero (AIR 2.9's "
+                                "form, understood only for zeros)", n->part[0],
+                             which->num_components);
+         arg += 2;
+         which = nir_imm_int(&c->b, 0);
+      }
+      which = nir_u2u32(&c->b, which);
+      op = t.is_ms ? nir_texop_txf_ms : nir_texop_txf;
+""")
+    sub_once(ti, """      } else {
+         bool level_is_zero = nir_src_is_const(nir_src_for_ssa(level)) &&
+""", """      } else {
+         /* ios-sweet air21 (HakiOS-MTK 1bbe2d5): a bias of NaN is "no bias". CoreAnimation's uber shaders say so on
+          * purpose: without fc_has_lod_bias the bias is read from `unused_lod_bias`, a constant pair of NaNs, and
+          * every image sample goes through sample(s, uv, bias(NaN)). Apple's GPU reads the base level for it; a Mali
+          * takes the NaN into its LOD and returns zeros. The test is on the bits, which no fast-math folding takes
+          * for "x != x is false". */
+         if (!is_level && level->bit_size == 32) {
+            if (nir_src_is_const(nir_src_for_ssa(level))) {
+               if (isnan(nir_src_as_float(nir_src_for_ssa(level))))
+                  level = nir_imm_float(&c->b, 0.0f);
+            } else {
+               nir_def *nan = nir_ult(&c->b, nir_imm_int(&c->b, 0x7f800000),
+                                      nir_iand_imm(&c->b, level, 0x7fffffff));
+               level = nir_bcsel(&c->b, nan, nir_imm_float(&c->b, 0.0f), level);
+            }
+         }
+         bool level_is_zero = nir_src_is_const(nir_src_for_ssa(level)) &&
+""")
+
+    am = os.path.join(dst, 'air_metal.c')
+    sub_once(am, """         struct rwa_buffer *b = mbuffer;
+
+         if (!member) {
+            if (r->index >= bindings->buffer_count || !bindings->buffers[r->index]) {""", """         struct rwa_buffer *b = mbuffer;
+
+         if (!member) {
+            /* ios-sweet air21 (HakiOS-MTK 157adaa): a `constant` buffer nothing was bound to reads zeros
+             * (bind_stage), as an empty texture slot does -- the vertex stage reads a texture matrix for
+             * coordinates the fragment stage of the same pipeline never reads, which Metal drops and
+             * CoreAnimation does not bind. A `device` buffer may be written and is still refused. */
+            if (r->kind == AIR_RESOURCE_CONSTANT_BUFFER &&
+                (r->index >= bindings->buffer_count || !bindings->buffers[r->index]))
+               break;
+            if (r->index >= bindings->buffer_count || !bindings->buffers[r->index]) {""")
+    sub_once(am, """            b = bindings->buffers[r->index];
+            /* and Metal's own offset on it, which check_bindings has already judged */""", """            /* (NULL for a `constant` one nothing was bound to: check_bindings let it through; air21) */
+            b = r->index < bindings->buffer_count ? bindings->buffers[r->index] : NULL;
+            /* and Metal's own offset on it, which check_bindings has already judged */""")
+    sub_once(am, """         size_t left = b->size - MIN2(b->size, boffset);
+""", """         if (!b) {
+            /* ios-sweet air21: nothing bound (check_bindings): zeros, of the size the shader declares */
+            static const uint8_t zeros[65536];
+            struct pipe_constant_buffer none = {
+               .user_buffer = zeros,
+               .buffer_size = r->size && r->size <= sizeof(zeros) ? r->size : 256,
+            };
+            pipe->set_constant_buffer(pipe, stage, r->index, false, &none);
+            break;
+         }
+         size_t left = b->size - MIN2(b->size, boffset);
+""")
+    print("patch-air mesa: air21 in (pointer phis over never-taken edges, null-texture zeros, AIR 2.9 read, NaN bias 0, "
+          "unbound constant buffers as zeros)")
+
+
 def air19_mesa(tree):
     """air19 (2026-12-13): each pipeline once, by CoreAnimation's label, in the driver's own terms. air18's lines show
     CoreAnimation's passes here have two colour attachments (attachment 1 DontCare-loaded) and its labels say how they are
@@ -550,14 +774,18 @@ sweet_air19_label(struct rwa_render *render, const char *label)
             for (unsigned k = 0; fresh && k < nseen; k++)
                fresh = seen[k] != key;
             if (fresh) {
-               char line[320], tex[64] = "none";
+               char line[640], tex[320] = "none";   /* air21: 16 slots with their sizes */
                const unsigned nt = ctx->sampler_view_count[PIPE_SHADER_FRAGMENT];
                int at = 0;
 
                seen[nseen++] = key;
-               for (unsigned t = 0; t < nt && t < 4 && at >= 0 && at < (int)sizeof(tex); t++) {
+               for (unsigned t = 0; t < nt && t < 16 && at >= 0 && at < (int)sizeof(tex); t++) {
                   const struct panfrost_sampler_view *v = ctx->sampler_views[PIPE_SHADER_FRAGMENT][t];
+                  /* air21: format:WxH -- a 1x1 of format 53 (RGBA8) is air_metal.c blank_view, an empty slot */
                   at += snprintf(tex + at, sizeof(tex) - at, "%s%u", t ? "," : "", v ? (unsigned)v->base.format : 0);
+                  if (v && v->base.texture && at >= 0 && at < (int)sizeof(tex))
+                     at += snprintf(tex + at, sizeof(tex) - at, ":%ux%u", (unsigned)v->base.texture->width0,
+                                    (unsigned)v->base.texture->height0);
                }
                int n = snprintf(line, sizeof(line),
                                 "air19: %s: reads 0x%x writes 0x%x, blend on 0x%x reads dest 0x%x, %u cbuf(s) %u/%u, "
@@ -611,6 +839,145 @@ rwm_render_begin(struct rwm_render_state *s, struct rwa_device *device)
              "\tsweet_air14_census([[p label] UTF8String]);       /* ios-sweet air14 */\n"
              "\tsweet_air19_bind([p render], [[p label] UTF8String]);   /* ios-sweet air19 */\n")
     print("patch-air plugin: air19 in (pipeline labels to the compiler library)")
+
+
+def air21_plugin(out):
+    """air21 (2026-12-13), with the constants that now reach QuartzCore's own functions (157adaa's hooks, plugin()):
+    1. HakiOS-MTK a8ad3e2 (19 November): the warm-up hands over a pipeline only for the constants asked for, and a
+       recipe is recorded unless its whole text (label, shape, constants) is there. Our warm-up's recipes of the
+       uber-shader were all recorded with no constant; matched by label and shape alone (rwm_warm_take) they would be
+       handed out for the draws that now ask with constants -- the old pipeline again.
+    2. Up to 128 constants a stage in a recipe, as theirs since 00e3adb: "cut at 32 it built another shader than the
+       60-constant one asked for, and the home screen came out black whenever such a pipeline was taken".
+    3. air.args "air_noconst=1": every pipeline built with no constant again (air20's way), the way back without a
+       build. "air21: LABEL: N vertex and M fragment constants (VERTEX, FRAGMENT)" for the first 60 pipelines built
+       from QuartzCore's own functions."""
+    hm = os.path.join(out, 'hakiosmetal.m')
+    sub_once(hm, """	NSDictionary *kept = function != nil
+	    ? objc_getAssociatedObject(function, sel_registerName("hakiosFunctionConstants")) : nil;
+	unsigned n = 0;
+""", """	NSDictionary *kept = function != nil
+	    ? objc_getAssociatedObject(function, sel_registerName("hakiosFunctionConstants")) : nil;
+	unsigned n = 0;
+
+	if (rwm_boot_arg("air_noconst=1")) {       /* ios-sweet air21: no constant, as before 157adaa's hooks */
+		return 0;
+	}
+""")
+    sub_once(hm, """	struct rwa_constant vc[128], fc[128];
+	char why[512] = { 0 };
+
+	if (!rwm_render_prepare(label, &shape, vd != nil, &render, &info)) {""", """	struct rwa_constant vc[128], fc[128];
+	char why[512] = { 0 };
+	/* ios-sweet air21 (HakiOS-MTK a8ad3e2): the constants before the warm-up is asked -- a recipe of the same label
+	 * built with others is not this pipeline */
+	const unsigned nv = from_plib ? 0 : rw_function_constants(vertex, vc, 128);
+	const unsigned nf = from_plib ? 0 : rw_function_constants(fragment, fc, 128);
+
+	if (!from_plib) {
+		static unsigned said21;
+
+		if (said21 < 60) {
+			said21++;
+			rwm_print("air21: %s: %u vertex and %u fragment constants (%s, %s)\\n", label != NULL ? label : "?", nv, nf,
+				  vertex != nil ? [[vertex name] UTF8String] : "-", fragment != nil ? [[fragment name] UTF8String] : "-");
+		}
+	}
+
+	if (!rwm_render_prepare(label, &shape, vd != nil, vc, nv, fc, nf, &render, &info)) {""")
+    sub_once(hm, """			.vertex_constant_count = from_plib ? 0 : rw_function_constants(vertex, vc, 128),
+			.fragment_constant_count = from_plib ? 0 : rw_function_constants(fragment, fc, 128),""",
+             """			.vertex_constant_count = nv,
+			.fragment_constant_count = nf,""")
+
+    pc = os.path.join(out, 'metal', 'pipeline.cpp')
+    sub_once(pc, """rwm_render_prepare(const char *label, struct rwa_render_shape *shape, bool has_vertex_descriptor,
+		   struct rwa_render **render, struct rwa_render_info *info)
+{""", """rwm_render_prepare(const char *label, struct rwa_render_shape *shape, bool has_vertex_descriptor,
+		   const struct rwa_constant *vc, unsigned nv, const struct rwa_constant *fc, unsigned nf,
+		   struct rwa_render **render, struct rwa_render_info *info)
+{""")
+    sub_once(pc, "rwm_warm_take(label, shape, render, info)", "rwm_warm_take(label, shape, vc, nv, fc, nf, render, info)")
+
+    rh = os.path.join(out, 'metal', 'rwm.h')
+    sub_once(rh, """bool rwm_render_prepare(const char *label, struct rwa_render_shape *shape, bool has_vertex_descriptor,
+			struct rwa_render **render, struct rwa_render_info *info);""", """bool rwm_render_prepare(const char *label, struct rwa_render_shape *shape, bool has_vertex_descriptor,
+			const struct rwa_constant *vc, unsigned nv, const struct rwa_constant *fc, unsigned nf,
+			struct rwa_render **render, struct rwa_render_info *info);""")
+    sub_once(rh, """bool rwm_warm_take(const char *label, const struct rwa_render_shape *shape, struct rwa_render **render,
+		   struct rwa_render_info *info);""", """bool rwm_warm_take(const char *label, const struct rwa_render_shape *shape, const struct rwa_constant *vc, unsigned nv,
+		   const struct rwa_constant *fc, unsigned nf, struct rwa_render **render, struct rwa_render_info *info);""")
+
+    rc = os.path.join(out, 'metal', 'recipes.cpp')
+    sub_once(rc, """bool
+recorded(const char *label)
+{
+	const size_t n = strlen(label);
+
+	for (size_t i = 0; i < nrecipes; i++) {
+		if (strncmp(recipes[i], label, n) == 0 && recipes[i][n] == ' ') {
+			return true;
+		}
+	}
+	return false;
+}
+""", """/* ios-sweet air21 (HakiOS-MTK a8ad3e2): a recipe's whole text (label, shape and constants) already among this
+ * process's -- the same label is built with other constants too, and each is a pipeline of its own */
+bool
+recorded(const char *text)
+{
+	for (size_t i = 0; i < nrecipes; i++) {
+		if (strcmp(recipes[i], text) == 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/* the same constants, whatever their order (a recipe's from the file, against those the caller asks with) */
+bool
+same_constants(const struct rwa_constant *a, unsigned na, const struct rwa_constant *b, unsigned nb)
+{
+	na = na > 128 ? 128 : na;
+	nb = nb > 128 ? 128 : nb;
+	if (na != nb) {
+		return false;
+	}
+	for (unsigned i = 0; i < na; i++) {
+		bool found = false;
+
+		for (unsigned k = 0; k < nb && !found; k++) {
+			found = a[i].index == b[k].index && a[i].bits == b[k].bits;
+		}
+		if (!found) {
+			return false;
+		}
+	}
+	return true;
+}
+""")
+    sub_once(rc, "\tunsigned nv, nf;\n\tstruct rwa_constant vc[32], fc[32];\n",
+             "\tunsigned nv, nf;\n\tstruct rwa_constant vc[128], fc[128];   /* ios-sweet air21: 32 before (00e3adb) */\n")
+    sub_once(rc, "\t\t\twhile (*at != '\\0' && *at != '|' && *at != '\\n' && *n < 32) {\n",
+             "\t\t\twhile (*at != '\\0' && *at != '|' && *at != '\\n' && *n < 128) {\n")
+    sub_once(rc, "\t\t\tfor (unsigned i = 0; whole && i < nv && i < 32; i++) {\n",
+             "\t\t\tfor (unsigned i = 0; whole && i < nv && i < 128; i++) {\n")
+    sub_once(rc, "\t\t\tfor (unsigned i = 0; whole && i < nf && i < 32; i++) {\n",
+             "\t\t\tfor (unsigned i = 0; whole && i < nf && i < 128; i++) {\n")
+    sub_once(rc, "\tpthread_mutex_lock(&compile_lock);\n\tif (!recorded(label)) {\n\t\ttext recipe;\n",
+             "\tpthread_mutex_lock(&compile_lock);\n\t{\n\t\ttext recipe;\n")
+    sub_once(rc, "\t\tif (whole && nrecipes == recipes_room) {\n",
+             "\t\tif (whole && recorded(recipe.at)) {\n\t\t\twhole = false;\n\t\t}\n\t\tif (whole && nrecipes == recipes_room) {\n")
+    sub_once(rc, "rwm_warm_load(const char *const *files, unsigned file_count)\n{\n\tchar line[2300];\n",
+             "rwm_warm_load(const char *const *files, unsigned file_count)\n{\n\tchar line[8192];      /* ios-sweet air21: 2300, before 128 constants a stage */\n")
+    sub_once(rc, """rwm_warm_take(const char *label, const struct rwa_render_shape *shape, struct rwa_render **render,
+	      struct rwa_render_info *info)
+{""", """rwm_warm_take(const char *label, const struct rwa_render_shape *shape, const struct rwa_constant *vc, unsigned nv,
+	      const struct rwa_constant *fc, unsigned nf, struct rwa_render **render, struct rwa_render_info *info)
+{""")
+    sub_once(rc, "\t\tif (strcmp(w->label, label) != 0 || memcmp(&w->shape, shape, sizeof(*shape)) != 0) {\n",
+             "\t\tif (strcmp(w->label, label) != 0 || memcmp(&w->shape, shape, sizeof(*shape)) != 0 ||\n"
+             "\t\t    !same_constants(w->vc, w->nv, vc, nv) || !same_constants(w->fc, w->nf, fc, nf)) {\n")
 
 
 def air18_mesa(tree):
@@ -1010,6 +1377,7 @@ store_output(struct air_ctx *c, nir_variable *var, nir_def *v)
     air18_mesa(tree)
     air19_mesa(tree)
     air20_mesa(tree)
+    air21_mesa(tree)
 
 
 def mesa(tree, hk, air):
@@ -1976,17 +2344,31 @@ def plugin(hk, out, air):
     # Function constants without Apple's compiler service (their src/inject.c, camtl=1): MTLFunctionConstantValues keeps
     # the values CoreAnimation sets, -newFunctionWithName:constantValues: and -newFunctionWithDescriptor:error: answer the
     # plain function with those values attached (hakiosFunctionConstants), which hakiosmetal.m hands to the compiler
-    # library when it builds the pipeline. Taken verbatim into sweet_air_specialize.c; SweetMTLDriver calls
-    # sweet_air_specialize() in every process it gives this driver (not with /var/sweet/air-nospecialize).
-    inj = rd(os.path.join(src, 'inject.c'))
+    # library when it builds the pipeline. SweetMTLDriver calls sweet_air_specialize() in every process it gives this
+    # driver (not with /var/sweet/air-nospecialize).
+    # air21 (2026-12-13): from their 157adaa (tools/air/hk-inject-fc-157adaa.c), not from the pin's inject.c. Every
+    # recipe of air_fetch20-26 built from QuartzCore's own functions -- the 26 of the uber-shader fixed_frag_lph_cph, the
+    # blurs -- was built with NO constant ("|fixed_vert_lph_spc|fixed_frag_lph_cph||"): CoreAnimation 16.7 sends
+    # -[_MTLLibrary newFunctionWithDescriptor:error:] and the descriptor holds a COPY of the values, which carries nothing
+    # of what was kept on the original -- what 157adaa found on iOS 27 ("fixed_frag_lph_cph built with no constant at
+    # all: every fc_has_image, the image count and the blend were zero, so no layer sampled an image"). Here the S1 uber
+    # pipelines wrote colour 0 where Apple's own S1 pipelines write colour 1 (air19 lines): the glyph masks drawn into
+    # nothing. Their "!!fc" lines (80 a process here, 12 theirs) say how many values reached each function.
+    inj = rd(os.path.join(air, 'hk-inject-fc-157adaa.c'))
     a = inj.find("typedef struct { unsigned long location, length; } NSRangeLike;\n")
     b0 = inj.find("static void\nspecialize_without_apple(void)\n{\n")
     b = inj.find("\n}\n", b0)
-    if a < 0 or b0 < a or b < 0:
-        sys.exit("patch-air: inject.c: the function-constant hooks were not found as expected")
+    if a < 0 or b0 < a or b < 0 or 'copyWithZone:' not in inj:
+        sys.exit("patch-air: hk-inject-fc-157adaa.c: the function-constant hooks were not found as expected")
+    hooks = inj[a:b + 3]
+    if hooks.count("\tif (said >= 12) {\n") != 1:
+        sys.exit("patch-air: hk-inject-fc-157adaa.c: fc_note's limit not found")
+    hooks = hooks.replace("\tif (said >= 12) {\n", "\tif (said >= 80) {     /* ios-sweet air21: 12 theirs */\n")
     wr(os.path.join(out, 'sweet_air_specialize.c'), '''/*
- * Generated by ios-sweet tools/air/patch-air.py from HakiOS-MTK's userland/src/inject.c (github.com/oosexgang/
- * xnu-kernel-mtk-helio, MIT): its function-constant hooks (camtl=1), unchanged, with say() writing to sweetair.log.
+ * Generated by ios-sweet tools/air/patch-air.py from HakiOS-MTK's userland/src/inject.c at 157adaa (github.com/
+ * oosexgang/xnu-kernel-mtk-helio, MIT; tools/air/hk-inject-fc-157adaa.c): its function-constant hooks (camtl=1), with
+ * say() and sysctlbyname("kern.hakios.say") writing to sweetair.log and "kern.bootargs" carrying /var/sweet/air.args
+ * (sweet_air_say.c).
  */
 #include <objc/message.h>
 #include <objc/runtime.h>
@@ -1995,8 +2377,11 @@ def plugin(hk, out, air):
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/sysctl.h>
 
 void sweet_air_line(const char *text, size_t len);
+int sweet_air_sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *newp, size_t newlen);
+#define sysctlbyname sweet_air_sysctlbyname
 __attribute__((visibility("default"))) void sweet_air_specialize(void);
 
 static void say(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -2011,7 +2396,7 @@ static void say(const char *fmt, ...)
 	sweet_air_line(line, strlen(line));
 }
 
-''' + inj[a:b + 3] + '''
+''' + hooks + '''
 void sweet_air_specialize(void)
 {
 	static int done;
@@ -2022,7 +2407,8 @@ void sweet_air_specialize(void)
 	}
 }
 ''')
-    print("patch-air plugin: ok (%d files, sweet_air_specialize.c from %d lines of inject.c)" % (len(files), inj[a:b + 3].count("\n")))
+    air21_plugin(out)
+    print("patch-air plugin: ok (%d files, sweet_air_specialize.c from %d lines of 157adaa's inject.c)" % (len(files), hooks.count("\n")))
 
 
 if __name__ == '__main__':

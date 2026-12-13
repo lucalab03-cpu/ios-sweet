@@ -3916,3 +3916,62 @@ shader-compile stutter).
   fixes (patch-air.py air20_mesa), each with a switch off (air_nocompact=1, air_nopred=1) and lines that say when they
   acted. air19 (mtltest-airmrt, per-label lines) rides along.
 - Checked here: both patch steps on a clean Mesa 25.0.7; air_metal.c and air_to_nir.c syntax-clean with Mesa's flags.
+
+### 2026-12-13 11:00 — air20 observed (air_fetch26): it acts, nothing changes on screen; the uber pipelines' textures
+- User (drop-air20, no air.args): "tutto uguale" -- Control Center glyphs, battery rings still missing.
+- air_fetch26 (backboardd pid 211): `mtltest-airmrt` **8 of 8 PASS** (two colour attachments through air are exact).
+  air20 acted: 14 fixed_vert_lph_spc builds had vertex-input holes ("2 elements now, 5 before (remap 0 -1 -1 -1 1
+  -1)"); outputs switched off: fixed_vert_lph_spc locations 12 (PSIZ) and 32-35, fixed_frag_lph_cph DATA1/DATA2 (the
+  40-line cap reached). No refusal, no fault.
+- air19 per-label lines: uber-shader pipelines that should draw an image read three targets and have fragment texture
+  slots 0-3 empty -- PBGRAXm_TimgBdsoA2Xhfn_Isrc, PBGRAXm_TcimBdsoA2Xhf_Icir, PBGRABsovXm_TmuaA2Xhfn_Isrc_Isqr,
+  PBGRABsovXm_TmuaA2S1Xhf_Isrc_Isqr, PBGRABsapXm_TimgA2S1Xhf_Ixrg, PBGRABsapXm_TmuaA2S1Xhf_Ixrg_Isqr,
+  PBGRAXm_TcimA2Xhf_Isqr: "reads 0x7 ... textures 0,0,0,0"; Apple-library pipelines of the same kinds show
+  "textures 0,0,0,54" (their image at slot 3). The S1 uber pipelines: "writes 0x1, blend on 0x2" (they write colour 0
+  while only attachment 1 is enabled). The line prints only slots 0-3, so an image bound higher is not excluded.
+- Online (HakiOS-MTK, read in their repo today): 157adaa -- on iOS 27 fixed_frag_lph_cph was built with no constant
+  at all ("every fc_has_image, the image count and the blend were zero, so no layer sampled an image") because the
+  values arrive in a copy (MTLFunctionDescriptor's constantValues): fixed with copyWithZone: and setConstantValues:
+  hooks and "!!fc" counts; same commit: null-texture samples give zeros, an unbound constant buffer reads zeros, AIR
+  2.9 read_texture_2d. a135b47 -- fixed_frag_lph_cph reads its colour program's opcodes from bytes the static
+  initializer writes from function constants; unfolded, every opcode stays a run-time value (60807 NIR instructions
+  for one fragment stage). 1bbe2d5 -- iOS 27's generic pipelines (fc_generic) read their configuration from buffer 0;
+  NaN LOD bias = 0. Our inject.c copy (fa0e15f) has none of the copy/descriptor-setter hooks.
+- Our recorded constants for these pipelines (rwr lines) look complete (e.g. PBGRAXm_TcimA2Xhf_Isqr
+  "0=50,1=50,8=2,b=1,c=1f,..."), so whether they reach the compiler at build time is what air21 has to log.
+- Plan air21: port 157adaa's constant hooks and frontend pieces, a135b47, what applies of 1bbe2d5; log once per uber
+  pipeline every texture/sampler resource (index, argbuf set, unused) and whether its binding is NULL at the draw (all
+  slots), the constants that arrived and the folded output predicates.
+
+### 2026-12-13 11:00 — rule (user): research online before every fix
+- User: "ogni volta che c'e da ragionare o correggere studiati anche le cose online delle altre persone" and "devi
+  sempre basarti su ricerche online per i fix quando serve, senza basarsi sempre su cose a caso". Written into
+  AGENTS.md and HANDOFF.md (rewritten today for the air path) and into the user's own status .docx and handoff PDF.
+
+### 2026-12-13 12:00 — air21: the constants never reached the compiler library; HakiOS-MTK's fix ported
+- Found in air_fetch20-26 (all recipes put together, /home/claude/an21/rwr2.py in the agent's sandbox): of 147
+  recipes, the 43 built from QuartzCore's own functions (26 fixed_vert_lph_spc + fixed_frag_lph_cph, the blurs,
+  home_affordance, luma_boost) carry NO constant in any boot ("|fixed_vert_lph_spc|fixed_frag_lph_cph||"), and the
+  recipe records exactly what the build was given (hakiosmetal.m rw_function_constants -> rwm_recipe_record). The
+  hooks are installed ("6 hooks"; "-[_MTLLibrary newFunctionWithDescriptor:error:] specializes without Apple"), so the
+  values are lost on the way: the descriptor's constantValues is a copy -- HakiOS-MTK 157adaa's finding on iOS 27.
+- It fits the air19 lines: uber S1 pipelines "writes 0x1, blend on 0x2" against Apple's own S1 pipelines "writes 0x2"
+  (with no constant the uber-shader's dest index is 0: the glyph mask goes to the masked-off attachment 0), and the
+  uber image pipelines with nothing sampled.
+- (Correction of this morning's reading: the "0=50,1=50,8=2,..." at the head of a recipe is the pipeline's SHAPE --
+  formats 80 of attachments 0 and 1 and so on -- not its constants; the constants come after " |VERTEX|FRAGMENT|".)
+- air21 (tools/air/README.md "air21"): sweet_air_specialize.c from their hooks at 157adaa (vendored as
+  tools/air/hk-inject-fc-157adaa.c, MIT: copyWithZone: and setConstantValues: carry the kept values, "!!fc" lines);
+  a8ad3e2 + 00e3adb in the plug-in (warm-up by constants too, recipes by whole text, 128 constants); 157adaa/1bbe2d5's
+  front-end pieces (pointer phi over a never-taken edge, null-texture zeros, AIR 2.9 read_texture_2d, NaN bias 0,
+  unbound constant buffer zeros); air19's texture list with all 16 slots and sizes. Way back: air.args
+  "air_noconst=1". Not ported: a135b47 (compile time; one hunk does not apply).
+- Checked here: Mesa 25.0.7 clean + patch-mesa.py + patch-air.py mesa: all anchors; air_to_nir.c and air_intrinsics.c
+  compile with no warning, air_metal.c and pan_cmdstream.c (v7) with no error (Mesa's native flags). Plug-in step clean;
+  recipes.cpp and pipeline.cpp syntax-clean (stub headers); sweet_air_specialize.c compiles (stub ObjC runtime).
+  hakiosmetal.m's change read by eye (vertex/fragment are the method's ids).
+- Round: upload; air-ios.yml by hand (macos-15-intel), cancel the push twin; drop-metal.yml with the old metal2_run, the
+  new air_run, abtest "0 air;replay 45 10", name drop-air21; boot payload-metal21 + drop-air21 with NO air.args;
+  after the replay: Control Center ~20 s, widget page ~20 s, home; photos; fetch + log-area after 3-5 minutes. Read:
+  "!!fc" lines (values per function), "air21: LABEL: N vertex and M fragment constants", recipes with constants,
+  air19 lines of the S1 uber pipelines (writes 0x2 expected) and their texture slots, refusals/crashes, slow pipelines.
