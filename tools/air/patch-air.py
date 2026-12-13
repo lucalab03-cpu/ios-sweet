@@ -172,6 +172,447 @@ def air18_draw_fields(header):
     sub_once(header, AIR18_DRAW_FIELDS[0], AIR18_DRAW_FIELDS[1])
 
 
+def air20_mesa(tree):
+    """air20 (2026-12-13): three of HakiOS-MTK's AIR front-end fixes of 14-16 November (mali-native 157adaa, 5c1d6bd),
+    found on the same Mali-G52 and Mesa when CoreAnimation 27's draws through its uber-shader fixed_vert_lph_spc made
+    no pixel. On 16.7 here the pipelines CoreAnimation does not find in Apple's pipeline library are built from that
+    same uber-shader with its function constants by our compiler library (41 of 137 recipes: TcimBvcm, TcimBpld,
+    TmuaA2S1, TmuaA2Xhf_IsrcM1, Tc33A2S1Xhf_Idst...) -- the vibrant layers, the S1 groups and the M1 masks, i.e. the
+    Control Center's glyphs and the widgets' ring, missing in every configuration while the fetch works (air16/17) and
+    the warm-up is not it (rwm_warm=0, 13 December).
+    1. compact_vertex_inputs (air_metal.c, 5c1d6bd): a vertex input the constants turn off keeps its driver_location,
+       Panfrost writes util_bitcount(inputs_read) attribute descriptors (elements 0..N-1, pan_cmdstream.c
+       panfrost_emit_vertex_data, attributes_read_count) while Bifrost's LD_ATTR indexes them by the input's base:
+       with a hole the later inputs (the colour) are read from past the table. The read inputs are renumbered without
+       holes and the elements follow. air.args "air_nocompact=1": off. "air20: vertex inputs of ..." says each one
+       that had a hole (first 40).
+    2. scalar_known folds a phi whose sources are all known and equal and a select whose condition is known (5c1d6bd):
+       the uber-shader computes its predicates through them.
+    3. an output whose air.function_constant predicate the constants make false is not written (157adaa: Metal's
+       meaning; on 27 a [[point_size]] written as 0 made the Mali draw nothing). air.args "air_nopred=1": off.
+       "air20: output N of ENTRY switched off" for the first 40."""
+    dst = os.path.join(tree, 'src', 'compiler', 'air')
+    ap = os.path.join(dst, 'air_private.h')
+    sub_once(ap, """      unsigned index;         /* dual-source index */
+      nir_variable *var;
+   } *outputs;""", """      unsigned index;         /* dual-source index */
+      nir_variable *var;
+      const struct air_value *predicate;   /* ios-sweet air20: its air.function_constant global, or NULL */
+   } *outputs;""")
+    a2n = os.path.join(dst, 'air_to_nir.c')
+    # 2. scalar_known: phi and select
+    sub_once(a2n, """   if (d->parent_instr->type == nir_instr_type_load_const) {
+      *out = nir_instr_as_load_const(d->parent_instr)->value[0];
+      return true;
+   }
+   if (d->parent_instr->type != nir_instr_type_alu)
+      return false;
+   nir_alu_instr *alu = nir_instr_as_alu(d->parent_instr);
+   const nir_op_info *info = &nir_op_infos[alu->op];
+   if (info->output_size != 0 || info->num_inputs > 4)
+      return false;
+""", """   if (d->parent_instr->type == nir_instr_type_load_const) {
+      *out = nir_instr_as_load_const(d->parent_instr)->value[0];
+      return true;
+   }
+   /* ios-sweet air20 (HakiOS-MTK 5c1d6bd): a phi whose every source is known and the same -- the branch that decided
+    * between them was itself known, so only the side taken was translated (the uber-shader's static initializer
+    * computes its predicates through one) */
+   if (d->parent_instr->type == nir_instr_type_phi) {
+      nir_phi_instr *phi = nir_instr_as_phi(d->parent_instr);
+      bool have = false;
+      nir_const_value first = { 0 };
+      nir_foreach_phi_src(src, phi) {
+         nir_const_value v;
+         if (!scalar_known(src->src.ssa, &v, depth + 1))
+            return false;
+         if (have && memcmp(&v, &first, sizeof(v)) != 0)
+            return false;
+         first = v;
+         have = true;
+      }
+      if (!have)
+         return false;
+      *out = first;
+      return true;
+   }
+   if (d->parent_instr->type != nir_instr_type_alu)
+      return false;
+   nir_alu_instr *alu = nir_instr_as_alu(d->parent_instr);
+   const nir_op_info *info = &nir_op_infos[alu->op];
+   /* ios-sweet air20 (5c1d6bd): a choice whose condition is known is the side it chooses */
+   if ((alu->op == nir_op_bcsel || alu->op == nir_op_b32csel) && alu->src[0].src.ssa->num_components >= 1) {
+      nir_const_value cond;
+      if (!scalar_known_component(alu->src[0].src.ssa, alu->src[0].swizzle[0], &cond, depth + 1))
+         return false;
+      bool taken = alu->src[0].src.ssa->bit_size == 1 ? cond.b : cond.u32 != 0;
+      unsigned k = taken ? 1 : 2;
+      return scalar_known_component(alu->src[k].src.ssa, alu->src[k].swizzle[0], out, depth + 1);
+   }
+   if (info->output_size != 0 || info->num_inputs > 4)
+      return false;
+""")
+    # 3. output predicates
+    sub_once(a2n, """   c->outputs[field].location = location;
+   c->outputs[field].index = index;
+   c->outputs[field].var = var;
+   return true;
+}
+""", """   c->outputs[field].location = location;
+   c->outputs[field].index = index;
+   c->outputs[field].var = var;
+   /* ios-sweet air20 (157adaa): `!{!"air.function_constant", !{ptr @__metal_implicit_fc_pred_N, !"bool", !"name"},
+    * !"air.render_target", ...}` -- the predicate global, read at the return */
+   {
+      const struct air_md *fc = md_key_node(node, "air.function_constant");
+      c->outputs[field].predicate =
+         fc && fc->num_ops && fc->ops[0] && fc->ops[0]->kind == AIR_MD_VALUE ? fc->ops[0]->value : NULL;
+   }
+   return true;
+}
+""")
+    sub_once(a2n, "/* -- instructions ------------------------------------------------------- */\n", r"""/* ios-sweet air20: whether /var/sweet/air.args names `needle` (read once a process per needle's caller) */
+static bool
+sweet_air20_arg(const char *needle)
+{
+   char text[1024] = "";
+   FILE *f = fopen("/var/sweet/air.args", "r");
+
+   if (f != NULL) {
+      size_t n = fread(text, 1, sizeof(text) - 1, f);
+
+      text[n] = '\0';
+      fclose(f);
+   }
+   return strstr(text, needle) != NULL;
+}
+
+/*
+ * ios-sweet air20 (HakiOS-MTK 157adaa): whether an output whose air.function_constant predicate the pipeline's
+ * constants make FALSE -- such an output is not written at all, which is Metal's meaning of the predicate. The
+ * predicate global is stored by the static initializer with constants only, so a load of it folds (init_stores, and
+ * scalar_known through a phi or a select); one that does not fold is written, as before. air.args "air_nopred=1": off.
+ */
+static bool
+output_switched_off(struct air_ctx *c, unsigned field)
+{
+   static int off = -1;
+   const struct air_value *pred = c->outputs[field].predicate;
+
+   if (off < 0)
+      off = sweet_air20_arg("air_nopred=1") ? 1 : 0;
+   if (!pred || off)
+      return false;
+   struct air_val *p = air_get(c, pred);
+   if (!p || p->kind != AIR_VAL_PTR || !p->ptr.pointee)
+      return false;
+   nir_def *v = air_load_ptr(c, p->ptr, p->ptr.pointee, 1);
+   bool known = v && v->num_components == 1 && nir_src_is_const(nir_src_for_ssa(v));
+   bool switched = known && nir_src_as_uint(nir_src_for_ssa(v)) == 0;
+
+   if (switched) {
+      extern void sweet_air_line(const char *text, size_t len);
+      static unsigned said;
+
+      if (said++ < 40) {
+         char line[200];
+         int n = snprintf(line, sizeof(line), "air20: output %u (location %u) of %s switched off by its function constant",
+                          field, c->outputs[field].location, c->info && c->info->entry_point ? c->info->entry_point : "?");
+         if (n > 0)
+            sweet_air_line(line, (size_t)MIN2(n, (int)sizeof(line) - 1));
+      }
+   }
+   return switched;
+}
+
+/* -- instructions ------------------------------------------------------- */
+""")
+    sub_once(a2n, """         if (!v->elems[i] || v->elems[i]->kind != AIR_VAL_SSA)
+            continue; /* a field left undef is a target nothing writes */
+         store_output(c, c->outputs[i].var, v->elems[i]->def);""", """         if (!v->elems[i] || v->elems[i]->kind != AIR_VAL_SSA)
+            continue; /* a field left undef is a target nothing writes */
+         if (output_switched_off(c, i))
+            continue; /* ios-sweet air20: its predicate is false, Metal does not write it */
+         store_output(c, c->outputs[i].var, v->elems[i]->def);""")
+    # 1. compact vertex inputs
+    am = os.path.join(dst, 'air_metal.c')
+    sub_once(am, """static void *
+make_stage_cso(struct rwa_device *device, nir_shader *nir, struct air_shader_info *info,
+               char *why, size_t why_size)
+{
+   nir_shader *clone = nir_shader_clone(NULL, nir);
+   if (!clone) {
+      say(why, why_size, "out of memory compiling a shader stage");
+      return NULL;
+   }
+   finalize_for_gallium(clone, device->screen);
+""", r"""/*
+ * ios-sweet air20 (HakiOS-MTK 5c1d6bd): a vertex stage's inputs numbered without holes, the ones it reads 0, 1, 2...
+ * in the order of their old numbers; remap[old] is the new number, or -1 for an input nothing reads. Returns how
+ * many are read. The driver_locations are AIR's argument order with the module's unused arguments skipped, but an
+ * argument a function constant turns off is only dead once the constants have folded, and keeps its number.
+ * Panfrost writes one attribute descriptor for each input the stage reads -- util_bitcount(inputs_read) of them,
+ * elements 0 to N-1 -- while Bifrost's LD_ATTR takes the input's base as the descriptor's index: with a hole, the
+ * inputs after it are read from past the table.
+ */
+static unsigned
+compact_vertex_inputs(nir_shader *nir, int remap[16])
+{
+   bool read[16] = { false };
+   unsigned n = 0;
+
+   for (unsigned i = 0; i < 16; i++)
+      remap[i] = -1;
+   nir_foreach_function_impl(impl, nir) {
+      nir_foreach_block(block, impl) {
+         nir_foreach_instr(instr, block) {
+            if (instr->type != nir_instr_type_intrinsic)
+               continue;
+            nir_intrinsic_instr *in = nir_instr_as_intrinsic(instr);
+            if (in->intrinsic == nir_intrinsic_load_input && nir_intrinsic_base(in) < 16)
+               read[nir_intrinsic_base(in)] = true;
+            /* not lowered yet (Panfrost lowers its own I/O): the variable's driver_location */
+            if (in->intrinsic == nir_intrinsic_load_deref) {
+               nir_variable *var = nir_intrinsic_get_var(in, 0);
+               if (var && var->data.mode == nir_var_shader_in && var->data.driver_location < 16)
+                  read[var->data.driver_location] = true;
+            }
+         }
+      }
+   }
+   for (unsigned i = 0; i < 16; i++)
+      if (read[i])
+         remap[i] = (int)n++;
+   nir_foreach_function_impl(impl, nir) {
+      nir_foreach_block(block, impl) {
+         nir_foreach_instr(instr, block) {
+            if (instr->type != nir_instr_type_intrinsic)
+               continue;
+            nir_intrinsic_instr *in = nir_instr_as_intrinsic(instr);
+            if (in->intrinsic == nir_intrinsic_load_input && nir_intrinsic_base(in) < 16)
+               nir_intrinsic_set_base(in, (unsigned)remap[nir_intrinsic_base(in)]);
+         }
+      }
+      nir_metadata_preserve(impl, nir_metadata_all);
+   }
+   nir_foreach_shader_in_variable(var, nir) {
+      if (var->data.driver_location < 16) {
+         int to = remap[var->data.driver_location];
+         var->data.driver_location = to >= 0 ? (unsigned)to : n + var->data.driver_location;
+      }
+   }
+   nir->num_inputs = n;
+   return n;
+}
+
+static void *make_stage_cso_remap(struct rwa_device *device, nir_shader *nir, struct air_shader_info *info,
+                                  int *remap, char *why, size_t why_size);
+
+static void *
+make_stage_cso(struct rwa_device *device, nir_shader *nir, struct air_shader_info *info,
+               char *why, size_t why_size)
+{
+   return make_stage_cso_remap(device, nir, info, NULL, why, why_size);
+}
+
+static void *
+make_stage_cso_remap(struct rwa_device *device, nir_shader *nir, struct air_shader_info *info,
+                     int *remap, char *why, size_t why_size)
+{
+   nir_shader *clone = nir_shader_clone(NULL, nir);
+   if (!clone) {
+      say(why, why_size, "out of memory compiling a shader stage");
+      return NULL;
+   }
+   finalize_for_gallium(clone, device->screen);
+   if (remap && clone->info.stage == MESA_SHADER_VERTEX) {   /* ios-sweet air20 */
+      bool progress;
+      do {
+         progress = false;
+         NIR_PASS(progress, clone, nir_copy_prop);
+         NIR_PASS(progress, clone, nir_opt_dce);
+      } while (progress);
+      compact_vertex_inputs(clone, remap);
+      nir_shader_gather_info(clone, nir_shader_get_entrypoint(clone));
+   }
+""")
+    sub_once(am, """   render->vs_cso = make_stage_cso(device, vs, render->generated_vertex ? NULL : &render->vinfo,
+                                   why, why_size);
+""", r"""   /* ios-sweet air20 (HakiOS-MTK 5c1d6bd): the read vertex inputs renumbered without holes, the elements following
+    * them; air.args "air_nocompact=1": off */
+   int vremap[16];
+   static int nocompact = -1;
+   if (nocompact < 0) {
+      char args[1024] = "";
+      FILE *f = fopen("/var/sweet/air.args", "r");
+
+      if (f != NULL) {
+         size_t n = fread(args, 1, sizeof(args) - 1, f);
+
+         args[n] = '\0';
+         fclose(f);
+      }
+      nocompact = strstr(args, "air_nocompact=1") != NULL;
+   }
+   render->vs_cso = make_stage_cso_remap(device, vs, render->generated_vertex ? NULL : &render->vinfo,
+                                         render->generated_vertex || nocompact ? NULL : vremap, why, why_size);
+   if (render->generated_vertex || nocompact)
+      for (unsigned i = 0; i < 16; i++)
+         vremap[i] = (int)i;
+   if (render->vs_cso && !render->generated_vertex && render->vstate.count) {
+      struct rwa_vertex_state old_state = render->vstate;
+      unsigned count = 0;
+      bool hole = false;
+
+      for (unsigned i = 0; i < old_state.count && i < 16; i++) {
+         if (vremap[i] != (int)i)
+            hole = true;
+         if (vremap[i] < 0)
+            continue;
+         render->vstate.element[vremap[i]] = old_state.element[i];
+         render->vstate.attribute[vremap[i]] = old_state.attribute[i];
+         count = MAX2(count, (unsigned)vremap[i] + 1);
+      }
+      render->vstate.count = count;
+      if (hole) {
+         extern void sweet_air_line(const char *text, size_t len);
+         static unsigned said;
+
+         if (said++ < 40) {
+            char line[200];
+            int n = snprintf(line, sizeof(line), "air20: vertex inputs of %s had a hole: %u elements now, %u before "
+                             "(remap %d %d %d %d %d %d)",
+                             render->vinfo.entry_point ? render->vinfo.entry_point : "?", count, old_state.count,
+                             vremap[0], vremap[1], vremap[2], vremap[3], vremap[4], vremap[5]);
+            if (n > 0)
+               sweet_air_line(line, (size_t)MIN2(n, (int)sizeof(line) - 1));
+         }
+      }
+   }
+""")
+    print("patch-air mesa: air20 in (vertex inputs without holes, phi/select folding, outputs switched off by their constants)")
+
+
+def air19_mesa(tree):
+    """air19 (2026-12-13): each pipeline once, by CoreAnimation's label, in the driver's own terms. air18's lines show
+    CoreAnimation's passes here have two colour attachments (attachment 1 DontCare-loaded) and its labels say how they are
+    used: "S1" pipelines draw into attachment 1 only (attachment 0's write mask 0), "M1"/"M0" ones read a mask from an
+    attachment, TatcA2S1Xhf (attachment_clear_frag) clears attachment 1. Control Center's glyphs and the battery ring are
+    missing in every configuration and the fetch itself works (air16/air17). So: which pipelines read and write which
+    attachment, and with which textures, as Panfrost draws them.
+    - air_metal.c: struct rwa_render.sweet_label, sweet_air19_label() (exported; the plug-in names each pipeline once)
+      and sweet_air19_current_label, set before each draw_vbo;
+    - pan_cmdstream.c panfrost_prepare_fs_state (v6/v7): "air19: LABEL: reads 0x.. writes 0x.., blend on 0x.. reads
+      dest 0x.., N cbuf(s) F/F, textures f,f" once per label and combination (256)."""
+    a = os.path.join(tree, 'src', 'compiler', 'air', 'air_metal.c')
+    sub_once(a, "   struct rwa_vertex_state vstate;\n};\n", r"""   struct rwa_vertex_state vstate;
+   char sweet_label[80];              /* ios-sweet air19: CoreAnimation's label, without its prefix */
+};
+
+/* ios-sweet air19: the label of the pipeline drawing now (Panfrost's per-pipeline lines, pan_cmdstream.c) */
+const char *sweet_air19_current_label;
+
+__attribute__((visibility("default"))) void sweet_air19_label(struct rwa_render *render, const char *label);
+void
+sweet_air19_label(struct rwa_render *render, const char *label)
+{
+   static const char prefix[] = "com.apple.coreanimation.draw.";
+
+   if (render == NULL || label == NULL || render->sweet_label[0])
+      return;
+   if (strncmp(label, prefix, sizeof(prefix) - 1) == 0)
+      label += sizeof(prefix) - 1;
+   snprintf(render->sweet_label, sizeof(render->sweet_label), "%s", label);
+}
+""")
+    sub_once(a, "      t4 = os_time_get_nano();\n      pipe->draw_vbo(pipe, &info, 0, NULL, &sc, 1);",
+             "      t4 = os_time_get_nano();\n"
+             "      sweet_air19_current_label = render->sweet_label[0] ? render->sweet_label : NULL;   /* ios-sweet air19 */\n"
+             "      pipe->draw_vbo(pipe, &info, 0, NULL, &sc, 1);")
+    cs = os.path.join(tree, 'src/gallium/drivers/panfrost/pan_cmdstream.c')
+    sub_once(cs, "         if (fs->info.fs.outputs_read) {  /* ios-sweet air16/air17: a draw whose shader reads its targets */\n",
+             r"""         {  /* ios-sweet air19: each pipeline (CoreAnimation's label) once per combination */
+            extern const char *sweet_air19_current_label;
+            extern void sweet_air_line(const char *text, size_t len);
+            static uint64_t seen[256];
+            static unsigned nseen;
+            const char *label = sweet_air19_current_label ? sweet_air19_current_label : "(unnamed)";
+            const struct pipe_framebuffer_state *pfb = &ctx->pipe_framebuffer;
+            uint32_t hash = 2166136261u;
+            for (const char *c = label; *c; c++)
+               hash = (hash ^ (uint8_t)*c) * 16777619u;
+            const uint64_t key = (uint64_t)hash << 32 | (uint64_t)(fs->info.fs.outputs_read & 0xff) |
+                                 (uint64_t)(fs->info.fs.outputs_written & 0xff) << 8 |
+                                 (uint64_t)(ctx->blend->enabled_mask & 0xff) << 16 |
+                                 (uint64_t)(ctx->blend->load_dest_mask & 0xf) << 24 | (uint64_t)(pfb->nr_cbufs & 0xf) << 28;
+            bool fresh = nseen < 256;
+
+            for (unsigned k = 0; fresh && k < nseen; k++)
+               fresh = seen[k] != key;
+            if (fresh) {
+               char line[320], tex[64] = "none";
+               const unsigned nt = ctx->sampler_view_count[PIPE_SHADER_FRAGMENT];
+               int at = 0;
+
+               seen[nseen++] = key;
+               for (unsigned t = 0; t < nt && t < 4 && at >= 0 && at < (int)sizeof(tex); t++) {
+                  const struct panfrost_sampler_view *v = ctx->sampler_views[PIPE_SHADER_FRAGMENT][t];
+                  at += snprintf(tex + at, sizeof(tex) - at, "%s%u", t ? "," : "", v ? (unsigned)v->base.format : 0);
+               }
+               int n = snprintf(line, sizeof(line),
+                                "air19: %s: reads 0x%x writes 0x%x, blend on 0x%x reads dest 0x%x, %u cbuf(s) %u/%u, "
+                                "textures %s",
+                                label, (unsigned)fs->info.fs.outputs_read, (unsigned)fs->info.fs.outputs_written,
+                                (unsigned)ctx->blend->enabled_mask, (unsigned)ctx->blend->load_dest_mask, pfb->nr_cbufs,
+                                pfb->nr_cbufs > 0 && pfb->cbufs[0] ? (unsigned)pfb->cbufs[0]->format : 0,
+                                pfb->nr_cbufs > 1 && pfb->cbufs[1] ? (unsigned)pfb->cbufs[1]->format : 0, tex);
+               if (n > 0)
+                  sweet_air_line(line, (size_t)MIN2(n, (int)sizeof(line) - 1));
+            }
+         }
+         if (fs->info.fs.outputs_read) {  /* ios-sweet air16/air17: a draw whose shader reads its targets */
+""")
+    print("patch-air mesa: air19 in (each pipeline by its label: reads, writes, blending, targets, textures)")
+
+
+def air19_plugin(out):
+    """air19, the plug-in's half: each bound pipeline's label handed to the compiler library once (sweet_air19_label)."""
+    rh = os.path.join(out, 'metal', 'rwm.h')
+    sub_once(rh, "void sweet_air18_pass(const unsigned long *values, unsigned n);\n",
+             "void sweet_air18_pass(const unsigned long *values, unsigned n);\n"
+             "/* ios-sweet air19: the pipeline's label to the compiler library's per-pipeline lines */\n"
+             "void sweet_air19_bind(struct rwa_render *render, const char *label);\n")
+    rc = os.path.join(out, 'metal', 'render.cpp')
+    sub_once(rc, '#include <pthread.h>   /* ios-sweet air18 */\n', '#include <pthread.h>   /* ios-sweet air18 */\n#include <dlfcn.h>     /* ios-sweet air19 */\n')
+    sub_once(rc, "extern \"C\" void\nrwm_render_begin(struct rwm_render_state *s, struct rwa_device *device)\n",
+             r"""/* ios-sweet air19: the pipeline's label to the compiler library (sweet_air19_label, air_metal.c), once a pipeline */
+extern "C" void
+sweet_air19_bind(struct rwa_render *render, const char *label)
+{
+	static void (*name)(struct rwa_render *, const char *);
+	static int looked;
+
+	if (!looked) {
+		const struct rwm_air *air = rwm_air();
+
+		name = air->handle != nullptr ?
+			       (void (*)(struct rwa_render *, const char *))dlsym(air->handle, "sweet_air19_label") : nullptr;
+		looked = 1;
+	}
+	if (name != nullptr && render != nullptr && label != nullptr) {
+		name(render, label);
+	}
+}
+
+extern "C" void
+rwm_render_begin(struct rwm_render_state *s, struct rwa_device *device)
+""")
+    sub_once(os.path.join(out, 'hakiosmetal.m'), "\tsweet_air14_census([[p label] UTF8String]);       /* ios-sweet air14 */\n",
+             "\tsweet_air14_census([[p label] UTF8String]);       /* ios-sweet air14 */\n"
+             "\tsweet_air19_bind([p render], [[p label] UTF8String]);   /* ios-sweet air19 */\n")
+    print("patch-air plugin: air19 in (pipeline labels to the compiler library)")
+
+
 def air18_mesa(tree):
     """air18 (2026-12-12): each colour attachment's own load action.
     air17 (air_fetch22, the forced-clear test): reds 191/223/239 inside one batch with nothing preloaded -- the fetch
@@ -567,6 +1008,8 @@ store_output(struct air_ctx *c, nir_variable *var, nir_def *v)
     print("patch-air mesa: air15 fixes in (swz-h8, b8csel, a sampler in every declared slot, air_fetchtest)")
     air16_mesa_logs(tree)
     air18_mesa(tree)
+    air19_mesa(tree)
+    air20_mesa(tree)
 
 
 def mesa(tree, hk, air):
@@ -1509,6 +1952,7 @@ def plugin(hk, out, air):
     air13_diagnostics(os.path.join(out, 'hakiosmetal.m'))
     air14_census_and_black(os.path.join(out, 'hakiosmetal.m'))
     air18_plugin(out)
+    air19_plugin(out)
     # air16: air.args "air_noblend=1" -- every pipeline's colour attachments without hardware blending (with
     # rwm_xm_blend=0 and air_fetchtest=1 the decisive fetch test: flat 128 red = the read gives 0, steps = it works).
     # In rwm_xm_blend_apply, which the warm-up's recipes and the pipelines made at a draw both go through.

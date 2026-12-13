@@ -317,3 +317,33 @@ attachment 0's load action, for every attachment: the second one started each pa
   draw clears each attachment the mask names to its own colour (Clear) or to zero (DontCare, attachment > 0 only);
   Load keeps. Only for passes of more than one colour attachment. air.args "air_actions=0": off.
 - "air18: pass with N colour attachment(s): [i] fmt F WxH load L store S storage M; ..." once per kind of pass (48).
+
+## air19 (2026-12-13): CoreAnimation's second colour attachment, tested and named
+
+air18 (each attachment's own load action) changed nothing on screen: attachment 1 is DontCare-loaded in every pass, so
+what it started with never mattered. The labels say how CoreAnimation uses it here: "A2" = two colour attachments;
+"S1" pipelines draw into attachment 1 only (attachment 0's write mask 0); "M1"/"M0" ones take a mask from an attachment;
+TatcA2S1Xhf (attachment_clear_frag) clears attachment 1.
+- `mtltest-airmrt` (tools/metal2/mtltest.m `mrt_tests`, shaders in mtltest.metal; in /var/sweet/air.allow): eight
+  tests of two 16x16 BGRA8 attachments through the air driver, every texel compared -- both written; attachment 1 read
+  in its pass, after a load, as half; attachment 0 copied into 1; attachment 1 alone with blending; attachment 1's alpha
+  as a mask; attachment 1 over attachment 0. "mtltest: mrt N ...: PASS/FAIL", "mtltest: RESULT mrt N of 8 failed" in
+  /var/tmp/sweetmtltest.log. Run by a root.cmd line `run /usr/local/bin/mtltest-airmrt` (it waits for Metal itself).
+- `air19_mesa` / `air19_plugin`: each bound pipeline's label goes to the compiler library (sweet_air19_label), and
+  Panfrost says once per label and combination "air19: LABEL: reads 0x.. writes 0x.., blend on 0x.. reads dest 0x..,
+  N cbuf(s) F/F, textures f,f" (256 lines at most).
+
+## air20 (2026-12-13): HakiOS-MTK's front-end fixes for draws through the uber-shader
+
+rwm_warm=0 (no warm-up) changed nothing: the glyphs are still missing. The pipelines CoreAnimation does not find in
+Apple's pipeline library -- 41 of 137 here, the vibrant (Bvcm, Bpld, Bdso), S1 and M1 ones among them -- are built from
+the uber-shaders fixed_vert_lph_spc / fixed_frag_lph_cph with their function constants by our compiler library. Three
+fixes HakiOS-MTK made for exactly those on the same Mali-G52 and Mesa (mali-native 157adaa, 5c1d6bd, 14-16 November),
+ported by `air20_mesa`:
+- `compact_vertex_inputs` (air_metal.c): Panfrost writes util_bitcount(inputs_read) attribute descriptors and Bifrost's
+  LD_ATTR indexes them by the input's base, so an input the constants turn off left a hole and the inputs after it were
+  read from past the table. The read inputs are renumbered without holes, the vertex elements follow. air.args
+  "air_nocompact=1": off. "air20: vertex inputs of ENTRY had a hole ..." (40 lines).
+- `scalar_known` folds a phi of equal known sources and a select with a known condition.
+- an output whose air.function_constant predicate folds to false is not written. air.args "air_nopred=1": off.
+  "air20: output N (location L) of ENTRY switched off by its function constant" (40 lines).
