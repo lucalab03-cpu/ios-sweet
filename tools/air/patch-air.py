@@ -493,6 +493,244 @@ make_stage_cso_remap(struct rwa_device *device, nir_shader *nir, struct air_shad
     print("patch-air mesa: air20 in (vertex inputs without holes, phi/select folding, outputs switched off by their constants)")
 
 
+def air23_mesa(tree):
+    """air23 (2026-12-13): air.args "air_drawlog=WORD1,WORD2" -- the draws of the pipelines whose label holds one of the
+    words, as the library sends them to panfrost: primitive, counts, index range, target, viewport and scissor, the
+    vertex stage's matrix (buffer 2, as fixed_vert_lph_spc reads it) and the first six vertices decoded with their clip
+    position (c0*x + c1*y + c3). air22's NIR of the shape pipelines Tcma...Lln (Control Center's glyphs, the battery
+    ring) is a colour per vertex, premultiplied, and a matrix: so what is missing is in the vertices or the draws, and
+    this says which. 2000 lines a process, a draw like one already said (label, primitive, counts) skipped."""
+    am = os.path.join(tree, 'src', 'compiler', 'air', 'air_metal.c')
+    sub_once(am, """struct rwa_render *
+rwa_render_create(struct rwa_device *device,""", """#ifdef SWEET_IOS
+/* ios-sweet air23: air.args "air_drawlog=WORD1,WORD2" (tools/air/README.md "air23") */
+static int sweet_air23_on = -1;
+static char sweet_air23_words[256];
+
+static bool
+sweet_air23_wanted(const char *label)
+{
+   if (sweet_air23_on < 0) {
+      char text[1024] = "";
+      FILE *f = fopen("/var/sweet/air.args", "r");
+
+      sweet_air23_on = 0;
+      if (f) {
+         size_t n = fread(text, 1, sizeof(text) - 1, f);
+         text[n] = 0;
+         fclose(f);
+      }
+      const char *at = strstr(text, "air_drawlog=");
+      if (at) {
+         at += 12;
+         size_t n = strcspn(at, " \\t\\r\\n");
+         if (n >= sizeof(sweet_air23_words))
+            n = sizeof(sweet_air23_words) - 1;
+         memcpy(sweet_air23_words, at, n);
+         sweet_air23_words[n] = 0;
+         sweet_air23_on = n > 0;
+      }
+   }
+   if (!sweet_air23_on || !label || !label[0])
+      return false;
+   for (const char *w = sweet_air23_words; *w;) {
+      size_t len = strcspn(w, ",");
+      if (len > 0 && len < 64) {
+         char word[64];
+         memcpy(word, w, len);
+         word[len] = 0;
+         if (strstr(label, word))
+            return true;
+      }
+      w += len;
+      if (*w == ',')
+         w++;
+   }
+   return false;
+}
+
+static int
+sweet_air23_value(char *out, size_t room, enum pipe_format fmt, const uint8_t *p)
+{
+   float f[4];
+   uint16_t h[4];
+
+   switch (fmt) {
+   case PIPE_FORMAT_R32G32_FLOAT:
+      memcpy(f, p, 8);
+      return snprintf(out, room, "(%g %g)", f[0], f[1]);
+   case PIPE_FORMAT_R32G32B32_FLOAT:
+      memcpy(f, p, 12);
+      return snprintf(out, room, "(%g %g %g)", f[0], f[1], f[2]);
+   case PIPE_FORMAT_R32G32B32A32_FLOAT:
+      memcpy(f, p, 16);
+      return snprintf(out, room, "(%g %g %g %g)", f[0], f[1], f[2], f[3]);
+   case PIPE_FORMAT_R16G16_FLOAT:
+      memcpy(h, p, 4);
+      return snprintf(out, room, "(%g %g)h", _mesa_half_to_float(h[0]), _mesa_half_to_float(h[1]));
+   case PIPE_FORMAT_R16G16B16A16_FLOAT:
+      memcpy(h, p, 8);
+      return snprintf(out, room, "(%g %g %g %g)h", _mesa_half_to_float(h[0]), _mesa_half_to_float(h[1]),
+                      _mesa_half_to_float(h[2]), _mesa_half_to_float(h[3]));
+   default:
+      return snprintf(out, room, "[fmt %u %02x%02x%02x%02x %02x%02x%02x%02x]", (unsigned)fmt, p[0], p[1], p[2], p[3],
+                      p[4], p[5], p[6], p[7]);
+   }
+}
+
+static void
+sweet_air23_drawlog(const struct rwa_render *render, const struct rwa_draw *draw, unsigned index_size,
+                    unsigned index_start, unsigned min_index, unsigned max_index, unsigned instances)
+{
+   extern void sweet_air_line(const char *text, size_t len);
+   static unsigned lines, nseen;
+   static uint32_t seen[512];
+   char line[640];
+   int n;
+
+   if (lines >= 2000 || !sweet_air23_wanted(render->sweet_label))
+      return;
+
+   /* the first six vertices the draw reads, by its indices or from its start */
+   unsigned first[6], nfirst = 0;
+   const uint8_t *idx = index_size && draw->index_buffer
+                           ? (const uint8_t *)rwa_buffer_map(draw->index_buffer) + draw->index_buffer_offset : NULL;
+   for (unsigned j = 0; j < draw->vertex_count && nfirst < 6; j++) {
+      unsigned v;
+      if (idx) {
+         if (index_size == 2) {
+            uint16_t u;
+            memcpy(&u, idx + (size_t)j * 2, 2);
+            v = u;
+         } else {
+            uint32_t u;
+            memcpy(&u, idx + (size_t)j * 4, 4);
+            v = u;
+         }
+         v = (unsigned)((int)v + draw->base_vertex);
+      } else {
+         v = draw->vertex_start + j;
+      }
+      first[nfirst++] = v;
+   }
+
+   /* a draw like one already said (label, primitive, counts) is not said again */
+   uint32_t key = 0x811c9dc5u;
+   for (const char *c = render->sweet_label; *c; c++)
+      key = (key ^ (uint8_t)*c) * 0x01000193u;
+   key = (key ^ draw->primitive) * 0x01000193u;
+   key = (key ^ draw->vertex_count) * 0x01000193u;
+   key = (key ^ index_size) * 0x01000193u;
+   for (unsigned k = 0; k < nseen; k++)
+      if (seen[k] == key)
+         return;
+   if (nseen < 512)
+      seen[nseen++] = key;
+
+   const struct pipe_resource *target = draw->color_count && draw->color && draw->color[0]
+                                           ? draw->color[0]->res : NULL;
+   char sc[64] = "none";
+   if (draw->scissor)
+      snprintf(sc, sizeof(sc), "%u,%u %ux%u", draw->scissor[0], draw->scissor[1], draw->scissor[2], draw->scissor[3]);
+   n = snprintf(line, sizeof(line),
+                "air23 %s: prim %u count %u start %u, index %u-byte from %u base %d range %u..%u, instances %u, "
+                "target %ux%u fmt %u, viewport %g,%g %gx%g, scissor %s",
+                render->sweet_label, draw->primitive, draw->vertex_count, draw->vertex_start, index_size, index_start,
+                draw->base_vertex, min_index, max_index, instances, target ? target->width0 : 0,
+                target ? target->height0 : 0, target ? (unsigned)target->format : 0,
+                draw->viewport ? draw->viewport[0] : 0.0, draw->viewport ? draw->viewport[1] : 0.0,
+                draw->viewport ? draw->viewport[2] : 0.0, draw->viewport ? draw->viewport[3] : 0.0, sc);
+   if (n > 0) {
+      sweet_air_line(line, (size_t)MIN2(n, (int)sizeof(line) - 1));
+      lines++;
+   }
+
+   /* the vertex stage's matrix: [[buffer(2)]], four columns (fixed_vert_lph_spc's load_ubo 2 at 0, 16, 32, 48) */
+   float m[16] = { 0 };
+   bool have_m = false;
+   if (draw->vertex.buffers && draw->vertex.buffer_count > 2 && draw->vertex.buffers[2]) {
+      struct rwa_buffer *mb = draw->vertex.buffers[2];
+      size_t off = draw->vertex_buffer_table && draw->vertex_buffer_table_count > 2
+                      ? draw->vertex_buffer_table[2].offset : 0;
+      if (mb->map && off + sizeof(m) <= mb->size) {
+         memcpy(m, (const uint8_t *)mb->map + off, sizeof(m));
+         have_m = true;
+      }
+      n = snprintf(line, sizeof(line),
+                   "air23   buffer 2 (%zu bytes, offset %zu): %g %g %g %g | %g %g %g %g | %g %g %g %g | %g %g %g %g",
+                   mb->size, off, m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11], m[12],
+                   m[13], m[14], m[15]);
+      if (n > 0) {
+         sweet_air_line(line, (size_t)MIN2(n, (int)sizeof(line) - 1));
+         lines++;
+      }
+   }
+
+   /* the streams, and whether the last vertex the draw reads is inside each */
+   const struct rwa_vertex_state *vst = &render->vstate;
+   for (unsigned k = 0; vst->count && k < RWA_MAX_VERTEX_BUFFERS && k < draw->vertex_stream_count; k++) {
+      if (!(vst->stream_mask & (1u << k)) || !draw->vertex_streams || !draw->vertex_streams[k].buffer)
+         continue;
+      const struct rwa_vertex_stream *st = &draw->vertex_streams[k];
+      size_t need = st->offset + (size_t)(max_index + (index_size ? draw->base_vertex : 0)) * vst->stride[k] +
+                    vst->bytes[k];
+      n = snprintf(line, sizeof(line), "air23   stream %u: buffer of %zu bytes, offset %zu, stride %u, %zu needed%s", k,
+                   st->buffer->size, st->offset, vst->stride[k], need, need > st->buffer->size ? " PAST ITS END" : "");
+      if (n > 0) {
+         sweet_air_line(line, (size_t)MIN2(n, (int)sizeof(line) - 1));
+         lines++;
+      }
+   }
+
+   /* the first vertices, each element decoded, and the clip position c0*x + c1*y + c3 */
+   for (unsigned j = 0; j < nfirst; j++) {
+      int at = snprintf(line, sizeof(line), "air23   v%u:", first[j]);
+      float x = 0, y = 0;
+      bool have_xy = false;
+      for (unsigned e = 0; e < vst->count && at > 0 && at < (int)sizeof(line) - 80; e++) {
+         const struct pipe_vertex_element *el = &vst->element[e];
+         unsigned k = el->vertex_buffer_index;
+         if (k >= draw->vertex_stream_count || !draw->vertex_streams || !draw->vertex_streams[k].buffer)
+            continue;
+         const struct rwa_vertex_stream *st = &draw->vertex_streams[k];
+         size_t off = st->offset + (size_t)first[j] * vst->stride[k] + el->src_offset;
+         if (!st->buffer->map || off + 16 > st->buffer->size) {
+            at += snprintf(line + at, sizeof(line) - at, " a%u past the end", vst->attribute[e]);
+            continue;
+         }
+         const uint8_t *p = (const uint8_t *)st->buffer->map + off;
+         at += snprintf(line + at, sizeof(line) - at, " a%u ", vst->attribute[e]);
+         at += sweet_air23_value(line + at, sizeof(line) - at, el->src_format, p);
+         if (e == 0 && el->src_format == PIPE_FORMAT_R32G32_FLOAT) {
+            memcpy(&x, p, 4);
+            memcpy(&y, p + 4, 4);
+            have_xy = true;
+         }
+      }
+      if (have_m && have_xy && at > 0 && at < (int)sizeof(line) - 80)
+         at += snprintf(line + at, sizeof(line) - at, " -> clip %g %g %g %g", m[0] * x + m[4] * y + m[12],
+                        m[1] * x + m[5] * y + m[13], m[2] * x + m[6] * y + m[14], m[3] * x + m[7] * y + m[15]);
+      if (at > 0) {
+         sweet_air_line(line, (size_t)MIN2(at, (int)sizeof(line) - 1));
+         lines++;
+      }
+   }
+}
+#endif
+
+struct rwa_render *
+rwa_render_create(struct rwa_device *device,""")
+    sub_once(am, """      t4 = os_time_get_nano();
+      sweet_air19_current_label = render->sweet_label[0] ? render->sweet_label : NULL;   /* ios-sweet air19 */
+""", """#ifdef SWEET_IOS
+      sweet_air23_drawlog(render, draw, index_size, index_start, min_index, max_index, instances);   /* ios-sweet air23 */
+#endif
+      t4 = os_time_get_nano();
+      sweet_air19_current_label = render->sweet_label[0] ? render->sweet_label : NULL;   /* ios-sweet air19 */
+""")
+    print("patch-air mesa: air23 in (air_drawlog: the named pipelines' draws, their matrix and first vertices)")
+
+
 def air22_mesa(tree):
     """air22 (2026-12-13): a texture's MTLTextureSwizzleChannels onto its sampler view (HakiOS-MTK 1bbe2d5, 15
     November: "until 15 November it was dropped, and CoreAnimation's images whose alpha is swizzled from One -- an
@@ -1509,6 +1747,7 @@ store_output(struct air_ctx *c, nir_variable *var, nir_def *v)
     air20_mesa(tree)
     air21_mesa(tree)
     air22_mesa(tree)
+    air23_mesa(tree)
 
 
 def mesa(tree, hk, air):

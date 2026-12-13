@@ -4011,3 +4011,21 @@ shader-compile stutter).
 - Round: air-ios (macos-15-intel), drop-metal drop-air22; boot with air.args "rwm_warm=0 air_nirdump=Tcma"; Control
   Center open 30 s, widget page 30 s; photos; fetch + log-area. Read the sweetair-nir-* files (the shape shaders),
   the "air22: texture ... swizzled" lines.
+
+### 2026-12-13 12:10 — air22 observed (air_fetch29, pid 216): the shape pipelines are trivial; air23
+- No "air22: texture ... swizzled" line: CoreAnimation 16.7 swizzles nothing (the port stays, harmless).
+- air_nirdump=Tcma (rwm_warm=0) wrote six: PBGRABsovXm/PBGRABdotXm/PBGRABaddXm/PBGRAXm _TcmaA2LlnXhf and the two
+  S1 ones. Each is fixed_frag_lph_cph specialized to `out = vec4(c.rgb * c.a, c.a)` of the interpolated vertex colour
+  (DATA0, or DATA1 for S1), needs_quad_helper_invocations 0, uses_discard 0, uses_fbfetch_output 0; the vertex stage
+  fixed_vert_lph_spc: position = UBO2 columns 0,1,2,3 times (x, y, z, w) of a float2 attribute 0, colour = half4
+  attribute 3 (driver locations 0 and 1: no hole). So derivatives, the fetch and the shader's arithmetic are out for
+  the glyphs: CoreAnimation tessellates the shapes on the processor, and what is missing is in the vertices or the
+  draws (counts, indices, streams, matrix, target).
+- Checked on the way: culling is off (PIPE_FACE_NONE; -setCullMode: not taken), depth clip GL-style without a depth
+  attachment (more permissive than Metal's, cannot lose triangles), no multisample pass, primitive types mapped
+  one to one, index ranges walked on the processor.
+- air23: air.args "air_drawlog=Tcma" logs those draws with their matrix and first vertices (tools/air/README.md "air23").
+  Checked here: both patch steps on a clean Mesa 25.0.7; air_metal.c compiles with and without SWEET_IOS, no warning in
+  the new code (-Wall -Wextra).
+- Round: air-ios, drop-metal drop-air23; boot with air.args "air_drawlog=Tcma"; right after the replay open Control
+  Center for 30 s, then the widget page 30 s; fetch + log-area.

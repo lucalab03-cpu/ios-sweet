@@ -394,3 +394,17 @@ texture, position + half4 per vertex.
   each stage ending with "# air22 info: ... needs_quad_helper_invocations N uses_discard N uses_fbfetch_output N".
   Only pipelines built at the draw pass there: with the warm-up on, a recipe's pipeline is built without it (so the
   test boot has rwm_warm=0).
+
+## air23 (2026-12-13): the shape pipelines' draws, vertex by vertex
+
+air22's dumps (air_fetch29): the swizzle line never came (CoreAnimation 16.7 swizzles nothing), and the six shape
+pipelines `...Tcma...Lln...` (Control Center's glyphs, the battery ring) are the uber-shader specialized to the
+simplest thing: the fragment stage writes the vertex colour premultiplied (`rgb * a, a`), no texture, no derivative,
+no read of the target (needs_quad_helper_invocations 0, uses_fbfetch_output 0); the vertex stage is a matrix from
+[[buffer(2)]] times a float2 position, and a half4 colour from attribute 3. The shapes are triangles CoreAnimation makes
+on the processor; if their curved or stroked parts do not show, the vertices or the draws carry it.
+- `air23_mesa`: air.args **"air_drawlog=WORD1,WORD2"** -- each draw of a pipeline whose label holds a word, said once
+  per label/primitive/count: primitive, count, start, index size/start/base and range, instances, target, viewport and
+  scissor; buffer 2 (the matrix) as sixteen floats; each vertex stream's size, offset, stride and whether the last
+  vertex read is past its end; and the first six vertices, each attribute decoded, with the clip position
+  c0*x + c1*y + c3. 2000 lines a process, in sweetair.log.

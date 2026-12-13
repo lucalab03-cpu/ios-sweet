@@ -92,9 +92,11 @@ say the same as this file.
   constant buffer zeros), air19's line with all 16 texture slots and sizes. Way back: air.args "air_noconst=1".
   Not ported: a135b47 (compile time; next if the uber pipelines build slowly). One normal boot with Control Center
   and the widget page opened; fetch + log-area.
-- **air22 (built 2026-12-13, to boot):** texture swizzles (HakiOS-MTK 1bbe2d5) and air.args "air_nirdump=WORDS"
+- **air22 (booted 2026-12-13: the shape shaders are trivial, no swizzle used):** texture swizzles (HakiOS-MTK 1bbe2d5) and air.args "air_nirdump=WORDS"
   (the NIR of QuartzCore's shape pipelines Tcma...Lln, which draw Control Center's glyphs: only their straight or filled
   parts show). Boot with "rwm_warm=0 air_nirdump=Tcma".
+- **air23 (built 2026-12-13, to boot):** air.args "air_drawlog=Tcma" -- the shape pipelines' draws with their matrix
+  and first vertices decoded: whether the glyphs' missing parts are lost in the vertices or in the draws.
 
 ## Next steps (in order)
 1. air21: Control Center glyphs, battery ring, status-bar band.
