@@ -3876,3 +3876,43 @@ shader-compile stutter).
   Apple headers); Panfrost files compile.
 - Round: air-ios, drop-metal drop-air18. Boot A (no air.args): photos CC, widget page, home. Boot B (air.args
   "rwm_xm_blend=0"): same photos. Fetch + log-area of both.
+
+### 2026-12-13 00:30 — air18 observed: no change; air19 tests the second attachment directly
+- User (boot B only, rwm_xm_blend=0): "uguale a prima". air_fetch24 (pid 215): "air18: each colour attachment's own load
+  action on"; the passes: attachment 1 is ALWAYS DontCare-loaded (store DontCare in the 776x24 strips, Store in the
+  others), BGRA8 (80); attachment 0 BGRA8 or BGR5A1 (43: 416x899 and 776x24). So what attachment 1 started with never
+  mattered, and air18 is right but not the cause (kept: Metal's semantics).
+- The labels, read with the "blend:" lines and the warm-up recipes (rwr lines: label -> functions): A2 = two colour
+  attachments; S1 = draws into attachment 1 only (a0 write mask 0: PBGRABsovXm_TimgA2S1Xhf_Ialp, TcmaA2S1LlnXhf...);
+  M1/M0 = a mask from attachment 1/0 (PBGRABsovXm_TcimA2Xhf_IsrcM1: a0 source-over); TatcA2S1Xhf = path_blit_vert +
+  attachment_clear_frag (clears a1); most others the fixed_frag_lph_cph uber-shader with function constants.
+  rwm_xm_blend forces source-over on PBGRAXm_ pipelines whose a0 does not blend: with the fetch working, harmless for
+  most, and the A2 pipelines that matter here draw into a1.
+- air14's black test (a black SQUARE where the play glyph is) fits a mask that reads 1 over the whole quad, or a
+  glyph drawn into a1 with alpha 1: the S1/M1 path is the suspect. Not provable from the logs.
+- air19: mtltest-airmrt, eight exact tests of that path through air (both written; a1 read in-pass, after a load, as
+  half; a0 -> a1; a1 alone blended; a1 alpha as mask; a1 over a0); and Panfrost's per-label lines (reads, writes,
+  blending, targets, textures) for CoreAnimation's own pipelines.
+- Checked here: both patch steps on a clean Mesa 25.0.7; pan_cmdstream.c (v7), pan_job.c, pan_shader.c compile;
+  air_metal.c, render.cpp, draw.cpp syntax-clean; the new mtltest code syntax-clean against stub Foundation/Metal
+  headers (ARC, blocks, literals). The shaders are compiled by CI (xcrun metal).
+- Round: air-ios (also builds mtltest), drop-metal drop-air19; one boot with air.args "rwm_xm_blend=0" and a root.cmd
+  line "run /usr/local/bin/mtltest-airmrt"; Control Center and the widget page opened; fetch after 3 minutes.
+
+### 2026-12-13 10:30 — rwm_warm=0 changed nothing; air20 ports HakiOS-MTK's uber-shader fixes
+- User (09:51, drop-air18 with air.args "rwm_warm=0"): everything as before, the widgets' icons and Control Center's
+  glyphs still missing. air_fetch25 (pid 55): no refusal, 0 quarantined; the 'LA08' 162x126 RG8 surface refused in
+  place is copied in (road 2, re-copied on its seed): not the cause either.
+- Online (user's request): nobody else with this; HakiOS-MTK's history (branches mali-native db32d08, ios27, devices)
+  has the matching findings: 1bbe2d5 "framebuffer fetch works on the Mali (run 90)" (as air16/17); a8ad3e2 (the
+  warm-up hands over a pipeline of the same label with other constants -- tested here with rwm_warm=0: not it); and
+  5c1d6bd/157adaa: CoreAnimation 27's draws through the uber-shader fixed_vert_lph_spc made no pixel, because (a) a
+  vertex input the constants turn off keeps its number and Panfrost indexes attribute descriptors by the input's base
+  while writing only bitcount(inputs_read) of them (checked in Mesa 25.0.7: pan_shader.c attribute_count =
+  attributes_read_count, pan_cmdstream.c emits i < attributes_read_count), (b) predicates computed through a phi or
+  a select were not folded and (c) outputs whose predicate is false were written ([[point_size]] as 0).
+- Here 41 of 137 recipes are uber-shader builds (fixed_vert_lph_spc + fixed_frag_lph_cph with constants): TcimBvcm,
+  TcimBpld, TcimBdso, TmuaA2S1, TmuaA2Xhf_IsrcM1, Tc33A2S1Xhf_Idst... -- the vibrant/S1/M1 family. -> air20: the three
+  fixes (patch-air.py air20_mesa), each with a switch off (air_nocompact=1, air_nopred=1) and lines that say when they
+  acted. air19 (mtltest-airmrt, per-label lines) rides along.
+- Checked here: both patch steps on a clean Mesa 25.0.7; air_metal.c and air_to_nir.c syntax-clean with Mesa's flags.
