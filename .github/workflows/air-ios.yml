@@ -179,7 +179,7 @@ jobs:
           cp "$D" symbols/libsweet-air-metal.unstripped.dylib
           strip -x "$D"
           echo "::notice::libsweet-air-metal.dylib $(stat -f %z $D) bytes"
-      - name: mtltest (three names) and its shaders
+      - name: mtltest (four names) and its shaders
         run: |
           set -e
           sudo xcode-select -s /Applications/Xcode_16.app
@@ -187,15 +187,16 @@ jobs:
           $C -O1 -fobjc-arc tools/metal2/mtltest.m -framework Foundation -framework Metal -framework IOSurface -o obj/mtltest
           xcrun -sdk iphoneos metal -std=ios-metal2.4 -mios-version-min=16.0 -c tools/metal2/mtltest.metal -o obj/mtltest.air
           xcrun -sdk iphoneos metallib obj/mtltest.air -o out/usr/local/share/sweet/mtltest.metallib
-          for n in mtltest mtltest-air mtltest-airqc; do cp obj/mtltest out/usr/local/bin/$n; done
+          # air19: mtltest-airmrt, the two-colour-attachment tests only (tools/metal2/mtltest.m mrt_tests)
+          for n in mtltest mtltest-air mtltest-airqc mtltest-airmrt; do cp obj/mtltest out/usr/local/bin/$n; done
       - name: Sign and finish the tree
         run: |
           set -e
           codesign -s - --force out/usr/local/lib/libsweet-air.dylib out/usr/local/lib/libsweet-air-metal.dylib \
-            out/usr/local/bin/mtltest out/usr/local/bin/mtltest-air out/usr/local/bin/mtltest-airqc
+            out/usr/local/bin/mtltest out/usr/local/bin/mtltest-air out/usr/local/bin/mtltest-airqc out/usr/local/bin/mtltest-airmrt
           # who gets the air driver (SweetMTLDriver reads it; metal.allow stays as it is on the phone)
           # air9: backboardd on air at every boot (air_fetch7_1, the air8 round: 0 GPU resets in a whole boot, 53-56 fps moving; metal2 25-32)
-          printf 'backboardd.orig\nmtltest-air\nmtltest-airqc\n' > out/var/sweet/air.allow
+          printf 'backboardd.orig\nmtltest-air\nmtltest-airqc\nmtltest-airmrt\n' > out/var/sweet/air.allow
           # air4: pipelines whose draws are not rasterized on air (they hang the GPU)
           cp tools/air/air-quarantine.txt out/var/sweet/air-quarantine
           cp hk/LICENSES/MIT.txt out/usr/local/share/sweet/air/LICENSE-hakios-MIT.txt
