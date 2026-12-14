@@ -428,3 +428,10 @@ Refused, drawn as lines and said ("air24: the lines of LABEL drawn as lines: why
 streams, no float2 position at attribute 0, perspective, instancing. "air24: LABEL: N lines drawn as 2N triangles" for
 the first 8 and every 4096th. Both rasterizer states get line_width 1. air.args "air_linequads=0": lines as before.
 Cost: the vertices are rebuilt on the processor at each such draw (fix39's span masks were the GL path's next step).
+
+## air25 (2026-12-15): the uber-shader's opcodes folded while translating (HakiOS-MTK a135b47)
+
+`mesa-fixes/air25-static-init-fold.patch`, applied after air24. Source: github.com/oosexgang/xnu-kernel-mtk-helio
+a135b47 (MIT); their numbers: that stage 60807 -> 1173 NIR instructions, slowest of 464 recipes 694 -> 79 ms on a Mac.
+Here: 40 "slow pipeline" lines in air_fetch32, the worst 1168 ms. No switch: the way back is drop-air24.
+

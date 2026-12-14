@@ -1993,6 +1993,9 @@ store_output(struct air_ctx *c, nir_variable *var, nir_def *v)
     air22_mesa(tree)
     air23_mesa(tree)
     air24_mesa(tree)
+    # air25: HakiOS-MTK a135b47 (MIT), rebased on this tree -- what the static initializer wrote is known while
+    # translating, so the uber-shader's colour opcodes are constants (compile time of its pipelines)
+    run_patch(tree, rd(os.path.join(air, 'mesa-fixes', 'air25-static-init-fold.patch')), 'air25-static-init-fold.patch')
 
 
 def mesa(tree, hk, air):

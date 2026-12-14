@@ -4047,3 +4047,10 @@ shader-compile stutter).
 - Round: air-ios, drop-metal drop-air24 (abtest empty), no air.args; Control Center and the widget page; photos +
   fetch + log-area. Expected: the glyphs' curved/stroked parts and the battery ring back; cost to watch (vertices
   rebuilt per draw: fix39's masks if it shows).
+
+### 2026-12-15 — air24 observed (air_fetch32, log-area32); air25 written (not built)
+- air24: "lines drawn as triangles" lines present; the battery widgets' rings are back (snapshots). MALI summary lines:
+  0 faults, 0 resets. No snapshot shows Control Center: its glyphs are NOT verified. A thin line under the battery
+  icon on the lock screen snapshots: to check on the panel.
+- air25: HakiOS-MTK a135b47 rebased on our patched tree (7 hunks as they are, the load's call site placed by hand).
+  Checked: applies to the simulated tree. NOT compiled (no Mesa tree in the sandbox): the CI build is the first.
