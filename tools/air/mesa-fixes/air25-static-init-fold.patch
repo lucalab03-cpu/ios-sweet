@@ -42,10 +42,17 @@
     return false;
  }
  
-@@ -645,6 +662,56 @@
+@@ -645,6 +662,63 @@
  static int scratch_global_at(struct air_ctx *c, nir_def *offset);
  static int scratch_global_containing(struct air_ctx *c, uint64_t off);
  
++/* ios-sweet air25: a135b47 uses it; upstream defines it in a change our pin does not have */
++static bool
++type_is_agg(const struct air_type *t)
++{
++   return t && (t->kind == AIR_TYPE_STRUCT || t->kind == AIR_TYPE_ARRAY);
++}
++
 +/*
 + * Bytes of a program-scope global that only air.static_init writes, read back at a width other than the one they
 + * were stored at: the constant they make, when every byte of the load was stored there as a constant (init_stores)
@@ -99,7 +106,7 @@
  static nir_def *
  ptr_offset(struct air_ctx *c, struct air_ptr ptr)
  {
-@@ -702,6 +769,12 @@
+@@ -702,6 +776,12 @@
           }
           if (res)
              break;
@@ -112,7 +119,7 @@
        }
        res = nir_load_scratch(&c->b, comps, bits, off, .align_mul = align);
        break;
-@@ -800,22 +873,39 @@
+@@ -800,22 +880,39 @@
           bool ok = scalar_known(value, &known, 0);
           if (ok)
              value = nir_build_imm(&c->b, 1, value->bit_size, &known);
@@ -152,7 +159,7 @@
              if (!is_const || !old || old->bit_size != value->bit_size ||
                  old->num_components != value->num_components ||
                  memcmp(nir_instr_as_load_const(old->parent_instr)->value,
-@@ -3459,6 +3549,30 @@
+@@ -3459,6 +3556,30 @@
        specialised |= ptr;
     }
  
@@ -183,7 +190,7 @@
     struct hash_entry *e = specialised ? NULL : _mesa_hash_table_search(c->fns, f);
     if (e)
        return e->data;
-@@ -3592,6 +3706,11 @@
+@@ -3592,6 +3713,11 @@
     }
     unsigned pidx = nret;
     for (unsigned i = 0; i < f->num_args && ok; i++) {
@@ -195,7 +202,7 @@
        if (!is_param[i]) {
           air_set(c, &f->args[i], argv[i]);   /* the caller's own resolution */
           continue;
-@@ -4147,9 +4266,11 @@
+@@ -4147,9 +4273,11 @@
                 only = nir_const_value_as_bool(known, cond->bit_size) ? 0 : 1;
                 nir_goto(&c->b, nir_block_of(c, term->targets[only]));
              }
@@ -208,7 +215,7 @@
           }
           break;
        case AIR_OP_SWITCH: {
-@@ -4169,8 +4290,33 @@
+@@ -4169,8 +4297,33 @@
           nir_def *cond = air_get_ssa(c, term->operands[0]);
           if (!cond)
              return false;
