@@ -1,9 +1,10 @@
 name: sbar
-# air27 (2026-12-15): tools/sweetsbar, how UIKit picks SpringBoard's status bar at native 720x1604 (it only looks),
-# and its drop: /usr/local/lib/sweetsbar.dylib alone. The phone keeps root.cmd and everything else (sweet-boot never
-# deletes). Nothing loads the library unless the payload has
-# sweetenv=SpringBoard:DYLD_INSERT_LIBRARIES=/usr/local/lib/sweetsbar.dylib (kernel 0162); its log is
-# /var/tmp/sweetsbar.log, in the outbox.
+# air27 (2026-12-16): tools/sweetsbar v2, SpringBoard's status bar at native 720x1604, and its drop:
+# /usr/local/lib/sweetsbar.dylib and /var/sweet/sbar.args (by default force=_UIStatusBarVisualProvider_Split828).
+# The phone keeps root.cmd and everything else (sweet-boot never deletes). Nothing loads the library unless the
+# payload has sweetenv=SpringBoard:DYLD_INSERT_LIBRARIES=/usr/local/lib/sweetsbar.dylib (kernel 0162); its log is
+# /var/tmp/sweetsbar.log, in the outbox. 3 SpringBoards in a row dead within 60 s with the same sbar.args: the library
+# stops forcing (safe mode) until sbar.args changes.
 on:
   workflow_dispatch:
     inputs:
@@ -12,7 +13,10 @@ on:
         default: macos-15
       name:
         description: drop name (new every time)
-        default: drop-sbar1
+        default: drop-sbar2
+      args:
+        description: sbar.args lines, separated by ";" ("-" = no sbar.args in the drop, "# off" = forcing off)
+        default: force=_UIStatusBarVisualProvider_Split828
   push:
     paths:
       - 'tools/sweetsbar/**'
@@ -32,16 +36,22 @@ jobs:
           codesign -s - --force sweetsbar.dylib
           otool -L sweetsbar.dylib
           nm -u sweetsbar.dylib | sort
-          grep -a -c -F "===== sweetsbar: " sweetsbar.dylib
+          grep -a -c -F "===== sweetsbar v2: " sweetsbar.dylib
       - name: Drop
         env:
-          NAME: ${{ inputs.name || 'drop-sbar1' }}
+          NAME: ${{ inputs.name || 'drop-sbar2' }}
+          ARGS: ${{ inputs.args || 'force=_UIStatusBarVisualProvider_Split828' }}
         run: |
           set -e
           mkdir -p "out/$NAME/usr/local/lib"
           cp sweetsbar.dylib "out/$NAME/usr/local/lib/"
+          if [ "$ARGS" != "-" ]; then
+            mkdir -p "out/$NAME/var/sweet"
+            printf '%s\n' "$ARGS" | tr ';' '\n' > "out/$NAME/var/sweet/sbar.args"
+            echo "sbar.args:"; cat "out/$NAME/var/sweet/sbar.args"
+          fi
           find out -type f -exec shasum -a 256 {} +
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ inputs.name || 'drop-sbar1' }}
-          path: out/${{ inputs.name || 'drop-sbar1' }}
+          name: ${{ inputs.name || 'drop-sbar2' }}
+          path: out/${{ inputs.name || 'drop-sbar2' }}
