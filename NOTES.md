@@ -4054,3 +4054,10 @@ shader-compile stutter).
   icon on the lock screen snapshots: to check on the panel.
 - air25: HakiOS-MTK a135b47 rebased on our patched tree (7 hunks as they are, the load's call site placed by hand).
   Checked: applies to the simulated tree. NOT compiled (no Mesa tree in the sandbox): the CI build is the first.
+
+### 2026-12-15 — air24 and air25 observed; air26 written (not built)
+- air24: user confirms Control Center's icons show; battery rings back. The missing-glyphs problem is closed.
+- air25 (air_fetch33, log-area33, pid 210): 1 slow pipeline line (230 ms; the same one 628 ms before), 21 in the
+  previous boot (pid 55, up to 1168 ms). Frames over 20 ms: 17.2 % vs 16.7 % on a stretch of similar length: no change.
+  0 GPU faults, 0 resets. One boot only; cached pipelines may account for part.
+- air26: air_passtime=1, GPU time by kind of pass, to choose what to fix for the slow frames.

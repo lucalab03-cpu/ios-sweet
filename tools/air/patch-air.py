@@ -1993,9 +1993,147 @@ store_output(struct air_ctx *c, nir_variable *var, nir_def *v)
     air22_mesa(tree)
     air23_mesa(tree)
     air24_mesa(tree)
+    air26_mesa(tree)
     # air25: HakiOS-MTK a135b47 (MIT), rebased on this tree -- what the static initializer wrote is known while
     # translating, so the uber-shader's colour opcodes are constants (compile time of its pipelines)
     run_patch(tree, rd(os.path.join(air, 'mesa-fixes', 'air25-static-init-fold.patch')), 'air25-static-init-fold.patch')
+
+
+def air26_mesa(tree):
+    """air26 (2026-12-15): where the GPU's time goes. air.args "air_passtime=1": every pass is waited for when it is sent
+    off (at a change of target, and at the command buffer's end), so flush-to-fence is that pass alone; added up by
+    target size, format and first pipeline label, the 12 costliest told every 10 s ("air26" lines). It serialises the
+    GPU and the processor: frames are slower while it is on. Draws only (no compute, no blits)."""
+    am = os.path.join(tree, 'src/compiler/air/air_metal.c')
+    sub_once(am, "static uint64_t\nsweet_flush_seq(struct rwa_device *device)\n{\n",
+             r"""/* ios-sweet air26: the pass being recorded, and the cost of each kind of pass so far */
+static struct { unsigned w, h, fmt, draws; char label[64]; } sweet_pass;
+static struct { unsigned w, h, fmt; char label[64]; uint64_t n, ns, max_ns, draws; } sweet_cost[96];
+
+static int
+sweet_passtime_on(void)
+{
+   static int on = -1;
+
+   if (on < 0) {
+      char text[1024] = "";
+      FILE *f = fopen("/var/sweet/air.args", "r");
+
+      if (f != NULL) {
+         size_t n = fread(text, 1, sizeof(text) - 1, f);
+
+         text[n] = '\0';
+         fclose(f);
+      }
+      on = strstr(text, "air_passtime=1") != NULL;
+   }
+   return on;
+}
+
+/* send off the pass in flight and wait for it; in place of a plain flush */
+static void
+sweet_pass_timed(struct rwa_device *device, struct pipe_context *pipe, struct pipe_screen *screen)
+{
+   extern void sweet_air_line(const char *text, size_t len);
+   static uint64_t told_at, others;
+   struct pipe_fence_handle *fence = NULL;
+   const uint64_t from = os_time_get_nano();
+   uint64_t took, now;
+   unsigned i;
+
+   (void)device;
+   pipe->flush(pipe, &fence, 0);
+   if (fence) {
+      screen->fence_finish(screen, NULL, fence, OS_TIMEOUT_INFINITE);
+      screen->fence_reference(screen, &fence, NULL);
+   }
+   now = os_time_get_nano();
+   took = now - from;
+   if (!sweet_pass.draws)
+      return;
+   for (i = 0; i < ARRAY_SIZE(sweet_cost); i++) {
+      if (!sweet_cost[i].n) {
+         sweet_cost[i].w = sweet_pass.w;
+         sweet_cost[i].h = sweet_pass.h;
+         sweet_cost[i].fmt = sweet_pass.fmt;
+         memcpy(sweet_cost[i].label, sweet_pass.label, sizeof(sweet_pass.label));
+      }
+      if (sweet_cost[i].w == sweet_pass.w && sweet_cost[i].h == sweet_pass.h && sweet_cost[i].fmt == sweet_pass.fmt &&
+          !strcmp(sweet_cost[i].label, sweet_pass.label))
+         break;
+   }
+   if (i < ARRAY_SIZE(sweet_cost)) {
+      sweet_cost[i].n++;
+      sweet_cost[i].ns += took;
+      sweet_cost[i].draws += sweet_pass.draws;
+      sweet_cost[i].max_ns = MAX2(sweet_cost[i].max_ns, took);
+   } else {
+      others++;
+   }
+   sweet_pass.draws = 0;
+   if (!told_at)
+      told_at = now;
+   if (now - told_at < 10000000000ull)
+      return;
+   for (unsigned top = 0; top < 12; top++) {
+      unsigned best = 0;
+      char line[260];
+
+      for (i = 1; i < ARRAY_SIZE(sweet_cost); i++)
+         if (sweet_cost[i].ns > sweet_cost[best].ns)
+            best = i;
+      if (!sweet_cost[best].ns)
+         break;
+      int n = snprintf(line, sizeof(line),
+                       "air26: #%u %ux%u fmt %u %s: %llu passes, %.1f ms in all, %.2f ms each, max %.2f, %llu draws",
+                       top + 1, sweet_cost[best].w, sweet_cost[best].h, sweet_cost[best].fmt, sweet_cost[best].label,
+                       (unsigned long long)sweet_cost[best].n, sweet_cost[best].ns / 1e6,
+                       sweet_cost[best].ns / 1e6 / sweet_cost[best].n, sweet_cost[best].max_ns / 1e6,
+                       (unsigned long long)sweet_cost[best].draws);
+      if (n > 0)
+         sweet_air_line(line, (size_t)MIN2(n, (int)sizeof(line) - 1));
+      sweet_cost[best].ns = 0;
+   }
+   if (others) {
+      static const char full[] = "air26: more kinds of pass than the table holds, the rest not counted";
+      sweet_air_line(full, sizeof(full) - 1);
+      others = 0;
+   }
+   memset(sweet_cost, 0, sizeof(sweet_cost));
+   told_at = now;
+}
+
+static uint64_t
+sweet_flush_seq(struct rwa_device *device)
+{
+""")
+    sub_once(am, "   if (!sweet_seq_on())\n      return 0;\n   device->pipe->flush(device->pipe, &fence, 0);\n",
+             "   if (!sweet_seq_on())\n      return 0;\n"
+             "   if (sweet_passtime_on())   /* ios-sweet air26 */\n"
+             "      sweet_pass_timed(device, device->pipe, device->screen);\n"
+             "   device->pipe->flush(device->pipe, &fence, 0);\n")
+    sub_once(am, "         if (last_cbuf || last_zs)\n            pipe->flush(pipe, NULL, 0);\n",
+             """         if (last_cbuf || last_zs) {
+#ifdef SWEET_IOS
+            if (sweet_passtime_on())   /* ios-sweet air26 */
+               sweet_pass_timed(NULL, pipe, pipe->screen);
+            else
+#endif
+               pipe->flush(pipe, NULL, 0);
+         }
+""")
+    sub_once(am, "      sweet_air19_current_label = render->sweet_label[0] ? render->sweet_label : NULL;   /* ios-sweet air19 */\n",
+             "      sweet_air19_current_label = render->sweet_label[0] ? render->sweet_label : NULL;   /* ios-sweet air19 */\n"
+             """#ifdef SWEET_IOS
+      if (sweet_passtime_on() && !sweet_pass.draws++) {   /* ios-sweet air26: the pass's first draw names it */
+         sweet_pass.w = fb.width;
+         sweet_pass.h = fb.height;
+         sweet_pass.fmt = fb.nr_cbufs && fb.cbufs[0] ? (unsigned)fb.cbufs[0]->format : 0;
+         snprintf(sweet_pass.label, sizeof(sweet_pass.label), "%s", render->sweet_label);
+      }
+#endif
+""")
+    print("patch-air mesa: air26 in (air_passtime: GPU time by kind of pass)")
 
 
 def mesa(tree, hk, air):

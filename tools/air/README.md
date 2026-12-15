@@ -435,3 +435,9 @@ Cost: the vertices are rebuilt on the processor at each such draw (fix39's span 
 a135b47 (MIT); their numbers: that stage 60807 -> 1173 NIR instructions, slowest of 464 recipes 694 -> 79 ms on a Mac.
 Here: 40 "slow pipeline" lines in air_fetch32, the worst 1168 ms. No switch: the way back is drop-air24.
 
+
+## air26 (2026-12-15): GPU time by kind of pass
+
+air.args "air_passtime=1": "air26" lines every 10 s, the 12 costliest kinds of pass (target size, format, first
+pipeline). Each pass is waited for, so frames are slower while it is on; off by default. Times include the submit.
+Draws only.
