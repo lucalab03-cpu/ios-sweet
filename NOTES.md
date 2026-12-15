@@ -4089,3 +4089,75 @@ shader-compile stutter).
 - Round: upload 0188; xnu.yml by hand (macos-15-intel), cancel the push twin; payload-metal22 = repayload
   payload-metal21 + kernel `--expect "SWEET DISP (0188)"`; boot it with drop-air26 and an empty air.args. Read the
   log-area: the "SWEET DISP (0188)" lines. Way back: payload-metal21.
+
+### 2026-12-15 23:30 — 0188 observed (payload-metal22, log-area36): RSZ0 cannot take 828-wide frames
+- 34 "SWEET DISP (0188)" lines, 0 faults / 0 resets. MMSYS_CG_CON0 0x2f040a7f: OVL0, OVL0_2L, RDMA0 clocked; RSZ0
+  (bit 9), WDMA0 (bit 11) and the MDP blocks (bits 0-6) gated. Mutex at 0x14016000 reads all zero (the display mutex
+  is elsewhere, probably 0x14001000). larb0 +0x380: port 0 = 0x2 (bit 0 clear: OVL0 reads physical addresses, no
+  M4U -- why 0x78200000 shows), ports 1-7 = 3/3/3/0xb/9/9/9 (bit 0 set: through the M4U).
+- Motorola's own source for this phone (github.com/MotorolaMobilityLLC/kernel-kernel_device_modules-6.6, branch
+  android-15-release-vvta35, mediatek_v2/mtk_drm_ddp.c "MT6768_*" and mtk_disp_rsz.c) names the routing: OVL0_MOUT_EN
+  0xf3c (b0 PATH0, b1 OVL0_2L, b2 WDMA0, b3 RSZ0), OVL0_2L_MOUT_EN 0xf40 (b0 PATH0, b1 WDMA0, b2 RSZ0), RSZ0_MOUT_EN
+  0xf44 (b0 PATH0, b1 OVL0, b2 OVL0_2L, b3 RDMA0_RSZ0_SEL, b4 WDMA0), RDMA0_RSZ0_IN_SOUT_SEL 0xf48, RDMA0_SOUT_SEL
+  0xf4c, DITHER0_MOUT_EN 0xf50, PATH0_SEL_IN 0xf54 (0 OVL0, 1 OVL0_2L, 2 RSZ0), RSZ0_SEL_IN 0xf58 (0 OVL0, 1 OVL0_2L,
+  2 RDMA0), RDMA0_RSZ0_SEL_IN 0xf60, COLOR0_OUT_SEL_IN 0xf64, DSI0_SEL_IN 0xf68, WDMA0_SEL_IN 0xf6c; mutex MOD0 0x30,
+  SOF 0x2c, bits OVL0 7, OVL0_2L 8, RDMA0 9, ..., DSI0 16, RSZ0 17. Read now: OVL0 -> OVL0_2L -> RDMA0 -> COLOR0 ->
+  ... -> DITHER0 -> DSI0 (0xf3c=2, 0xf40=1, 0xf54=1, 0xf4c=1, 0xf50=1, 0xf68=1).
+- **Blocker**: mt6768_rsz_driver_data has tile_length 736 -- MediaTek's driver refuses to scale a frame wider than 736
+  pixels ("need rsz but input width > limit"). Our frames are 828 wide: OVL0 -> RSZ0 -> RDMA0 (Open Mapple's way on
+  MT6781, limit 1200) does not fit this chip. 0189 as planned is dropped.
+- Ways left for the 720x1604 shadow pass: (a) native 720x1604 (no shadow pass, -22 % pixels in every pass; needs
+  UIKit's status bar at 360x802 pt; HakiOS components/statusbar picks providers by screen width); (b) the MDP
+  (memory to memory: MDP_RDMA0 -> MDP_RSZ0 -> MDP_WROT0 into the panel memory; its larb ports go through the M4U and it
+  tiles; Open Mapple's MTKMDP.cpp on MT6781); (c) keep the GPU scale. OVL0 reading physical memory allows direct
+  scanout of panel-sized frames below 4 GB later (no CPU copy).
+
+### 2026-12-15 23:40 — native 720x1604, step 1: a measuring boot (payload-metal22-720)
+- User's choice (decision card): native 720x1604 instead of the GPU shadow pass. HakiOS's components/statusbar
+  (inject_statusbar.c) only shifts the leading region past a hole-punch camera (leadingCenteringOffset): it does not
+  give UIKit a provider for a new width, so the red rdar:45025538 bar at 360x802 pt @2 is still ours to solve.
+- Step 1, no code: **payload-metal22-720.bin** = payload-metal22 with boot-args sweetfb_w=720 sweetfb_h=1604
+  sweetfb_ppi=326 and ADT /arm-io/disp0 canvas 720x1604 (subtype 1792, display-scale 2 kept), made with the new
+  **tools/payload-set.py** (boot-args and 4-byte ADT values changed in place, same kernel; 246 bytes differ, header
+  and kernel identical; boot line 596 bytes). SweetFramebuffer: panel = presented -> one to one, no shadows (0180);
+  SweetMTLDriver air: scale only when panel != presented (no shadow pass). Boot with drop-air26, empty air.args.
+- Read: GPU busy ("256 chains" windows) and air10 slow frames against air_fetch35 (82 % median, 15.8 %), the pace
+  line, snapshots (status bar red expected; wallpaper, layout at 360 pt), crashes. If the gain is small: stop there.
+  If it is real: step 2, a dylib that picks a status bar visual provider for 360 pt in SpringBoard and the apps.
+
+### 2026-12-15 23:45 — payload-metal22-720 observed (air_fetch37, log-area37, video): native 720 works, CPU-bound now
+- "SWEET FB: AppleCLCD 720x1604 ... presented as 720x1604 (unscaled, 326 ppi)"; passes 720x1604 only, no shadow pass.
+- Video stills (user, 23:34): home, App Library, widget page (battery 100 %), iOS 16 wallpaper all drawn and laid out
+  at 360 pt; status bar red rdar:45025538 as expected. No new crash reports (sweetcrash files identical to fetch35's).
+- Against air_fetch35 (828, passtime off): GPU busy median 82 % -> 71 % (p90 98 -> 87), longest chain 8 -> 7 ms;
+  GPU time per frame shown ~15.6 -> ~14.0 ms (all clients, different use: rough); frames over 20 ms 15.8 % -> 11.5 %;
+  causes late commit 149 -> 180, our encoding 83 -> 82, **the GPU 157 -> 24**. 0 faults, 0 resets.
+- Pace while moving unchanged: 24-28 cb/s, "between" ~31-35 ms/cb, cpu 4.4-5 ms/cb. The GPU is no longer the limit;
+  CoreAnimation's late commits (CPU) are. 720 keeps GPU headroom for when the CPU side improves.
+
+### 2026-12-15 23:55 — native 720, step 2a: sweetsbar (how UIKit picks the status bar, observe only)
+- User's choice (decision card): keep native 720x1604 and fix the status bar. First a library that only looks, so
+  the provider is chosen from what UIKit really does and not from guesses.
+- **tools/sweetsbar/sweetsbar.c** -> /usr/local/lib/sweetsbar.dylib, built by the new **sbar.yml** (macos-15,
+  Xcode 16, ad-hoc signed), whose artifact is the drop (drop-sbar1: the dylib alone; root.cmd and the rest stay on the
+  phone). Loaded into SpringBoard only, by the kernel: boot-arg
+  `sweetenv=SpringBoard:DYLD_INSERT_LIBRARIES=/usr/local/lib/sweetsbar.dylib` (0162; dyld takes it in a platform
+  binary since 0153; launchd would strip it). In any other program it does nothing.
+- It writes /var/tmp/sweetsbar.log (outbox): every *StatusBarVisualProvider* class in UIKitCore, SpringBoard and the
+  *Status*/*SpringBoard* frameworks (superclass, own class methods with types, own instance methods); the first 6
+  calls of each of those class methods and of each *isualProvider* method of a *StatusBar* class (and UIApplication,
+  UIScreen, UIWindowScene, SpringBoard) with arguments and result, nested calls indented; calls per method at 20/60/
+  180 s; UIScreen bounds/nativeBounds/scale/nativeScale/_referenceBounds/... at 20 and 60 s; MobileGestalt
+  ArtworkDeviceSubType, ArtworkTraits, main-screen-* at 20 s. Only methods taking and giving pointers/integers are
+  wrapped (one block per method, so super calls reach the superclass's original); doubles/structs are listed only.
+- Off unless asked: /var/sweet/sbar.args with `force=CLASS` (a *StatusBarVisualProvider* class) makes every wrapped
+  *isualProvider* method that gives a Class give CLASS (logged): the next step can be a text file, not a build.
+- Checked here: syntax with stub Apple headers; logic in a Linux harness (GNUstep libobjc2, fake UIKit classes named
+  as UIKit's, ASan + UBSan clean): super chain, 6-call cap, counts, force, bad args file. NOT built for iOS yet.
+- **payload-metal22-720sb.bin** = payload-metal22-720 (same kernel, same ADT) with payload-set.py: sweettouchdelay,
+  sweetkeydelay, sweetconndelay (30 = their default since 0104/0107/0110) and sweetlog (1 = default, 0047) removed,
+  sweetenv added; boot line 605 bytes (limit 607). sha256 ff6fd12d...; only the boot line differs.
+- Round: upload (sbar runs by itself on the push, or by hand; drop-sbar1), pack drop-sbar1 from a NEW folder, boot
+  payload-metal22-720sb.
+  Read: log-area "SWEET ENV: SpringBoard += DYLD_INSERT_LIBRARIES=..." and the sweetsbar.log section of the fetch.
+  Way back if SpringBoard loops: boot payload-metal22-720.bin (no sweetenv: the dylib is never loaded).
