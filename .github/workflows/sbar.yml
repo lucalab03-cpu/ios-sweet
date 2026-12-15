@@ -1,0 +1,47 @@
+name: sbar
+# air27 (2026-12-15): tools/sweetsbar, how UIKit picks SpringBoard's status bar at native 720x1604 (it only looks),
+# and its drop: /usr/local/lib/sweetsbar.dylib alone. The phone keeps root.cmd and everything else (sweet-boot never
+# deletes). Nothing loads the library unless the payload has
+# sweetenv=SpringBoard:DYLD_INSERT_LIBRARIES=/usr/local/lib/sweetsbar.dylib (kernel 0162); its log is
+# /var/tmp/sweetsbar.log, in the outbox.
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: runner image (macos-15; macos-15-intel when the arm64 Macs are queued for hours)
+        default: macos-15
+      name:
+        description: drop name (new every time)
+        default: drop-sbar1
+  push:
+    paths:
+      - 'tools/sweetsbar/**'
+      - '.github/workflows/sbar.yml'
+jobs:
+  build:
+    runs-on: ${{ inputs.runner || 'macos-15' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          set -e
+          sudo xcode-select -s /Applications/Xcode_16.app
+          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0 -O1 -Wall -dynamiclib \
+              -Wl,-not_for_dyld_shared_cache -install_name /usr/local/lib/sweetsbar.dylib \
+              tools/sweetsbar/sweetsbar.c -framework CoreFoundation -lobjc -o sweetsbar.dylib
+          codesign -s - --force sweetsbar.dylib
+          otool -L sweetsbar.dylib
+          nm -u sweetsbar.dylib | sort
+          grep -a -c -F "===== sweetsbar: " sweetsbar.dylib
+      - name: Drop
+        env:
+          NAME: ${{ inputs.name || 'drop-sbar1' }}
+        run: |
+          set -e
+          mkdir -p "out/$NAME/usr/local/lib"
+          cp sweetsbar.dylib "out/$NAME/usr/local/lib/"
+          find out -type f -exec shasum -a 256 {} +
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.name || 'drop-sbar1' }}
+          path: out/${{ inputs.name || 'drop-sbar1' }}
