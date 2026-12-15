@@ -1,25 +1,37 @@
 /*
- * sweetsbar.dylib: how UIKit picks SpringBoard's status bar at 720x1604, watched from inside (air27, 2026-12-15).
+ * sweetsbar.dylib: SpringBoard's status bar at native 720x1604 (air27, 2026-12-16, v2).
  *
- * Native 720x1604 (payload-metal22-720, fetch37) works, but the status bar is UIKit's red debug bar: there is no
- * visual provider for a 360-point screen at @2. UIKit names its providers by panel width
- * (_UIStatusBarVisualProvider_Split828, Split1080, Split1125, Split1170, Split1242, Split1284, FixedSplit,
- * CustomSplit: the list in HakiOS-MTK components/statusbar/inject_statusbar.c); at 828x1792 one of them fitted.
- * Before forcing one, this library only looks. The kernel puts it into SpringBoard alone (boot-arg
+ * At 720x1604 (360x802 points @2) UIKit has no visual provider for the status bar: in SpringBoard
+ * +[_UIStatusBarVisualProvider_iOS visualProviderSubclassForScreen:visualProviderInfo:] asks Phone, Phone asks Split,
+ * and all give Nil (v1, air_fetch39), so _UIStatusBar takes _UIStatusBarVisualProvider_Fallback: the red
+ * rdar:45025538 bar. The kernel puts this library into SpringBoard alone (boot-arg
  * sweetenv=SpringBoard:DYLD_INSERT_LIBRARIES=/usr/local/lib/sweetsbar.dylib, patch 0162; dyld takes it in a platform
- * binary since 0153) and it writes /var/tmp/sweetsbar.log, which the outbox takes (/var/tmp/sweet*):
- *   - each class named *StatusBarVisualProvider* in UIKitCore, SpringBoard and the frameworks named *Status* or
- *     *SpringBoard*: its superclass, its own class methods with their types, its own instance methods by name;
- *   - the first calls of those class methods and of every method named *isualProvider* of a class named *StatusBar*
- *     (and of UIApplication, UIScreen, UIWindowScene, SpringBoard): receiver, arguments and result (class names,
- *     strings, numbers, dictionaries), nested calls indented. Only methods that take and give pointers and integers
- *     are wrapped; the others are listed and left alone;
- *   - 20, 60 and 180 s after launch: the calls of each wrapped method; at 20 and 60 s the main screen (bounds,
- *     nativeBounds, scale, nativeScale, _referenceBounds, ...); at 20 s MobileGestalt's ArtworkDeviceSubType,
- *     main-screen-* and a few more.
- * It changes nothing unless /var/sweet/sbar.args holds a line "force=CLASS" (a *StatusBarVisualProvider* class): then
- * every wrapped method named *isualProvider* that gives a Class gives CLASS instead, each change logged. That is for
- * the next step, so that it needs no new build. In any program but SpringBoard the library does nothing.
+ * binary since 0153). In any other program it does nothing.
+ *
+ * What it changes comes from /var/sweet/sbar.args, read when SpringBoard starts (lines; '#' starts a comment):
+ *   force=CLASS              a *StatusBarVisualProvider* class: every wrapped method named *isualProvider* that gives
+ *                            a Class gives CLASS instead (each change logged);
+ *   set=CLASS.SELECTOR=VALUE a method without arguments of a *StatusBar* class (class method if there is one, else
+ *                            instance method) gives VALUE from now on: a number for double, BOOL and integer results,
+ *                            "W,H" for CGSize and CGPoint. A method the class inherits is added to the class only.
+ * No file, nothing changed: it only looks. If 3 SpringBoards in a row die within 60 s with the same sbar.args, the
+ * next ones change nothing (safe mode, logged) until sbar.args changes: /var/tmp/sweetsbar.state keeps the count.
+ *
+ * What it writes, to /var/tmp/sweetsbar.log (the outbox takes /var/tmp/sweet*; v1's log is emptied once):
+ *   - first run of v2 only: each class named *StatusBarVisualProvider* in UIKitCore, SpringBoard and the frameworks
+ *     named *Status* or *SpringBoard*: superclass, own class methods with types, own instance methods by name;
+ *   - the first calls of those class methods, of every method named *isualProvider* of a class named *StatusBar* (and
+ *     of UIApplication, UIScreen, UIWindowScene, SpringBoard), and of the providers' init and setupInContainerView::
+ *     receiver, arguments and result, nested calls indented. Objects are shown by class name, except strings, numbers,
+ *     NSNull and screens; collections by class, count and the first keys or items. v1 sent -description to
+ *     collections: a dictionary of _UIStatusBarDisplayItemState recursed until SpringBoard's main stack ran out
+ *     (air_fetch39, 36 crashes). Nothing here sends -description to anything but those leaf classes.
+ *   - 20 and 60 s after launch: the main screen (bounds, nativeBounds, scale, _referenceBounds, ...), and for each
+ *     visual provider seen (up to 4, held weakly) its class constants (height, nativeDisplayWidth, notchSize, ...),
+ *     its geometry (referenceWidth, notchRect, centering insets, ...) and its status bar's frame; the "set=" values
+ *     with the ones they replaced; at 20 s MobileGestalt's ArtworkDeviceSubType, main-screen-* and a few more;
+ *   - 20, 60 and 180 s: the calls of each wrapped method.
+ * Only methods that take and give pointers and integers are wrapped; doubles and structs are listed and left alone.
  */
 #include <CoreFoundation/CoreFoundation.h>
 #include <dispatch/dispatch.h>
@@ -32,6 +44,7 @@
 #include <objc/runtime.h>
 #include <pthread.h>
 #include <stdarg.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -46,10 +59,18 @@
 #ifndef ARGS_PATH
 #define ARGS_PATH       "/var/sweet/sbar.args"
 #endif
+#ifndef STATE_PATH
+#define STATE_PATH      "/var/tmp/sweetsbar.state"
+#endif
+#define HEADER          "===== sweetsbar v2: "
 #define MAX_WRAPS       1500
 #define CALLS_LOGGED    6               /* calls logged for each wrapped method; the rest are only counted */
 #define LOG_LIMIT       (4u << 20)      /* bytes one SpringBoard may write to the file */
 #define CONSOLE_LIMIT   (64u << 10)     /* ... and to the console, when the file cannot be opened */
+#define MAX_SETS        16
+#define MAX_PROVIDERS   4               /* visual providers remembered (weakly) for the dumps */
+#define SAFE_AFTER      3               /* SpringBoards in a row that died young with the same sbar.args */
+#define YOUNG           60              /* seconds: a SpringBoard that lives this long was not killed by them */
 
 struct wrap {
 	SEL sel;
@@ -59,16 +80,40 @@ struct wrap {
 	char arg[4];                    /* argument types, one letter each */
 	unsigned nargs;
 	int force;                      /* gives a Class and is named *isualProvider* */
+	int watch;                      /* -[_UIStatusBar visualProvider]: its results are remembered */
 	IMP orig;
 	uint32_t calls;
 };
 
+struct pair { double a, b; };           /* CGSize, CGPoint: d0-d1 */
+struct quad { double a, b, c, d; };     /* CGRect, UIEdgeInsets, NSDirectionalEdgeInsets: d0-d3 */
+
+struct setting {
+	char cls[128], sel[96], text[64];
+	double value[2];
+	unsigned nvalues;
+	/* filled when applied */
+	Class target;                   /* the class, never the metaclass */
+	char kind;                      /* '+' or '-' */
+	char ret;                       /* 'd', 'B', 'q', 'Q', 'i', 'I', or 'p' for a pair */
+	IMP before;                     /* what the method was (own) or what the class inherited */
+};
+
 static struct wrap wraps[MAX_WRAPS];
 static unsigned nwraps;
+static struct setting settings[MAX_SETS];
+static unsigned nsettings;
 static int log_fd = -1;
+static int listing;                     /* 1: the log was new or v1's: list the classes this time */
 static uint64_t log_bytes, log_limit = LOG_LIMIT;
 static struct timespec started;
 static Class forced;
+static uint32_t args_hash;              /* FNV-1a of sbar.args; 0 without one */
+static int safe;
+static id providers[MAX_PROVIDERS];     /* weak: only through store_weak and objc_loadWeak */
+static id last_provider;                /* compared, never messaged */
+static unsigned next_provider;
+static id (*store_weak)(id *, id);      /* objc_storeWeakOrNil: nil for an object being deallocated */
 static __thread int t_depth;            /* wrapped calls under way on this thread (indent) */
 static __thread int t_busy;             /* > 0 while this library reads objects itself: nothing logged */
 
@@ -124,7 +169,7 @@ say(const char *format, ...)
 	}
 }
 
-/* line ends and runs of spaces become one space (NSDictionary's description is indented over many lines) */
+/* line ends and runs of spaces become one space (a screen's description can span lines) */
 static void
 squeeze(char *text)
 {
@@ -145,7 +190,7 @@ squeeze(char *text)
 static int
 is_a(id object, const char *class_name)
 {
-	Class target = objc_getClass(class_name);
+	Class target = (Class)objc_getClass(class_name);
 
 	for (Class c = object_getClass(object); c != Nil && target != Nil; c = class_getSuperclass(c)) {
 		if (c == target) {
@@ -155,11 +200,26 @@ is_a(id object, const char *class_name)
 	return 0;
 }
 
-static void
-describe_object(char *out, size_t size, id object)
+/* a message without arguments that gives an object, sent only if the class answers it */
+static id
+send(id object, const char *name)
 {
-	static const char *const readable[] = { "NSString", "NSNumber", "NSValue", "NSDictionary", "NSArray", "NSSet",
-		"NSNull", "UIScreen", "UITraitCollection" };
+	SEL sel = sel_registerName(name);
+
+	if (object == nil || !class_respondsToSelector(object_getClass(object), sel)) {
+		return nil;
+	}
+	return ((id (*)(id, SEL))objc_msgSend)(object, sel);
+}
+
+/*
+ * Strings, numbers, NSNull and screens are read; any other object is its class name and address. Leaf classes only:
+ * their -description never describes other objects.
+ */
+static void
+describe_leaf(char *out, size_t size, id object)
+{
+	static const char *const readable[] = { "NSNumber", "NSValue", "NSNull", "UIScreen" };
 
 	if (object == nil) {
 		snprintf(out, size, "nil");
@@ -169,9 +229,18 @@ describe_object(char *out, size_t size, id object)
 		snprintf(out, size, "class %s", class_getName((Class)object));
 		return;
 	}
+	if (is_a(object, "NSString")) {
+		SEL sel = sel_registerName("UTF8String");
+		const char *utf8 = class_respondsToSelector(object_getClass(object), sel) ?
+		    ((const char *(*)(id, SEL))objc_msgSend)(object, sel) : NULL;
+
+		snprintf(out, size, "\"%s\"", utf8 != NULL ? utf8 : "?");
+		squeeze(out);
+		return;
+	}
 	for (unsigned i = 0; i < sizeof(readable) / sizeof(readable[0]); i++) {
 		if (is_a(object, readable[i])) {
-			id text = ((id (*)(id, SEL))objc_msgSend)(object, sel_registerName("description"));
+			id text = send(object, "description");
 			const char *utf8 = text != nil ?
 			    ((const char *(*)(id, SEL))objc_msgSend)(text, sel_registerName("UTF8String")) : NULL;
 
@@ -181,6 +250,52 @@ describe_object(char *out, size_t size, id object)
 		}
 	}
 	snprintf(out, size, "<%s %p>", object_getClassName(object), (void *)object);
+}
+
+/* class, count and the first keys (with their values' leaf form) or items: never the collection's -description */
+static void
+describe_collection(char *out, size_t size, id object, int dictionary)
+{
+	SEL count_sel = sel_registerName("count"), index_sel = sel_registerName("objectAtIndex:");
+	SEL key_sel = sel_registerName("objectForKey:");
+	Class cls = object_getClass(object);
+	unsigned long count = class_respondsToSelector(cls, count_sel) ?
+	    ((unsigned long (*)(id, SEL))objc_msgSend)(object, count_sel) : 0;
+	id list = dictionary ? send(object, "allKeys") : is_a(object, "NSArray") ? object : send(object, "allObjects");
+	size_t used = 0;
+	char one[160], two[160];
+
+	append(out, size, &used, "<%s %lu", object_getClassName(object), count);
+	if (list != nil && class_respondsToSelector(object_getClass(list), index_sel)) {
+		for (unsigned long i = 0; i < count && i < 8; i++) {
+			id item = ((id (*)(id, SEL, unsigned long))objc_msgSend)(list, index_sel, i);
+
+			describe_leaf(one, sizeof(one), item);
+			if (dictionary && class_respondsToSelector(cls, key_sel)) {
+				describe_leaf(two, sizeof(two), ((id (*)(id, SEL, id))objc_msgSend)(object, key_sel, item));
+				append(out, size, &used, "%s %s=%s", i > 0 ? "," : ":", one, two);
+			} else {
+				append(out, size, &used, "%s %s", i > 0 ? "," : ":", one);
+			}
+		}
+	}
+	append(out, size, &used, "%s>", count > 8 ? ", ..." : "");
+}
+
+static void
+describe_object(char *out, size_t size, id object)
+{
+	if (object != nil && !object_isClass(object)) {
+		if (is_a(object, "NSDictionary")) {
+			describe_collection(out, size, object, 1);
+			return;
+		}
+		if (is_a(object, "NSArray") || is_a(object, "NSSet") || is_a(object, "NSOrderedSet")) {
+			describe_collection(out, size, object, 0);
+			return;
+		}
+	}
+	describe_leaf(out, size, object);
 }
 
 static void
@@ -243,55 +358,103 @@ letter(const char *type)
 	return type != NULL ? *type : '\0';
 }
 
+/* the logging of a call is kept out of wrapped(), so that a call that is not logged costs little stack */
+static void __attribute__((noinline))
+log_call(const struct wrap *w, id self, const uintptr_t *args, uint32_t n)
+{
+	char text[1600], one[500];
+	size_t used = 0;
+
+	t_busy++;
+	append(text, sizeof(text), &used, "%c[%s %s]", w->kind, w->holder, sel_getName(w->sel));
+	if (w->kind == '+' && strcmp(class_getName((Class)self), w->holder) != 0) {
+		append(text, sizeof(text), &used, " on %s", class_getName((Class)self));
+	} else if (w->kind == '-') {
+		append(text, sizeof(text), &used, " on <%s %p>", object_getClassName(self), (void *)self);
+	}
+	append(text, sizeof(text), &used, " (");
+	for (unsigned i = 0; i < w->nargs; i++) {
+		describe(one, sizeof(one), w->arg[i], args[i]);
+		append(text, sizeof(text), &used, "%s%s", i > 0 ? ", " : "", one);
+	}
+	append(text, sizeof(text), &used, ") #%u", n);
+	t_busy--;
+	say("%s", text);
+}
+
+static void __attribute__((noinline))
+log_result(const struct wrap *w, uintptr_t result, uint32_t n)
+{
+	char one[500];
+
+	t_busy++;
+	if (w->ret == 'v') {
+		snprintf(one, sizeof(one), "void");
+	} else {
+		describe(one, sizeof(one), w->ret, result);
+	}
+	t_busy--;
+	say("  -> %s   (%c[%s %s] #%u)", one, w->kind, w->holder, sel_getName(w->sel), n);
+}
+
+static void __attribute__((noinline))
+log_force(const struct wrap *w, uintptr_t result)
+{
+	static uint32_t changes;
+
+	if (__atomic_add_fetch(&changes, 1, __ATOMIC_RELAXED) <= 50) {
+		say("force: %c[%s %s] gave %s, gives %s", w->kind, w->holder, sel_getName(w->sel),
+		    result != 0 ? class_getName((Class)result) : "Nil", class_getName(forced));
+	}
+}
+
+/* -[_UIStatusBar visualProvider] gave this: remember it weakly for the dumps (the main thread asks, in practice) */
+static void __attribute__((noinline))
+note_provider(id provider)
+{
+	static uint32_t notes;
+
+	if (store_weak == NULL || provider == last_provider) {
+		return;
+	}
+	last_provider = provider;
+	for (unsigned i = 0; i < MAX_PROVIDERS; i++) {
+		if (providers[i] == provider) {
+			return;
+		}
+	}
+	store_weak(&providers[next_provider], provider);
+	next_provider = (next_provider + 1) % MAX_PROVIDERS;
+	if (__atomic_add_fetch(&notes, 1, __ATOMIC_RELAXED) <= 20) {
+		say("provider: <%s %p> in use", object_getClassName(provider), (void *)provider);
+	}
+}
+
 static uintptr_t
 wrapped(struct wrap *w, id self, uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3)
 {
-	const uintptr_t args[4] = { a0, a1, a2, a3 };
 	uint32_t n = __atomic_add_fetch(&w->calls, 1, __ATOMIC_RELAXED);
 	int logged = n <= CALLS_LOGGED && t_busy == 0 && log_fd >= 0;
-	char text[1600], one[500];
-	size_t used = 0;
 	uintptr_t result;
 
 	if (logged) {
-		t_busy++;
-		append(text, sizeof(text), &used, "%c[%s %s]", w->kind, w->holder, sel_getName(w->sel));
-		if (w->kind == '+' && strcmp(class_getName((Class)self), w->holder) != 0) {
-			append(text, sizeof(text), &used, " on %s", class_getName((Class)self));
-		} else if (w->kind == '-') {
-			append(text, sizeof(text), &used, " on <%s %p>", object_getClassName(self), (void *)self);
-		}
-		append(text, sizeof(text), &used, " (");
-		for (unsigned i = 0; i < w->nargs; i++) {
-			describe(one, sizeof(one), w->arg[i], args[i]);
-			append(text, sizeof(text), &used, "%s%s", i > 0 ? ", " : "", one);
-		}
-		append(text, sizeof(text), &used, ") #%u", n);
-		t_busy--;
-		say("%s", text);
+		const uintptr_t args[4] = { a0, a1, a2, a3 };
+
+		log_call(w, self, args, n);
 	}
 	t_depth++;
 	result = ((uintptr_t (*)(id, SEL, uintptr_t, uintptr_t, uintptr_t, uintptr_t))w->orig)(self, w->sel, a0, a1, a2,
 	    a3);
 	t_depth--;
 	if (w->force && forced != Nil && result != (uintptr_t)forced) {
-		static uint32_t changes;
-
-		if (__atomic_add_fetch(&changes, 1, __ATOMIC_RELAXED) <= 50) {
-			say("force: %c[%s %s] gave %s, gives %s", w->kind, w->holder, sel_getName(w->sel),
-			    result != 0 ? class_getName((Class)result) : "Nil", class_getName(forced));
-		}
+		log_force(w, result);
 		result = (uintptr_t)forced;
 	}
+	if (w->watch && result != 0) {
+		note_provider((id)result);
+	}
 	if (logged) {
-		t_busy++;
-		if (w->ret == 'v') {
-			snprintf(one, sizeof(one), "void");
-		} else {
-			describe(one, sizeof(one), w->ret, result);
-		}
-		t_busy--;
-		say("  -> %s   (%c[%s %s] #%u)", one, w->kind, w->holder, sel_getName(w->sel), n);
+		log_result(w, result, n);
 	}
 	return result;
 }
@@ -353,6 +516,8 @@ wrap(Method method, const char *holder, char kind, int named)
 	w->holder = holder;
 	w->kind = kind;
 	w->force = named && w->ret == '#';
+	w->watch = kind == '-' && w->ret == '@' && strcmp(name, "visualProvider") == 0 &&
+	    strcmp(holder, "_UIStatusBar") == 0;
 	w->orig = method_getImplementation(method);     /* before the swap: a call in between finds it */
 	nwraps++;
 	{
@@ -369,6 +534,7 @@ wrap(Method method, const char *holder, char kind, int named)
 static void
 look_at_class(Class cls, const char *image)
 {
+	static const char *const provider_too[] = { "init", "setupInContainerView:" };
 	const char *name = class_getName(cls);
 	const char *image_name = strrchr(image, '/') != NULL ? strrchr(image, '/') + 1 : image;
 	int provider = strstr(name, "StatusBarVisualProvider") != NULL;
@@ -377,7 +543,7 @@ look_at_class(Class cls, const char *image)
 	char names[200];
 	size_t used = 0;
 
-	if (provider) {
+	if (provider && listing) {
 		Class parent = class_getSuperclass(cls);
 
 		say("class %s : %s (%s)", name, parent != Nil ? class_getName(parent) : "-", image_name);
@@ -391,6 +557,9 @@ look_at_class(Class cls, const char *image)
 		if (provider || named) {
 			const char *how = wrap(methods[i], name, '+', named);
 
+			if (!listing) {
+				continue;
+			}
 			if (provider) {
 				say("  +%s  %s  %s", sel, types != NULL ? types : "?", how);
 			} else {
@@ -400,20 +569,26 @@ look_at_class(Class cls, const char *image)
 	}
 	free(methods);
 	methods = class_copyMethodList(cls, &count);
-	if (provider) {
+	if (provider && listing) {
 		say("  %u instance methods:", count);
 	}
 	names[0] = '\0';
 	for (unsigned i = 0; i < count; i++) {
 		const char *sel = sel_getName(method_getName(methods[i]));
 		const char *types = method_getTypeEncoding(methods[i]);
+		int also = 0;
 
-		if (strstr(sel, "isualProvider") != NULL) {
-			const char *how = wrap(methods[i], name, '-', 1);
+		for (unsigned k = 0; provider && k < sizeof(provider_too) / sizeof(provider_too[0]); k++) {
+			also |= strcmp(sel, provider_too[k]) == 0;
+		}
+		if (strstr(sel, "isualProvider") != NULL || also) {
+			const char *how = wrap(methods[i], name, '-', !also);
 
-			say("%s%s (%s): -%s  %s  %s", provider ? "  " : "", name, image_name, sel,
-			    types != NULL ? types : "?", how);
-		} else if (provider) {
+			if (listing) {
+				say("%s%s (%s): -%s  %s  %s", provider ? "  " : "", name, image_name, sel,
+				    types != NULL ? types : "?", how);
+			}
+		} else if (provider && listing) {
 			if (used > 0 && used + strlen(sel) + 1 > 180) {
 				say("    %s", names);
 				used = 0;
@@ -459,7 +634,7 @@ scan(void)
 			if (strncmp(names[k], "_Tt", 3) == 0 || strstr(names[k], "StatusBar") == NULL) {
 				continue;
 			}
-			cls = objc_getClass(names[k]);
+			cls = (Class)objc_getClass(names[k]);
 			if (cls != Nil) {
 				look_at_class(cls, path);
 				classes++;
@@ -468,19 +643,45 @@ scan(void)
 		free(names);
 	}
 	for (unsigned i = 0; i < sizeof(also) / sizeof(also[0]); i++) {
-		Class cls = objc_getClass(also[i]);
+		Class cls = (Class)objc_getClass(also[i]);
 
 		if (cls != Nil) {
 			look_at_class(cls, class_getImageName(cls) != NULL ? class_getImageName(cls) : "?");
 		}
 	}
-	say("looked at %u classes named *StatusBar* in %u images, wrapped %u methods", classes, images, nwraps);
+	say("looked at %u classes named *StatusBar* in %u images, wrapped %u methods%s", classes, images, nwraps,
+	    listing ? "" : " (listed in the first run after v1's log)");
+}
+
+/* "720" or "100,30" */
+static int
+parse_values(const char *text, double *values, unsigned *count)
+{
+	char *end;
+
+	*count = 0;
+	while (*count < 2) {
+		values[*count] = strtod(text, &end);
+		if (end == text) {
+			return 0;
+		}
+		(*count)++;
+		end += strspn(end, " \t");
+		if (*end == '\0') {
+			return 1;
+		}
+		if (*end != ',') {
+			return 0;
+		}
+		text = end + 1;
+	}
+	return 0;
 }
 
 static void
 read_args(void)
 {
-	char text[512], *line, *next = NULL;
+	char text[4096], *line, *next = NULL;
 	int fd = open(ARGS_PATH, O_RDONLY | O_CLOEXEC);
 	ssize_t got;
 
@@ -491,24 +692,212 @@ read_args(void)
 	got = read(fd, text, sizeof(text) - 1);
 	close(fd);
 	text[got > 0 ? got : 0] = '\0';
+	args_hash = 2166136261u;
+	for (const char *c = text; *c != '\0'; c++) {
+		args_hash = (args_hash ^ (unsigned char)*c) * 16777619u;
+	}
+	args_hash |= 1;                 /* never 0, the value for "no file" */
 	for (line = strtok_r(text, "\r\n", &next); line != NULL; line = strtok_r(NULL, "\r\n", &next)) {
 		line += strspn(line, " \t");
+		line[strcspn(line, "#")] = '\0';
+		for (size_t n = strlen(line); n > 0 && (line[n - 1] == ' ' || line[n - 1] == '\t'); n--) {
+			line[n - 1] = '\0';
+		}
+		if (*line == '\0') {
+			continue;
+		}
 		if (strncmp(line, "force=", 6) == 0) {
-			line[strcspn(line, " \t#")] = '\0';
-			forced = strstr(line + 6, "StatusBarVisualProvider") != NULL ? objc_getClass(line + 6) : Nil;
-			say("args: %s: %s", line, forced != Nil ? "forced from now on" :
-			    "no such *StatusBarVisualProvider* class, nothing forced");
-		} else if (*line != '\0' && *line != '#') {
+			Class cls = strstr(line + 6, "StatusBarVisualProvider") != NULL ? (Class)objc_getClass(line + 6) : Nil;
+
+			if (cls != Nil) {
+				forced = cls;
+			}
+			say("args: %s: %s", line, cls != Nil ? "forced from now on" :
+			    "no such *StatusBarVisualProvider* class, line left out");
+		} else if (strncmp(line, "set=", 4) == 0) {
+			struct setting *s = &settings[nsettings];
+			char *dot = strchr(line + 4, '.'), *equal = dot != NULL ? strchr(dot, '=') : NULL;
+
+			if (nsettings >= MAX_SETS || dot == NULL || equal == NULL || (size_t)(dot - line - 4) >= sizeof(s->cls) ||
+			    (size_t)(equal - dot - 1) >= sizeof(s->sel) || strlen(equal + 1) >= sizeof(s->text)) {
+				say("args: \"%s\" not understood (set=CLASS.SELECTOR=VALUE, at most %d)", line, MAX_SETS);
+				continue;
+			}
+			memset(s, 0, sizeof(*s));
+			memcpy(s->cls, line + 4, (size_t)(dot - line - 4));
+			memcpy(s->sel, dot + 1, (size_t)(equal - dot - 1));
+			snprintf(s->text, sizeof(s->text), "%s", equal + 1);
+			if (strstr(s->cls, "StatusBar") == NULL || !parse_values(s->text, s->value, &s->nvalues)) {
+				say("args: \"%s\" not understood (a *StatusBar* class; a number, or W,H)", line);
+				continue;
+			}
+			say("args: %s", line);
+			nsettings++;
+		} else {
 			say("args: \"%s\" not understood", line);
 		}
 	}
 }
 
-struct quad { double a, b, c, d; };     /* CGRect, UIEdgeInsets: returned in d0-d3 */
-struct pair { double a, b; };           /* CGSize, CGPoint: d0-d1 */
+/* one line, "fails N args HASH": how many SpringBoards in a row died before YOUNG s with the sbar.args of that hash */
+static void
+read_state(unsigned *fails, uint32_t *hash)
+{
+	char text[64];
+	int fd = open(STATE_PATH, O_RDONLY | O_CLOEXEC);
+	ssize_t got = fd >= 0 ? read(fd, text, sizeof(text) - 1) : -1;
+
+	if (fd >= 0) {
+		close(fd);
+	}
+	*fails = 0;
+	*hash = 0;
+	text[got > 0 ? got : 0] = '\0';
+	if (sscanf(text, "fails %u args %x", fails, hash) != 2) {
+		*fails = 0;
+		*hash = 0;
+	}
+}
 
 static void
-say_property(id object, const char *label, const char *name)
+write_state(unsigned fails)
+{
+	char text[64];
+	int fd = open(STATE_PATH, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+	int n = snprintf(text, sizeof(text), "fails %u args %08x\n", fails, args_hash);
+
+	if (fd < 0) {
+		say("state: cannot write %s (errno %d)", STATE_PATH, errno);
+		return;
+	}
+	(void)fchmod(fd, 0666);
+	(void)write(fd, text, (size_t)n);
+	close(fd);
+}
+
+static void
+check_safe(void)
+{
+	unsigned fails;
+	uint32_t hash;
+
+	if (forced == Nil && nsettings == 0) {
+		return;
+	}
+	read_state(&fails, &hash);
+	if (hash != args_hash) {
+		fails = 0;
+	}
+	if (fails >= SAFE_AFTER) {
+		safe = 1;
+		say("SAFE MODE: the last %u SpringBoards died within %d s with this sbar.args: nothing forced or set until "
+		    "sbar.args changes (%s)", fails, YOUNG, STATE_PATH);
+		forced = Nil;
+		nsettings = 0;
+		return;
+	}
+	say("state: %u SpringBoards in a row died young with this sbar.args (safe mode at %d)", fails, SAFE_AFTER);
+	write_state(fails + 1);
+}
+
+static int
+own_method(Class holder, Method method)
+{
+	unsigned count = 0;
+	Method *methods = class_copyMethodList(holder, &count);
+	int own = 0;
+
+	for (unsigned i = 0; i < count && !own; i++) {
+		own = methods[i] == method;
+	}
+	free(methods);
+	return own;
+}
+
+static void
+apply_settings(void)
+{
+	for (unsigned i = 0; i < nsettings; i++) {
+		struct setting *s = &settings[i];
+		Class cls = (Class)objc_getClass(s->cls), holder;
+		SEL sel = sel_registerName(s->sel);
+		Method method = NULL;
+		char *type;
+		IMP imp = NULL;
+		int own;
+
+		if (cls == Nil) {
+			say("set: no class %s", s->cls);
+			continue;
+		}
+		holder = object_getClass((id)cls);
+		method = class_getInstanceMethod(holder, sel);
+		s->kind = '+';
+		if (method == NULL) {
+			holder = cls;
+			method = class_getInstanceMethod(holder, sel);
+			s->kind = '-';
+		}
+		if (method == NULL || method_getNumberOfArguments(method) != 2) {
+			say("set: %s has no method %s without arguments", s->cls, s->sel);
+			continue;
+		}
+		type = method_copyReturnType(method);
+		s->ret = letter(type);
+		if (strncmp(type, "{CGSize=dd}", 11) == 0 || strncmp(type, "{CGPoint=dd}", 12) == 0) {
+			s->ret = 'p';
+		}
+		if (s->ret == 'p' && s->nvalues == 2) {
+			struct pair value = { s->value[0], s->value[1] };
+
+			imp = imp_implementationWithBlock((id)(void *)^struct pair (id self) {
+				(void)self;
+				return value;
+			});
+		} else if (s->ret == 'd' && s->nvalues == 1) {
+			double value = s->value[0];
+
+			imp = imp_implementationWithBlock((id)(void *)^double (id self) {
+				(void)self;
+				return value;
+			});
+		} else if (s->ret == 'B' && s->nvalues == 1) {
+			bool value = s->value[0] != 0;
+
+			imp = imp_implementationWithBlock((id)(void *)^bool (id self) {
+				(void)self;
+				return value;
+			});
+		} else if (strchr("qQiIlL", s->ret) != NULL && s->ret != '\0' && s->nvalues == 1) {
+			long long value = (long long)s->value[0];
+
+			imp = imp_implementationWithBlock((id)(void *)^long long (id self) {
+				(void)self;
+				return value;
+			});
+		}
+		if (imp == NULL) {
+			say("set: %c[%s %s] gives %s: \"%s\" does not fit (a number for d, B, q; W,H for CGSize, CGPoint)",
+			    s->kind, s->cls, s->sel, type, s->text);
+			free(type);
+			continue;
+		}
+		own = own_method(holder, method);
+		s->target = cls;
+		if (own) {
+			s->before = method_setImplementation(method, imp);
+		} else {
+			s->before = method_getImplementation(method);
+			class_addMethod(holder, sel, imp, method_getTypeEncoding(method));
+		}
+		say("set: %c[%s %s] (%s) gives %s from now on (%s)", s->kind, s->cls, s->sel, type, s->text,
+		    own ? "its own method, replaced" : "inherited, added to the class");
+		free(type);
+	}
+}
+
+static void
+say_property(id object, const char *label, const char *name, int quiet)
 {
 	SEL sel = sel_registerName(name);
 	Method method = object != nil ? class_getInstanceMethod(object_getClass(object), sel) : NULL;
@@ -516,12 +905,15 @@ say_property(id object, const char *label, const char *name)
 	char kind;
 
 	if (method == NULL || method_getNumberOfArguments(method) != 2) {
-		say("%s.%s: not there", label, name);
+		if (!quiet) {
+			say("%s.%s: not there", label, name);
+		}
 		return;
 	}
 	type = method_copyReturnType(method);
 	kind = letter(type);
-	if (strncmp(type, "{CGRect=", 8) == 0 || strncmp(type, "{UIEdgeInsets=", 14) == 0) {
+	if (strncmp(type, "{CGRect=", 8) == 0 || strncmp(type, "{UIEdgeInsets=", 14) == 0 ||
+	    strncmp(type, "{NSDirectionalEdgeInsets=", 25) == 0) {
 		struct quad q = ((struct quad (*)(id, SEL))objc_msgSend)(object, sel);
 
 		say("%s.%s = %g %g %g %g", label, name, q.a, q.b, q.c, q.d);
@@ -549,7 +941,7 @@ screen_dump(void *context)
 	static const char *const properties[] = { "bounds", "nativeBounds", "scale", "nativeScale", "_referenceBounds",
 		"_nativeDisplayBounds", "_unjailedReferenceBounds", "_peripheryInsets", "_displayCornerRadius",
 		"_isEmbeddedScreen", "_userInterfaceIdiom", "_artworkSubtype", "_screenType" };
-	Class screen_class = objc_getClass("UIScreen");
+	Class screen_class = (Class)objc_getClass("UIScreen");
 	id screen;
 
 	t_busy++;
@@ -557,9 +949,97 @@ screen_dump(void *context)
 	screen = screen_class != Nil ?
 	    ((id (*)(id, SEL))objc_msgSend)((id)screen_class, sel_registerName("mainScreen")) : nil;
 	for (unsigned i = 0; i < sizeof(properties) / sizeof(properties[0]); i++) {
-		say_property(screen, "screen", properties[i]);
+		say_property(screen, "screen", properties[i], 0);
 	}
 	t_busy--;
+}
+
+/* on the main queue: the providers seen, their constants and geometry, their status bars; the "set=" values */
+static void
+provider_dump(void *context)
+{
+	static const char *const constants[] = { "height", "nativeDisplayWidth", "referenceScreenScale", "notchSize",
+		"baseFontSize", "expandedFontSize", "pillFontSize", "expandedPillFontSize", "LTEAPlusFontSize",
+		"leadingCenteringOffset", "trailingCenteringOffset", "pillCenteringOffset",
+		"trailingEdgeInsetLeadingAdjustment", "additionalBottomLeadingMargin", "expandedEdgeInset",
+		"leadingSmallPillSpacing", "cornerRadius", "scalesWithScreenNativeScale",
+		"requiresIterativeOverflowLayout", "showsLargeBatteryChargingAnimation", "shrinksSingleCharacterTypes" };
+	static const char *const geometry[] = { "referenceWidth", "nativeDisplayWidth", "notchSize", "notchRect",
+		"leadingCenteringEdgeInset", "trailingCenteringEdgeInset", "pillCenteringEdgeInset", "leadingEdgeInsets",
+		"trailingEdgeInsets", "expandedEdgeInsets", "itemSpacing", "leadingItemSpacing", "regionSpacing", "pillSize",
+		"smallPillSize", "expandedPillSize", "normalIconScale", "normalIconSize", "expandedIconScale",
+		"expandedIconSize", "baselineBottomInset", "bottomLeadingWidth", "bottomLeadingBaseline", "bottomLeadingSpace",
+		"bottomLeadingTopOffset", "leadingPillInset", "leadingPillSpacing", "leadingSmallPillSpacing",
+		"lowerExpandedBaselineOffset", "cornerRadius", "expanded", "onLockScreen" };
+	static const char *const bar_properties[] = { "frame", "bounds", "intrinsicContentSize", "style", "mode",
+		"orientation", "window", "regions" };
+	unsigned seen = 0;
+	char value[700];
+
+	t_busy++;
+	say("----- %ld s: visual providers in use", (long)(intptr_t)context);
+	for (unsigned i = 0; i < MAX_PROVIDERS; i++) {
+		id provider = objc_loadWeak(&providers[i]);
+		id bar;
+		char label[160];
+
+		if (provider == nil) {
+			continue;
+		}
+		seen++;
+		snprintf(label, sizeof(label), "+%s", object_getClassName(provider));
+		say("provider <%s %p>", object_getClassName(provider), (void *)provider);
+		for (unsigned k = 0; k < sizeof(constants) / sizeof(constants[0]); k++) {
+			say_property((id)object_getClass(provider), label, constants[k], 1);
+		}
+		for (unsigned k = 0; k < sizeof(geometry) / sizeof(geometry[0]); k++) {
+			say_property(provider, "  provider", geometry[k], 1);
+		}
+		bar = send(provider, "statusBar");
+		say("  provider.statusBar = <%s %p>", bar != nil ? object_getClassName(bar) : "nil", (void *)bar);
+		for (unsigned k = 0; bar != nil && k < sizeof(bar_properties) / sizeof(bar_properties[0]); k++) {
+			say_property(bar, "  bar", bar_properties[k], 1);
+		}
+	}
+	if (seen == 0) {
+		say("no visual provider in use seen (-[_UIStatusBar visualProvider] %s)",
+		    store_weak != NULL ? "gave none that is still there" : "not followed: no objc_storeWeakOrNil");
+	}
+	for (unsigned i = 0; i < nsettings; i++) {
+		const struct setting *s = &settings[i];
+
+		if (s->target == Nil) {
+			continue;
+		}
+		if (s->kind == '-') {
+			say("set: -[%s %s] gives %s (an instance method: see the providers above)", s->cls, s->sel, s->text);
+		} else if (s->ret == 'p') {
+			struct pair now = ((struct pair (*)(id, SEL))objc_msgSend)((id)s->target, sel_registerName(s->sel));
+			struct pair was = ((struct pair (*)(id, SEL))s->before)((id)s->target, sel_registerName(s->sel));
+
+			say("set: +[%s %s] = %g %g, was %g %g", s->cls, s->sel, now.a, now.b, was.a, was.b);
+		} else if (s->ret == 'd') {
+			double now = ((double (*)(id, SEL))objc_msgSend)((id)s->target, sel_registerName(s->sel));
+			double was = ((double (*)(id, SEL))s->before)((id)s->target, sel_registerName(s->sel));
+
+			say("set: +[%s %s] = %g, was %g", s->cls, s->sel, now, was);
+		} else {
+			snprintf(value, sizeof(value), "%s", s->text);
+			say("set: +[%s %s] = %s", s->cls, s->sel, value);
+		}
+	}
+	t_busy--;
+}
+
+static void
+main_dump(void *context)
+{
+	screen_dump(context);
+	provider_dump(context);
+	if ((intptr_t)context >= YOUNG && !safe && (forced != Nil || nsettings > 0)) {
+		write_state(0);
+		say("state: alive after %d s with this sbar.args, count back to 0", YOUNG);
+	}
 }
 
 /* in the background: MobileGestalt may ask its server */
@@ -618,6 +1098,27 @@ later(unsigned seconds, dispatch_queue_t queue, dispatch_function_t work)
 	    (void *)(intptr_t)seconds, work);
 }
 
+/* the log of this version, emptied when it is v1's (or not ours): then this run lists the classes */
+static int
+open_log(void)
+{
+	char head[256];
+	ssize_t got;
+	int fd = open(LOG_PATH, O_RDWR | O_CREAT | O_APPEND | O_CLOEXEC, 0666);
+
+	if (fd < 0) {
+		return -1;
+	}
+	(void)fchmod(fd, 0666);
+	got = pread(fd, head, sizeof(head) - 1, 0);
+	head[got > 0 ? got : 0] = '\0';
+	if (strstr(head, HEADER) == NULL) {
+		(void)ftruncate(fd, 0);
+		listing = 1;
+	}
+	return fd;
+}
+
 __attribute__((constructor)) static void
 sweet_sbar(void)
 {
@@ -630,10 +1131,8 @@ sweet_sbar(void)
 		return;
 	}
 	clock_gettime(CLOCK_MONOTONIC, &started);
-	log_fd = open(LOG_PATH, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0666);
-	if (log_fd >= 0) {
-		(void)fchmod(log_fd, 0666);
-	} else {
+	log_fd = open_log();
+	if (log_fd < 0) {
 		/* the persistent console log (0047) still shows a little */
 		file_errno = errno;
 		log_fd = open("/dev/console", O_WRONLY | O_NOCTTY | O_CLOEXEC);
@@ -644,16 +1143,19 @@ sweet_sbar(void)
 	}
 	ctime_r(&now, when);
 	when[strcspn(when, "\n")] = '\0';
-	say("===== sweetsbar: %s[%d] uid %u, %s, DYLD_INSERT_LIBRARIES=%s", getprogname(), getpid(), (unsigned)getuid(),
-	    when, inserted != NULL ? inserted : "-");
+	say(HEADER "%s[%d] uid %u, %s, DYLD_INSERT_LIBRARIES=%s", getprogname(), getpid(), (unsigned)getuid(), when,
+	    inserted != NULL ? inserted : "-");
 	if (file_errno != 0) {
 		say("sweetsbar: cannot open %s (errno %d): console, %u KB at most", LOG_PATH, file_errno,
 		    CONSOLE_LIMIT >> 10);
 	}
+	store_weak = (id (*)(id *, id))dlsym(RTLD_DEFAULT, "objc_storeWeakOrNil");
 	read_args();
+	check_safe();
 	scan();
-	later(20, dispatch_get_main_queue(), screen_dump);
-	later(60, dispatch_get_main_queue(), screen_dump);
+	apply_settings();
+	later(20, dispatch_get_main_queue(), main_dump);
+	later(60, dispatch_get_main_queue(), main_dump);
 	later(20, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW, 0), gestalt_dump);
 	later(20, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW, 0), count_dump);
 	later(60, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW, 0), count_dump);

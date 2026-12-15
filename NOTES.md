@@ -4161,3 +4161,59 @@ shader-compile stutter).
   payload-metal22-720sb.
   Read: log-area "SWEET ENV: SpringBoard += DYLD_INSERT_LIBRARIES=..." and the sweetsbar.log section of the fetch.
   Way back if SpringBoard loops: boot payload-metal22-720.bin (no sweetenv: the dylib is never loaded).
+
+### 2026-12-16 00:20 — drop-sbar1 observed (air_fetch38, log-area38): the library came after SpringBoard
+- sbar built (drop-sbar1: sweetsbar.dylib 89072 bytes, arm64, minos 16.0, ad-hoc signed). sweetboot.log: "installed
+  /usr/local/lib/sweetsbar.dylib", generation 1797376210311, applied 23:10:40 UTC.
+- log-area38: "SWEET ENV: SpringBoard += DYLD_INSERT_LIBRARIES=/usr/local/lib/sweetsbar.dylib" once, then "exec
+  SpringBoard" (pid 26, never restarted) and only ~90 lines later "exec sweet-boot": SpringBoard starts before sweet-boot
+  installs a drop. No sweetsbar.log, no new SpringBoard crash: dyld skipped the missing inserted library silently (the
+  AMFI dyld policy 0xff of 0153 includes "allow failed library insertion").
+- Rule: a new file read by SpringBoard at launch (a library, /var/sweet/sbar.args) acts from the next boot, or in the
+  same boot only with a root.cmd "restart SpringBoard FILE" line (as drop-metal's abtest does; root.cmd is replaced
+  whole by a drop, so keep its other lines). Round: boot payload-metal22-720sb again, no new drop.
+
+### 2026-12-16 00:45 — sweetsbar v1 loaded (air_fetch39, log-area39): SpringBoard crash loop caused by v1; v2
+- Second boot with payload-metal22-720sb, no new drop: the library loaded this time (33 "===== sweetsbar:" headers in
+  the 1 MB tail of the log, 36 SpringBoard crashes) and SpringBoard never came up: black screen with the small white
+  progress bar (user).
+- Every run: class listing at 0.15 s; at ~0.97 s +[_UIStatusBarVisualProvider_iOS
+  visualProviderSubclassForScreen:visualProviderInfo:] (screen bounds 360x802, mode 720x1604, info nil) asks Phone,
+  Phone asks Split, all give Nil; then +[_UIStatusBarVisualProvider_Fallback scalesWithScreenNativeScale]: the Fallback
+  (the red rdar:45025538 bar) is what UIKit takes. At ~3.5 s -[_UIStatusBar _prepareVisualProviderIfNeeded] ->
+  visualProviderInfo nil -> +[Fallback requiresIterativeOverflowLayout] 0, then the crash.
+- Crash: SIGSEGV, fault address just below sp in the main thread's stack guard (stack overflow), same pc and lr
+  every time. Cause: v1 sent -description to collection arguments; the next wrapped call is
+  +[_UIStatusBarDisplayItemState setupRelationsBetweenDisplayItemStates:visualProvider:], whose dictionary of display
+  item states describes itself without end. The library's fault, not UIKit's.
+- Provider classes (UIKitCore, iOS 16.7): FixedSplit : Split : Phone : iOS; Split828, Split1080_Wide, Split1125,
+  Split1170(_Wide), Split1242, Split1284(_Wide) : FixedSplit; Split1080 : Split1125; DynamicSplit : Split; LegacyPhone
+  : Phone; Fallback : NSObject. Class constants (double, CGSize): nativeDisplayWidth, notchSize, height, baseFontSize,
+  leadingCenteringOffset, pillCenteringOffset, trailingEdgeInsetLeadingAdjustment, additionalBottomLeadingMargin, ...;
+  FixedSplit instance geometry: referenceWidth, notchRect, leading/trailing/pillCenteringEdgeInset,
+  leading/trailingEdgeInsets.
+- **sweetsbar v2** (tools/sweetsbar/sweetsbar.c, log header "===== sweetsbar v2: "):
+  - no -description except to NSNumber, NSValue, NSNull and UIScreen; strings by UTF8String; collections by class,
+    count and the first 8 keys or items (in that leaf form);
+  - call logging moved out of the wrapper (noinline): a call that is not logged costs little stack;
+  - force=CLASS as in v1 (a bad force line no longer cancels a good one); new set=CLASS.SELECTOR=VALUE for methods
+    without arguments of *StatusBar* classes (double, BOOL, integer, CGSize/CGPoint as "W,H"; an own method is
+    replaced, an inherited one is added to the class only);
+  - also wraps the providers' init and setupInContainerView:; remembers (weakly, objc_storeWeakOrNil, up to 4) the
+    providers -[_UIStatusBar visualProvider] gives, and at 20 and 60 s logs their class constants, their geometry,
+    their status bar's frame, and the set= values with the ones they replaced;
+  - safe mode: 3 SpringBoards in a row dead within 60 s with the same sbar.args (FNV-1a hash) -> nothing forced or
+    set until sbar.args changes (/var/tmp/sweetsbar.state, in the outbox);
+  - empties v1's log once and lists the classes only in that first run.
+  - Checked here: Linux harness (libobjc2; fake Foundation collections whose -description aborts or recurses; fake
+    UIKit chain iOS -> Phone -> Split -> Nil -> Fallback, FixedSplit and Split828 constants): force, set= on own,
+    inherited, instance, BOOL and CGSize methods, bad lines, safe mode after 3 early deaths and its end when the args
+    change, other programs untouched; ASan + UBSan clean. Built for iOS only by CI.
+- sbar.yml: drop drop-sbar2 = the dylib + var/sweet/sbar.args "force=_UIStatusBarVisualProvider_Split828" (input
+  args: lines separated by ";", "-" for no sbar.args, "# off" to stop forcing).
+- Why Split828: same @2 scale, ADT subtype 1792 (XR); a notch layout leaves the centre free for the punch-hole camera
+  (LegacyPhone would put the clock under it). If the layout is wrong at 360 pt: set= on Split828 (nativeDisplayWidth,
+  notchSize, leadingCenteringOffset, ...) in a new sbar.args, no build.
+- Round: upload, drop-sbar2 (from the push run), pack it from a NEW folder, boot payload-metal22-720sb. The first
+  SpringBoards of that boot still load v1 and crash until sweet-boot installs v2; the next one loads v2 with the force.
+  Way back: payload-metal22-720.bin (no sweetenv).
