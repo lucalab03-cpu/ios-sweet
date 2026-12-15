@@ -1,0 +1,109 @@
+Patch 0188 (air_fetch35): the MT6768 display path, read only, logged once at start.
+
+air_fetch35 (air26 build, air_passtime off): while the phone is used the GPU is busy 82 % of the time (median of 219
+"256 chains" windows, p90 98 %), 15.8 % of frames over 20 ms (GPU 40 %, commit late 38 %, our encoding 21 %).
+air_fetch34's air26 lines: the 720x1604 shadow pass (828x1792 -> panel, GPU linear filter, patch 0156 / metal10) is
+53 % of the measured pass time. Open Mapple (realme 8i, MT6781; MIT) scales in the display pipe instead: OVL0 ->
+RSZ0 -> RDMA0, the frame scanned out whole (MappleFramebuffer.cpp "mp_fb_rsz", MappleLetterbox.h), and their first
+step was a read-only mode. MT6768's blocks are elsewhere (RSZ0 0x14015000 vs 0x14008000, mutex 0x14016000) and its
+MMSYS routing registers are not known to us, so this patch only reads: every non-zero word of MMSYS_CONFIG, the
+mutex, RDMA0, OVL0's frame registers, SMI larb0's M4U port switches, and RSZ0 when its clock is on. Lines
+"SWEET DISP (0188)". Boot-arg sweetdispdump=0 off, 2 reads RSZ0 even with its clock gate set. Next (0189): the
+routing and the resizer from what these lines show, the frame copied unscaled into the 16 MB framebuffer
+reservation, and the driver's shadow pass off.
+
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index 4a0d326..2e1338c 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -179,6 +179,82 @@ sweet_ovl_layers(uint64_t fbPhys, uint64_t fbSize, uint32_t fbWidth, uint32_t fb
+ 	}
+ }
+ 
++/*
++ * Patch 0188: the display path, read only, once at start (the first step towards scaling 828x1792 -> 720x1604 in the
++ * display pipe's resizer instead of the GPU's shadow pass, as Open Mapple does on MT6781 with OVL0 -> RSZ0 -> RDMA0).
++ * Nothing is written. Logged ("SWEET DISP (0188)" lines): every non-zero word of MMSYS_CONFIG (routing MOUT/SEL,
++ * clock gates), of the mutex (which engines start together), of RDMA0, OVL0's frame registers, SMI larb0's per-port
++ * M4U switches (does the OVL read physical addresses or through the IOMMU) and RSZ0 itself -- the latter only when its
++ * clock is on (MMSYS_CG_CON0 bit 9 clear, as on MT6765, whose display blocks sit at the same addresses): a block
++ * without a clock may stall the bus when read. Device tree (lamu-info live.dts): mmsys_config 0x14000000, disp_ovl0
++ * 0x1400b000, disp_rdma0 0x1400d000, disp_rsz0 0x14015000, mm_mutex 0x14016000, smi_larb0 0x14003000, the framebuffer
++ * reservation 0x78200000 + 16 MB. Boot-arg sweetdispdump=0: off; 2: RSZ0 read even with its clock gate set.
++ */
++static void
++sweet_disp_dump_block(const char *name, uint64_t phys, uint32_t from, uint32_t to)
++{
++	IOMemoryDescriptor *md = IOMemoryDescriptor::withPhysicalAddress(phys, 0x1000, kIODirectionIn);
++	IOMemoryMap *map = md != NULL ? md->map(kIOMapInhibitCache | kIOMapReadOnly) : NULL;
++
++	if (map == NULL) {
++		IOLog("SWEET DISP (0188): %s at %#llx cannot be mapped\n", name, phys);
++		OSSafeReleaseNULL(md);
++		return;
++	}
++	const volatile uint32_t *r = (const volatile uint32_t *)map->getVirtualAddress();
++	unsigned shown = 0, zero = 0;
++
++	for (uint32_t off = from; off < to; off += 0x20) {
++		uint32_t v[8];
++		bool any = false;
++
++		for (unsigned i = 0; i < 8; i++) {
++			v[i] = r[(off + 4 * i) / 4];
++			any |= v[i] != 0;
++		}
++		if (!any) {
++			zero++;
++			continue;
++		}
++		IOLog("SWEET DISP (0188): %s +%#05x: %08x %08x %08x %08x %08x %08x %08x %08x\n", name, off, v[0], v[1], v[2],
++		    v[3], v[4], v[5], v[6], v[7]);
++		shown++;
++	}
++	IOLog("SWEET DISP (0188): %s %#llx +%#x..%#x: %u rows shown, %u all zero\n", name, phys, from, to, shown, zero);
++	map->release();
++	md->release();
++}
++
++static void
++sweet_disp_dump(void)
++{
++	uint32_t mode = 1;
++
++	PE_parse_boot_argn("sweetdispdump", &mode, sizeof(mode));
++	if (mode == 0) {
++		return;
++	}
++	sweet_disp_dump_block("mmsys", 0x14000000ULL, 0x000, 0x1000);
++	sweet_disp_dump_block("mutex", 0x14016000ULL, 0x000, 0x400);
++	sweet_disp_dump_block("ovl0", 0x1400b000ULL, 0x000, 0x60);
++	sweet_disp_dump_block("rdma0", 0x1400d000ULL, 0x000, 0x100);
++	sweet_disp_dump_block("larb0", 0x14003000ULL, 0x380, 0x400);
++
++	IOMemoryDescriptor *md = IOMemoryDescriptor::withPhysicalAddress(0x14000000ULL, 0x1000, kIODirectionIn);
++	IOMemoryMap *map = md != NULL ? md->map(kIOMapInhibitCache | kIOMapReadOnly) : NULL;
++	uint32_t cg0 = map != NULL ? ((const volatile uint32_t *)map->getVirtualAddress())[0x100 / 4] : 0xffffffffu;
++
++	OSSafeReleaseNULL(map);
++	OSSafeReleaseNULL(md);
++	if ((cg0 & (1u << 9)) == 0 || mode >= 2) {
++		IOLog("SWEET DISP (0188): MMSYS_CG_CON0 %#x: RSZ0's clock %s, reading it\n", cg0,
++		    (cg0 & (1u << 9)) ? "gated (read anyway: sweetdispdump=2)" : "on");
++		sweet_disp_dump_block("rsz0", 0x14015000ULL, 0x000, 0x100);
++	} else {
++		IOLog("SWEET DISP (0188): MMSYS_CG_CON0 %#x: RSZ0's clock gated (bit 9), RSZ0 not read\n", cg0);
++	}
++}
++
+ enum {
+ 	kSweetFBGetLayerDefaultSurface  = 3,
+ 	kSweetFBSwapBegin               = 4,
+@@ -455,6 +531,7 @@ AppleCLCD::start(IOService *provider)
+ 	    "vsync %s\n", fWidth, fHeight, fRowBytes, fPhys, fSurface->id, fLogicalW, fLogicalH,
+ 	    fScale ? "scaled" : "unscaled", fDotPitch, fVsyncOld ? "old layout" : "time, time, count");
+ 	sweet_ovl_layers(fPhys, (uint64_t)fRowBytes * fHeight, fWidth, fHeight, fRowBytes);
++	sweet_disp_dump();       /* 0188 */
+ 	tearFreeStart();
+ 	{
+ 		/*

@@ -4061,3 +4061,31 @@ shader-compile stutter).
   previous boot (pid 55, up to 1168 ms). Frames over 20 ms: 17.2 % vs 16.7 % on a stretch of similar length: no change.
   0 GPU faults, 0 resets. One boot only; cached pipelines may account for part.
 - air26: air_passtime=1, GPU time by kind of pass, to choose what to fix for the slow frames.
+
+### 2026-12-15 — air26 observed (air_fetch34 passtime on, air_fetch35 off); 0188 written (not built)
+- air_fetch34 (air_passtime=1, 97 windows): the 720x1604 shadow pass (our 828x1792 -> panel scale, 1 draw) 53 % of the
+  timed pass time, 1.83 ms a pass flush-to-fence; the 828x1792 PBGRAXm_A2Xhf composite 39 % (~16 draws, 1.35 ms); all
+  others < 3 % each. Floor of a timed pass (64x64) 0.35 ms. Passtime serialises the GPU: its own GPU-busy figures and
+  its slow-frame split (encoding inflated) are not usable.
+- air_fetch35 (new boot, passtime off; sweetair.log lines 5398- of the fetch's section, log-area35's 219 new "256
+  chains" windows): GPU busy median 82 %, p90 98 %, longest chain 8-10 ms; 0 faults, 0 resets. Frames over 20 ms
+  15.8 % (391/2469): GPU 157, commit late 149, our encoding 83. rwm perf while moving: 23-27 cb/s, ~75 draws/cb,
+  cpu 5-6 ms/cb. The GPU is the limit while moving: the shadow pass is the first thing to take off it.
+- Open Mapple (open-mapple.pages.dev, realme 8i MT6781 Mali-G57; xnu_kernel_mediatek_common MappleFramebuffer.cpp +
+  MappleLetterbox.h, MIT): direct scanout and "mp_fb_rsz" -- MMSYS routes OVL0 -> RSZ0 -> RDMA0 and RSZ0 scales the
+  frame onto the panel (MT6781: RSZ0 0x14008000, OVL0_MOUT_EN 0xf18, RSZ0_MOUT_EN 0xf1c, RSZ0_SEL_IN 0xf24,
+  RDMA0_SEL_IN 0xf28, mutex MOD bit 3 = RSZ0, RSZ regs ENABLE 0x0 / CON_1 0x4 / IN_IMAGE 0x10 / OUT_IMAGE 0x14 /
+  STEP_H 0x18 / STEP_V 0x1c / H_INT..V_SUB 0x20-0x2c / SHADOW_CTRL 0xf0, step in 1/32768 px). Mode 1 = read only first.
+  Their Metal driver was tried here on 2026-11-23 and parked (G52 faults); only the display part is new.
+- MT6768 (lamu live.dts): the display blocks at MT6765's addresses (OVL0 0x1400b000, OVL0_2L 0x1400c000, RDMA0
+  0x1400d000, RSZ0 0x14015000, mutex 0x14016000, MMSYS 0x14000000, larb0 0x14003000); framebuffer reservation
+  0x78200000 + 16 MB (two 828x1792 frames fit). Plan without new M4U mappings: copy the frame unscaled into the
+  reservation, OVL0 L0 828x1792 -> RSZ0 -> 720x1604 -> RDMA0; the driver stops drawing shadows.
+- **0188** (SweetFramebuffer.cpp, read only): "SWEET DISP (0188)" lines at start, every non-zero word of MMSYS_CONFIG,
+  mutex 0x000-0x3ff, OVL0 0x000-0x5f, RDMA0 0x000-0xff, larb0 0x380-0x3ff, RSZ0 0x000-0xff only if MMSYS_CG_CON0
+  bit 9 is clear (MT6765's RSZ0 gate; a gated block may stall the bus). Boot-arg sweetdispdump=0 off, 2 forces RSZ0.
+  Checked: applies after 0001-0187 (SweetFramebuffer.cpp rebuilt from its 29 patches); the new code syntax-checked
+  with stub headers. NOT built.
+- Round: upload 0188; xnu.yml by hand (macos-15-intel), cancel the push twin; payload-metal22 = repayload
+  payload-metal21 + kernel `--expect "SWEET DISP (0188)"`; boot it with drop-air26 and an empty air.args. Read the
+  log-area: the "SWEET DISP (0188)" lines. Way back: payload-metal21.
