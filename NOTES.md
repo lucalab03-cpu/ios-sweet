@@ -4217,3 +4217,58 @@ shader-compile stutter).
 - Round: upload, drop-sbar2 (from the push run), pack it from a NEW folder, boot payload-metal22-720sb. The first
   SpringBoards of that boot still load v1 and crash until sweet-boot installs v2; the next one loads v2 with the force.
   Way back: payload-metal22-720.bin (no sweetenv).
+
+### 2026-12-16 01:05 — drop-sbar2 observed (air_fetch40, log-area40): status bar fixed
+- One v1 SpringBoard crashed (2 "exec SpringBoard" in log-area40), then sweet-boot installed v2 + sbar.args and the
+  next SpringBoard (pid 250) loaded v2: "force: +[_UIStatusBarVisualProvider_Split
+  visualProviderSubclassForScreen:visualProviderInfo:] gave Nil, gives _UIStatusBarVisualProvider_Split828". Alive
+  over 95 s, no SAFE MODE, state back to 0 at 60 s. Every status bar SpringBoard made used Split828.
+- Main bar: _UIStatusBar 360x48 in UIStatusBarWindow. Split828 constants: height 48, nativeDisplayWidth 828, notchSize
+  227x32, leadingCenteringOffset -1.5; the instance scales them to the screen: referenceWidth 360, nativeDisplayWidth
+  720, notchSize 178.3x25.6, centering insets 39/40/41. Screen: _peripheryInsets 32 0 32 0, _displayCornerRadius 33.33,
+  _artworkSubtype 0, _screenType -1. MobileGestalt: ArtworkDeviceSubType nil, ArtworkTraits.ArtworkDeviceSubType 1792,
+  main-screen 828x1792 (stale), ProductType iPhone10,3.
+- The 8 air snapshots of the fetch (180x401) show the clock on the left and the battery on the right, no red bar.
+  User: the apps' bars are normal too (SpringBoard draws them). No set= needed.
+- MobileGestalt alone cannot do it: UIKit wants subtype AND resolution of a real iPhone (DynamicCow's "red bar fix"
+  also changes the resolution); 720x1604 is none. Keep the forcing library.
+- About says "iPhone X": intended (identity iPhone10,3 since 0059; the image is the iPhone X's 16.7.16, A11 plain
+  arm64; an A12+ identity would want arm64e).
+
+### 2026-12-16 01:45 — fetch40 read for the CPU side; air28 written (not built): GEM_CLOSE off the drawing thread
+- Correction: the "~26 fps when moving" of the last rounds was rwm perf cb/s over 10 s windows that hold the replay's
+  rests (26 fps was the metal2 era). The moving rate is the "air2: pace ... moving N fps" line (sweetmtl2.log):
+  fetch35-40 in the replay 54-59 fps, fetch40 by hand 47.6-49.3. sweetair.log and sweetmtl2.log hold several boots:
+  split them by "done at" (kernel clock).
+- fetch40 (720 native): 3049 frames, 340 late (11.2%): commit late 212, our encoding 81, GPU 39, the rest 8. Replay
+  windows 6-10% late, the two by hand 16-17%. CPU per frame ~12.5 ms on CPU 6 (display thread ~7 + sweet-air-display
+  ~5, both bound to the A75 by 0170; PRF and waitprof agree): ~60% ours (libsweet-air = Gallium panfrost + sweet-drm),
+  ~35% QuartzCore. Late frames: 11-16 passes, 90-112 draws, encoding 5-7 ms, GPU 9-13 ms.
+- sweetdrm-time.log: "render 0x9" (GEM_CLOSE on the display thread) 1-7 per 10 s in the replay, 53 by hand (84 ms,
+  longest 13.9 ms), 10-14 ms each: SweetMaliUserClient::freeBuffer (0135, still so in 0185) waits for the fences of the
+  chains that named the buffer (fLast when a chain named none) before it unmaps, so the frame waits for the frame
+  before it on the GPU. "others 0x9" 43-98 per 10 s. CREATE_BO on the render thread 31-75 per 10 s (by hand 126-177),
+  0.7 ms mean, longest 3-14 ms. The sampler (sweet-waitprof) suspends the display thread every 8 ms of running.
+- air28 (tools/panvk-ios/sweet-drm/sweet.drm.c): GEM_CLOSE's kernel call goes to a thread of its own
+  ("sweet-drm-close", QoS default), in order, as Linux's GEM_CLOSE never waits. This process's side (map_forget,
+  host_forget, the 'X' history line) stays on the caller's thread and drmIoctl returns at once. Until the call the
+  handle is still the kernel's, so no CREATE_BO or IMPORT_HOST can get its number (both take a free slot). Queue of 256
+  (the kernel has 4096 handles); full, or no thread: the caller closes, as before. Off (every close on the caller's
+  thread): /var/sweet/drm-syncclose, SWEET_DRM_SYNCCLOSE=1, or the abtest token "syncclose".
+  sweetdrm-time.log: "air28: GEM_CLOSE on the closer's thread N (kernel N us, longest N us, at most N queued), on the
+  caller's N (since the start)"; the closer's calls count under "others 0x9"; a GEM_CLOSE of 1 ms or more on the render
+  thread now gives a "wait stack" line too. sweetdrm.log: "sweetdrm: air28: GEM_CLOSE on a thread of its own" or "on the
+  caller's thread (syncclose)".
+- Checked here: syntax-clean on the stub headers, no new warning (Mesa's -Werror set, -Wshadow, -Wformat=2). Linked
+  against a fake SweetMali (GEM_CLOSE 10 ms): the drawing thread's close 10 us mean (worst ~150 us) instead of 10.2 ms,
+  every handle closed once, in order, on sweet-drm-close; the switches (SWEET_DRM_SYNCCLOSE=1/0, phases
+  "2-air+syncclose", "3-syncclose", "1-syncclose+noprof" taken; "2-air+nosyncclose", "1-air+synccloseX" not); a full
+  queue falls back to the caller; 4 threads x 3000 create/close with lowest-free handle reuse: no double close, nothing
+  left open; ThreadSanitizer: nothing in the new code (one old benign race, bo_cache_on's lazy start).
+- Round: upload; air-ios.yml by hand (macos-15-intel); the panvk-ios push run (the shim's path) can be cancelled;
+  drop-metal.yml with the old metal2_run, the new air_run, name drop-air28, abtest
+  "140 air+syncclose;140 air;140 air+syncclose;0 air;replay 45 10"; boot payload-metal22-720sb.bin + drop-air28, do not
+  touch for ~10 minutes (four phases, A B A B), then ~1 minute by hand (App Library, open and close two apps); fetch +
+  log-area.
+- Read, per phase (its backboardd pid): render 0x9 (about 0 in the "air" phases), others 0x9 and the air28 line,
+  render 0x42; air10 late frames and their causes; "air2: pace" moving fps; the display thread's run time per frame.

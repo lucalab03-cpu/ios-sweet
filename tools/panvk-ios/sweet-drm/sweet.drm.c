@@ -27,6 +27,7 @@
 #include <errno.h>
 #include <execinfo.h>
 #include <pthread.h>
+#include <pthread/qos.h>
 #include <stdarg.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -542,6 +543,9 @@ static struct time_stat time_calls[2][256];
 static struct { void *pc[TIME_DEPTH]; uint64_t n, us, max; } time_stacks[TIME_STACKS];
 static pthread_mutex_t time_lock = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t time_last_us;
+/* air28: GEM_CLOSEs made on the closer's thread (below, before drmIoctl) or on the caller's, the closer's time in the kernel */
+static atomic_ulong close_later_n, close_now_n, close_waiting_max;
+static atomic_ullong close_us, close_us_max;
 static __thread int time_render;             /* 0 not looked at, 1 the render thread, 2 another */
 static int call_raw(unsigned number, void *data, size_t size);
 
@@ -683,6 +687,11 @@ time_report(uint64_t now)
 	fprintf(f, "=== kernel calls in %llu ms (pid %d)\n", (unsigned long long)(now - time_last_us) / 1000, getpid());
 	fprintf(f, "fix44: WAIT_BO answered here %lu, asked of the kernel %lu (since the start)\n",
 	    atomic_load(&bo_answered), atomic_load(&bo_asked));
+	if (atomic_load(&close_later_n) != 0 || atomic_load(&close_now_n) != 0) {
+		fprintf(f, "air28: GEM_CLOSE on the closer's thread %lu (kernel %llu us, longest %llu us, at most %lu queued), "
+		    "on the caller's %lu (since the start)\n", atomic_load(&close_later_n), atomic_load(&close_us),
+		    atomic_load(&close_us_max), atomic_load(&close_waiting_max), atomic_load(&close_now_n));
+	}
 	for (int r = 0; r < 2; r++) {
 		for (int i = 0; i < 256; i++) {
 			struct time_stat *t = &time_calls[r][i];
@@ -759,7 +768,7 @@ call(unsigned number, void *data, size_t size)
 		t->max = us;
 	}
 	if (render && us >= 1000 && (number == SYNCOBJ_WAIT_NR || number == PANFROST_WAIT_BO_NR ||
-	    number == PANFROST_SUBMIT_NR)) {
+	    number == PANFROST_SUBMIT_NR || number == 0x09)) {          /* air28: GEM_CLOSE too */
 		time_stack_note(us);
 	}
 	if (time_last_us == 0) {
@@ -1426,6 +1435,118 @@ sweet_drm_bo_history(char *out, size_t size)
 	return at;
 }
 
+/*
+ * air28 (air_fetch40): GEM_CLOSE waits in the kernel for the chains that named the buffer (SweetMaliUserClient::
+ * freeBuffer, 0135): its pages must not go back to the system while the GPU may still use them. On air, Mesa closes
+ * buffers on CoreAnimation's display thread and on the thread it waits for, often a buffer the frame still on the GPU
+ * uses: "render 0x9" in sweetdrm-time.log, 1-7 every 10 s in the touch replay and ~50 used by hand, 10-14 ms each, a
+ * frame late each time. Linux's GEM_CLOSE never waits (the jobs hold the buffer). Here this process's side is done at
+ * once, as before (the mapping, the host record, the history line), and the kernel call goes to a thread of its own,
+ * in order. Until it is made the handle is still the kernel's, so no new buffer can get its number, and nothing in
+ * this process uses it any more. A full queue, or no thread: closed on the caller's thread, as before. Off (every
+ * close on the caller's thread): /var/sweet/drm-syncclose, SWEET_DRM_SYNCCLOSE=1, or the abtest token "syncclose".
+ */
+#define CLOSE_QUEUE 256                 /* a queued handle is still the kernel's (it has 4096): a few at most */
+static uint32_t close_queue[CLOSE_QUEUE];
+static unsigned long close_taken, close_put;            /* with close_lock: the closer takes, callers put */
+static pthread_mutex_t close_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t close_more = PTHREAD_COND_INITIALIZER;
+static pthread_once_t close_once = PTHREAD_ONCE_INIT;
+static int close_on_thread;                             /* set once (close_once): 1 the closer's thread, 0 the caller's */
+
+/* a switch of this abtest phase (SWEET_AB_PHASE = "N-name", the name's switches joined by '+') */
+static bool
+phase_switch(const char *token)
+{
+	const char *phase = getenv("SWEET_AB_PHASE");
+	const size_t n = strlen(token);
+
+	for (const char *p = phase; p != NULL && (p = strstr(p, token)) != NULL; p += n) {
+		if ((p == phase || p[-1] == '+' || p[-1] == '-') && (p[n] == 0 || p[n] == '+')) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static void *
+closer_main(void *unused)
+{
+	(void)unused;
+	pthread_setname_np("sweet-drm-close");
+	pthread_mutex_lock(&close_lock);
+	for (;;) {
+		while (close_taken == close_put) {
+			pthread_cond_wait(&close_more, &close_lock);
+		}
+		struct drm_gem_close c = { .handle = close_queue[close_taken % CLOSE_QUEUE] };
+
+		close_taken++;
+		pthread_mutex_unlock(&close_lock);
+
+		const uint64_t from = now_ns();
+		const int error = call(0x09, &c, sizeof(c));
+		const unsigned long long us = (now_ns() - from) / 1000;
+		unsigned long long longest = atomic_load(&close_us_max);
+
+		atomic_fetch_add(&close_us, us);
+		while (us > longest && !atomic_compare_exchange_weak(&close_us_max, &longest, us)) {
+		}
+		if (error != 0) {
+			trace("sweetdrm: GEM_CLOSE %u (closer's thread) -> err %d", c.handle, error);
+		}
+		pthread_mutex_lock(&close_lock);
+	}
+	return NULL;
+}
+
+static void
+close_start(void)
+{
+	const char *env = getenv("SWEET_DRM_SYNCCLOSE");
+	pthread_attr_t attr;
+	pthread_t thread;
+
+	if (access("/var/sweet/drm-syncclose", F_OK) == 0 || (env != NULL && strcmp(env, "0") != 0) ||
+	    phase_switch("syncclose")) {
+		trace("sweetdrm: air28: GEM_CLOSE on the caller's thread (syncclose)");
+		return;
+	}
+	pthread_attr_init(&attr);
+	pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+	pthread_attr_set_qos_class_np(&attr, QOS_CLASS_DEFAULT, 0);     /* not the display thread's: it only waits */
+	close_on_thread = pthread_create(&thread, &attr, closer_main, NULL) == 0;
+	pthread_attr_destroy(&attr);
+	trace("sweetdrm: air28: GEM_CLOSE %s", close_on_thread ? "on a thread of its own (sweet-drm-close)" :
+	    "on the caller's thread (no thread)");
+}
+
+/* true: queued for the closer; false: the caller makes the call */
+static bool
+close_later(uint32_t handle)
+{
+	(void)pthread_once(&close_once, close_start);
+	if (close_on_thread) {
+		pthread_mutex_lock(&close_lock);
+		const unsigned long waiting = close_put - close_taken;
+
+		if (waiting < CLOSE_QUEUE) {
+			close_queue[close_put % CLOSE_QUEUE] = handle;
+			close_put++;
+			if (waiting + 1 > atomic_load(&close_waiting_max)) {
+				atomic_store(&close_waiting_max, waiting + 1);
+			}
+			pthread_mutex_unlock(&close_lock);
+			pthread_cond_signal(&close_more);
+			atomic_fetch_add(&close_later_n, 1);
+			return true;
+		}
+		pthread_mutex_unlock(&close_lock);
+	}
+	atomic_fetch_add(&close_now_n, 1);
+	return false;
+}
+
 int
 drmIoctl(int fd, unsigned long request, void *arg)
 {
@@ -1551,6 +1672,9 @@ drmIoctl(int fd, unsigned long request, void *arg)
 	}
 	if (number == 0x09 && IOCPARM_LEN(request) >= 4) {
 		bo_history_note('X', *(const uint32_t *)arg, 0, 0, 0);     /* air8 */
+		if (close_later(*(const uint32_t *)arg)) {
+			return 0;               /* air28: the kernel call is the closer's (Linux's GEM_CLOSE does not wait either) */
+		}
 	}
 	error = call(number, arg, IOCPARM_LEN(request));
 	if (number == 0x42) {
