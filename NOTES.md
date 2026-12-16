@@ -4330,3 +4330,21 @@ shader-compile stutter).
 - Read: "SWEET FB: default surface N ... (0189)"; the swaps naming 2 and N; the presenter's copy average (~3 ms
   expected), frames shown against swaps, replaced by a newer one, scan wait; the 0189 waits line; the replay's late
   frames and moving fps against fetch43 (8.0-8.1 %, 57.5-57.8 fps); the video.
+
+### 2026-12-16 22:50 — 0189 observed (air_fetch44, payload-metal23-720sb + drop-air29): glitches gone; air30 written
+- "SWEET FB: default surface 2, 720x1604, 3072 bytes a row: memory of its own ... (0189)"; backboardd's own surface is
+  3, and the swaps name 3 and 2 in turn (no swap names the panel memory any more). Presenter: copy 3.3-3.7 ms average
+  (longest 5.7 ms, CPU 7: every frame copied now, half of them were skipped before), frames shown about equal to swaps,
+  0 replaced, no "(0189)" wait line (no frame shown half drawn). 0 GPU faults or resets, no new crash report.
+- Replay (pid 211): 2125 frames, 8.1 % late (commit late 124, our encoding 38, GPU 4, other 6), moving 55.6-58.9 fps:
+  as air_fetch43. User (22:44): the glitches between apps are gone, "ma lagga".
+- The log area is a ring: this boot is its first ~4470 lines, then older boots (pid 292 = air_fetch43). The fetch has
+  only ~4 s by hand (7 touches): "9 pipelines in 249 ms", frames 75-94 ms apart with encoding 11-18 ms; after the
+  start "36 pipelines in 1253 ms" (worst buffer 80 ms) and "15 pipelines in 303 ms" (worst 247.5 ms).
+- So the lag by hand is first-use pipeline builds on the drawing thread: the warm-up still had air_fetch1's 83
+  recipes. air30 (tools/air/README.md): `tools/air/merge-recipes.py` adds every whole recipe said in air_fetch34-44,
+  202 in all (each piece checked at 150 characters, every line parsed with the driver's recipe_parse); data only.
+- Round: drop-air30 made by hand from drop-air29 (only usr/local/share/sweet/air/rwm-recipes.txt and root.cmd's
+  abtest.drop-air30 differ), same payload-metal23-720sb.bin. The tools/air upload starts air-ios by push: not needed
+  for this test (the drop carries the file). Read: the warm-up line (built, ms), "!rwr ... used", rwm perf's
+  "pipelines in N ms" in the first minute and by hand, air10's encoding-late frames by hand.
