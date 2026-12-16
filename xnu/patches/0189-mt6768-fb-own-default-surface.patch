@@ -1,0 +1,277 @@
+Patch 0189 (air_fetch43, and the video of air_fetch37 at 11-12 s): the framebuffer's default surface is no longer the
+panel memory when the panel is presented one to one.
+
+What the video shows in app transitions since the switch to 720x1604 (payload-metal22-720): dark rectangles in the
+wrong places, pieces of earlier frames, the sharp wallpaper flashing behind the blur with a seam. The kernel log says
+why: GetLayerDefaultSurface (selector 3) gives the panel memory (surface 1, 720x1604, bpr 2880), and at 720 that is
+the presented size, so CoreAnimation takes it as one of its two swap buffers ("SWEET FB: swap N layer 0 surface 1"
+every other swap, surface 2 in between; at 828x1792 it made two of its own, 2 and 3). present() skips surface 1, so
+every other frame the GPU drew straight into the memory being scanned out, tile by tile and without 0169's timing,
+while the presenter copied surface 2 over that same memory -- and CoreAnimation, which redraws only what changed since
+it last drew into a buffer, found surface 2's frame there instead of its own.
+
+Now, when presented one to one, the default surface is plain memory like CoreAnimation's own surfaces (rows of 3072
+bytes, as it makes them; sweet_surface_create_buffer, the memory and wired count of a client's create), starting with
+the panel's picture; the presenter copies it like the others, after the GPU is done with it and after the overlay's
+frame done (0169). Scaled or cropped, the panel memory stays the default surface (it is not of the presented size and
+CoreAnimation makes its own buffers anyway). Costs: one more copy every other frame on the presenter's CPU 7 (~3 ms,
+"copy N us average" goes from ~1.6 to ~3 ms) and 4.9 MB wired. Boot-arg sweetfb_ownsurface=0: as before.
+
+Also: when the presenter's 100 ms wait for a frame's GPU work times out and no newer frame has come, the frame is no
+longer shown half drawn at once (it stayed so until the next swap: for good after the last frame of an animation):
+it is waited for up to 3 more times (boot-arg sweetfb_waitdrawn, 0-50, 0 = as before), then shown as before.
+
+Log lines: "SWEET FB: default surface N, 720x1604, 3072 bytes a row: memory of its own, ... (0189)" at start (the
+AppleCLCD line's "default surface" is that id); "SWEET FB: a frame not drawn 100 ms after its swap ... (0189)" when
+the presenter starts; every 10 s with swaps, when not zero, "SWEET FB: N waits of 100 ms more for a frame not drawn,
+M frames shown half drawn after all (0189)". Swaps now name surface 2 and the new id in turn, both copied.
+
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index 2e1338c..8178f61 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -30,7 +30,9 @@
+  * enabled it, through the port they registered (IOConnectSetNotificationPort).
+  *
+  * The panel memory itself is published as an IOSurface and returned as the
+- * default framebuffer surface. The kernel text console keeps drawing over
++ * default framebuffer surface -- since 0189 only when presented scaled or
++ * cropped: one to one, the default surface is memory of its own, copied
++ * into the panel like the others. The kernel text console keeps drawing over
+  * the GUI by default: boot-arg sweetfb_noconsole=1 stops drawing it from
+  * the first swap on (it still reaches the persistent log; panics draw).
+  */
+@@ -53,6 +55,7 @@ extern "C" uint32_t sweet_fb_shadow_take(uint32_t src);
+ extern "C" void sweet_mali_to_memory(const void *start, uint64_t size);
+ static uint32_t sweet_fb_shadow_used, sweet_fb_shadow_scaled;
+ static int sweet_fb_keep_older = 1;     /* 0176: boot-arg sweetfb_keep=0 = the presenter as before */
++static int sweet_fb_wait_drawn = 3;     /* 0189: boot-arg sweetfb_waitdrawn, more waits of 100 ms for a frame not drawn */
+ 
+ #if defined(SWEET)
+ #include <IOKit/IOService.h>
+@@ -316,6 +319,7 @@ public:
+ 	void          flushPanel(uint32_t y0, uint32_t y1);
+ 	IOMemoryMap  *fMap;
+ 	SweetSurface *fSurface;         /* the panel memory as an IOSurface */
++	SweetSurface *fDefault;         /* 0189: the surface GetLayerDefaultSurface gives (fSurface, or one of its own) */
+ 	IOLock       *fLock;            /* swaps and client list */
+ 	OSArray      *fClients;
+ 	uint32_t      fSwapID;
+@@ -332,6 +336,7 @@ public:
+ 	uint64_t      fStatT0, fStatSwaps, fStatCopies, fStatDropped, fStatCopyUs, fStatCopyMax, fStatWaitUs;
+ 	uint64_t      fStatSync, fStatWaited, fStatWaitMax, fStatSkipped;
+ 	uint64_t      fStatKept;      /* 0176: frames shown while a newer one was still being drawn */
++	uint64_t      fStatNotDrawn, fStatNotDrawnShown;    /* 0189: waits that timed out on the frame alone; shown anyway */
+ 	/* 0169: the copy into the panel after the overlay engine's frame done, not at any point of the scan */
+ 	IOMemoryMap  *fOvlMap;
+ 	volatile uint32_t *fOvl;        /* disp_ovl0's registers */
+@@ -504,6 +509,45 @@ AppleCLCD::start(IOService *provider)
+ 		OSSafeReleaseNULL(fWorkLoop);
+ 		return false;
+ 	}
++	/*
++	 * Patch 0189 (air_fetch43; the video of air_fetch37, at 11-12 s): since the panel is presented one to one at
++	 * 720x1604 (0180), CoreAnimation takes the default surface -- the panel memory itself -- as one of its two swap
++	 * buffers (swaps name surfaces 2 and 1 in turn; at 828x1792 it made two of its own, 2 and 3). Every other frame the
++	 * GPU drew straight into the memory being scanned out, tile by tile and without 0169's timing, while the presenter
++	 * copied the other buffer over that same memory; and CoreAnimation, which redraws only what changed since it last
++	 * drew into a buffer, found the other buffer's frame in it instead of its own: dark rectangles, pieces of earlier
++	 * frames and the wallpaper flashing in app transitions, since the switch to 720. The default surface is now plain
++	 * memory like CoreAnimation's own surfaces (rows of 3072 bytes, as it makes them), copied into the panel like them
++	 * once the GPU is done with it; it starts with the panel's picture. Boot-arg sweetfb_ownsurface=0: the panel
++	 * memory, as before. Only when presented one to one: scaled or cropped, the panel memory is not of the presented
++	 * size and CoreAnimation makes its own buffers.
++	 */
++	fDefault = fSurface;
++	{
++		int own = 1;
++		PE_parse_boot_argn("sweetfb_ownsurface", &own, sizeof(own));
++		if (own && !fScale && fLogicalW == fWidth && fLogicalH == fHeight) {
++			uint32_t bpr = (fWidth * 4 + 255) & ~255u;
++			SweetSurface *s = sweet_surface_create_buffer(fWidth, fHeight, bpr, SWEET_FB_FORMAT_BGRA);
++			uintptr_t dst = s != NULL ? s->kernelAddress() : 0;
++			if (dst == 0) {
++				OSSafeReleaseNULL(s);
++			} else {
++				for (uint32_t y = 0; y < fHeight; y++) {
++					memcpy((void *)(dst + (uint64_t)y * bpr), (const void *)(fPixels + (uint64_t)y * fRowBytes),
++					    (size_t)fWidth * 4);
++				}
++				IOFlushProcessorCache(kernel_task, (IOVirtualAddress)dst, (IOByteCount)bpr * fHeight);
++				fDefault = s;
++			}
++			IOLog("SWEET FB: default surface %u, %ux%u, %u bytes a row: %s (0189)\n", fDefault->id, fDefault->width,
++			    fDefault->height, fDefault->bytesPerRow, fDefault != fSurface ?
++			    "memory of its own, copied into the panel like CoreAnimation's" : "the panel memory (no memory for one)");
++		} else {
++			IOLog("SWEET FB: default surface %u, the panel memory (0189: %s)\n", fSurface->id,
++			    own ? "presented scaled or cropped" : "sweetfb_ownsurface=0");
++		}
++	}
+ 	fVsync = IOTimerEventSource::timerEventSource(this, &AppleCLCD::vsyncFired);
+ 	if (fVsync == NULL || fWorkLoop->addEventSource(fVsync) != kIOReturnSuccess) {
+ 		IOLog("SWEET FB: no vsync timer\n");
+@@ -528,7 +572,7 @@ AppleCLCD::start(IOService *provider)
+ 	setProperty("DisplayPipePlaneBaseAlignment", 64ULL, 32);
+ 	registerService();
+ 	IOLog("SWEET FB: AppleCLCD %ux%u stride %u at 0x%llx, default surface %u, presented as %ux%u (%s, %u ppi), "
+-	    "vsync %s\n", fWidth, fHeight, fRowBytes, fPhys, fSurface->id, fLogicalW, fLogicalH,
++	    "vsync %s\n", fWidth, fHeight, fRowBytes, fPhys, fDefault->id, fLogicalW, fLogicalH,
+ 	    fScale ? "scaled" : "unscaled", fDotPitch, fVsyncOld ? "old layout" : "time, time, count");
+ 	sweet_ovl_layers(fPhys, (uint64_t)fRowBytes * fHeight, fWidth, fHeight, fRowBytes);
+ 	sweet_disp_dump();       /* 0188 */
+@@ -771,6 +815,13 @@ AppleCLCD::presenterLoop(void)
+ 	PE_parse_boot_argn("sweetfb_keep", &sweet_fb_keep_older, sizeof(sweet_fb_keep_older));     /* 0176 */
+ 	IOLog("SWEET FB: a drawn frame is shown even when a newer one is still being drawn: %s (0176)\n",
+ 	    sweet_fb_keep_older ? "yes" : "no (sweetfb_keep=0)");
++	PE_parse_boot_argn("sweetfb_waitdrawn", &sweet_fb_wait_drawn, sizeof(sweet_fb_wait_drawn));     /* 0189 */
++	if (sweet_fb_wait_drawn < 0 || sweet_fb_wait_drawn > 50) {
++		sweet_fb_wait_drawn = 3;
++	}
++	IOLog("SWEET FB: a frame not drawn 100 ms after its swap, with no newer one, is waited for %d more times before "
++	    "it is shown (0189)\n", sweet_fb_wait_drawn);
++	uint32_t not_drawn = 0;         /* 0189: those waits so far, for the pending frame */
+ 	if (cpu >= 0 && cpu <= ml_get_max_cpu_number()) {
+ 		processor_t p = cpu_to_processor(cpu);
+ 		if (p != NULL) {
+@@ -809,12 +860,30 @@ AppleCLCD::presenterLoop(void)
+ 		 */
+ 		bool waited_done = sweet_mali_fence_done(gpu[0]) && sweet_mali_fence_done(gpu[1]);
+ 		bool newer_done = sweet_mali_fence_done(fPendingGPU[0]) && sweet_mali_fence_done(fPendingGPU[1]);
++		if (newer) {
++			not_drawn = 0;
++		}
+ 		if (newer && !newer_done && !waited_done) {
+ 			/* the wait timed out and the newer frame is not drawn yet either: wait for it instead */
+ 			fStatDropped++;
+ 			IOLockUnlock(fPresentLock);
+ 			continue;
+ 		}
++		/*
++		 * Patch 0189: the wait timed out and no newer frame came. Shown now, the frame would stay half drawn on the panel
++		 * until the next swap -- for good, after the last frame of an animation. It is waited for again, up to
++		 * sweetfb_waitdrawn more times (default 3; 0 = as before), and then shown as before.
++		 */
++		if (!newer && !waited_done) {
++			if (not_drawn < (uint32_t)sweet_fb_wait_drawn) {
++				not_drawn++;
++				fStatNotDrawn++;
++				IOLockUnlock(fPresentLock);
++				continue;
++			}
++			fStatNotDrawnShown++;
++		}
++		not_drawn = 0;
+ 		if (newer && !newer_done && sweet_fb_keep_older) {
+ 			memcpy(rec, waited, SWEET_FB_SWAP_REC_SIZE);  /* fDirty stays: the newer frame comes next */
+ 			fStatKept++;
+@@ -871,8 +940,14 @@ AppleCLCD::stats(void)
+ 	    fStatCopies ? sweet_fb_rowread_us / fStatCopies : 0, fStatCopies ? fStatWaitUs / fStatCopies : 0,
+ 	    sweet_fb_shadow_used, sweet_fb_shadow_scaled, fStatCopies ? fStatTearUs / fStatCopies : 0, fStatTearMax,
+ 	    fStatTearMissed, fTearFree ? "on" : "off", fStatKept);
++	if (fStatNotDrawn != 0 || fStatNotDrawnShown != 0) {
++		/* (a line of its own: the one above is cut at 256 characters) */
++		IOLog("SWEET FB: %llu waits of 100 ms more for a frame not drawn, %llu frames shown half drawn after all (0189)\n",
++		    fStatNotDrawn, fStatNotDrawnShown);
++	}
+ 	fStatTearUs = fStatTearMax = fStatTearMissed = 0;
+ 	fStatKept = 0;
++	fStatNotDrawn = fStatNotDrawnShown = 0;
+ 	sweet_fb_rowread_us = 0;
+ 	sweet_fb_shadow_used = sweet_fb_shadow_scaled = 0;
+ 	fStatT0 = now;
+@@ -1367,7 +1442,7 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
+ 
+ 	switch (selector) {
+ 	case kSweetFBGetLayerDefaultSurface:
+-		out[0] = sweet_surface_port_in_task(fFB->fSurface, fTask);
++		out[0] = sweet_surface_port_in_task(fFB->fDefault, fTask);    /* 0189 */
+ 		outCount = 1;
+ 		break;
+ 	case kSweetFBSwapBegin:
+diff --git a/iokit/Kernel/arm/SweetSurface.cpp b/iokit/Kernel/arm/SweetSurface.cpp
+index 2513d93..9ac849f 100644
+--- a/iokit/Kernel/arm/SweetSurface.cpp
++++ b/iokit/Kernel/arm/SweetSurface.cpp
+@@ -253,6 +253,50 @@ sweet_surface_create_physical(uint64_t phys, uint32_t width, uint32_t height,
+ 	return s;
+ }
+ 
++/*
++ * Patch 0189: the memory, cache mode and wired count of IOSurfaceRootUserClient::create's surfaces, for one the kernel
++ * makes (the framebuffer's default surface, which CoreAnimation draws into like its own).
++ */
++SweetSurface *
++sweet_surface_create_buffer(uint32_t width, uint32_t height, uint32_t bytesPerRow, uint32_t pixelFormat)
++{
++	if (width == 0 || height == 0 || width > SWEET_SURFACE_MAX_DIM || height > SWEET_SURFACE_MAX_DIM ||
++	    bytesPerRow < width * 4 || (uint64_t)bytesPerRow * height > SWEET_SURFACE_MAX_ALLOC) {
++		return NULL;
++	}
++	SweetSurface *s = sweet_surface_alloc();
++	if (s == NULL) {
++		return NULL;
++	}
++	s->width = width;
++	s->height = height;
++	s->bytesPerRow = bytesPerRow;
++	s->bytesPerElement = 4;
++	s->elementWidth = s->elementHeight = 1;
++	s->pixelFormat = pixelFormat;
++	s->allocSize = (uint32_t)round_page((uint64_t)bytesPerRow * height);
++
++	IOBufferMemoryDescriptor *mem = NULL;
++	if ((uint64_t)OSAddAtomic64(s->allocSize, (volatile SInt64 *)&sweet_surface_wired) + s->allocSize <=
++	    SWEET_SURFACE_WIRED_MAX) {
++		mem = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task,
++		    kIODirectionInOut | kIOMemoryKernelUserShared, s->allocSize, page_size);
++	}
++	if (mem == NULL) {
++		OSAddAtomic64(-(SInt64)s->allocSize, (volatile SInt64 *)&sweet_surface_wired);
++		s->release();
++		return NULL;
++	}
++	bzero(mem->getBytesNoCopy(), s->allocSize);
++	s->memory = mem;
++	s->mapCache = kIOMapDefaultCache;
++	if (!sweet_surface_publish(s)) {
++		s->release();           /* (free() gives the wired count back) */
++		return NULL;
++	}
++	return s;
++}
++
+ mach_port_name_t
+ sweet_surface_port_in_task(SweetSurface *s, task_t task)
+ {
+diff --git a/iokit/Kernel/arm/SweetSurface.h b/iokit/Kernel/arm/SweetSurface.h
+index ae08523..e939440 100644
+--- a/iokit/Kernel/arm/SweetSurface.h
++++ b/iokit/Kernel/arm/SweetSurface.h
+@@ -2,8 +2,8 @@
+  * Built-in IOSurface for SWEET (see SweetSurface.cpp).
+  *
+  * Shared with SweetFramebuffer.cpp: the framebuffer looks surfaces up by
+- * id when a swap names them and publishes the panel memory itself as the
+- * default framebuffer surface.
++ * id when a swap names them and publishes the panel memory itself as a
++ * surface (the default framebuffer surface, or since 0189 one of its own).
+  */
+ #ifndef _SWEET_SURFACE_H
+ #define _SWEET_SURFACE_H
+@@ -59,6 +59,15 @@ SweetSurface *sweet_surface_copy(uint32_t id);
+ SweetSurface *sweet_surface_create_physical(uint64_t phys, uint32_t width,
+     uint32_t height, uint32_t bytesPerRow, uint32_t pixelFormat);
+ 
++/*
++ * Patch 0189: a surface of plain memory made by the kernel, as a client's
++ * create makes one (the framebuffer's own default surface). Pixels of 4
++ * bytes; the memory is zeroed. Returns it retained and published, as above,
++ * or NULL.
++ */
++SweetSurface *sweet_surface_create_buffer(uint32_t width, uint32_t height,
++    uint32_t bytesPerRow, uint32_t pixelFormat);
++
+ /* Send right for the surface in task (IOSurfaceLookupFromMachPort). */
+ mach_port_name_t sweet_surface_port_in_task(SweetSurface *surface, task_t task);
+ 

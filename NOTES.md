@@ -4272,3 +4272,61 @@ shader-compile stutter).
   log-area.
 - Read, per phase (its backboardd pid): render 0x9 (about 0 in the "air" phases), others 0x9 and the air28 line,
   render 0x42; air10 late frames and their causes; "air2: pace" moving fps; the display thread's run time per frame.
+
+### 2026-12-16 10:00 — air_fetch41/42: drop-air28 carried the old library (two A/A runs); a GPU fault
+- drop-air28's libsweet-air.dylib was drop-air26's (md5 691492fa4b90, 15248032 bytes, no "sweet-drm-close" in it): the
+  drop was made with the earlier air run, minutes before air-ios had built air28. air_fetch42 booted the same zip
+  again ("drop-air28 (1).zip", byte for byte drop-air28.zip). Before booting a drop:
+  `unzip -p drop-X.zip usr/local/lib/libsweet-air.dylib | grep -a -c sweet-drm-close` (0 = the old library).
+- So both are A/A runs (four phases, one library): fetch41 7.3-7.9 % of frames late, 56.6-57.8 fps moving; fetch42
+  7.4-9.3 %, 57.4-57.8 fps, no GPU reset. The noise between phases: ~2 points of late frames, under 1 fps.
+- fetch41 phase 2 (pid 301, kernel 3117.67 s): GPU reset after "AS0 fault status 0x2e002c3 at 0x657c4000" =
+  translation fault, level 3, READ, at exactly the end of handle 629 (GPU 0x657a0000-0x657c4000, 0x24000 bytes, NOEXEC,
+  made at 3064.9 s). The chain: the fragment job of a 720x973 pass (draws PBGRAXm_TatcA2S1Xhf,
+  PBGRABsovXm_TimgA2S1Xhf_IalpCcl, PBGRAXm_Tc4pA2Xhf_IsrcM1); hang file sweetair-hang-2204145B-301-0.txt ("a command
+  buffer took 4031 ms"). Old code (not air28): a read one past a buffer's end, not looked into yet.
+- fetch42 by hand: first-use pipeline compiles ("slow pipeline draw.PBGRAXm_TimgBdsoA2Xhfn_Isrc: 241 ms", "40
+  pipelines in 1324 ms"); "pixel format 30 ... LA08 162x126 not importable"; "surface 278 has 2784 bytes a row, not a
+  multiple of 64" (copied back).
+
+### 2026-12-16 11:40 — air28 observed (air_fetch43); the app-transition glitches explained; 0189 written (not built)
+- drop-air28b carried air28 (libsweet-air.dylib 15264864 bytes). Phases: 1 pid 55 "air+syncclose" (A), 2 pid 292 "air"
+  (B), 3 pid 333 "air+syncclose" (10-20 s before the fetch), no phase 4.
+- In the replay: A 8.0 % late (commit late 121, our encoding 16, GPU 0, other 3), 57.8 fps moving; B 8.1 % (117, 32,
+  3, 0), 57.5 fps: inside the A/A noise above.
+- sweetdrm-time.log: render 0x9 A 63 calls / 479 ms (longest 62.1 ms), B none; others 0x9 A 698 / 920 ms, B 540 / 916
+  ms (longest 118.4 ms, on the closer); render 0x42 A 554 / 374 ms (longest 14.0), B 465 / 288 ms (7.3). B's line:
+  "air28: GEM_CLOSE on the closer's thread 543 (kernel 916633 us, longest 118422 us, at most 8 queued), on the
+  caller's 0". No closer error, no GPU reset. air28 does what it should (no GEM_CLOSE left on the drawing thread; a
+  62 ms stall gone in A's 133 s), but the replay's late frames are late commits, not closes: no measurable change.
+  Kept on (by hand closes were ~50 per 10 s in fetch40).
+- User: moving between apps "glitcha tutto un po come nel video". Not normal. The fetch37 video frame by frame (11.3-
+  12.0 s, App Library, Settings opened and closed): dark rectangles in the wrong places, pieces of earlier frames, the
+  sharp wallpaper flashing behind the blur with a vertical seam, the status bar gone in many frames. (On 15/12 a few
+  stills looked fine: too few.)
+- Cause, from the kernel log (la37, la41, la43): at 720 the default surface (the panel memory, surface 1, 720x1604,
+  bpr 2880) is the presented size, and CoreAnimation takes it as one of its two swap buffers: "SWEET FB: swap N layer 0
+  surface 1 ... bpr 2880" every other swap, CoreAnimation's own surface 2 (bpr 3072) in between; at 828 the swaps named
+  2 and 3. present() skips surface 1, so every other frame the GPU drew straight into the memory being scanned out
+  (tile by tile, without 0169's timing) while the presenter copied surface 2 over the same memory, and CoreAnimation's
+  partial redraws into surface 1 started from surface 2's picture instead of its own. The presenter's "copy N us
+  average" (1.5-1.8 ms) is over frames half of which were not copied (~3 ms each).
+- **0189** (xnu/patches/0189-mt6768-fb-own-default-surface.patch): presented one to one, the default surface is memory
+  of its own (sweet_surface_create_buffer: as a client's create, rows of 3072 bytes, wired count), starting with the
+  panel's picture, copied by the presenter like CoreAnimation's own; scaled or cropped, unchanged. Boot-arg
+  sweetfb_ownsurface=0: as before. Also: a frame whose GPU work is not done 100 ms after its swap, with no newer frame,
+  is waited for up to 3 more times (sweetfb_waitdrawn, 0-50; 0 = as before) instead of being shown half drawn, where it
+  stayed until the next swap. Lines "(0189)": the default surface at start, the presenter's setting, and every 10 s
+  (when not zero) the waits and the frames shown half drawn after all.
+- Checked here: applies after 0001-0188 (git apply, patch -p1); SweetSurface.cpp and SweetFramebuffer.cpp, before and
+  after, compile with no error and no warning (-Wall -Wextra -Wformat) for arm64-apple-darwin on stub headers (syntax
+  and types only; the real headers are on the runner).
+- Round: upload; xnu.yml by hand (runner macos-15-intel), cancel the push run; the xnu-kernel artifact into a new
+  folder; `repayload.py payload-metal22-720sb.bin K/kernel.development.sweet payload-metal23-720sb.bin --expect
+  "(0189)"`. Drop **drop-air29**, made by hand from drop-air28b (same files, air28): abtest "0 air" + "replay 45 10"
+  (one phase, so no restarts while used by hand), root.cmd's restart keyed to /var/sweet/abtest.drop-air29. Boot, do
+  not touch for ~4 minutes (the drop's restart, then the replay), then by hand: App Library, open and close Settings
+  and two apps, filmed; fetch + log-area.
+- Read: "SWEET FB: default surface N ... (0189)"; the swaps naming 2 and N; the presenter's copy average (~3 ms
+  expected), frames shown against swaps, replaced by a newer one, scan wait; the 0189 waits line; the replay's late
+  frames and moving fps against fetch43 (8.0-8.1 %, 57.5-57.8 fps); the video.
