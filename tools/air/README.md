@@ -78,7 +78,7 @@ pipeline"). air2:
   shadow pass of metal10 and `{frame, shadow}` goes to the kernel (air1's presenter scaled on the CPU, 15 ms a frame);
 - **snapshots**: `/var/tmp/sweetshot-air-<pid>-<n>.txt`, every 20 s, 8 a process, one pixel in 4 (BGRA, zlib, base64);
 - **pace line** `air2: pace: ...; moving N fps`, the same measure as metal2's metal13 line;
-- **pipeline warm-up**: `rwm-recipes.txt` (83 of the window server's pipelines, rebuilt from air1's `rwr` lines; 202 since air30) and
+- **pipeline warm-up**: `rwm-recipes.txt` (83 of the window server's pipelines, rebuilt from air1's `rwr` lines; 202 since air30, 204 since air31) and
   their warm-up reading QuartzCore's own `default.metallib`;
 - mtltest-air / mtltest-airqc start a background copy that waits for sweetaccel-d (air1 ran them before Metal was up).
 
@@ -450,7 +450,7 @@ draw.PBGRAXm_TimgBdsoA2Xhfn_Isrc: 241 ms"), about 2 s of builds in a backboardd'
 pipelines in 1253 ms", worst buffer 80 ms; "15 pipelines in 303 ms", worst 247 ms) and again at each app or screen used
 the first time ("9 pipelines in 249 ms", frames 75-94 ms apart). Since air21 a recipe is the whole text, constants
 included, and backboardd says each one it had to build ("rwr" lines); air_fetch34-44 hold 1080 of them whole, 119 not
-in the file. `merge-recipes.py FETCH...` adds them (202 now; the driver reads up to 512, lines up to 8191 characters),
+in the file. `merge-recipes.py FETCH...` adds them (204 now, air31: 2 more from air_fetch45; the driver reads up to 512, lines up to 8191 characters),
 each parsed here with the driver's recipe_parse (air21's 128 constants a stage). No code change: the file alone, which
 a drop can carry (usr/local/share/sweet/air/rwm-recipes.txt). Read: "!rwm warm-up: N of N pipelines built in X ms",
 "!rwr: N recipes ... used", and "pipelines in N ms" of rwm perf after the start and by hand.

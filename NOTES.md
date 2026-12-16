@@ -1425,6 +1425,7 @@ tools/sweet-root-tweaks.py.
 | VisualVoicemail vmd | `sweetjob remove VisualVoicemail.framework/vmd` (round ai, 2026-11-26) | no telephony: ~0.9 of a CPU spinning, launchd 110% -> 80% without it | cellular works |
 | VirtualAudio HAL plug-in | moved to /Library/Audio/Plug-Ins/HAL.disabled (image build) | mediaserverd crash | real audio driver |
 | bluetoothd, fairplayd.H2 | sweetsvc (/var/sweet/svc-disable -> launchd disabled.plist, since 2026-11-14) | each restarted ~335 times a boot (no Bluetooth; FairPlay) | Bluetooth driver works / FairPlay needed for App Store apps |
+| lskdd (com.apple.lskdd, runs as _fpsd) | sweetsvc (/var/sweet/svc-disable += lskdd, drop-air31, 2026-12-16; from the boot after) | started 765 times in one boot of air_fetch45 (~1/s, each with an xpcproxy; exits at once: FairPlay is off, fairplayd.H2 above) | with fairplayd.H2: FairPlay needed for App Store apps (/var/sweet/svc-enable lskdd) |
 | BTAudioHALPlugin.driver (mediaserverd's Bluetooth audio) | moved to /System/Library/Audio/Plug-Ins/HAL.disabled (root.cmd, round al) | with bluetoothd off it looked up com.apple.BTAudioHALPlugin.xpc ~2200 times/s: launchd 78%, mediaserverd 47% | together with bluetoothd |
 | driverkitd | `sweetjob remove com.apple.driverkitd` (round au, 2026-11-27; the S7 does the same with heronoexec) | jetsam-killed at once, restarted every 10 s by an xpc event during LaunchServices' rebuild (47 times), ReportCrash 16 % | a DriverKit driver is needed (none on this phone) |
 | axassetsd (com.apple.accessibility.axassetsd) | `sweetjob remove com.apple.accessibility.axassetsd` (2026-11-27; the S7 removes sirittsd for the same reason) | launches the TTS audio units KonaSynthesizer / MacinTalkAUSP / SiriTTSSynthesizerAU "speculatively", each dies with SIGABRT (36+36 exits in one log) | real audio driver; then check the synthesizers start |
@@ -4348,3 +4349,63 @@ shader-compile stutter).
   abtest.drop-air30 differ), same payload-metal23-720sb.bin. The tools/air upload starts air-ios by push: not needed
   for this test (the drop carries the file). Read: the warm-up line (built, ms), "!rwr ... used", rwm perf's
   "pipelines in N ms" in the first minute and by hand, air10's encoding-late frames by hand.
+
+### 2026-12-16 23:30 — air30 observed (air_fetch45, payload-metal23-720sb + drop-air30): the lag gone; 0190 written
+- Warm-up: "202 of 202 pipelines built in 14320 ms" (197 made: 10.8 s translating, 2.6 s compiling), on its own
+  thread from the start; the first minute's worst buffer 238.6 ms while it ran. By hand: one pipeline built on the
+  drawing thread (113 ms) where air_fetch44 had 8 (249 ms), later windows "4-5 pipelines in 4-6 ms". The user (23:14):
+  the lag is gone, "ogni tanto qualche glitch si vede". Replay windows 7-9 % late frames (mostly commit late), as
+  air_fetch44. Presenter: copy ~3.5 ms, scan wait ~10-11 ms, no "(0189)" wait line, 0 GPU faults or resets.
+- fetch45 said 2 recipes not in the file (`merge-recipes.py air+fetch45.txt`: 202 -> 204, both parsed by
+  recipe_parse): rwm-recipes.txt updated, data only.
+- The glitches left: every 10 s 4-9 more swaps than frames shown, with "0 replaced" -- swaps overwritten in fPending
+  before the presenter took them: CoreAnimation runs two frames ahead. It has two surfaces (3 and 2) and nothing tells
+  it when the display is done with one (SwapWait returns at once, no swap-complete notification), while the presenter
+  copies a frame 10-14 ms after its GPU work (the frame done wait, then the copy). The frame after next, into the same
+  surface, can be drawn meanwhile: a mix of two frames on the panel.
+- Patch 0190 (xnu/patches/0190-mt6768-fb-stage-and-reuse-check.patch, after 0189): the frame copied out of its
+  surface right after the GPU wait, into the panel from there after the frame done; the last 8 swaps kept, and a frame
+  whose surface may be drawn into again (a later swap naming it with the chains before it done, or the last later swap
+  drawn) not shown / its copy thrown away, the newest whole frame instead; SwapWait counted and its first 8 calls
+  logged. Boot-args sweetfb_stage=0 (as 0189), sweetfb_reuse=0 (copy out, no check). Checked: applies after 0189,
+  syntax-checked against stub headers (no new warnings).
+- Round: xnu.yml by hand, kernel into payload-metal24-720sb.bin (`repayload.py payload-metal23-720sb.bin
+  k0190/kernel.development.sweet payload-metal24-720sb.bin --expect "(0190)"`), drop-air31 (= drop-air30 with the
+  204 recipes, root.cmd abtest.drop-air31). Read: the 0190 start line; "SwapWait N: in ..." (what CoreAnimation waits
+  for); the 10 s "(0190)" line -- copies out (~3.5 ms), thrown away, not shown, from the history, never shown; the
+  copy into the panel (expected ~1-2 ms); late frames and fps against fetch45; glitches by hand.
+
+### 2026-12-16 23:55 — air_fetch45 swept for what is left in GPU, CPU and graphics; 0191 written; lskdd off
+What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this round does about it:
+- Glitches now and then: CoreAnimation two frames ahead of the presenter -> 0190 (section above).
+- A short judder every few seconds while moving: the panel came up at 60 Hz in every boot since 2026-12-16 (0169:
+  16703-16721 us; some boots of 2026-12-15 were at 90 Hz, ~11121 us: the mode Android had when iOS was started),
+  while CoreAnimation's vsync is the 60 Hz timer (16667 us, "0171 vsync every 16667 us (panel 16721 us,
+  sweetfb_vsync_div 0)"): ~54 us a frame ahead, a full sweep through the refresh every ~5 s. -> **Patch 0191**
+  (xnu/patches/0191-mt6768-fb-vsync-locked-to-60hz-panel.patch, after 0190): with a panel at 15000-18000 us and no
+  sweetfb_vsync_div given, sweetfb_vsync_div 1 by default (0171's lock: one notification a refresh, in phase with the
+  frames done). 90 Hz panels keep the timer. sweetfb_lock=0 = as before (fits the full boot-args line with
+  `payload-set.py --unset sweetfb_hz`). Checked: applies after 0189 + 0190, stub syntax check without new warnings.
+- lskdd started 765 times in this boot (~1/s from the 4th minute on, each with an xpcproxy: 1110 xpcproxy execs),
+  exiting at once (FairPlay off): CPU 0 12-22 % busy at idle, short-lived processes up to ~11 %. -> added to
+  /var/sweet/svc-disable in drop-air31 (services table); sweetsvc writes it from the boot with the drop, launchd
+  honours it from the boot after. root.cmd cats launchd's disabled.plist to check (sweetroot.log).
+- Start (first ~60 s): all 8 CPUs 80-87 % busy; the warm-up holds compile_lock for each build (~70 ms) and the
+  drawing thread's own builds wait behind it: worst buffer 238.6 ms, 8-10 fps moving while it runs (14.3 s).
+  PridePosterExtension crashed 6 times (SIGSEGV far 0x18 in MPSAutoCache: MPS initWithCommandBuffer: returns nil,
+  known), each launch with a 160 ms GPU chain (another poster: 110 ms x4); ReportCrash 25-82 % of a CPU. Not this
+  round: a warm-up that lets the drawing thread go first (lock released between translating and compiling, or builds
+  only while the drawing thread is idle); MPS for PridePoster.
+- GPU near its limit in heavy moments: replay windows "256 chains in 110-130 ms: GPU 100-115 ms" (~90 %); the first
+  by-hand window after 12 idle minutes 23 % late frames (commit 17, encoding 30, GPU 31) at 51.2 fps, then 8 %. Its
+  first 8 frames had 16-20 ms of encoding (13 passes, 64 draws, ~300 us a draw: cold after the idle). Next study: which
+  passes (blur, materials) carry the GPU time in transitions.
+- Not graphics, seen on the way: assetsd crashed 4 times (signal 6): the Photos widget shows "No content available";
+  contextstored once; 132 "hfs_clonefile: cluster_write failed - 34". nanotimekitcompaniond still respawns every
+  ~10 s (114 execs; a user agent, sweetsvc does not reach it). CollectionsPoster 12-21 % of a CPU during the replay
+  (no thread profile: sweetprof covers backboardd.orig and PosterBoard).
+- Round: xnu.yml once for both (0190 + 0191 in one kernel), payload-metal24-720sb.bin with `--expect "(0190)"
+  --expect "(0191)"`, drop-air31 (204 recipes, svc-disable with lskdd, root.cmd cat of disabled.plist). Read in
+  fetch46: "0171 vsync every 167xx us (panel 167xx us, sweetfb_vsync_div 1): in phase ... (0191)"; never-shown swaps
+  every 10 s (0190 line) against fetch45's 4-9; late frames / fps; lskdd execs (expected the same in the first boot
+  with the drop, 0 from the next).

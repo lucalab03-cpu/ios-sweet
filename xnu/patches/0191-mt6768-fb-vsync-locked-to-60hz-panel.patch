@@ -1,0 +1,78 @@
+Patch 0191 (air_fetch45): CoreAnimation's vsync locked to the panel's own refresh when the panel is at 60 Hz.
+
+Since 2026-12-16 the panel has come up at 60 Hz in every boot (0169 measured one frame done every 16703-16721 us,
+~59.8 Hz; on 2026-12-15 some boots were at 90 Hz, ~11121 us: the mode is the one Android had when iOS was started).
+The vsync notifications CoreAnimation paces its frames by still came from the 60 Hz timer (sweetfb_vsync_div 0,
+16667 us): ~54 us a frame ahead of the panel, so the vsync slid through the whole refresh every ~5 s. While it was
+near the frame done, frames came out one refresh early or late and some were never shown (air_fetch45: 4-9 more
+swaps than frames shown every 10 s): a short judder every few seconds while things move.
+
+Now, with no sweetfb_vsync_div on the boot-args and a panel between 15000 and 18000 us, the default is
+sweetfb_vsync_div 1 (0171): one notification each refresh, on absolute deadlines, kept in phase with the frames done
+the presenter sees (waitScanout, 0169). A 90 Hz panel keeps the 60 Hz timer as before (90 frames a second are out of
+reach; sweetfb_vsync_div=2 = 45 Hz is untried).
+
+Boot-args: sweetfb_vsync_div given wins, as before; sweetfb_lock=0 = the 60 Hz timer as before 0191 (a short name:
+the boot-args line is 605 of 607 bytes; payload-set.py --unset sweetfb_hz --set sweetfb_lock=0 fits, sweetfb_hz does
+nothing while the presenter thread runs, sweetfb_sync=2 by default); sweetfb_vsync_us given = that period as a plain
+timer (before, with sweetfb_vsync_div it was also re-phased to the frames done).
+
+Log line at start: "SWEET FB: 0171 vsync every 16721 us (panel 16721 us, sweetfb_vsync_div 1): in phase with the
+panel's frames done, the panel is at 60 Hz (0191)" (or "...: a timer, <why> (0191)").
+
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index ef7303a..2b3bd5b 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -667,11 +667,34 @@ AppleCLCD::start(IOService *provider)
+ 		 * notifications now come every sweetfb_vsync_div panel refreshes (default 0 = the old 60 Hz timer; 1 = 90 Hz,
+ 		 * 2 = 45 Hz, each frame on screen for exactly two refreshes), on absolute deadlines (no drift from the work
+ 		 * done in the handler), kept in phase with the frames done the presenter sees. sweetfb_vsync_us=N: any period.
++		 *
++		 * Patch 0191: a 60 Hz panel is locked to by default. The panel came up at 60 Hz in every boot since 2026-12-16
++		 * (16703-16721 us measured, ~59.8 Hz), so the 60 Hz timer (16667 us) ran ~54 us a frame ahead of it: the vsync
++		 * swept through the whole refresh every ~5 s, and each time it crossed the frame done frames came out one
++		 * refresh early or late (air_fetch45: 4-9 more swaps than frames shown every 10 s). With a panel between 15000
++		 * and 18000 us the default is now sweetfb_vsync_div 1: the vsync comes once a refresh, in phase with the frame
++		 * done. A 90 Hz panel keeps the 60 Hz timer (90 frames a second are out of reach; 2 = 45 Hz, untried).
++		 * sweetfb_vsync_div given: as before. sweetfb_lock=0: the 60 Hz timer as before 0191 (a short name, as the
++		 * boot-args line is full: payload-set.py --unset sweetfb_hz makes room, sweetfb_hz does nothing while the
++		 * presenter thread runs). sweetfb_vsync_us given: that period, as a plain timer.
+ 		 */
+-		uint32_t div = 0, us = 0;
++		uint32_t div = 0, us = 0, lock = 1;
+ 		uint64_t period = SWEET_FB_VSYNC_US;
+-
+-		PE_parse_boot_argn("sweetfb_vsync_div", &div, sizeof(div));
++		const char *why;
++
++		PE_parse_boot_argn("sweetfb_lock", &lock, sizeof(lock));
++		if (PE_parse_boot_argn("sweetfb_vsync_div", &div, sizeof(div))) {
++			why = "sweetfb_vsync_div given";
++		} else if (!lock) {
++			why = "sweetfb_lock=0";
++		} else if (fPanelUs >= 15000 && fPanelUs <= 18000) {
++			div = 1;
++			why = "the panel is at 60 Hz";
++		} else if (fPanelUs == 0) {
++			why = "the panel's refresh is not known";
++		} else {
++			why = "the panel is not at 60 Hz";
++		}
+ 		PE_parse_boot_argn("sweetfb_vsync_us", &us, sizeof(us));
+ 		if (div >= 1 && div <= 4 && fPanelUs >= 5000 && fPanelUs <= 34000) {
+ 			period = fPanelUs * div;
+@@ -679,9 +702,12 @@ AppleCLCD::start(IOService *provider)
+ 		}
+ 		if (us >= 5000 && us <= 100000) {
+ 			period = us;
++			fVsyncLocked = false;
++			why = "sweetfb_vsync_us given";
+ 		}
+ 		clock_interval_to_absolutetime_interval((uint32_t)period, kMicrosecondScale, &fVsyncPeriodAbs);
+-		IOLog("SWEET FB: 0171 vsync every %llu us (panel %llu us, sweetfb_vsync_div %u)\n", period, fPanelUs, div);
++		IOLog("SWEET FB: 0171 vsync every %llu us (panel %llu us, sweetfb_vsync_div %u): %s, %s (0191)\n", period,
++		    fPanelUs, div, fVsyncLocked ? "in phase with the panel's frames done" : "a timer", why);
+ 	}
+ 	return true;
+ }
