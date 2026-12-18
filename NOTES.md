@@ -4637,3 +4637,17 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   bit), Linux include/linux/mfd/mt6358/registers.h and drivers/regulator/mt6358-regulator.c (VGPU ELR0 0x1526 / DBG0
   0x151e, VSRAM_GPU CON3 0x1bf4 / DBG0 0x1be2 bits 14:8; Linux reads VGPU back from ELR0), HakiOS-MTK
   oosexgang/xnu-kernel-mtk-helio fa0e15f.
+
+### 2026-12-18 21:55 — round 52 observed (air_fetch52 + log-area52, payload-metal28 = 0195, drop-air33): the GPU did not park; 0196 written
+- 0195 read the GPU as expected: 823 MHz counted on mfgpll, MFGPLL CON0 0x1e1, CON1 0x821fa762 (/4, as MediaTek's
+  rule), VGPU step 38 (737.5 mV, = ELR0, so DBG0 is live), VSRAM_GPU step 56 (850 mV). It set VSRAM_GPU 900 mV and
+  VGPU 800 mV (read back), then parked: "syspll_d3 counted 823 MHz, not 364: the GPU did not park, MFGPLL untouched".
+  The safety check did its job; the boot ran at 823 MHz with 800 mV, no GPU error, late frames median 8 % per 10 s
+  window (51 windows; round 51: 10 %, 47 windows).
+- Cause: mfg_sel needs CLK_CFG_UPDATE (topckgen 0x004) bit 4 written after CLR/SET. I had read the bring-up table of
+  clk-mt6768.c (MT_CCF_BRINGUP: no update bits); the production one (MT_MUXPLL_ENABLE 1) has CLK_CFG_UPDATE, 4 for
+  mfg_sel, and clk-mux.c writes BIT(upd_shift) after CLR/SET (HakiOS-MTK's gpu_raise does the same). Also means
+  0136's syspll_d3 fallback never moved the mux.
+- 0196: the update write in 0195's park/return and in mfg_sel_syspll_d3. Round 53 = payload-metal29 (0195 + 0196),
+  same drop-air33. Source: github.com/Badmaneers/kernel_realme_even-6.6 drivers/clk/mediatek/clk-mt6768.c (lines
+  25-31 and 1001-1002) and clk-mux.c (set_parent, upd_ofs).

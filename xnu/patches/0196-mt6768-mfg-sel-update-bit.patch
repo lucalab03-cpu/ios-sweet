@@ -1,0 +1,62 @@
+Patch 0196 (2026-12-18, round 53, after 0195): mfg_sel's update bit, so that the GPU can be parked and 0195's 950 MHz
+happens.
+
+Round 52 (log-area52): "SWEET GPUCLK: GPU at 823 MHz counted (mfgpll), MFGPLL CON0 0x1e1 CON1 0x821fa762 (822 MHz,
+/4), VGPU step 38, VSRAM_GPU step 56" then, after VSRAM_GPU 900 mV and VGPU 800 mV were set and read back, "syspll_d3
+counted 823 MHz, not 364: the GPU did not park, MFGPLL untouched". The mux had been written (CLK_CFG_1 CLR/SET) but
+had not moved: 0195 read the bring-up table of MediaTek's clk-mt6768.c (MT_CCF_BRINGUP, no update bits), while the
+production table (MT_MUXPLL_ENABLE 1) has MUX_GATE_CLR_SET_UPD(CLK_TOP_MFG_SEL, "mfg_sel", ..., CLK_CFG_1,
+CLK_CFG_1_SET, CLK_CFG_1_CLR, 0, 2, 7, CLK_CFG_UPDATE, 4), and clk-mux.c's set_parent writes BIT(upd_shift) to
+upd_ofs after CLR/SET. HakiOS-MTK's gpu_raise writes the same (topckgen 0x004, 1 << 4). Here: CLK_CFG_UPDATE
+(topckgen 0x004) = 1 << 4 after every mfg_sel change, in 0195's park and return and in mfg_sel_syspll_d3 (0136's
+fallback, which therefore never left Android's mfgpll either). The rest of 0195 worked as written: the steps were
+sane, the voltages were set and read back, the refusal kept MFGPLL as Android left it, and round 52 ran its whole
+boot at 823 MHz with VGPU 800 mV without a GPU error (late frames median 8 % per 10 s, round 51 10 %).
+
+Checked here: applies after 0001-0195; 0195's simulation rerun with the update write (the 11 cases unchanged).
+
+diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
+index 5d96357..a629a47 100644
+--- a/bsd/dev/sweet_mali.c
++++ b/bsd/dev/sweet_mali.c
+@@ -66,6 +66,8 @@ extern void SweetMaliStart(void);
+ 
+ #define CLK_CFG_1_SET   0x54u
+ #define CLK_CFG_1_CLR   0x58u
++#define CLK_CFG_UPDATE  0x004u          /* 0196: a mux takes its new source only when its bit here is written */
++#define MFG_SEL_UPD     (1u << 4)       /* mfg_sel's bit (MediaTek clk-mt6768.c, CLK_TOP_MFG_SEL, CLK_CFG_UPDATE, 4) */
+ #define TOPAXI_PROT_STA1 0x228u
+ #define TOPAXI_PROT_CLR  0x2a4u
+ #define MFG_CG_CLR      0x008u
+@@ -1971,6 +1973,7 @@ mfg_sel_syspll_d3(void)
+ {
+ 	wr(topckgen, CLK_CFG_1_CLR, 3u | MFG_SEL_GATE);  /* mfg_sel's source and its gate */
+ 	wr(topckgen, CLK_CFG_1_SET, MFG_SEL_SYSPLL_D3);
++	wr(topckgen, CLK_CFG_UPDATE, MFG_SEL_UPD);       /* 0196: without it the mux stays where it was */
+ }
+ 
+ /*
+@@ -1994,10 +1997,11 @@ mfg_sel_syspll_d3(void)
+  * VSRAM_GPU set in LDO_VSRAM_CON3 0x1bf4 (bits 6:0), read in LDO_VSRAM_GPU_DBG0 0x1be2 (bits 14:8); 0.5 V + 6.25 mV
+  * a step. MFGPLL as MediaTek's clk-mt6768.c:
+  * CON0 0x248 (bit 0 on), CON1 0x24c ([31] PCW change, [26:24] post divider, [21:0] PCW, 26 MHz in, VCO 1.5-3.8 GHz);
+- * mfg_sel (CLK_CFG_1 bits 1:0, 1 mfgpll, 2 syspll_d3) has no update bit on this chip. The steps are those of
+- * MediaTek's __gpufreq_generic_commit_gpu / __gpufreq_freq_scale_gpu (v2_legacy/gpufreq_mt6768.c): voltages up first,
+- * then the GPU parked on syspll_d3, CON1 = PCW change | post divider | PCW, 20 us, back to mfgpll. Its post divider
+- * rule: /4 up to 950 MHz, /2 above; PCW = ((MHz * 10 << posdiv) << 14) / 26, rounded.
++ * mfg_sel (CLK_CFG_1 bits 1:0, 1 mfgpll, 2 syspll_d3) takes a new source when CLK_CFG_UPDATE bit 4 is written (0196:
++ * clk-mt6768.c's production table, MT_MUXPLL_ENABLE; 0195 read the bring-up one, and round 52 did not park). The
++ * steps are those of MediaTek's __gpufreq_generic_commit_gpu / __gpufreq_freq_scale_gpu (v2_legacy/gpufreq_mt6768.c):
++ * voltages up first, then the GPU parked on syspll_d3, CON1 = PCW change | post divider | PCW, 20 us, back to
++ * mfgpll. Its post divider rule: /4 up to 950 MHz, /2 above; PCW = ((MHz * 10 << posdiv) << 14) / 26, rounded.
+  *
+  * Nothing is touched unless the clock reads as Android leaves it after start-ios.sh (mfgpll kept, 780-850 MHz counted,
+  * CON1 agreeing, PLL on) and the PMIC answers with sane steps; every voltage is read back before the clock moves, the
+@@ -2054,6 +2058,7 @@ mfg_sel_to(uint32_t sel)
+ {
+ 	wr(topckgen, CLK_CFG_1_CLR, 3u);        /* the source only; the gate (bit 7) stays as it is */
+ 	wr(topckgen, CLK_CFG_1_SET, sel);
++	wr(topckgen, CLK_CFG_UPDATE, MFG_SEL_UPD);      /* 0196: as clk-mux.c's set_parent; round 52 parked nothing without */
+ }
+ 
+ /* The GPU parked on syspll_d3 while MFGPLL takes con1, then back on MFGPLL; the parked clock counted on the way. */
