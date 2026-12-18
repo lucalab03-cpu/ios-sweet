@@ -1,0 +1,337 @@
+Patch 0194 (2026-12-18, round 51, after 0193): one cluster by default; how long the display thread waits for its CPU.
+
+1. sweetamp's default is 0 (one cluster, all eight cores as equals). Round 48/49 (two clusters, UI work preferring the
+   A75s): 25-44 % of the frames late, the UI piled on CPU 6/7. Round 50 (sweetamp=0 on the boot line, A75s at 2 GHz by
+   0193): 4-9 %, the best so far. sweetamp=1 / sweetamp=2 still give the two clusters of 0192. Both places that read it
+   change: osfmk/arm64/machine_routines.c (the cluster types) and iokit/Kernel/arm/SweetCPU.cpp (the log and the
+   preference).
+
+2. "SWEET WAIT" lines (osfmk/kern/sched_prim.c, called from 0170's sweet_thread_named in bsd/kern/proc_info.c). fetch50
+   + log-area50: the late frames left are mostly "the commit came late" (CoreAnimation's frame begun late on the CPU
+   side; encoding 3-5 ms and GPU 10-13 ms are on time), frames 21-27 ms apart. 0170 binds the display thread
+   ("com.apple.coreanimation.display.primary", and air3's sweet-air-display, which takes that name for a moment) to
+   CPU 6; with one cluster any thread may run there too, and a bound thread cannot move to another core while CPU 6
+   is taken. The sampler saw the display thread running or runnable in 20 % of its samples, while PRF puts it on a CPU
+   ~17 % of the time: maybe ~1 ms a frame waiting for CPU 6, maybe sampling noise. This measures it: for each thread
+   0170 binds, every 10 s, how many times it was put on its CPU, how long it had been runnable before (in all, on
+   average, the longest), what the CPU ran just before the longest wait (pid, thread id, priority; pid -1 = it was
+   idle), how many waits were over 1 ms and over 4 ms, and how many runs began on an idle CPU. The wait is
+   thread_dispatch()'s own latency (last dispatch minus the time the thread was made runnable or preempted). The
+   threads are found by pointer and thread id (never followed); a slot of the same name in an ended process is
+   taken over (backboardd restarted by abtest). Cost: one compare per context switch when nothing is watched, a short
+   loop over <= 8 slots otherwise. Boot-arg sweetwait=0: off.
+   Line: "SWEET WAIT: thread T of pid P ("name") in 10 s: N runs, U us runnable before them (A us average), longest L
+   us (its priority Q) after pid P2 thread T2 priority Q2 on its CPU, X over 1 ms, Y over 4 ms; I from an idle CPU (J
+   us) (0194)". Read with PRF T (thread ids) and PRF S (pids).
+   What next depends on it: long waits behind other threads -> the display thread unbound or CPU 6 kept for it; short
+   waits -> the late commits are CoreAnimation's own pacing (vsync, 0171) and the next look is there.
+
+Research: XNU's own scheduler latency (sched_prim.c thread_dispatch: latency, same_pri_latency, passed to the
+perfcontrol callout machine_thread_going_on_core) is what CLPC reads on an iPhone; HakiOS-MTK (oosexgang/
+xnu-kernel-mtk-helio fa0e15f, docs/boot-args.md fb_queue) found the same late CoreAnimation ticks ("CoreAnimation draws
+on a clock of its own, and a SwapEnd held past its next tick makes that tick late"): 28 % of their frames over 16.7 ms.
+Ours: SwapWait returns at once since 0190, and no SwapEnd waits in the sampler's stacks of fetch50.
+
+Checked here: applies after 0001-0193 (git apply on xnu-8796.141.3 + the series); the new sched_prim.c code with stub
+headers, clang -target arm64-apple-darwin -Wall -Wextra -Wformat=2 -Wshadow: no warning.
+
+diff --git a/bsd/kern/proc_info.c b/bsd/kern/proc_info.c
+index 302c886..ea9d6fc 100644
+--- a/bsd/kern/proc_info.c
++++ b/bsd/kern/proc_info.c
+@@ -224,6 +224,9 @@ extern processor_t cpu_to_processor(int cpu);
+ extern processor_t thread_bind(processor_t processor);
+ extern int ml_get_max_cpu_number(void);
+ extern boolean_t PE_parse_boot_argn(const char *arg_string, void *arg_ptr, int max_arg);
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++extern void sweet_wait_watch(thread_t thread, int pid, const char *name);      /* 0194, osfmk/kern/sched_prim.c */
++#endif
+ 
+ static void
+ sweet_thread_named(const char *name)
+@@ -255,6 +258,9 @@ sweet_thread_named(const char *name)
+ 				(void)thread_bind(p);
+ 				printf("SWEET BIG: thread \"%s\" of %s[%d] bound to CPU %d\n", name, proc_best_name(current_proc()),
+ 				    proc_pid(current_proc()), cpu);
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++				sweet_wait_watch(current_thread(), proc_pid(current_proc()), name);     /* 0194 */
++#endif
+ 			}
+ 			return;
+ 		}
+diff --git a/iokit/Kernel/arm/SweetCPU.cpp b/iokit/Kernel/arm/SweetCPU.cpp
+index 6ac069c..c162a1b 100644
+--- a/iokit/Kernel/arm/SweetCPU.cpp
++++ b/iokit/Kernel/arm/SweetCPU.cpp
+@@ -139,14 +139,15 @@ sweet_cpu_clock_later(void *arg __unused, wait_result_t result __unused)
+ 
+ /*
+  * 0192: the two clusters (osfmk/arm64/machine_routines.c makes them from the MPIDR, osfmk/kern/thread_group.c says
+- * where the work goes). Boot-arg sweetamp: 1 (default) two clusters, UI and default work prefers the A75s;
++ * where the work goes). Boot-arg sweetamp: 1 two clusters, UI and default work prefers the A75s;
+  * 2 two clusters, nothing preferred (the scheduler's own start: all on the A55s but the threads bound to an A75);
+- * 0 one cluster, all eight as equals (as before 0192).
++ * 0 (the default since 0194) one cluster, all eight as equals (as before 0192). Rounds 48-50: two clusters piled the UI
++ * on the two A75s (25-44 % late frames), one cluster with the A75s at 2 GHz (0193) 4-9 %.
+  */
+ static void
+ sweet_amp_setup(const ml_topology_info_t *topology)
+ {
+-	uint32_t mode = 1;
++	uint32_t mode = 0;      /* 0194: one cluster by default */
+ 	int p_cluster = -1;
+ 
+ 	(void)PE_parse_boot_argn("sweetamp", &mode, sizeof(mode));
+diff --git a/osfmk/arm64/machine_routines.c b/osfmk/arm64/machine_routines.c
+index 2241250..2a5e15c 100644
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -1044,10 +1044,11 @@ ml_parse_cpu_topology(void)
+ 		 * ios-sweet 0192: two clusters, as on the iPhone X's A11 (2 P + 4 E). The MT6768's cores are six
+ 		 * Cortex-A55s (MPIDR Aff1 0-5) and two Cortex-A75s (Aff1 6-7); the device tree made so far says
+ 		 * cluster-type 0 for all eight, so the type comes from the MPIDR unless the tree names it.
+-		 * Boot-arg sweetamp=0: every core an E core, one cluster (all eight scheduled as equals, as before).
++		 * Boot-arg sweetamp=0: every core an E core, one cluster (all eight scheduled as equals, as before);
++		 * the default since 0194 (round 50: one cluster 4-9 % late frames, two 25-44 %). sweetamp=1 or 2: two.
+ 		 */
+ 		{
+-			uint32_t sweet_amp = 1;
++			uint32_t sweet_amp = 0;
+ 
+ 			(void)PE_parse_boot_argn("sweetamp", &sweet_amp, sizeof(sweet_amp));
+ 			if (sweet_amp == 0) {
+diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
+index 8e29586..1d300ff 100644
+--- a/osfmk/kern/sched_prim.c
++++ b/osfmk/kern/sched_prim.c
+@@ -3353,6 +3353,198 @@ thread_csw_callout(
+ }
+ 
+ 
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++/*
++ * ios-sweet 0194: how long the threads that 0170 binds to a CPU wait for it once they are runnable. 0170 binds the
++ * window server's display thread ("com.apple.coreanimation.display.primary") to CPU 6, and air3's kept big-stack thread
++ * (sweet-air-display) names itself the same for a moment so that it is bound there too. Since round 50 (one cluster,
++ * sweetamp=0) every thread may run on CPU 6, and a bound thread cannot go to another core when CPU 6 is busy. fetch50:
++ * 4-9 % of the frames a refresh late, most of them "the commit came late" (CoreAnimation's own frame started late), the
++ * display thread running or runnable 20 % of the samples and on a CPU ~17 %. This says whether that is a wait for the
++ * CPU: every 10 s, for each such thread, how many times it was put on its CPU, how long it had been runnable before in
++ * all, the longest of those waits and what the CPU ran just before (pid, thread, priority; pid -1 = the CPU was idle),
++ * and how many waits were over 1 ms and over 4 ms. Lines "SWEET WAIT: ... (0194)". The wait is thread_dispatch()'s own
++ * latency (last dispatch minus the time the thread was made runnable or preempted). Boot-arg sweetwait=0: off.
++ * The slots hold the thread pointers only to compare them (with the thread id), never to follow them.
++ */
++#include <kern/thread_call.h>
++
++#define SWEET_WAIT_SLOTS        8
++#define SWEET_WAIT_NAME         48
++
++struct sweet_wait_stat {
++	uint64_t        runs, waited, longest, over1ms, over4ms, from_idle, from_idle_waited;
++	uint64_t        longest_tid;
++	int             longest_pid, longest_pri, longest_self_pri;
++};
++
++struct sweet_wait_slot {
++	thread_t                thread;         /* compared, never followed */
++	uint64_t                tid;
++	int                     pid;
++	char                    name[SWEET_WAIT_NAME];
++	struct sweet_wait_stat  stat[2];        /* even and odd 10 s periods */
++};
++
++static struct sweet_wait_slot sweet_wait_slots[SWEET_WAIT_SLOTS];
++static uint32_t sweet_wait_nslots;              /* slots in use; only grows */
++static uint64_t sweet_wait_period;              /* 10 s in absolute time; 0 = not started */
++static uint64_t sweet_wait_1ms, sweet_wait_4ms;
++static thread_call_t sweet_wait_call;
++static int sweet_wait_state;                    /* 0 not asked yet, 1 on, -1 off */
++
++static inline int
++sweet_wait_slot_of(thread_t self)
++{
++	uint32_t n = os_atomic_load(&sweet_wait_nslots, acquire);
++
++	for (uint32_t i = 0; i < n; i++) {
++		if (sweet_wait_slots[i].thread == self && sweet_wait_slots[i].tid == self->thread_id) {
++			return (int)i;
++		}
++	}
++	return -1;
++}
++
++/* at splsched, on the thread's own CPU, from thread_dispatch() */
++static void
++sweet_wait_note(int slot, uint64_t now, uint64_t latency, int prev_pid, uint64_t prev_tid, int prev_pri, int self_pri)
++{
++	struct sweet_wait_stat *st = &sweet_wait_slots[slot].stat[(now / sweet_wait_period) & 1];
++
++	st->runs++;
++	st->waited += latency;
++	if (prev_pid == -1) {
++		st->from_idle++;
++		st->from_idle_waited += latency;
++	}
++	if (latency >= sweet_wait_1ms) {
++		st->over1ms++;
++	}
++	if (latency >= sweet_wait_4ms) {
++		st->over4ms++;
++	}
++	if (latency >= st->longest) {
++		st->longest = latency;
++		st->longest_pid = prev_pid;
++		st->longest_tid = prev_tid;
++		st->longest_pri = prev_pri;
++		st->longest_self_pri = self_pri;
++	}
++}
++
++static uint64_t
++sweet_wait_us(uint64_t abstime)
++{
++	uint64_t ns;
++
++	absolutetime_to_nanoseconds(abstime, &ns);
++	return ns / 1000;
++}
++
++static void
++sweet_wait_arm(void)
++{
++	uint64_t now = mach_absolute_time();
++
++	/* just after the next 10 s boundary, so that the period before it is whole */
++	thread_call_enter_delayed(sweet_wait_call, (now / sweet_wait_period + 1) * sweet_wait_period + sweet_wait_period / 200);
++}
++
++static void
++sweet_wait_say(thread_call_param_t p0 __unused, thread_call_param_t p1 __unused)
++{
++	uint64_t now = mach_absolute_time();
++	unsigned int done = (unsigned int)(((now / sweet_wait_period) + 1) & 1);      /* the period just ended */
++	uint32_t n = os_atomic_load(&sweet_wait_nslots, acquire);
++
++	for (uint32_t i = 0; i < n; i++) {
++		struct sweet_wait_slot *slot = &sweet_wait_slots[i];
++		struct sweet_wait_stat st = slot->stat[done];
++
++		bzero(&slot->stat[done], sizeof(slot->stat[done]));
++		if (st.runs == 0) {
++			continue;
++		}
++		printf("SWEET WAIT: thread %llu of pid %d (\"%s\") in 10 s: %llu runs, %llu us runnable before them (%llu us "
++		    "average), longest %llu us (its priority %d) after pid %d thread %llu priority %d on its CPU, %llu over 1 ms, "
++		    "%llu over 4 ms; %llu from an idle CPU (%llu us) (0194)\n", slot->tid, slot->pid, slot->name, st.runs,
++		    sweet_wait_us(st.waited), sweet_wait_us(st.waited) / st.runs, sweet_wait_us(st.longest), st.longest_self_pri,
++		    st.longest_pid, st.longest_tid, st.longest_pri, st.over1ms, st.over4ms, st.from_idle,
++		    sweet_wait_us(st.from_idle_waited));
++	}
++	sweet_wait_arm();
++}
++
++/*
++ * 0170's sweet_thread_named(), in the thread just bound: watch it. A slot of the same name in another process (one
++ * that has ended: backboardd started again) is taken over, else a free one.
++ */
++void sweet_wait_watch(thread_t thread, int pid, const char *name);
++
++void
++sweet_wait_watch(thread_t thread, int pid, const char *name)
++{
++	static uint32_t busy;
++	uint32_t n, i;
++	int take = -1;
++
++	if (os_atomic_cmpxchg(&sweet_wait_state, 0, 2, acq_rel)) {
++		uint32_t on = 1;
++
++		(void)PE_parse_boot_argn("sweetwait", &on, sizeof(on));
++		nanoseconds_to_absolutetime(10ull * NSEC_PER_SEC, &sweet_wait_period);
++		nanoseconds_to_absolutetime(NSEC_PER_MSEC, &sweet_wait_1ms);
++		nanoseconds_to_absolutetime(4 * NSEC_PER_MSEC, &sweet_wait_4ms);
++		sweet_wait_call = on != 0 ? thread_call_allocate(sweet_wait_say, NULL) : NULL;
++		if (sweet_wait_call == NULL) {
++			os_atomic_store(&sweet_wait_state, -1, release);
++			printf("SWEET WAIT: off (sweetwait=%u) (0194)\n", on);
++			return;
++		}
++		os_atomic_store(&sweet_wait_state, 1, release);
++		sweet_wait_arm();
++		printf("SWEET WAIT: the threads bound by sweetbig watched: their waits for the CPU every 10 s (sweetwait=0: "
++		    "off) (0194)\n");
++	}
++	if (os_atomic_load(&sweet_wait_state, acquire) != 1) {
++		return;         /* off, or another thread is starting it: this one goes unwatched */
++	}
++	disable_preemption();
++	while (!os_atomic_cmpxchg(&busy, 0, 1, acquire)) {
++		cpu_pause();
++	}
++	n = sweet_wait_nslots;
++	for (i = 0; i < n; i++) {
++		if (sweet_wait_slots[i].thread == thread && sweet_wait_slots[i].tid == thread_tid(thread)) {
++			take = -2;              /* already watched */
++			break;
++		}
++		if (take < 0 && sweet_wait_slots[i].pid != pid && strncmp(sweet_wait_slots[i].name, name, SWEET_WAIT_NAME) == 0) {
++			take = (int)i;          /* the same thread of a process that has ended */
++		}
++	}
++	if (take == -1 && n < SWEET_WAIT_SLOTS) {
++		take = (int)n;
++	}
++	if (take >= 0) {
++		struct sweet_wait_slot *slot = &sweet_wait_slots[take];
++
++		os_atomic_store(&slot->thread, THREAD_NULL, release);
++		slot->tid = thread_tid(thread);
++		slot->pid = pid;
++		strlcpy(slot->name, name, sizeof(slot->name));
++		bzero(slot->stat, sizeof(slot->stat));
++		os_atomic_store(&slot->thread, thread, release);
++		if ((uint32_t)take == n) {
++			os_atomic_store(&sweet_wait_nslots, n + 1, release);
++		}
++	}
++	os_atomic_store(&busy, 0, release);
++	enable_preemption();
++}
++#endif /* ARM64_BOARD_CONFIG_SWEET */
++
+ /*
+  *	thread_dispatch:
+  *
+@@ -3374,6 +3566,18 @@ thread_dispatch(
+ {
+ 	processor_t             processor = self->last_processor;
+ 	bool was_idle = false;
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	/* 0194: what the CPU ran before a watched thread (read now: "thread" may go away below) */
++	int sweet_slot = os_atomic_load(&sweet_wait_nslots, relaxed) != 0 ? sweet_wait_slot_of(self) : -1;
++	int sweet_prev_pid = -1, sweet_prev_pri = -1;
++	uint64_t sweet_prev_tid = 0;
++
++	if (__improbable(sweet_slot >= 0) && thread != THREAD_NULL && !(thread->state & TH_IDLE)) {
++		sweet_prev_pid = task_pid(get_threadtask(thread));
++		sweet_prev_tid = thread_tid(thread);
++		sweet_prev_pri = thread->sched_pri;
++	}
++#endif /* ARM64_BOARD_CONFIG_SWEET */
+ 
+ 	assert(processor == current_processor());
+ 	assert(self == current_thread_volatile());
+@@ -3716,6 +3920,12 @@ thread_dispatch(
+ 
+ 		latency = processor->last_dispatch - self->last_made_runnable_time;
+ 		assert(latency >= self->same_pri_latency);
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++		if (__improbable(sweet_slot >= 0)) {
++			sweet_wait_note(sweet_slot, processor->last_dispatch, latency, sweet_prev_pid, sweet_prev_tid,
++			    sweet_prev_pri, self->sched_pri);       /* 0194 */
++		}
++#endif /* ARM64_BOARD_CONFIG_SWEET */
+ 
+ 		urgency = thread_get_urgency(self, &arg1, &arg2);
+ 

@@ -4537,6 +4537,49 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
 - air32 works: "pipeline cache in /var/tmp/aircache/e00ec348...-v1 (new)"; first process after the drop already "267
   read in 134 ms, 141 not there, 141 written; 0 unusable" (stages shared between recipes), warm-up 8386 ms (5.6 s
   translating). The restarted backboardd after the replay (log-area50 line 9551) is not in the fetch's sweetair.log
-  tail: the full-hit warm-up is still to be measured (next boot).
+  tail: the full-hit warm-up is still to be measured (next boot). [Corrected below: line 9551 is round 49's boot.]
 - PridePosterExtension out of metal.allow (423 bytes installed) did not stop its crashes: 28 lines, same SIGSEGV far
-  0x18 -- MPS crashes without a device too. Needs another fix.
+  0x18 -- MPS crashes without a device too. Needs another fix. [Corrected below: those lines are round 49's; in round
+  50 it started once and did not crash.]
+
+### 2026-12-18 21:30 — fetch50 read for the late frames; round 51 written: 0194 + drop-air33 (not built yet)
+- **Corrections to round 50**: the log area is a ring; round 50's boot is its first ~4250 lines (slide 0x3dc000, the
+  "one cluster (sweetamp=0)" line). The 28 PridePosterExtension lines (7 crashes x 4 lines, slide 0x4301c000) and the
+  backboardd at line 9551 (pid 438) are round 49's boot, also in log-area49. In round 50 PridePosterExtension started
+  once (line 1371) and did not crash: out of metal.allow is the fix. No second backboardd in round 50, so the warm-up
+  on a full cache is still to be measured. (sweetnull is only 0048's /dev/null tee, it stops nothing.)
+- Moving fps (air2 pace, pid 214): replay 57-59; by hand (the last window) 55.6, 469 frames, 5 of them 67-210 ms apart.
+- Late frames (air10, 77 told): most 21-27 ms apart (one refresh missed). "Commit late": commit 20-27 ms after the
+  last one, encoding 1-6 ms, GPU 3-13 ms. "GPU": 12-16 passes / 91-112 draws, GPU 14-16 ms. "Our encoding" 8 (one of
+  22 ms, 13 passes, next to "air3: a kept 16 MB thread for the render-server").
+- The long ones (by hand): next to pipelines still built on the drawing thread (rwm perf "24 pipelines in 84 ms", "1
+  made, 55 ms translating"); a long power press that started Siri (210.7 ms frame, kernel 5126.86 s: "exec Siri",
+  GPU idle 2.1 s); the Photos chain (assetsd sig 6, then PhotosFileProvider, fileproviderd, MobileSlideShow sig 6, la50
+  4012-4088) with ReportCrash at 71-76 % of a CPU for ~20 s. assetsd is not graphics: later.
+- Display thread by hand (metal17 waits): running or runnable 20 % of the samples, waiting 79 % (63 % in its run loop,
+  14 % for sweet-air-display's encoding); PRF T: 50-58 % of backboardd's samples on CPU 6 (0170's binding). The sampler
+  sweet-waitprof takes 436-463 samples a 10 s (~9-10 % of a CPU) and suspends the display thread every 8 ms of its
+  running: about once a frame at 60 fps. metal19 found it costs nothing measurable at 26 fps; not measured since.
+- Research: HakiOS-MTK fa0e15f (kernel/overlay/iokit/Kernel/MiniIOMobileFramebuffer.cpp, docs/boot-args.md): fb_queue
+  "CoreAnimation draws on a clock of its own, and a SwapEnd held past its next tick makes that tick late, the clock
+  going on from there" (28 % of their frames over 16.7 ms with two queued, 33 % with one); fb_beat paces frames to
+  their own beat; inject_sb.c touch_lat times SpringBoard's run loop turn and CoreAnimation commit. Ours: SwapWait
+  returns at once since 0190 and the sampler shows no SwapEnd wait. XNU's thread_dispatch() computes each thread's
+  scheduling latency (made runnable or preempted -> dispatched) for CLPC (machine_thread_going_on_core): 0194 reads it.
+- merge-recipes.py air+fetch48 (x3), 49, 50: 2 recipes new (204 -> 206; 3 with a piece missing left out).
+- **0194** (xnu/patches/0194-sweet-one-cluster-default-and-display-waits.patch, after 0193): sweetamp's default is 0
+  (one cluster; sweetamp=1/2 still give 0192's two); "SWEET WAIT" every 10 s for each thread 0170 binds (the display
+  thread and sweet-air-display): runs, time runnable before them (all, average, longest, what the CPU ran before the
+  longest: pid / thread / priority, -1 = idle), waits over 1 and 4 ms, runs from an idle CPU. sweetwait=0: off.
+  Checked: applies after 0001-0193; the sched_prim.c code with stub headers (clang arm64-apple-darwin, -Wall -Wextra
+  -Wformat=2 -Wshadow): no warning.
+- **drop-air33**: air-ios at this commit (206 recipes, code as air32), drop-metal with metal2_run 47572593298,
+  allow AegirPoster, abtest "150 air;150 air+noprof;0 air+noprof;replay 45 10": A (sampler on) then B (sampler off)
+  twice, each with its replay; by hand in B. Phases 2-3 start backboardd again: the warm-up on a full cache.
+- tools/start-ios.sh: Android at 60 Hz (0191 locks only to a 60 Hz panel), the GPU OPP, then go-ios.sh.
+- Round 51: `repayload.py payload-metal26a-720sb.bin K/kernel.development.sweet payload-metal27-720sb.bin --expect
+  "(0194)"` (boot line unchanged); start with start-ios.sh; hands off ~6 minutes, then by hand (transitions, App
+  Library, open and close apps); fetch + log-area.
+- Read: "SWEET WAIT" lines per phase (long waits behind other threads -> unbind or keep CPU 6 for it; short ->
+  CoreAnimation's own pacing); air10 late frames and causes, A against B; moving fps; sweet-waitprof gone from PRF T in
+  B; "!rwm warm-up" time with "N read, 0 not there"; pipelines built by hand.

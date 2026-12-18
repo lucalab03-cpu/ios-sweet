@@ -78,7 +78,7 @@ pipeline"). air2:
   shadow pass of metal10 and `{frame, shadow}` goes to the kernel (air1's presenter scaled on the CPU, 15 ms a frame);
 - **snapshots**: `/var/tmp/sweetshot-air-<pid>-<n>.txt`, every 20 s, 8 a process, one pixel in 4 (BGRA, zlib, base64);
 - **pace line** `air2: pace: ...; moving N fps`, the same measure as metal2's metal13 line;
-- **pipeline warm-up**: `rwm-recipes.txt` (83 of the window server's pipelines, rebuilt from air1's `rwr` lines; 202 since air30, 204 since air31) and
+- **pipeline warm-up**: `rwm-recipes.txt` (83 of the window server's pipelines, rebuilt from air1's `rwr` lines; 202 since air30, 204 since air31, 206 since air33) and
   their warm-up reading QuartzCore's own `default.metallib`;
 - mtltest-air / mtltest-airqc start a background copy that waits for sweetaccel-d (air1 ran them before Metal was up).
 
