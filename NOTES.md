@@ -4528,3 +4528,15 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
 - PridePosterExtension off Metal: the phone's metal.allow is tools/metal-allow/apps + AegirPoster + PridePosterExtension
   (444 bytes, installed by the metal15 drop); drop-air32 is made with allow=AegirPoster (423 bytes): Pride falls back to
   its CPU drawing (fetch46 item 5; 9-13 MPS crashes a boot).
+
+### 2026-12-18 20:05 — round 50 observed (air_fetch50 + log-area50, payload-metal26a = sweetamp=0 + 0193, drop-air32)
+- One cluster of 8 ("sweetamp=0 ... all cores scheduled as equals"), A75s at 1999 MHz after 60 s. No panic, no
+  backboardd crash. Luca: no excess heat, fluid, some stutter in transitions.
+- Smoothness: 4-9 % of frames late in the replay windows (one 16 %), 260-463 frames a window; fetch46 6-11 %, rounds
+  48/49 25-44 %. Now mostly "commit late" and some GPU. Best so far.
+- air32 works: "pipeline cache in /var/tmp/aircache/e00ec348...-v1 (new)"; first process after the drop already "267
+  read in 134 ms, 141 not there, 141 written; 0 unusable" (stages shared between recipes), warm-up 8386 ms (5.6 s
+  translating). The restarted backboardd after the replay (log-area50 line 9551) is not in the fetch's sweetair.log
+  tail: the full-hit warm-up is still to be measured (next boot).
+- PridePosterExtension out of metal.allow (423 bytes installed) did not stop its crashes: 28 lines, same SIGSEGV far
+  0x18 -- MPS crashes without a device too. Needs another fix.
