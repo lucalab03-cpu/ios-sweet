@@ -4473,3 +4473,20 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
 - Next: 0193 = the A75s to 2.0 GHz from the kernel (HakiOS-MTK redwood_mtkkeys.c cpufreq_set: Vproc11/VSRAM up through
   the MT6358 pwrap, then ARMPLL_L; verified there on MT6768), then two clusters again with the render thread not bound
   (sweetbig=-). Until then: payload-metal24-720sb (or sweetamp=0), Android at 60 Hz before the jump.
+
+### 2026-12-18 18:00 — 0193 written (round 49): the A75s to 2.0 GHz, from the phone's own OPP table
+- User (2026-12-18): solutions from other projects are fine, **but always adapted to the Moto G05** -- check every
+  value against lamu itself (lamu-info.tar.gz: live.dts, dmesg, modules) before using it.
+- lamu's own table (live.dts cluster1_opp = opp_table1, A75s): 850 MHz 0.675 V (log-area48's 849 MHz = this lowest
+  OPP), 909/0.7, 998/0.73, 1087/0.7675, 1176/0.8, 1295/0.8437, ..., 1800/1.03125, 1850/1.05, 1900/1.0625, 1950/1.075,
+  2000 MHz/1.0875 V. Android runs MediaTek's CPU_DVFS + mediatek_eem + mtk_ppm_v3 modules (EEM lowers voltages per
+  chip). The A55s at 1699 MHz are already their top on this phone.
+- xnu/patches/0193-mt6768-a75-2ghz.patch (after 0192): bsd/dev/sweet_keys.c (owner of the pwrap WACS2 channel), once
+  all CPUs are up: logs ARMPLL_L, Vproc11, VSRAM11, tracking; if PLL /2 at 700-1300 MHz and sane steps, voltages up
+  in <= 100 mV steps (VSRAM first, Vproc <= VSRAM <= Vproc + 200 mV, VSRAM ends 100 mV over, max 1.11875 V; each read
+  back), then ARMPLL_L to 2000 MHz (VCO under /2, then /1). Default step 96 (1.100 V, table + 12.5 mV, as HakiOS-MTK).
+  Boot-args sweetbigmhz (0 off, 1 say only, 1087-2000) and sweetbigstep (80-99). Registers checked against Linux
+  mt6358 registers.h. Simulated against a fake PMIC (with and without tracking): order and limits hold.
+- Run: xnu 50353862267 on giro48 (0192 + 0193). Round 49: payload-metal26-720sb.bin = that kernel, metal24's ADT and
+  boot-args, drop-air31, Android at 60 Hz. Read: "SWEET BIGCLK ... (0193)" lines, 0192's "clock after 60 s" (A75
+  ~1999 MHz), CPU 6 busy, late frames against fetch46 (6-11 %) and fetch48 (28-40 %), phone temperature.
