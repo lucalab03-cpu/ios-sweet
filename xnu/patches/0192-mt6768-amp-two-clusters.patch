@@ -25,7 +25,7 @@ only the two bound threads (UniXNU's setup has the same gap). So this patch:
   weight 64; at once when an A55 is idle). The iPhone X's A11 has the same shape: 2 P + 4 E.
 - SweetCPU.cpp: calls it after ml_cpu_init_completed(); lines "SWEET AMP: cluster N type E/P ... (0192)" and
   "SWEET AMP: UI and default work ... prefers the P cluster 1 ... N thread groups so far (0192)".
-- SweetCPU.cpp: "SWEET CPU: clock at start: A75 ARMPLL_L N MHz, A55 ARMPLL_LL N MHz, bus CCIPLL N MHz (0192)", and
+- SweetCPU.cpp (registers mapped with IOMemoryDescriptor, as SweetFramebuffer 0188): "SWEET CPU: clock at start: A75 ARMPLL_L N MHz, A55 ARMPLL_LL N MHz, bus CCIPLL N MHz (0192)", and
   again "after 60 s". apmixedsys 0x1000c000, CON1 at 0x20c/0x21c/0x22c, 26 MHz * (bits 0-21) / 2^14 >> (bits 24-26)
   (Linux clk-mt6768.c; HakiOS-MTK mtkloader.c, which reads LK leaving the A75s at 1087 MHz). Read only.
 
@@ -36,10 +36,18 @@ the presenter.
 Risk (UniXNU): their first AMP boots panicked on IPIs until every core sent itself one at start (see above).
 
 diff --git a/iokit/Kernel/arm/SweetCPU.cpp b/iokit/Kernel/arm/SweetCPU.cpp
-index 2094eff..4848dec 100644
+index 2094eff..6ac069c 100644
 --- a/iokit/Kernel/arm/SweetCPU.cpp
 +++ b/iokit/Kernel/arm/SweetCPU.cpp
-@@ -21,6 +21,7 @@
+@@ -8,6 +8,7 @@
+ #if defined(SWEET)
+ #include <IOKit/IOCPU.h>
+ #include <IOKit/IOLib.h>
++#include <IOKit/IOMemoryDescriptor.h>
+ #include <libkern/c++/OSData.h>
+ #include <libkern/c++/OSNumber.h>
+ #include <arm64/proc_reg.h>
+@@ -21,6 +22,7 @@
  
  extern "C" void sweet_secondary_entry(void);
  extern "C" boolean_t sweet_cpu_signal_is_enabled(unsigned int cpu);
@@ -47,7 +55,7 @@ index 2094eff..4848dec 100644
  
  class SweetCPU;
  static SweetCPU *sweet_cpus[MAX_CPUS];
-@@ -81,6 +82,97 @@ sweet_psci_cpu_on(uint64_t target, uint64_t entry, uint64_t context)
+@@ -81,6 +83,102 @@ sweet_psci_cpu_on(uint64_t target, uint64_t entry, uint64_t context)
  	return (int32_t)x0;
  }
  
@@ -70,14 +78,18 @@ index 2094eff..4848dec 100644
 +	} plls[3] = {
 +		{ "A75 ARMPLL_L", 0x20c }, { "A55 ARMPLL_LL", 0x21c }, { "bus CCIPLL", 0x22c },
 +	};
-+	vm_offset_t apmixed = ml_io_map(SWEET_APMIXED_PA, 0x1000);
++	/* As SweetFramebuffer maps registers (0188): ml_io_map is not visible to IOKit. */
++	IOMemoryDescriptor *md = IOMemoryDescriptor::withPhysicalAddress(SWEET_APMIXED_PA, 0x1000, kIODirectionIn);
++	IOMemoryMap *map = md != NULL ? md->map(kIOMapInhibitCache | kIOMapReadOnly) : NULL;
 +	char line[200];
 +	int at = 0;
 +
-+	if (apmixed == 0) {
++	if (map == NULL) {
 +		IOLog("SWEET CPU: clock %s: apmixedsys not mapped (0192)\n", when);
++		OSSafeReleaseNULL(md);
 +		return;
 +	}
++	vm_offset_t apmixed = (vm_offset_t)map->getVirtualAddress();
 +	for (int i = 0; i < 3; i++) {
 +		uint32_t c = *(volatile uint32_t *)(apmixed + plls[i].con1);
 +		uint64_t mhz = ((26ULL * (c & 0x3fffffU)) >> 14) >> ((c >> 24) & 7U);
@@ -89,7 +101,8 @@ index 2094eff..4848dec 100644
 +		}
 +	}
 +	IOLog("SWEET CPU: clock %s: %s (0192)\n", when, line);
-+	ml_io_unmap(apmixed, 0x1000);
++	OSSafeReleaseNULL(map);
++	OSSafeReleaseNULL(md);
 +}
 +
 +static void
@@ -145,7 +158,7 @@ index 2094eff..4848dec 100644
  class SweetCPU : public IOCPU {
  	OSDeclareDefaultStructors(SweetCPU);
  	const OSSymbol *cpuName = NULL;
-@@ -218,6 +310,20 @@ SweetCPU::startAll(void *arg __unused, wait_result_t result __unused)
+@@ -218,6 +316,20 @@ SweetCPU::startAll(void *arg __unused, wait_result_t result __unused)
  	}
  	/* Publish exactly once, after every selected CPU has completed initCPU(). */
  	ml_cpu_init_completed();
