@@ -4583,3 +4583,29 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
 - Read: "SWEET WAIT" lines per phase (long waits behind other threads -> unbind or keep CPU 6 for it; short ->
   CoreAnimation's own pacing); air10 late frames and causes, A against B; moving fps; sweet-waitprof gone from PRF T in
   B; "!rwm warm-up" time with "N read, 0 not there"; pipelines built by hand.
+
+### 2026-12-18 21:05 — round 51 observed (air_fetch51 + log-area51, payload-metal27 = 0194, drop-air33)
+- Boot fine: one cluster by default ("one cluster (sweetamp=0 ...)", the line still says sweetamp=0), A75s 1999 MHz,
+  0191 locked (16703 us), no panic, no backboardd crash. Phases: 1 "air" pid 207, 2 "air+noprof" pid 293, 3
+  "air+noprof" pid 336 (by hand only ~10 s before the fetch). The log area's newest boot is lines 1-~9830; after that
+  round 49's (1218 s, its lskdd loop). Round 51: 0 lskdd, PridePosterExtension started 3 times (once a phase), no
+  crash; assetsd 10 crashes, the Photos chain once, contextstored once.
+- **SWEET WAIT (0194)**: the display thread (2108 / 4248 / 5744) in the replay 800-1340 runs a 10 s, 13-21 ms
+  runnable before them in all (11-24 us average), longest 0.5-2.7 ms, 0-4 waits over 1 ms, one over 4 ms (5.7 ms) in
+  the whole boot; ~45 % of its runs start on an idle CPU 6. Its longest waits come after its own process's
+  render-server thread (priority 55; the display thread runs at 54) or unnamed backboardd threads at 63, or the idle
+  CPU. So the display thread does not wait for CPU 6: the binding is not the cause of the late commits.
+- **Sampler A/B**: replay windows A (on) 5-8 % late, 57.8-59.5 fps; B (off) 5-10 %, 55.9-58.8 fps (and 6-8 % /
+  55.5-59.0 in phase 3). No difference: sweet-waitprof stays on.
+- **Warm-up on a full cache (air32)**: "206 of 206 pipelines built in 2993 / 3006 / 3022 ms"; "412 read in 199-306
+  ms, 0-1 not there". Was 8386 ms on the first air32 boot and 16.7 s before air32 and the 2 GHz A75s. What is left is
+  compiling (2.4-2.5 s). The first ~20 s after each backboardd start are still 23-42 % late.
+- **What the late commits are** (air10 lines, consecutive frames in phase 1): when a frame takes 17-20 ms from its
+  commit to done (encoding 3-6 ms + GPU 11-15 ms on the 11-16 pass, 90-112 draw frames of the transitions), the next
+  commit comes 1.5-11 ms after that done: CoreAnimation's next frame waits for the one before. A frame of 16.7 ms
+  has no room for 4 ms of encoding after the commit plus 12-15 ms of GPU. The GPU frames (GPU 14-16 ms) are the same
+  thing seen from the other side. GPU per 256 chains: slot 0 (fragment) 89-113 ms, slot 1 5-7 ms, never both at once.
+- lamu-info/gpu.txt: the GPU's signed OPP table reaches 1000 MHz (index 0, 781.25 mV; 950 MHz 768.75 mV), but this
+  chip's segment (SegmentID 3) makes the working table start at 823 MHz (737.5 mV). Next candidates: the GPU at
+  950 MHz from the kernel (as 0193 did for the A75s: the MFG PLL and the GPU buck, values from lamu itself), or less
+  encoding after the commit (HakiOS's runtime records at encode time and runs everything at commit).
