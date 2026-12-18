@@ -5,9 +5,11 @@ sets the performance governor (policy6 2.0 GHz) in Android, but it does not surv
 sets a clock: the render thread (0170, CPU 6) and the presenter (0146, CPU 7) have run on the slowest-clocked cores,
 and with 0192's two clusters all UI work piled onto them (CPU 6 80-84 % busy, 28-40 % late frames, "our encoding").
 
-Source: HakiOS-MTK (suchit-7x/hakios-xnu-kernel, xnu/files/bsd/dev/redwood_mtkkeys.c cpufreq_set, boot-arg
-mtk_cpufreq), MT6768 + MT6358, from MediaTek's table (cpufreq_v1, mach/mt6768): A75s at 2000 MHz, 1.0875 V; Vproc11
-step 96 (1.100 V). PMIC registers checked against Linux include/linux/mfd/mt6358/registers.h (BUCK_VPROC11_DBG0
+The phone's own table (lamu-info/live.dts, cluster1_opp = opp_table1, the A75s): 850 MHz at 0.675 V -- the lowest OPP,
+what log-area48 found -- up to 1800 MHz at 1.03125 V, 1900 at 1.0625, 2000 MHz at 1.0875 V (step 94; EEM may set it
+lower per chip, never higher). The A55s read 1699 MHz: already their top on this phone (G81). Default: 2000 MHz at step
+96 (1.100 V, two steps over the table, as HakiOS-MTK does on its MT6768: suchit-7x/hakios-xnu-kernel,
+xnu/files/bsd/dev/redwood_mtkkeys.c cpufreq_set; Android's MAX_VPROC_VOLT is 1.12 V). PMIC registers checked against Linux include/linux/mfd/mt6358/registers.h (BUCK_VPROC11_DBG0
 0x139e, ELR0 0x13a6, LDO_VSRAM_PROC11_DBG0 0x1b60, LDO_VSRAM_PROC11_TRACKING_CON0 0x1b64, LDO_VSRAM_CON0 0x1bee).
 PLL as 0192 reads it (apmixedsys 0x1000c000 + 0x20c).
 
@@ -19,11 +21,13 @@ stops before the clock is touched. Lines "SWEET BIGCLK: A75s at N MHz ... (0193)
 MHz ... (0193)"; 0192's "clock after 60 s" line shows it too. Simulated here against a fake PMIC: the order and
 limits hold from step 40 (750 mV) with and without tracking.
 
-Boot-args: sweetbigmhz=0 off (as before), sweetbigmhz=1 only said. No thermal throttling under XNU: the A55s already
+Boot-args: sweetbigmhz=0 off (as before), sweetbigmhz=1 only said, sweetbigmhz=N (1087-2000) and sweetbigstep=S
+(80-99, default 96): a clock and voltage measured on the phone in Android (/proc/cpufreq/MT_CPU_DVFS_L/...) without a
+new kernel. No thermal throttling under XNU: the A55s already
 run at their top clock all the time; watch the phone's temperature.
 
 diff --git a/bsd/dev/sweet_keys.c b/bsd/dev/sweet_keys.c
-index 0c223f1..4b7b622 100644
+index 0c223f1..c8faf42 100644
 --- a/bsd/dev/sweet_keys.c
 +++ b/bsd/dev/sweet_keys.c
 @@ -19,6 +19,7 @@
@@ -34,7 +38,7 @@ index 0c223f1..4b7b622 100644
  #include <kern/thread.h>
  #include <kern/sched_prim.h>
  #include <machine/machine_routines.h>
-@@ -123,6 +124,170 @@ pmic_read(uint32_t adr, uint32_t *out)
+@@ -123,6 +124,182 @@ pmic_read(uint32_t adr, uint32_t *out)
  	return 0;
  }
  
@@ -63,9 +67,11 @@ index 0c223f1..4b7b622 100644
 + * under XNU sets a clock, so the render thread (0170) and the presenter (0146), bound to CPUs 6 and 7, ran on the
 + * slowest-clocked cores of the phone.
 + *
-+ * Source: HakiOS-MTK (suchit-7x/hakios-xnu-kernel) xnu/files/bsd/dev/redwood_mtkkeys.c cpufreq_set(), on MT6768 with
-+ * the MT6358 PMIC, from MediaTek's own table (cpufreq_v1, mach/mt6768): the A75s (ARMPLL_L, Vproc11) at 2000 MHz,
-+ * 1.0875 V; they set step 96 (1.100 V: 0.5 V + 6.25 mV a step, two steps over). Registers as Linux
++ * The phone's own table (lamu-info/live.dts, cluster1_opp = opp_table1, the A75s): 850 MHz at 0.675 V (its lowest OPP:
++ * what log-area48 found) ... 1800 MHz at 1.03125 V, 1900 at 1.0625, 2000 MHz at 1.0875 V (step 94; Android's EEM may
++ * set it lower per chip, never higher). Default here: 2000 MHz at step 96 (1.100 V: 0.5 V + 6.25 mV a step, two steps
++ * over, as HakiOS-MTK does on its MT6768: suchit-7x/hakios-xnu-kernel xnu/files/bsd/dev/redwood_mtkkeys.c
++ * cpufreq_set); Android's MAX_VPROC_VOLT is 1.12 V. Registers as Linux
 + * include/linux/mfd/mt6358/registers.h: BUCK_VPROC11_DBG0 0x139e (what it is, bits 0-6), BUCK_VPROC11_ELR0 0x13a6
 + * (what it is set to, bits 0-6), LDO_VSRAM_PROC11_DBG0 0x1b60 (bits 8-14), LDO_VSRAM_CON0 0x1bee (VSRAM_PROC11's
 + * setting, bits 0-6), LDO_VSRAM_PROC11_TRACKING_CON0 0x1b64 (bit 0: the PMIC moves VSRAM with Vproc itself).
@@ -74,7 +80,9 @@ index 0c223f1..4b7b622 100644
 + * than 200 mV over it (VSRAM first each time), each read back; then the PLL: the new VCO under the old post divider
 + * (CON1 bit 31 asks for it), then the post divider (/2 -> /1). Nothing is touched unless the PLL reads as found in
 + * log-area48 (post divider /2, 700-1300 MHz) and the PMIC answers with steps in a sane range; any read-back that
-+ * differs stops before the clock is raised. Boot-arg sweetbigmhz: 2000 (default) raise; 1 only say what it is; 0 off.
++ * differs stops before the clock is raised. Boot-args: sweetbigmhz (default 2000; 1 only say what it is; 0 off) and
++ * sweetbigstep (default 96; 80-99), so that a clock and voltage measured on the phone in Android (/proc/cpufreq)
++ * can be used without a new kernel. Only clocks of the phone's table from 1087 MHz up are accepted.
 + * Done from this thread because it owns the PMIC wrapper's WACS2 channel, once all CPUs are up.
 + */
 +#define APMIXED_PA              0x1000c000u
@@ -104,11 +112,12 @@ index 0c223f1..4b7b622 100644
 +static void
 +big_cores_clock(void)
 +{
-+	uint32_t want_mhz = 2000;
++	uint32_t want_mhz = 2000, big_step = BIG_STEP, sram_to;
 +	vm_offset_t apmixed;
 +	uint32_t con1, vproc = 0, vsram = 0, track = 0, elr = 0, vcon = 0;
 +
 +	(void)PE_parse_boot_argn("sweetbigmhz", &want_mhz, sizeof(want_mhz));
++	(void)PE_parse_boot_argn("sweetbigstep", &big_step, sizeof(big_step));
 +	if (want_mhz == 0) {
 +		printf("SWEET BIGCLK: off (sweetbigmhz=0) (0193)\n");
 +		return;
@@ -133,18 +142,25 @@ index 0c223f1..4b7b622 100644
 +	printf("SWEET BIGCLK: A75s at %u MHz (CON1 %#x), Vproc11 step %u (%u mV, set %u), VSRAM11 step %u (%u mV, set %u), "
 +	    "tracking %#x; %u CPUs up (0193)\n", pll_mhz(con1), con1, p, step_mv(p), elr & 0x7fu, sr, step_mv(sr),
 +	    vcon & 0x7fu, track, processor_avail_count);
-+	if (want_mhz != 2000) {
-+		return;                         /* 1: said only; other clocks have no voltage here */
++	if (want_mhz == 1) {
++		return;                         /* said only */
++	}
++	if (want_mhz < 1087 || want_mhz > 2000 || big_step < 80 || big_step > VSRAM_STEP_MAX) {
++		printf("SWEET BIGCLK: sweetbigmhz=%u sweetbigstep=%u out of range (1087-2000 MHz, step 80-99); left as it is "
++		    "(0193)\n", want_mhz, big_step);
++		return;
 +	}
 +	if (((con1 >> 24) & 7u) != 1 || pll_mhz(con1) < 700 || pll_mhz(con1) > 1300 || p < 16 || p > 80 ||
 +	    (elr & 0x7fu) != p || sr < p || sr > VSRAM_STEP_MAX) {
 +		printf("SWEET BIGCLK: not as found in log-area48 (/2, 700-1300 MHz, sane steps); left as it is (0193)\n");
 +		return;
 +	}
-+	/* the voltages, at most 16 steps (100 mV) at a time; VSRAM first, Vproc <= VSRAM <= Vproc + 32 steps */
-+	while (p < BIG_STEP || sr < VSRAM_STEP_MAX) {
-+		uint32_t np = p + 16u > BIG_STEP ? BIG_STEP : p + 16u;
-+		uint32_t ns = np + 16u > VSRAM_STEP_MAX ? VSRAM_STEP_MAX : np + 16u;
++	/* the voltages, at most 16 steps (100 mV) at a time; VSRAM first, Vproc <= VSRAM <= Vproc + 32 steps;
++	 * VSRAM ends 100 mV over Vproc, at most 1.11875 V (as HakiOS-MTK) */
++	sram_to = big_step + 16u > VSRAM_STEP_MAX ? VSRAM_STEP_MAX : big_step + 16u;
++	while (p < big_step || sr < sram_to) {
++		uint32_t np = p + 16u > big_step ? big_step : p + 16u;
++		uint32_t ns = np + 16u > sram_to ? sram_to : np + 16u;
 +
 +		if (ns < sr) {
 +			ns = sr;
@@ -172,10 +188,10 @@ index 0c223f1..4b7b622 100644
 +			break;                  /* the PMIC keeps VSRAM with Vproc */
 +		}
 +	}
-+	if (track & 1u && p < BIG_STEP) {
++	if (track & 1u && p < big_step) {
 +		/* tracking: only Vproc steps above; go on to the end */
-+		while (p < BIG_STEP) {
-+			uint32_t np = p + 16u > BIG_STEP ? BIG_STEP : p + 16u;
++		while (p < big_step) {
++			uint32_t np = p + 16u > big_step ? big_step : p + 16u;
 +
 +			if (pmic_write(MT6358_VPROC11_ELR0, (elr & ~0x7fu) | np)) {
 +				printf("SWEET BIGCLK: Vproc11 could not be set to step %u; clock left as it is (0193)\n", np);
@@ -205,7 +221,7 @@ index 0c223f1..4b7b622 100644
  /* Hardware key n of the keypad: bit (n % 16) of KP_MEM(n / 16 + 1); 0 = pressed. */
  static bool
  kpd_down(const uint16_t mem[5], int key)
-@@ -149,8 +314,18 @@ keys_thread(void *arg, wait_result_t result)
+@@ -149,8 +326,18 @@ keys_thread(void *arg, wait_result_t result)
  	(void)PE_parse_boot_argn("sweetkeydn", &ks.dn_bit, sizeof(ks.dn_bit));
  	printf("SWEET KEYS: MT6768 keys, starting in %u s (pwr bit %d, up key %d, down bit %d)\n",
  	    delay_s, ks.pwr_bit, ks.up_key, ks.dn_bit);
