@@ -4609,3 +4609,31 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   chip's segment (SegmentID 3) makes the working table start at 823 MHz (737.5 mV). Next candidates: the GPU at
   950 MHz from the kernel (as 0193 did for the A75s: the MFG PLL and the GPU buck, values from lamu itself), or less
   encoding after the commit (HakiOS's runtime records at encode time and runs everything at commit).
+
+### 2026-12-18 21:15 — 0195 written (round 52): the GPU to 950 MHz from the kernel (Luca's choice on the decision card)
+- Why: round 51's late frames are the heavy transition frames, encode 3-6 ms + GPU 11-15 ms > 16.7 ms; the GPU time
+  is the part left. Luca chose "950 MHz, beyond this phone's segment, with a boot-arg back to 823".
+- This phone (lamu-info/gpu.txt): SegmentID 3 = MT6769_SEGMENT (enum in MediaTek's gpufreq_mt6768.h), whose
+  segment_upbound 7 starts the working table at signed OPP 7 = 823 MHz; MT6769T (G80) starts at OPP 2 = 950 MHz,
+  MT6769Z (G85) at OPP 0 = 1000 MHz, same signed table. The voltages in gpu.txt are EEM's for this chip
+  (mediatek_eem probes at 5.3 s in lamu-info/dmesg.txt and pauses GPU DVFS for it; "Aging: Disable, AVS: Disable"):
+  823 MHz 737.5 / 850 mV, 950 MHz 768.75 / 868.75 mV; MediaTek's default before EEM is 793.75 mV at 823 and 900 mV at
+  950. 0195 uses the VGPU found at 823 + the table's 5 steps to 950 + 5 steps margin (aging margin 18.75 mV + 2 steps,
+  as 0193) = 800 mV, VSRAM_GPU 900 mV; ceilings VGPU 950, VSRAM 1050, VSRAM - VGPU 100-250 mV.
+- How: MediaTek's own sequence (voltages first, GPU parked on syspll_d3, CON1 with PCW change, 20 us, back to
+  mfgpll), post divider rule /4 up to 950 MHz (VCO 3800 MHz, the top of 1.5-3.8 GHz), every voltage read back, the
+  parked and the new clock counted; anything unexpected puts Android's CON1 back. The WACS2 channel is now shared by
+  the keys thread and the GPU clock (both at 30 s): a mutex in sweet_keys.c. HakiOS-MTK's gpu_raise (fa0e15f
+  kernel/overlay/bsd/dev/mtk_keys.c) does the same steps from syspll_d3 with MediaTek's default voltage (913 mV); ours
+  starts from Android's 823 and uses this chip's EEM table. Boot-args sweetgpumhz (0 off, 1 say only, 824-1000,
+  default 950), sweetgpustep (38-72). Simulated against a fake PMIC/PLL/mux (11 cases).
+- What to look for in round 52: "SWEET GPUCLK: GPU from 823 to 950 MHz counted ... (0195)"; GPU errors (chain ended
+  with status, MMU fault, hang lines) that round 51 did not have would mean 800 mV is too little at 950 (then
+  sweetgpustep=52 or 56, or sweetgpumhz=0); the late-frame percentage and GPU ms per 256 chains (89-113 in round 51)
+  against round 51; the phone's temperature (no thermal throttling under XNU).
+- Sources: MediaTek v2_legacy gpufreq_mt6768.c / include/gpufreq_mt6768.h (github.com/Badmaneers/kernel_realme_even-6.6,
+  drivers/gpu/mediatek/gpufreq/v2_legacy; same table in OnePlusOSS/android_kernel_5.10_oneplus_mt6983 v2), clk-mt6768.c
+  (OnePlusOSS/android_kernel_5.10_oneplus_mt6983 drivers/clk/mediatek: MFGPLL 0x248/0x24c, mfg_sel without update
+  bit), Linux include/linux/mfd/mt6358/registers.h and drivers/regulator/mt6358-regulator.c (VGPU ELR0 0x1526 / DBG0
+  0x151e, VSRAM_GPU CON3 0x1bf4 / DBG0 0x1be2 bits 14:8; Linux reads VGPU back from ELR0), HakiOS-MTK
+  oosexgang/xnu-kernel-mtk-helio fa0e15f.

@@ -1,0 +1,424 @@
+Patch 0195 (2026-12-18, round 52, after 0194): the GPU from Android's 823 MHz to 950 MHz, from the kernel.
+
+Round 51 (fetch51): the frames that come late in the transitions are the heavy ones (11-16 passes, 90-112 draws):
+encode 3-6 ms + GPU 11-15 ms from commit to done, more than a 16.7 ms refresh. The display thread does not wait for
+its CPU (0194's SWEET WAIT: 11-24 us on average). The GPU time is what is left to shorten. Luca chose (decision card,
+2026-12-18): 950 MHz, beyond this phone's segment, with a boot-arg back to 823.
+
+This phone's gpufreq (lamu-info/gpu.txt, /proc/gpufreqv2): SegmentID 3 = MT6769_SEGMENT in MediaTek's
+gpufreq_mt6768.h, segment_upbound 7: its working table starts at signed OPP 7, 823 MHz. The same signed table goes to
+1000 MHz: MT6769T (Helio G80) works from OPP 2 = 950 MHz, MT6769Z (G85) from OPP 0 = 1000 MHz. Its voltages are the
+ones EEM calibrated on this chip (mediatek_eem probes at 5.3 s in lamu-info/dmesg.txt, "Aging: Disable, AVS:
+Disable"): 823 MHz at VGPU 737.5 mV / VSRAM_GPU 850 mV, 950 MHz at 768.75 / 868.75 (MediaTek's default before EEM:
+900 / 1000). Used: the VGPU found at 823 + the table's difference to the clock asked (5 steps at 950) + 5 steps
+(MediaTek's aging margin for OPPs 0-9, 18.75 mV, off on this phone, and 2 steps as 0193) = 800 mV; VSRAM_GPU 100 mV
+over it, 900 mV. Ceilings from gpufreq_mt6768.h: VGPU 950 mV, VSRAM 1050 mV, VSRAM - VGPU 100-250 mV at every step.
+
+bsd/dev/sweet_mali.c, between the GPU's power-up (step 4) and its first job: reads MFGPLL (apmixedsys 0x1000c000 +
+0x248/0x24c, as clk-mt6768.c) and the MT6358's VGPU (ELR0 0x1526 / DBG0 0x151e) and VSRAM_GPU (CON3 0x1bf4 / DBG0
+0x1be2), registers as Linux include/linux/mfd/mt6358/registers.h and drivers/regulator/mt6358-regulator.c. Only if
+the clock is Android's (mfgpll kept, 780-850 MHz counted, CON1 agreeing, /2 or /4, PLL on) and the steps are sane:
+VSRAM_GPU then VGPU up (each read back), then MediaTek's own sequence (v2_legacy/gpufreq_mt6768.c
+__gpufreq_freq_scale_gpu): the GPU parked on syspll_d3 (counted: 364 MHz, or nothing more is done), CON1 = PCW change |
+post divider (/4 up to 950 MHz, /2 above) | PCW, 20 us, back to mfgpll, the clock counted again: not within 5 % of
+950 -> Android's CON1 back. mfg_sel has no update bit on the MT6768 (clk-mt6768.c), so none is written.
+bsd/dev/sweet_keys.c: the PMIC wrapper's WACS2 channel now has two users at the same 30 s mark (keys polling,
+GPU clock): one transfer at a time under a mutex (sweet_pmic_read / sweet_pmic_write for sweet_mali.c).
+
+Lines: "SWEET GPUCLK: GPU at N MHz counted ... (0195)" and "SWEET GPUCLK: GPU from 823 to 950 MHz counted (CON1 ...,
+/4, VCO 3800 MHz; parked at 364 MHz), VGPU step 48 (800 mV), VSRAM_GPU step 64 (900 mV) (0195)"; any refusal says
+why. Boot-args: sweetgpumhz=0 (off: Android's 823 as before), 1 (only said), 824-1000 (default 950); sweetgpustep=S
+(38-72) instead of the computed VGPU step. No thermal throttling under XNU: watch the phone's temperature.
+
+Checked here: applies after 0001-0194 (git apply on xnu-8796.141.3 + the series); gpu_clock_raise simulated against
+a fake PMIC, MFGPLL and mux (default, /2 left by Android, off, said only, park refused, wrong count -> CON1 back, DBG0
+not following, 1000 MHz at step 72, not kept, low OPP, 900 MHz): order and the 100-250 mV window hold; sweet_keys.c
+with stub headers, clang -target arm64-apple-darwin -Wall -Wextra -Wformat=2 -Wshadow: no warning but the stubs'.
+
+diff --git a/bsd/dev/sweet_keys.c b/bsd/dev/sweet_keys.c
+index c8faf42..13edd84 100644
+--- a/bsd/dev/sweet_keys.c
++++ b/bsd/dev/sweet_keys.c
+@@ -22,6 +22,7 @@
+ #include <mach/mach_time.h>
+ #include <kern/thread.h>
+ #include <kern/sched_prim.h>
++#include <kern/locks.h>
+ #include <machine/machine_routines.h>
+ #include <pexpert/pexpert.h>
+ 
+@@ -92,7 +93,7 @@ keys_wait(unsigned ms)
+ 
+ /* 16-bit PMIC register read through WACS2 (same sequence as pwrap_read16). */
+ static int
+-pmic_read(uint32_t adr, uint32_t *out)
++wacs2_read(uint32_t adr, uint32_t *out)
+ {
+ 	unsigned i;
+ 	uint32_t v = 0;
+@@ -126,7 +127,7 @@ pmic_read(uint32_t adr, uint32_t *out)
+ 
+ /* 16-bit PMIC register write through WACS2 (pwrap_write16: bit 31 = write, then wait for idle). 0193 */
+ static int
+-pmic_write(uint32_t adr, uint32_t val)
++wacs2_write(uint32_t adr, uint32_t val)
+ {
+ 	unsigned i;
+ 
+@@ -143,6 +144,69 @@ pmic_write(uint32_t adr, uint32_t val)
+ 	return i == 20000 ? ETIMEDOUT : 0;
+ }
+ 
++/*
++ * ios-sweet 0195: the WACS2 channel has two users now, this thread (keys, 0193's A75 clock) and sweet_mali.c's GPU
++ * clock (0195), which runs at the same 30 s mark: one transfer at a time, under pmic_lock. The mapping is made under
++ * the same lock by whoever comes first, so the GPU clock works with sweetkeys=0 too.
++ */
++static LCK_GRP_DECLARE(pmic_lock_group, "sweet.pmic");
++static LCK_MTX_DECLARE(pmic_lock, &pmic_lock_group);
++
++static vm_offset_t
++pmic_map(void)
++{
++	lck_mtx_lock(&pmic_lock);
++	if (ks.pwrap == 0) {
++		ks.pwrap = ml_io_map(PWRAP_PA, 0x1000);
++	}
++	lck_mtx_unlock(&pmic_lock);
++	return ks.pwrap;
++}
++
++static int
++pmic_read(uint32_t adr, uint32_t *out)
++{
++	int err;
++
++	if (pmic_map() == 0) {
++		return ENXIO;
++	}
++	lck_mtx_lock(&pmic_lock);
++	err = wacs2_read(adr, out);
++	lck_mtx_unlock(&pmic_lock);
++	return err;
++}
++
++static int
++pmic_write(uint32_t adr, uint32_t val)
++{
++	int err;
++
++	if (pmic_map() == 0) {
++		return ENXIO;
++	}
++	lck_mtx_lock(&pmic_lock);
++	err = wacs2_write(adr, val);
++	lck_mtx_unlock(&pmic_lock);
++	return err;
++}
++
++/* For sweet_mali.c (0195): 16-bit MT6358 register access, any thread that may block. */
++int sweet_pmic_read(uint32_t adr, uint32_t *out);
++int sweet_pmic_write(uint32_t adr, uint32_t val);
++
++int
++sweet_pmic_read(uint32_t adr, uint32_t *out)
++{
++	return pmic_read(adr, out);
++}
++
++int
++sweet_pmic_write(uint32_t adr, uint32_t val)
++{
++	return pmic_write(adr, val);
++}
++
+ /*
+  * ios-sweet 0193 (2026-12-18, log-area48): the Cortex-A75s to 2.0 GHz. 0192's clock line said "A75 ARMPLL_L 849 MHz,
+  * A55 ARMPLL_LL 1699 MHz": go-ios.sh's performance governor (policy6 at 2.0 GHz) does not survive the jump, and nothing
+@@ -326,8 +390,7 @@ keys_thread(void *arg, wait_result_t result)
+ 	(void)PE_parse_boot_argn("sweetkeydn", &ks.dn_bit, sizeof(ks.dn_bit));
+ 	printf("SWEET KEYS: MT6768 keys, starting in %u s (pwr bit %d, up key %d, down bit %d)\n",
+ 	    delay_s, ks.pwr_bit, ks.up_key, ks.dn_bit);
+-	ks.pwrap = ml_io_map(PWRAP_PA, 0x1000);
+-	if (ks.pwrap) {
++	if (pmic_map()) {                       /* 0195: under pmic_lock */
+ 		uint64_t start = mach_absolute_time(), waited_ns;
+ 
+ 		big_cores_clock();              /* 0193 */
+diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
+index 8124889..5d96357 100644
+--- a/bsd/dev/sweet_mali.c
++++ b/bsd/dev/sweet_mali.c
+@@ -1934,7 +1934,8 @@ sweet_mali_finished(uint64_t out[2])
+ #define MFG_SEL_SYSPLL_D3   2u
+ #define MFG_SEL_GATE        (1u << 7)
+ #define CLOCK_KEEP_MIN      400u            /* MHz: below this, syspll_d3's 364 is as good */
+-#define CLOCK_KEEP_MAX      850u            /* MHz: this chip's working table ends at 823 (gpufreqv2, segment 3) */
++#define CLOCK_KEEP_MAX      850u            /* MHz: this chip's working table ends at 823 (gpufreqv2, segment 3); 0195
++                                             * raises it to 950 afterwards, from Android's 823 only */
+ 
+ static uint64_t
+ gpu_cycles(void)
+@@ -1972,6 +1973,254 @@ mfg_sel_syspll_d3(void)
+ 	wr(topckgen, CLK_CFG_1_SET, MFG_SEL_SYSPLL_D3);
+ }
+ 
++/*
++ * ios-sweet 0195 (2026-12-18, fetch51): the GPU from Android's 823 MHz to 950. Round 51 showed the late frames of the
++ * transitions are the heavy ones (11-16 passes, 90-112 draws): encode 3-6 ms + GPU 11-15 ms is more than 16.7 ms. The
++ * phone's gpufreq (lamu-info/gpu.txt, /proc/gpufreqv2) says SegmentID 3 (MT6769_SEGMENT in MediaTek's gpufreq_mt6768.h:
++ * segment_upbound 7, so its working table starts at signed OPP 7 = 823 MHz), while the same signed table goes to
++ * 1000 MHz: MT6769T parts (Helio G80) run it from OPP 2 = 950 MHz, MT6769Z (G85) from OPP 0 = 1000 MHz.
++ *
++ * Voltages, from this phone: its signed table, as EEM calibrated it on this chip (mediatek_eem runs at 5.3 s in
++ * lamu-info/dmesg.txt; "Aging: Disable, AVS: Disable"), has 823 MHz at VGPU 737.5 mV / VSRAM 850 mV and 950 MHz at
++ * 768.75 / 868.75, one 6.25 mV step every 25 MHz from 850 (743.75) to 1000 (781.25). MediaTek's default before EEM is
++ * 900 mV at 950 MHz. Used here: the VGPU found at 823 MHz, plus the table's difference from 823 to the clock asked
++ * (5 steps for 950), plus 5 steps (MediaTek's aging margin for OPPs 0-9, the table's "margin: 1875" = 18.75 mV, not
++ * applied while aging is off, and 2 steps as 0193): 800 mV at 950 MHz from 737.5. VSRAM_GPU 100 mV over VGPU, at
++ * least 850 mV (as the table): 900 mV. Ceilings from gpufreq_mt6768.h: VGPU_MAX_VOLT 950 mV, VSRAM_MAX_VOLT 1050 mV,
++ * VSRAM - VGPU between 100 mV (MIN_BUCK_DIFF) and 250 mV (MAX_BUCK_DIFF), kept at every step.
++ *
++ * Registers: MT6358 as Linux include/linux/mfd/mt6358/registers.h and drivers/regulator/mt6358-regulator.c: VGPU set
++ * in BUCK_VGPU_ELR0 0x1526 (bits 6:0), read in BUCK_VGPU_DBG0 0x151e (ELR0 if the two differ, as Linux reads it);
++ * VSRAM_GPU set in LDO_VSRAM_CON3 0x1bf4 (bits 6:0), read in LDO_VSRAM_GPU_DBG0 0x1be2 (bits 14:8); 0.5 V + 6.25 mV
++ * a step. MFGPLL as MediaTek's clk-mt6768.c:
++ * CON0 0x248 (bit 0 on), CON1 0x24c ([31] PCW change, [26:24] post divider, [21:0] PCW, 26 MHz in, VCO 1.5-3.8 GHz);
++ * mfg_sel (CLK_CFG_1 bits 1:0, 1 mfgpll, 2 syspll_d3) has no update bit on this chip. The steps are those of
++ * MediaTek's __gpufreq_generic_commit_gpu / __gpufreq_freq_scale_gpu (v2_legacy/gpufreq_mt6768.c): voltages up first,
++ * then the GPU parked on syspll_d3, CON1 = PCW change | post divider | PCW, 20 us, back to mfgpll. Its post divider
++ * rule: /4 up to 950 MHz, /2 above; PCW = ((MHz * 10 << posdiv) << 14) / 26, rounded.
++ *
++ * Nothing is touched unless the clock reads as Android leaves it after start-ios.sh (mfgpll kept, 780-850 MHz counted,
++ * CON1 agreeing, PLL on) and the PMIC answers with sane steps; every voltage is read back before the clock moves, the
++ * parked clock is counted (syspll_d3 is 364 MHz) and so is the new one: anything else puts Android's CON1 back.
++ * Done here, between the GPU's power-up and its first job. Boot-args: sweetgpumhz (default 950; 0 off: Android's
++ * 823 as before 0195; 1 only say what it is; 824-1000), sweetgpustep (VGPU step instead of the computed one, 38-72).
++ */
++#define GPU_APMIXED_PA          0x1000c000u
++#define MFGPLL_CON0             0x248u
++#define MFGPLL_CON1             0x24cu
++#define MT6358_VGPU_DBG0        0x151eu
++#define MT6358_VGPU_ELR0        0x1526u
++#define MT6358_VSRAM_GPU_DBG0   0x1be2u
++#define MT6358_VSRAM_CON3       0x1bf4u
++#define GPU_STEP_MAX            72u             /* 950 mV: VGPU_MAX_VOLT */
++#define GPU_SRAM_STEP_MIN       56u             /* 850 mV: the table's VSRAM floor */
++#define GPU_SRAM_STEP_MAX       88u             /* 1050 mV: VSRAM_MAX_VOLT */
++#define GPU_SRAM_DIFF_MIN       16u             /* 100 mV: MIN_BUCK_DIFF */
++#define GPU_SRAM_DIFF_MAX       40u             /* 250 mV: MAX_BUCK_DIFF */
++#define GPU_STEP_MARGIN         5u              /* 18.75 mV aging margin + 2 steps */
++#define MFGPLL_VCO_MIN          1500u
++#define MFGPLL_VCO_MAX          3800u
++
++extern int sweet_pmic_read(uint32_t adr, uint32_t *out);   /* sweet_keys.c, under its WACS2 lock */
++extern int sweet_pmic_write(uint32_t adr, uint32_t val);
++
++static uint32_t
++mfgpll_mhz(uint32_t con1)
++{
++	return (uint32_t)((((uint64_t)(con1 & 0x3fffffu) * 26u) >> 14) >> ((con1 >> 24) & 7u));
++}
++
++static unsigned
++gpu_step_mv(uint32_t step)
++{
++	return 500u + step * 25u / 4u;
++}
++
++/* This phone's signed table (lamu-info/gpu.txt): the VGPU step of the first OPP at or over mhz, 823-1000 MHz. */
++static uint32_t
++lamu_gpu_step(uint32_t mhz)
++{
++	if (mhz <= 823) {
++		return 38;                      /* 737.5 mV */
++	}
++	if (mhz <= 850) {
++		return 39;                      /* 743.75 mV */
++	}
++	return 39u + (mhz - 850u + 24u) / 25u;  /* 875: 40 ... 950: 43 ... 1000: 45 (781.25 mV) */
++}
++
++static void
++mfg_sel_to(uint32_t sel)
++{
++	wr(topckgen, CLK_CFG_1_CLR, 3u);        /* the source only; the gate (bit 7) stays as it is */
++	wr(topckgen, CLK_CFG_1_SET, sel);
++}
++
++/* The GPU parked on syspll_d3 while MFGPLL takes con1, then back on MFGPLL; the parked clock counted on the way. */
++static unsigned
++mfgpll_write_parked(vm_offset_t apmixed, uint32_t con1, unsigned *parked)
++{
++	mfg_sel_to(MFG_SEL_SYSPLL_D3);
++	mali_wait(1);
++	*parked = gpu_mhz();
++	if (*parked < 300 || *parked > 430) {
++		mfg_sel_to(MFG_SEL_MFGPLL);     /* not parked: MFGPLL left alone */
++		return 0;
++	}
++	wr(apmixed, MFGPLL_CON1, con1 | (1u << 31));
++	delay(20);
++	mfg_sel_to(MFG_SEL_MFGPLL);
++	mali_wait(1);
++	return gpu_mhz();
++}
++
++static void
++gpu_clock_raise(bool kept, uint32_t clk)
++{
++	uint32_t want_mhz = 950, want_step = 0;
++	uint32_t vgpu = 0, elr = 0, vsram = 0, vcon = 0, con0, con1;
++	vm_offset_t apmixed;
++
++	(void)PE_parse_boot_argn("sweetgpumhz", &want_mhz, sizeof(want_mhz));
++	(void)PE_parse_boot_argn("sweetgpustep", &want_step, sizeof(want_step));
++	if (want_mhz == 0) {
++		printf("SWEET GPUCLK: off (sweetgpumhz=0), the GPU stays at %u MHz (0195)\n", gpu_clock_mhz);
++		return;
++	}
++	apmixed = ml_io_map(GPU_APMIXED_PA, 0x1000);
++	if (apmixed == 0) {
++		printf("SWEET GPUCLK: apmixedsys not mapped (0195)\n");
++		return;
++	}
++	con0 = rd(apmixed, MFGPLL_CON0);
++	con1 = rd(apmixed, MFGPLL_CON1);
++	if (sweet_pmic_read(MT6358_VGPU_DBG0, &vgpu) || sweet_pmic_read(MT6358_VGPU_ELR0, &elr) ||
++	    sweet_pmic_read(MT6358_VSRAM_GPU_DBG0, &vsram) || sweet_pmic_read(MT6358_VSRAM_CON3, &vcon)) {
++		printf("SWEET GPUCLK: the PMIC does not answer; left at %u MHz (0195)\n", gpu_clock_mhz);
++		return;
++	}
++	uint32_t g = vgpu & 0x7fu, s = (vsram >> 8) & 0x7fu, posdiv = (con1 >> 24) & 7u;
++	/* VGPU read back from DBG0 when it agrees with ELR0, as for VPROC11 in 0193; Linux's mt6358-regulator.c reads
++	 * VGPU (only VGPU) from ELR0 itself, so when the two differ ELR0 is what the read-back checks */
++	bool vgpu_dbg = (elr & 0x7fu) == g;
++	uint32_t vgpu_read_reg = vgpu_dbg ? MT6358_VGPU_DBG0 : MT6358_VGPU_ELR0;
++	printf("SWEET GPUCLK: GPU at %u MHz counted (%s), MFGPLL CON0 %#x CON1 %#x (%u MHz, /%u), VGPU step %u (%u mV, "
++	    "set %u), VSRAM_GPU step %u (%u mV, set %u) (0195)\n", gpu_clock_mhz, kept ? "mfgpll" : "not mfgpll", con0,
++	    con1, mfgpll_mhz(con1), 1u << posdiv, g, gpu_step_mv(g), elr & 0x7fu, s, gpu_step_mv(s), vcon & 0x7fu);
++	if (want_mhz == 1) {
++		return;                         /* said only */
++	}
++	if (want_mhz < 824 || want_mhz > 1000 || (want_step != 0 && (want_step < 38 || want_step > GPU_STEP_MAX))) {
++		printf("SWEET GPUCLK: sweetgpumhz=%u sweetgpustep=%u out of range (824-1000 MHz, step 38-72); left at %u MHz "
++		    "(0195)\n", want_mhz, want_step, gpu_clock_mhz);
++		return;
++	}
++	if (!vgpu_dbg) {
++		printf("SWEET GPUCLK: VGPU DBG0 step %u is not ELR0's %u: ELR0 used, as Linux does (0195)\n", g,
++		    elr & 0x7fu);
++		g = elr & 0x7fu;
++	}
++	uint32_t counted_pll = mfgpll_mhz(con1);
++	if (!kept || (clk & 3u) != MFG_SEL_MFGPLL || gpu_clock_mhz < 780 || gpu_clock_mhz > 850 || !(con0 & 1u) ||
++	    counted_pll + 25u < gpu_clock_mhz || counted_pll > gpu_clock_mhz + 25u || posdiv < 1 || posdiv > 2 ||
++	    g < 30 || g > 48 || s < g + GPU_SRAM_DIFF_MIN || s > g + GPU_SRAM_DIFF_MAX) {
++		printf("SWEET GPUCLK: not as Android leaves it at 823 MHz (mfgpll kept, 780-850 MHz, CON1 agreeing, /2 or /4, "
++		    "sane steps); left at %u MHz (0195)\n", gpu_clock_mhz);
++		return;
++	}
++	/* the post divider: MediaTek's /4 up to 950 MHz, /2 above; the PCW under it */
++	uint32_t pd = want_mhz > 950 ? 1u : 2u;
++	uint32_t vco = want_mhz << pd;
++	if (vco < MFGPLL_VCO_MIN || vco > MFGPLL_VCO_MAX) {
++		printf("SWEET GPUCLK: VCO %u MHz out of 1500-3800; left at %u MHz (0195)\n", vco, gpu_clock_mhz);
++		return;
++	}
++	uint32_t pcw = (uint32_t)(((((uint64_t)want_mhz * 10u) << pd) << 14) / 26u + 5u) / 10u;
++	uint32_t new_con1 = (con1 & ~((7u << 24) | 0x3fffffu | (1u << 31))) | (pd << 24) | (pcw & 0x3fffffu);
++
++	/* the voltages */
++	uint32_t t = want_step ? want_step : g + lamu_gpu_step(want_mhz) - lamu_gpu_step(823) + GPU_STEP_MARGIN;
++	if (t > GPU_STEP_MAX) {
++		t = GPU_STEP_MAX;
++	}
++	if (t < g) {
++		t = g;                          /* never lower than Android left it */
++	}
++	uint32_t st = t + GPU_SRAM_DIFF_MIN < GPU_SRAM_STEP_MIN ? GPU_SRAM_STEP_MIN : t + GPU_SRAM_DIFF_MIN;
++	if (st < s) {
++		st = s;
++	}
++	if (st > GPU_SRAM_STEP_MAX) {
++		st = GPU_SRAM_STEP_MAX;
++	}
++	for (unsigned pass = 0; (g < t || s < st) && pass < 8; pass++) {
++		/* VSRAM first, at most 16 steps, never more than 250 mV over VGPU */
++		uint32_t ns = s + 16u > st ? st : s + 16u;
++		if (ns > g + GPU_SRAM_DIFF_MAX) {
++			ns = g + GPU_SRAM_DIFF_MAX;
++		}
++		if (ns > s) {
++			if (sweet_pmic_write(MT6358_VSRAM_CON3, (vcon & ~0x7fu) | ns)) {
++				printf("SWEET GPUCLK: VSRAM_GPU could not be set to step %u; left at %u MHz (0195)\n", ns,
++				    gpu_clock_mhz);
++				return;
++			}
++			delay(1000);
++			if (sweet_pmic_read(MT6358_VSRAM_GPU_DBG0, &vsram) || ((vsram >> 8) & 0x7fu) != ns) {
++				printf("SWEET GPUCLK: VSRAM_GPU reads step %u, not %u; left at %u MHz (0195)\n",
++				    (vsram >> 8) & 0x7fu, ns, gpu_clock_mhz);
++				return;
++			}
++			s = ns;
++		}
++		/* then VGPU, at most 16 steps, never less than 100 mV under VSRAM */
++		uint32_t ng = g + 16u > t ? t : g + 16u;
++		if (ng + GPU_SRAM_DIFF_MIN > s) {
++			ng = s - GPU_SRAM_DIFF_MIN;
++		}
++		if (ng > g) {
++			if (sweet_pmic_write(MT6358_VGPU_ELR0, (elr & ~0x7fu) | ng)) {
++				printf("SWEET GPUCLK: VGPU could not be set to step %u; left at %u MHz (0195)\n", ng,
++				    gpu_clock_mhz);
++				return;
++			}
++			delay(1000);                    /* VGPU moves a step a microsecond (Android's dmesg) */
++			if (sweet_pmic_read(vgpu_read_reg, &vgpu) || (vgpu & 0x7fu) != ng) {
++				printf("SWEET GPUCLK: VGPU reads step %u in %s, not %u; left at %u MHz (0195)\n", vgpu & 0x7fu,
++				    vgpu_dbg ? "DBG0" : "ELR0", ng, gpu_clock_mhz);
++				return;
++			}
++			g = ng;
++		}
++	}
++	if (g != t || s < st) {
++		printf("SWEET GPUCLK: voltages stopped at VGPU step %u, VSRAM_GPU step %u (wanted %u, %u); left at %u MHz "
++		    "(0195)\n", g, s, t, st, gpu_clock_mhz);
++		return;
++	}
++	/* the clock */
++	unsigned was = gpu_clock_mhz, parked = 0, now;
++	now = mfgpll_write_parked(apmixed, new_con1, &parked);
++	if (now == 0 && (parked < 300 || parked > 430)) {
++		gpu_clock_mhz = gpu_mhz();
++		printf("SWEET GPUCLK: syspll_d3 counted %u MHz, not 364: the GPU did not park, MFGPLL untouched; at %u MHz "
++		    "(0195)\n", parked, gpu_clock_mhz);
++		return;
++	}
++	if (now + want_mhz / 20u < want_mhz || now > want_mhz + want_mhz / 20u) {
++		unsigned back = mfgpll_write_parked(apmixed, con1 & ~(1u << 31), &parked);
++
++		gpu_clock_mhz = back ? back : gpu_mhz();
++		printf("SWEET GPUCLK: counted %u MHz after CON1 %#x, not %u: Android's CON1 %#x back (reads %#x), %u MHz "
++		    "(0195)\n", now, new_con1, want_mhz, con1, rd(apmixed, MFGPLL_CON1), gpu_clock_mhz);
++		return;
++	}
++	gpu_clock_mhz = now;
++	printf("SWEET GPUCLK: GPU from %u to %u MHz counted (CON1 %#x, /%u, VCO %u MHz; parked at %u MHz), VGPU step %u "
++	    "(%u mV), VSRAM_GPU step %u (%u mV) (0195)\n", was, now, rd(apmixed, MFGPLL_CON1), 1u << pd, vco, parked, g,
++	    gpu_step_mv(g), s, gpu_step_mv(s));
++}
++
+ static void
+ mali_up(int mode)
+ {
+@@ -2067,6 +2316,7 @@ mali_up(int mode)
+ 		printf("SWEET MALI: GPU clock %u MHz (%s; CLK_CFG_1 was %#x)\n", gpu_clock_mhz,
+ 		    kept ? "Android's mfgpll, kept" : "syspll_d3", clk);
+ 	}
++	gpu_clock_raise(kept, clk);             /* 0195 */
+ 	{
+ 		/* ios-sweet 0175: which SHA-256 the kernel uses (osfmk/corecrypto/ccsha256_ltc_compress.c) */
+ 		extern int sweet_sha256_mode(void);
