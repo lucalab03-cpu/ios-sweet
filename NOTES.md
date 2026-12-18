@@ -4490,3 +4490,19 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
 - Run: xnu 50353862267 on giro48 (0192 + 0193). Round 49: payload-metal26-720sb.bin = that kernel, metal24's ADT and
   boot-args, drop-air31, Android at 60 Hz. Read: "SWEET BIGCLK ... (0193)" lines, 0192's "clock after 60 s" (A75
   ~1999 MHz), CPU 6 busy, late frames against fetch46 (6-11 %) and fetch48 (28-40 %), phone temperature.
+
+### 2026-12-18 18:45 — round 49 observed (air_fetch49 + log-area49, payload-metal26-720sb = 0192 + 0193, drop-air31): 2 GHz works, smoothness does not change
+- 0193 did what it should: "A75s at 849 MHz (CON1 0x8110589d), Vproc11 step 24 (650 mV), VSRAM11 step 56 (850 mV, set
+  64), tracking 0x6; 8 CPUs up", then "A75s now at 1999 MHz (CON1 0x133b13), Vproc11 step 96 (1100 mV), VSRAM11 step 99
+  (1118 mV)"; 0192's line after 60 s: A75 1999 MHz, A55 1699 MHz, bus 855 MHz. No panic, 0 GPU faults or resets. The
+  warm-up took 9087 ms (round 48: 16696 ms; fetch46 15405 ms): the faster A75s halve the pipeline builds.
+- Smoothness as round 48: 25-44 % of frames late in the 10 s windows (round 48 28-40 %, fetch46 6-11 %), almost all
+  "our encoding"; 188-341 frames a window. CPUs busy: 6 at 75-96 %, 7 at 38-67 %, the A55s 4-30 % (up to 95 % at start).
+  So the clock was not the cause: 0192's preference puts the UI work of every process on the two A75s, where the drawing
+  thread is bound (CPU 6), and it waits there. In fetch46 (one cluster, A75s at 849 MHz) the same thread had CPU 6 more
+  to itself.
+- After the power key (screen off) CPUs 6-7 read 0 % and lskdd starts again ~1/s (5208 execs in log-area49), although
+  launchd's disabled.plist has it disabled (fetch46: 0, no screen off there). To look at later.
+- Next boot, no build: payload-metal26a-720sb.bin = payload-metal26 with `--set sweetamp=0` (one cluster as in fetch46,
+  A75s at 2 GHz from 0193); payload-metal26b = `sweetamp=2` (two clusters, nothing preferred: the A75s run only the bound
+  threads). Both `--unset sweettouch --unset sweetkeys` (their default is 1) so the line fits (591 bytes). 26a first.
