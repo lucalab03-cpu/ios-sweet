@@ -1,0 +1,163 @@
+Patch 0197 (2026-12-18, written during round 53, after 0196): which DDR level the GPU runs with; boot-arg to ask for
+the top one.
+
+Nothing under XNU sets the memory's clock. The MT6768's DVFSRC (0x10012000; lamu-info/live.dts "mediatek,mt6768-dvfsrc";
+lamu-info/dmesg.txt dramc_probe: LPDDR4X, 2 channels, 3 DRAM frequencies) keeps serving the requests Linux left in its
+registers and the hardware's own. With the GPU at 950 MHz (0195/0196) the fragment work may wait on memory: if round 53's
+GPU time per 256 chains falls much less than the clock rose (13 %), this says which level it ran at.
+
+bsd/dev/sweet_mali.c: at the GPU's bring-up one line with DVFSRC_LEVEL (0xdc: bits 31:16 current level one-hot, 15:0
+target), SW_REQ (0x4: bits 1:0 DRAM request, 3:2 vcore), SW_REQ2, VCORE_REQUEST, BASIC_CONTROL, SW_BW, SW_PEAK_BW;
+then, as each GPU chain ends, the current level is counted, and every 256-chain line is followed by "SWEET DDR: DVFSRC
+level as those chains ended: L13 (dram opp 2):200 ... (0197)". Registers and the level -> (vcore opp, dram opp) table
+from MediaTek's drivers/soc/mediatek/mtk-dvfsrc.c (mt6768_regs, mt6768_get_current_level, dvfsrc_opp_mt6768,
+mt6768_set_dram_level; github.com/Badmaneers/kernel_realme_even-6.6). Boot-arg sweetddr=N (0-2): also asks for DRAM opp
+N (read-modify-write of SW_REQ bits 1:0, as mt6768_set_dram_level) and says the level reached within 50 ms; not set:
+read only (the default).
+
+Checked here: applies after 0001-0196; ddr_setup simulated against fake registers (read only; sweetddr=2), clang -Wall
+-Wextra -Wformat=2 -Wshadow: no warning.
+
+diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
+index a629a47..71cbf0b 100644
+--- a/bsd/dev/sweet_mali.c
++++ b/bsd/dev/sweet_mali.c
+@@ -1318,7 +1318,22 @@ static uint32_t queue_spin_us = 2000;       /* sweetmalispin (0142) */
+ static struct {
+ 	uint64_t chains, busy[2], both, waitQueue, longest, faults, resets, first, last, bothSince;
+ 	uint64_t idle[4], one[3], stamp;        /* 0178: see queue_account() */
++	uint32_t ddr_level[16], ddr_none;       /* 0197: DVFSRC's current level when each chain ended */
+ } qstats;
++static vm_offset_t dvfsrc;                      /* 0197 */
++#define DVFSRC_LEVEL_REG    0x0dcu              /* MediaTek mtk-dvfsrc.c mt6768_regs */
++
++/* 0197: each DVFSRC level's (vcore opp, dram opp), MediaTek mtk-dvfsrc.c dvfsrc_opp_mt6768; dram opp 2 is the top. */
++static const uint8_t ddr_opp_table[16][2] = {
++	{0, 0}, {1, 0}, {1, 0}, {2, 0}, {2, 1}, {2, 0}, {2, 1}, {2, 1},
++	{3, 1}, {3, 2}, {3, 1}, {3, 2}, {3, 1}, {3, 2}, {3, 2}, {3, 2},
++};
++
++static unsigned
++ddr_dram_opp(unsigned level)
++{
++	return ddr_opp_table[level & 15][1];
++}
+ 
+ static bool
+ queue_on(void)
+@@ -1490,6 +1505,15 @@ finish_job(uint32_t s, uint32_t status, uint64_t now)
+ 	q->count--;
+ 	q->running = false;
+ 	qstats.chains++;
++	if (dvfsrc != 0) {
++		uint32_t cur = (rd(dvfsrc, DVFSRC_LEVEL_REG) >> 16) & 0xffffu;   /* one-hot */
++
++		if (cur != 0) {
++			qstats.ddr_level[__builtin_ctz(cur) & 15]++;
++		} else {
++			qstats.ddr_none++;
++		}
++	}
+ 	qstats.busy[s] += took;
+ 	qstats.longest = MAX(qstats.longest, took);
+ 	qstats.last = now;
+@@ -1503,6 +1527,21 @@ finish_job(uint32_t s, uint32_t status, uint64_t now)
+ 		    abs_to_us(qstats.busy[0]) / 1000, abs_to_us(qstats.busy[1]) / 1000, abs_to_us(qstats.both) / 1000,
+ 		    abs_to_us(qstats.longest) / 1000, abs_to_us(qstats.waitQueue) / 1000, qstats.faults, qstats.resets,
+ 		    gpu_clock_mhz);
++		if (dvfsrc != 0) {
++			char lv[160];
++			size_t at = 0;
++
++			lv[0] = 0;
++			for (unsigned l = 0; l < 16 && at < sizeof(lv); l++) {
++				if (qstats.ddr_level[l] != 0) {
++					int n = snprintf(lv + at, sizeof(lv) - at, " L%u (dram opp %u):%u", l, ddr_dram_opp(l),
++					    qstats.ddr_level[l]);
++					at += n > 0 ? (size_t)n : 0;
++				}
++			}
++			printf("SWEET DDR: DVFSRC level as those chains ended:%s%s; none %u (0197)\n", lv,
++			    at >= sizeof(lv) ? "..." : "", qstats.ddr_none);
++		}
+ 		printf("SWEET MALI: idle in those chains (0178): nothing runs %llu ms (nothing queued %llu, ready %llu, held %llu, "
+ 		    "waiting %llu); one slot runs %llu ms (other empty %llu, other waits for it %llu, other ready or held %llu)\n",
+ 		    abs_to_us(qstats.idle[0] + qstats.idle[1] + qstats.idle[2] + qstats.idle[3]) / 1000,
+@@ -2226,6 +2265,69 @@ gpu_clock_raise(bool kept, uint32_t clk)
+ 	    gpu_step_mv(g), s, gpu_step_mv(s));
+ }
+ 
++/*
++ * ios-sweet 0197 (2026-12-18): the DDR under XNU. Nothing here sets the memory's clock: the MT6768's DVFSRC
++ * (0x10012000, lamu-info/live.dts "mediatek,mt6768-dvfsrc"; lamu-info/dmesg.txt: LPDDR4X, 2 channels, 3 DRAM
++ * frequencies) keeps serving the requests Linux left in its registers and the hardware's own (display, EMI bandwidth).
++ * With the GPU at 950 MHz (0195/0196) the fragment work may wait on memory instead. Registers as MediaTek's
++ * drivers/soc/mediatek/mtk-dvfsrc.c (mt6768_regs, mt6768_get_current_level, mt6768_set_dram_level): DVFSRC_LEVEL
++ * 0xdc (bits 31:16 the current level, one-hot; 15:0 the target), DVFSRC_SW_REQ 0x4 (bits 1:0 the DRAM request,
++ * 3:2 vcore), levels to (vcore opp, dram opp) by dvfsrc_opp_mt6768. Said once at the GPU's bring-up, and the level
++ * as each chain ends is counted in the 256-chain lines ("SWEET DDR: ... (0197)"). Boot-arg sweetddr=N (0-2): also
++ * asks for DRAM opp N in SW_REQ (read-modify-write of bits 1:0, as mt6768_set_dram_level); not set: read only.
++ */
++#define DVFSRC_PA               0x10012000u
++#define DVFSRC_BASIC_CONTROL    0x000u
++#define DVFSRC_SW_REQ           0x004u
++#define DVFSRC_SW_REQ2          0x008u
++#define DVFSRC_VCORE_REQUEST    0x048u
++#define DVFSRC_SW_PEAK_BW       0x160u
++#define DVFSRC_SW_BW            0x16cu
++
++static unsigned
++ddr_current(vm_offset_t base)
++{
++	uint32_t cur = (rd(base, DVFSRC_LEVEL_REG) >> 16) & 0xffffu;
++
++	return cur != 0 ? (unsigned)__builtin_ctz(cur) : 99u;
++}
++
++static void
++ddr_setup(void)
++{
++	int want = -1;
++	vm_offset_t base = ml_io_map(DVFSRC_PA, 0x1000);
++
++	if (base == 0) {
++		printf("SWEET DDR: DVFSRC not mapped (0197)\n");
++		return;
++	}
++	(void)PE_parse_boot_argn("sweetddr", &want, sizeof(want));
++	uint32_t level = rd(base, DVFSRC_LEVEL_REG), req = rd(base, DVFSRC_SW_REQ), ctl = rd(base, DVFSRC_BASIC_CONTROL);
++	unsigned cur = ddr_current(base);
++	printf("SWEET DDR: DVFSRC level %u (vcore opp %u, dram opp %u; LEVEL %#x), SW_REQ %#x (dram %u, vcore %u), SW_REQ2 "
++	    "%#x, VCORE_REQUEST %#x, BASIC_CONTROL %#x, SW_BW %#x, SW_PEAK_BW %#x (0197)\n", cur,
++	    cur < 16 ? ddr_opp_table[cur][0] : 0, cur < 16 ? ddr_dram_opp(cur) : 0, level, req, req & 3u, (req >> 2) & 3u,
++	    rd(base, DVFSRC_SW_REQ2), rd(base, DVFSRC_VCORE_REQUEST), ctl, rd(base, DVFSRC_SW_BW),
++	    rd(base, DVFSRC_SW_PEAK_BW));
++	dvfsrc = base;                          /* the 256-chain lines count the level from now on */
++	if (want < 0) {
++		return;
++	}
++	if (want > 2 || cur > 15 || ctl == 0) {
++		printf("SWEET DDR: sweetddr=%d not asked (0-2, and DVFSRC running with a current level) (0197)\n", want);
++		return;
++	}
++	wr(base, DVFSRC_SW_REQ, (req & ~3u) | (uint32_t)want);
++	unsigned ms = 0;
++	while (ms < 50 && (cur = ddr_current(base)) < 16 && ddr_dram_opp(cur) < (unsigned)want) {
++		mali_wait(1);
++		ms++;
++	}
++	printf("SWEET DDR: DRAM opp %d asked (SW_REQ %#x): level %u (dram opp %u) after %u ms (0197)\n", want,
++	    rd(base, DVFSRC_SW_REQ), cur, cur < 16 ? ddr_dram_opp(cur) : 0, ms);
++}
++
+ static void
+ mali_up(int mode)
+ {
+@@ -2322,6 +2424,7 @@ mali_up(int mode)
+ 		    kept ? "Android's mfgpll, kept" : "syspll_d3", clk);
+ 	}
+ 	gpu_clock_raise(kept, clk);             /* 0195 */
++	ddr_setup();                            /* 0197 */
+ 	{
+ 		/* ios-sweet 0175: which SHA-256 the kernel uses (osfmk/corecrypto/ccsha256_ltc_compress.c) */
+ 		extern int sweet_sha256_mode(void);
