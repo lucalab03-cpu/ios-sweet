@@ -4456,3 +4456,20 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   lines (cluster 0 E mask 0x3f, cluster 1 P mask 0xc0), the clock lines, no panic; late frames / "commit late"
   against fetch46 (6-11 % after the warm-up), the warm-up time (14.3 s), per-CPU busy (A75s no longer idle apart from
   the two bound threads); by hand: smoother or not.
+
+### 2026-12-18 17:35 — round 48 observed (air_fetch48 + log-area48, payload-metal25-720sb = 0192, drop-air31): worse
+- 0192 came up as meant: "cluster 0 type E, 6 CPUs (mask 0x3f)", "cluster 1 type P, 2 CPUs (mask 0xc0)", "prefers the
+  P cluster 1 ... 5 thread groups so far"; no panic, 0 GPU faults/resets. 0191 now engages (Android set to 60 Hz
+  first): "0171 vsync every 16716 us (panel 16716 us, sweetfb_vsync_div 1) ... the panel is at 60 Hz (0191)".
+- **The clock (new): "A75 ARMPLL_L 849 MHz, A55 ARMPLL_LL 1699 MHz, bus CCIPLL 855 MHz", the same after 60 s.** The
+  A75s run at half the A55s' clock: go-ios.sh's performance governor on policy6 (2.0 GHz) does not survive the jump
+  (the big cluster is powered off before it; guess: MediaTek's cpufreq drops it to its lowest OPP then). So since
+  0146/0170 the presenter and the render thread have been bound to the slowest-clocked cores.
+- Result: backboardd pid 55, ~2 minutes of air10: 28-40 % late frames every 10 s (fetch46: 6-11 %), 155-206 frames
+  (fetch46 ~260-280); causes "our encoding" 48-67, commit late 1-6 (fetch46 15-20). Warm-up 204 pipelines 16.7 s
+  (fetch46 14.3 s). PRF: CPUs busy 0:22-25 1:11-15 2:7-13 3:5-7 4:3-6 5:3-4 **6:80-84** 7:43-48 -- the UI/default work of
+  SpringBoard etc. now preferring P piles onto CPU 6, where the render thread is bound, on an 849 MHz A75; the A55s
+  idle. Fewer late commits (SpringBoard on P) but the render thread starved.
+- Next: 0193 = the A75s to 2.0 GHz from the kernel (HakiOS-MTK redwood_mtkkeys.c cpufreq_set: Vproc11/VSRAM up through
+  the MT6358 pwrap, then ARMPLL_L; verified there on MT6768), then two clusters again with the render thread not bound
+  (sweetbig=-). Until then: payload-metal24-720sb (or sweetamp=0), Android at 60 Hz before the jump.
