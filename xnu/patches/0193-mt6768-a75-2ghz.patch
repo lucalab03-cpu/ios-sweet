@@ -1,0 +1,227 @@
+Patch 0193 (2026-12-18, log-area48): the Cortex-A75s to 2.0 GHz from the kernel.
+
+0192's clock line: "A75 ARMPLL_L 849 MHz (CON1 0x8110589d), A55 ARMPLL_LL 1699 MHz", the same 60 s later. go-ios.sh
+sets the performance governor (policy6 2.0 GHz) in Android, but it does not survive the jump, and nothing under XNU
+sets a clock: the render thread (0170, CPU 6) and the presenter (0146, CPU 7) have run on the slowest-clocked cores,
+and with 0192's two clusters all UI work piled onto them (CPU 6 80-84 % busy, 28-40 % late frames, "our encoding").
+
+Source: HakiOS-MTK (suchit-7x/hakios-xnu-kernel, xnu/files/bsd/dev/redwood_mtkkeys.c cpufreq_set, boot-arg
+mtk_cpufreq), MT6768 + MT6358, from MediaTek's table (cpufreq_v1, mach/mt6768): A75s at 2000 MHz, 1.0875 V; Vproc11
+step 96 (1.100 V). PMIC registers checked against Linux include/linux/mfd/mt6358/registers.h (BUCK_VPROC11_DBG0
+0x139e, ELR0 0x13a6, LDO_VSRAM_PROC11_DBG0 0x1b60, LDO_VSRAM_PROC11_TRACKING_CON0 0x1b64, LDO_VSRAM_CON0 0x1bee).
+PLL as 0192 reads it (apmixedsys 0x1000c000 + 0x20c).
+
+bsd/dev/sweet_keys.c (the thread that owns the PMIC wrapper's WACS2 channel), once all CPUs are up: reads and logs the
+A75s' clock, Vproc11 and VSRAM11; only if the PLL is at /2 and 700-1300 MHz and the PMIC answers with sane steps, raises
+the voltages in steps of at most 100 mV (VSRAM first, never under Vproc nor 200 mV over it; skipped if the PMIC tracks
+VSRAM itself), each read back, then the PLL: the 2000 MHz VCO under the old /2, then /1. A read-back that differs
+stops before the clock is touched. Lines "SWEET BIGCLK: A75s at N MHz ... (0193)" and "SWEET BIGCLK: A75s now at 1999
+MHz ... (0193)"; 0192's "clock after 60 s" line shows it too. Simulated here against a fake PMIC: the order and
+limits hold from step 40 (750 mV) with and without tracking.
+
+Boot-args: sweetbigmhz=0 off (as before), sweetbigmhz=1 only said. No thermal throttling under XNU: the A55s already
+run at their top clock all the time; watch the phone's temperature.
+
+diff --git a/bsd/dev/sweet_keys.c b/bsd/dev/sweet_keys.c
+index 0c223f1..4b7b622 100644
+--- a/bsd/dev/sweet_keys.c
++++ b/bsd/dev/sweet_keys.c
+@@ -19,6 +19,7 @@
+ #include <sys/systm.h>
+ #include <sys/errno.h>
+ #include <kern/clock.h>
++#include <mach/mach_time.h>
+ #include <kern/thread.h>
+ #include <kern/sched_prim.h>
+ #include <machine/machine_routines.h>
+@@ -123,6 +124,170 @@ pmic_read(uint32_t adr, uint32_t *out)
+ 	return 0;
+ }
+ 
++/* 16-bit PMIC register write through WACS2 (pwrap_write16: bit 31 = write, then wait for idle). 0193 */
++static int
++pmic_write(uint32_t adr, uint32_t val)
++{
++	unsigned i;
++
++	for (i = 0; i < 20000 && WACS_FSM(rd32(ks.pwrap, WACS2_RDATA)) != FSM_IDLE; i++) {
++		delay(1);
++	}
++	if (i == 20000) {
++		return ETIMEDOUT;
++	}
++	wr32(ks.pwrap, WACS2_CMD, (1u << 31) | ((adr >> 1) << 16) | (val & 0xffffu));
++	for (i = 0; i < 20000 && WACS_FSM(rd32(ks.pwrap, WACS2_RDATA)) != FSM_IDLE; i++) {
++		delay(1);
++	}
++	return i == 20000 ? ETIMEDOUT : 0;
++}
++
++/*
++ * ios-sweet 0193 (2026-12-18, log-area48): the Cortex-A75s to 2.0 GHz. 0192's clock line said "A75 ARMPLL_L 849 MHz,
++ * A55 ARMPLL_LL 1699 MHz": go-ios.sh's performance governor (policy6 at 2.0 GHz) does not survive the jump, and nothing
++ * under XNU sets a clock, so the render thread (0170) and the presenter (0146), bound to CPUs 6 and 7, ran on the
++ * slowest-clocked cores of the phone.
++ *
++ * Source: HakiOS-MTK (suchit-7x/hakios-xnu-kernel) xnu/files/bsd/dev/redwood_mtkkeys.c cpufreq_set(), on MT6768 with
++ * the MT6358 PMIC, from MediaTek's own table (cpufreq_v1, mach/mt6768): the A75s (ARMPLL_L, Vproc11) at 2000 MHz,
++ * 1.0875 V; they set step 96 (1.100 V: 0.5 V + 6.25 mV a step, two steps over). Registers as Linux
++ * include/linux/mfd/mt6358/registers.h: BUCK_VPROC11_DBG0 0x139e (what it is, bits 0-6), BUCK_VPROC11_ELR0 0x13a6
++ * (what it is set to, bits 0-6), LDO_VSRAM_PROC11_DBG0 0x1b60 (bits 8-14), LDO_VSRAM_CON0 0x1bee (VSRAM_PROC11's
++ * setting, bits 0-6), LDO_VSRAM_PROC11_TRACKING_CON0 0x1b64 (bit 0: the PMIC moves VSRAM with Vproc itself).
++ *
++ * Order as MediaTek's driver: the voltages up first, in steps of at most 100 mV with VSRAM never under Vproc nor more
++ * than 200 mV over it (VSRAM first each time), each read back; then the PLL: the new VCO under the old post divider
++ * (CON1 bit 31 asks for it), then the post divider (/2 -> /1). Nothing is touched unless the PLL reads as found in
++ * log-area48 (post divider /2, 700-1300 MHz) and the PMIC answers with steps in a sane range; any read-back that
++ * differs stops before the clock is raised. Boot-arg sweetbigmhz: 2000 (default) raise; 1 only say what it is; 0 off.
++ * Done from this thread because it owns the PMIC wrapper's WACS2 channel, once all CPUs are up.
++ */
++#define APMIXED_PA              0x1000c000u
++#define ARMPLL_L_CON1           0x20cu          /* the A75s */
++#define MT6358_VPROC11_DBG0     0x139eu
++#define MT6358_VPROC11_ELR0     0x13a6u
++#define MT6358_VSRAM11_DBG0     0x1b60u
++#define MT6358_VSRAM11_TRACK    0x1b64u
++#define MT6358_VSRAM_CON0       0x1beeu
++#define BIG_STEP                96u             /* 1.100 V */
++#define VSRAM_STEP_MAX          99u             /* 1.11875 V: Android's MAX_VPROC_VOLT */
++
++extern uint32_t processor_avail_count;
++
++static uint32_t
++pll_mhz(uint32_t con1)
++{
++	return (uint32_t)((((uint64_t)(con1 & 0x3fffffu) * 26u) >> 14) >> ((con1 >> 24) & 7u));
++}
++
++static unsigned
++step_mv(uint32_t step)
++{
++	return 500u + step * 25u / 4u;
++}
++
++static void
++big_cores_clock(void)
++{
++	uint32_t want_mhz = 2000;
++	vm_offset_t apmixed;
++	uint32_t con1, vproc = 0, vsram = 0, track = 0, elr = 0, vcon = 0;
++
++	(void)PE_parse_boot_argn("sweetbigmhz", &want_mhz, sizeof(want_mhz));
++	if (want_mhz == 0) {
++		printf("SWEET BIGCLK: off (sweetbigmhz=0) (0193)\n");
++		return;
++	}
++	/* all CPUs up first (SweetCPU::startAll), at most 30 s */
++	for (unsigned i = 0; i < 300 && processor_avail_count < ml_get_cpu_count(); i++) {
++		keys_wait(100);
++	}
++	apmixed = ml_io_map(APMIXED_PA, 0x1000);
++	if (apmixed == 0) {
++		printf("SWEET BIGCLK: apmixedsys not mapped (0193)\n");
++		return;
++	}
++	con1 = rd32(apmixed, ARMPLL_L_CON1);
++	if (pmic_read(MT6358_VPROC11_DBG0, &vproc) || pmic_read(MT6358_VPROC11_ELR0, &elr) ||
++	    pmic_read(MT6358_VSRAM11_DBG0, &vsram) || pmic_read(MT6358_VSRAM11_TRACK, &track) ||
++	    pmic_read(MT6358_VSRAM_CON0, &vcon)) {
++		printf("SWEET BIGCLK: the PMIC does not answer; left as it is (0193)\n");
++		return;
++	}
++	uint32_t p = vproc & 0x7fu, sr = (vsram >> 8) & 0x7fu;
++	printf("SWEET BIGCLK: A75s at %u MHz (CON1 %#x), Vproc11 step %u (%u mV, set %u), VSRAM11 step %u (%u mV, set %u), "
++	    "tracking %#x; %u CPUs up (0193)\n", pll_mhz(con1), con1, p, step_mv(p), elr & 0x7fu, sr, step_mv(sr),
++	    vcon & 0x7fu, track, processor_avail_count);
++	if (want_mhz != 2000) {
++		return;                         /* 1: said only; other clocks have no voltage here */
++	}
++	if (((con1 >> 24) & 7u) != 1 || pll_mhz(con1) < 700 || pll_mhz(con1) > 1300 || p < 16 || p > 80 ||
++	    (elr & 0x7fu) != p || sr < p || sr > VSRAM_STEP_MAX) {
++		printf("SWEET BIGCLK: not as found in log-area48 (/2, 700-1300 MHz, sane steps); left as it is (0193)\n");
++		return;
++	}
++	/* the voltages, at most 16 steps (100 mV) at a time; VSRAM first, Vproc <= VSRAM <= Vproc + 32 steps */
++	while (p < BIG_STEP || sr < VSRAM_STEP_MAX) {
++		uint32_t np = p + 16u > BIG_STEP ? BIG_STEP : p + 16u;
++		uint32_t ns = np + 16u > VSRAM_STEP_MAX ? VSRAM_STEP_MAX : np + 16u;
++
++		if (ns < sr) {
++			ns = sr;
++		}
++		if (!(track & 1u) && ns != sr) {
++			if (pmic_write(MT6358_VSRAM_CON0, (vcon & ~0x7fu) | ns)) {
++				printf("SWEET BIGCLK: VSRAM11 could not be set to step %u; clock left as it is (0193)\n", ns);
++				return;
++			}
++		}
++		if (np != p && pmic_write(MT6358_VPROC11_ELR0, (elr & ~0x7fu) | np)) {
++			printf("SWEET BIGCLK: Vproc11 could not be set to step %u; clock left as it is (0193)\n", np);
++			return;
++		}
++		delay(1000);                    /* the buck moves ~10 mV a microsecond: far more than enough */
++		if (pmic_read(MT6358_VPROC11_DBG0, &vproc) || pmic_read(MT6358_VSRAM11_DBG0, &vsram) ||
++		    (vproc & 0x7fu) != np || (!(track & 1u) && ((vsram >> 8) & 0x7fu) != ns)) {
++			printf("SWEET BIGCLK: read back Vproc11 step %u (wanted %u), VSRAM11 step %u (wanted %u); clock left as it "
++			    "is (0193)\n", vproc & 0x7fu, np, (vsram >> 8) & 0x7fu, ns);
++			return;
++		}
++		p = np;
++		sr = (vsram >> 8) & 0x7fu;
++		if (track & 1u) {
++			break;                  /* the PMIC keeps VSRAM with Vproc */
++		}
++	}
++	if (track & 1u && p < BIG_STEP) {
++		/* tracking: only Vproc steps above; go on to the end */
++		while (p < BIG_STEP) {
++			uint32_t np = p + 16u > BIG_STEP ? BIG_STEP : p + 16u;
++
++			if (pmic_write(MT6358_VPROC11_ELR0, (elr & ~0x7fu) | np)) {
++				printf("SWEET BIGCLK: Vproc11 could not be set to step %u; clock left as it is (0193)\n", np);
++				return;
++			}
++			delay(1000);
++			if (pmic_read(MT6358_VPROC11_DBG0, &vproc) || (vproc & 0x7fu) != np) {
++				printf("SWEET BIGCLK: read back Vproc11 step %u (wanted %u); clock left as it is (0193)\n",
++				    vproc & 0x7fu, np);
++				return;
++			}
++			p = np;
++		}
++		(void)pmic_read(MT6358_VSRAM11_DBG0, &vsram);
++	}
++	/* the PLL: the VCO for 2000 MHz under the old /2 (1000 MHz meanwhile), then /1 */
++	uint32_t dds = (uint32_t)((((uint64_t)want_mhz) << 14) / 26u) & 0x3fffffu;
++	wr32(apmixed, ARMPLL_L_CON1, (con1 & ~0x3fffffu) | (1u << 31) | dds);
++	delay(20);
++	wr32(apmixed, ARMPLL_L_CON1, (rd32(apmixed, ARMPLL_L_CON1) & ~(7u << 24)) | (0u << 24));
++	delay(1);
++	con1 = rd32(apmixed, ARMPLL_L_CON1);
++	printf("SWEET BIGCLK: A75s now at %u MHz (CON1 %#x), Vproc11 step %u (%u mV), VSRAM11 step %u (%u mV) (0193)\n",
++	    pll_mhz(con1), con1, p, step_mv(p), (vsram >> 8) & 0x7fu, step_mv((vsram >> 8) & 0x7fu));
++}
++
+ /* Hardware key n of the keypad: bit (n % 16) of KP_MEM(n / 16 + 1); 0 = pressed. */
+ static bool
+ kpd_down(const uint16_t mem[5], int key)
+@@ -149,8 +314,18 @@ keys_thread(void *arg, wait_result_t result)
+ 	(void)PE_parse_boot_argn("sweetkeydn", &ks.dn_bit, sizeof(ks.dn_bit));
+ 	printf("SWEET KEYS: MT6768 keys, starting in %u s (pwr bit %d, up key %d, down bit %d)\n",
+ 	    delay_s, ks.pwr_bit, ks.up_key, ks.dn_bit);
+-	keys_wait(delay_s * 1000u);
+ 	ks.pwrap = ml_io_map(PWRAP_PA, 0x1000);
++	if (ks.pwrap) {
++		uint64_t start = mach_absolute_time(), waited_ns;
++
++		big_cores_clock();              /* 0193 */
++		absolutetime_to_nanoseconds(mach_absolute_time() - start, &waited_ns);
++		if (waited_ns / NSEC_PER_MSEC < delay_s * 1000ull) {
++			keys_wait(delay_s * 1000u - (unsigned)(waited_ns / NSEC_PER_MSEC));
++		}
++	} else {
++		keys_wait(delay_s * 1000u);
++	}
+ 	ks.kpd = ml_io_map(KPD_PA, 0x1000);
+ 	if (!ks.pwrap || !ks.kpd) {
+ 		printf("SWEET KEYS: MMIO mapping failed\n");
