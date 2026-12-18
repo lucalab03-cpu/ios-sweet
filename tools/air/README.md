@@ -454,3 +454,16 @@ in the file. `merge-recipes.py FETCH...` adds them (204 now, air31: 2 more from 
 each parsed here with the driver's recipe_parse (air21's 128 constants a stage). No code change: the file alone, which
 a drop can carry (usr/local/share/sweet/air/rwm-recipes.txt). Read: "!rwm warm-up: N of N pipelines built in X ms",
 "!rwr: N recipes ... used", and "pipelines in N ms" of rwm perf after the start and by hand.
+
+## air32 (2026-12-18): the translations kept on disk between boots
+
+`sweet_air_cache.c` (built into libsweet-air.dylib; patch-air.py `air32_mesa` calls it from rwa_render_create). Each
+stage's AIR -> NIR translation, as air_to_nir gave it back, and its air_shader_info are stored in
+`/var/tmp/aircache/<library UUID>-v1/<SHA-1>.nir` the first time; later boots read them instead of translating
+(air_fetch45: 10.8 s of the warm-up's 14.3 s were the translation). Key: the library's LC_UUID, the stage, the entry,
+the module's bytes, the constants handed over, the whole of /var/sweet/air.args. A record is checked (magic, key,
+length, SHA-1 of its payload) and removed if anything is off; a new library removes the other builds' directories.
+air.args `air_cache=0`: off; `air_cache=2`: written, not read. Read: "air32: pipeline cache in ... (new | kept from
+before)" once a process, the "; cache (air32): N read in X ms, N not there, N written" tail of the "!rwm pipelines"
+line, "!rwm warm-up: ... built in X ms", and any "!air32:" line. Ideas from HakiOS-MTK mali-native cbf4dcc (their
+stage cache, keyed on everything a compile reads) and Mesa's own disk cache (nir_serialize, build identity in the key).

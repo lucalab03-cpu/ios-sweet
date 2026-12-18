@@ -1994,9 +1994,96 @@ store_output(struct air_ctx *c, nir_variable *var, nir_def *v)
     air23_mesa(tree)
     air24_mesa(tree)
     air26_mesa(tree)
+    air32_mesa(tree)
     # air25: HakiOS-MTK a135b47 (MIT), rebased on this tree -- what the static initializer wrote is known while
     # translating, so the uber-shader's colour opcodes are constants (compile time of its pipelines)
     run_patch(tree, rd(os.path.join(air, 'mesa-fixes', 'air25-static-init-fold.patch')), 'air25-static-init-fold.patch')
+
+
+def air32_mesa(tree):
+    """air32 (2026-12-18): the AIR -> NIR translations kept on disk between boots (tools/air/sweet_air_cache.c). In
+    rwa_render_create each stage's key (this library's UUID, the stage, the entry, the module, the constants handed
+    over, /var/sweet/air.args) is looked up first; only without a record the module is translated as before, and what
+    air_to_nir gave back is stored before anything changes it. air_fetch45: 10.8 s of the warm-up's 14.3 s were the
+    translation. The "!rwm pipelines" line says the cache's counts. air.args air_cache=0: off; air_cache=2: refill."""
+    am = os.path.join(tree, 'src/compiler/air/air_metal.c')
+    sub_once(am, '#include "nir_air.h"\n',
+             '#include "nir_air.h"\n#include "sweet_air_cache.h"     /* ios-sweet air32: translations kept on disk */\n')
+    sub_once(am, """   struct air_constant_value *ffc;
+   unsigned num_ffc =
+      air_module_function_constants(render->mem_ctx, fragment_bitcode, fragment_size, &ffc);
+   take_constants(ffc, num_ffc, next_fragment_constants, next_fragment_count);
+   next_fragment_count = 0;
+   const struct air_to_nir_options fopts = { .constants = ffc, .num_constants = num_ffc };
+   const char *error;
+   nir_shader *fs = air_to_nir(render->mem_ctx, fragment_bitcode, fragment_size,
+                               fragment_entry, &fopts, device->nir_options, &render->finfo,
+                               &error);
+""", """   /* ios-sweet air32 (tools/air/sweet_air_cache.c): the translation this library made of the same module, entry and
+    * constants in an earlier boot, from /var/tmp/aircache; without one, translated as before and kept */
+   struct sweet_air_cache_key fkey;
+   sweet_air_cache_key(&fkey, 'F', fragment_bitcode, fragment_size, fragment_entry, next_fragment_constants,
+                       next_fragment_count);
+   const char *error = NULL;
+   nir_shader *fs = sweet_air_cache_get(&fkey, render->mem_ctx, device->nir_options, &render->finfo);
+   if (fs) {
+      next_fragment_count = 0;
+   } else {
+   struct air_constant_value *ffc;
+   unsigned num_ffc =
+      air_module_function_constants(render->mem_ctx, fragment_bitcode, fragment_size, &ffc);
+   take_constants(ffc, num_ffc, next_fragment_constants, next_fragment_count);
+   next_fragment_count = 0;
+   const struct air_to_nir_options fopts = { .constants = ffc, .num_constants = num_ffc };
+   fs = air_to_nir(render->mem_ctx, fragment_bitcode, fragment_size,
+                   fragment_entry, &fopts, device->nir_options, &render->finfo,
+                   &error);
+   if (fs)
+      sweet_air_cache_put(&fkey, fs, &render->finfo);
+   }
+""")
+    sub_once(am, """      struct air_constant_value *vfc;
+      unsigned num_vfc =
+         air_module_function_constants(render->mem_ctx, vertex_bitcode, vertex_size, &vfc);
+      take_constants(vfc, num_vfc, next_vertex_constants, next_vertex_count);
+      const struct air_to_nir_options vopts = { .constants = vfc, .num_constants = num_vfc };
+      vs = air_to_nir(render->mem_ctx, vertex_bitcode, vertex_size, vertex_entry, &vopts,
+                      device->nir_options, &render->vinfo, &error);
+""", """      /* ios-sweet air32: as the fragment stage above */
+      struct sweet_air_cache_key vkey;
+      sweet_air_cache_key(&vkey, 'V', vertex_bitcode, vertex_size, vertex_entry, next_vertex_constants,
+                          next_vertex_count);
+      vs = sweet_air_cache_get(&vkey, render->mem_ctx, device->nir_options, &render->vinfo);
+      if (!vs) {
+      struct air_constant_value *vfc;
+      unsigned num_vfc =
+         air_module_function_constants(render->mem_ctx, vertex_bitcode, vertex_size, &vfc);
+      take_constants(vfc, num_vfc, next_vertex_constants, next_vertex_count);
+      const struct air_to_nir_options vopts = { .constants = vfc, .num_constants = num_vfc };
+      vs = air_to_nir(render->mem_ctx, vertex_bitcode, vertex_size, vertex_entry, &vopts,
+                      device->nir_options, &render->vinfo, &error);
+      if (vs)
+         sweet_air_cache_put(&vkey, vs, &render->vinfo);
+      }
+""")
+    sub_once(am, """      char line[200];
+
+      if (rwa_pipelines_made) {
+         snprintf(line, sizeof(line), "!rwm pipelines: %llu made, %llu ms translating, %llu ms compiling",
+                  (unsigned long long)rwa_pipelines_made, (unsigned long long)(rwa_pipelines_translate_ns / 1000000),
+                  (unsigned long long)(rwa_pipelines_compile_ns / 1000000));
+""", """      char line[400];
+
+      if (rwa_pipelines_made) {
+         snprintf(line, sizeof(line), "!rwm pipelines: %llu made, %llu ms translating, %llu ms compiling",
+                  (unsigned long long)rwa_pipelines_made, (unsigned long long)(rwa_pipelines_translate_ns / 1000000),
+                  (unsigned long long)(rwa_pipelines_compile_ns / 1000000));
+         {  /* ios-sweet air32: what the disk cache did */
+            size_t used = strlen(line);
+            sweet_air_cache_said(line + used, sizeof(line) - used);
+         }
+""")
+    print("patch-air mesa: air32 in (AIR -> NIR translations kept on disk, /var/tmp/aircache; air_cache=0 off)")
 
 
 def air26_mesa(tree):
@@ -2143,7 +2230,7 @@ def mesa(tree, hk, air):
     dst = os.path.join(tree, 'src', 'compiler', 'air')
     shutil.rmtree(dst, ignore_errors=True)
     shutil.copytree(os.path.join(hk_mesa, 'air'), dst)
-    for f in ('sweet_air_glue.h', 'sweet_air_say.c', 'sweet_air_mesa.c'):
+    for f in ('sweet_air_glue.h', 'sweet_air_say.c', 'sweet_air_mesa.c', 'sweet_air_cache.c', 'sweet_air_cache.h'):
         shutil.copy(os.path.join(air, f), os.path.join(dst, f))
     run_patch(tree, rd(os.path.join(hk_mesa, 'air-frontend.patch')), 'air-frontend.patch')
 
@@ -2160,7 +2247,8 @@ def mesa(tree, hk, air):
     m = os.path.join(tree, 'src', 'gallium', 'targets', 'osmesa', 'meson.build')
     sub_once(m, "  'osmesa_target.c',\n  gnu_symbol_visibility : 'hidden',\n",
              "  ['osmesa_target.c', '../../../compiler/air/air_metal.c', '../../../compiler/air/sweet_air_mesa.c',\n"
-             "   '../../../compiler/air/sweet_air_say.c'],\n  gnu_symbol_visibility : 'hidden',\n")
+             "   '../../../compiler/air/sweet_air_say.c', '../../../compiler/air/sweet_air_cache.c'],\n"
+             "  gnu_symbol_visibility : 'hidden',\n")
     # (their kernel's job-queue calls are weak: absent here, so a command buffer waits for its fence instead)
     sub_once(m, "  link_args : [ld_args_gc_sections, osmesa_link_args],\n",
              "  link_args : [ld_args_gc_sections, osmesa_link_args, '-Wl,-U,_hakios_drm_last_seq',\n"

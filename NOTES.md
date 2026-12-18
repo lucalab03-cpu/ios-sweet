@@ -4506,3 +4506,25 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
 - Next boot, no build: payload-metal26a-720sb.bin = payload-metal26 with `--set sweetamp=0` (one cluster as in fetch46,
   A75s at 2 GHz from 0193); payload-metal26b = `sweetamp=2` (two clusters, nothing preferred: the A75s run only the bound
   threads). Both `--unset sweettouch --unset sweetkeys` (their default is 1) so the line fits (591 bytes). 26a first.
+
+### 2026-12-18 19:00 — air32 written (round 50, not built): pipeline translations on disk; PridePoster off Metal
+- Luca (18:18): "nel mentre portiamoci avanti sul passo successivo" -- the step after the kernel rounds, as proposed on
+  2026-12-18 (fetch46 research, item 2): the warm-up's translations kept between boots.
+- Research: HakiOS-MTK mali-native cbf4dcc / 7b017da / 0891deb (a stage cache keyed by FNV-1a of everything a compile
+  takes: stage, entry, module, constants by index, the switches that change a compile, format version; filled on a Mac
+  -- not possible here, the QuartzCore library stays on the phone); Mesa's util/disk_cache + panfrost pan_disk_cache.c
+  (build identity + inputs in the key, nir_serialize). Mesa's own cache is not used: air-ios builds with
+  -Dshader-cache=disabled and panfrost_disk_cache_init needs an ELF build-id (Mach-O has none: it would assert).
+  Measured on this phone: air_fetch45 "202 pipelines in 14320 ms: 10.8 s translating, 2.6 s compiling"; round 49
+  (A75s at 2 GHz) 9087 ms. The translation is the step before the compile, our own frontend's output, so the cache is
+  ours: tools/air/sweet_air_cache.c + patch-air.py air32_mesa (rwa_render_create: key, lookup, else translate + store).
+- Lamu-specific: records in /var/tmp/aircache (on the userdata partition iOS lives in; not "sweet*", which sweet-boot
+  copies into the outbox); one record per stage, ~400 expected for the 204 recipes. The translator's only switches
+  come from /var/sweet/air.args (air_fetchtest, air_nocompact, air_nopred), so the whole file is in the key.
+- Checked: the step applies to the simulated air tree (patch-air.py mesa on hk fa0e15f + air25); the struct sizes in
+  the _Static_asserts are those of arm64-apple-ios16 (clang -target, nir_air.h as patched: 104/128/24/56). A host test
+  of the record code (stub NIR, real blob/ralloc/sha1) was written but auto mode refused to run it: not run. The CI build
+  is the first compile.
+- PridePosterExtension off Metal: the phone's metal.allow is tools/metal-allow/apps + AegirPoster + PridePosterExtension
+  (444 bytes, installed by the metal15 drop); drop-air32 is made with allow=AegirPoster (423 bytes): Pride falls back to
+  its CPU drawing (fetch46 item 5; 9-13 MPS crashes a boot).
