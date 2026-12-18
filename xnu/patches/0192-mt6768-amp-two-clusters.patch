@@ -1,0 +1,335 @@
+Patch 0192 (2026-12-18, research after air_fetch46): the scheduler sees two clusters, the six Cortex-A55s (E) and the
+two Cortex-A75s (P), and sends UI and default work to the A75s; the CPU clock said in the log.
+
+Until now all eight cores were one homogeneous SMP cluster (SWEET.h NO_ECORE, MAX_CPU_CLUSTERS 1, cluster-type 0 in
+mkadt.py): the scheduler put CoreAnimation's commits and the apps' main threads on whichever core was free, mostly an
+A55 (only the render thread, 0170, and the presenter, 0146, are bound to CPUs 6 and 7). air_fetch46: after the
+warm-up 6-11 % of frames late, almost all "commit late", i.e. CPU time in CoreAnimation before the GPU.
+
+Source: UniXNU-merlinx (github.com/Dracen-W/UniXNU-merlinx), same MT6768, same xnu-8796.141.3 and iOS 16.7.16 20H392,
+verified on the phone: xnu-8796-bcm2837-amp.patch (__ARM_AMP__ 1 instead of NO_ECORE, MAX_CPU_CLUSTERS 2) and
+cluster-type 'E'/'P' on each CPU node (scripts/make-merlinx-adt.py). Their IPI panics (wait_while_equals32) came from
+cores that never got their first IPI (SIGPdisabled); our SweetCPU::initCPU already sends the self-IPI, and startAll
+already calls ml_cpu_init_completed() (their armcpu-self-ipi=1 and armcpu-edge=1).
+
+What XNU does with it (xnu-8796 sources): a macOS-target kernel with __ARM_AMP__ runs the Edge scheduler. Without
+HAS_CLUSTER, ml_parse_cpu_topology puts a 'P' core in cluster 1 and an 'E' core in cluster 0; the boot cluster (CPU 0,
+an A55) is pset0. Edge starts every thread group's QoS buckets on pset0 and sched_edge_cpu_init_completed() allows no
+migration and no steal from E to P: on an iPhone CLPC then recommends P; here there is no CLPC, so the A75s would run
+only the two bound threads (UniXNU's setup has the same gap). So this patch:
+- osfmk/arm64/machine_routines.c: the cluster type from the MPIDR (Aff1 6-7 = P) when the device tree does not name
+  it, so the payload's ADT need not change (mkadt.py writes 'E'/'P' from now on as well).
+- osfmk/kern/thread_group.c: sweet_amp_prefer_p(): once both clusters run, every thread group present and future
+  prefers P for FIXPRI, FG, IN and DF, and keeps UT and BG on E -- what sched_perfcontrol_thread_group_recommend()
+  does with CLPC's "P" (sched_edge_restrict_ut/bg). Work spills to the A55s when the A75s are busy (the P->E edge,
+  weight 64; at once when an A55 is idle). The iPhone X's A11 has the same shape: 2 P + 4 E.
+- SweetCPU.cpp: calls it after ml_cpu_init_completed(); lines "SWEET AMP: cluster N type E/P ... (0192)" and
+  "SWEET AMP: UI and default work ... prefers the P cluster 1 ... N thread groups so far (0192)".
+- SweetCPU.cpp: "SWEET CPU: clock at start: A75 ARMPLL_L N MHz, A55 ARMPLL_LL N MHz, bus CCIPLL N MHz (0192)", and
+  again "after 60 s". apmixedsys 0x1000c000, CON1 at 0x20c/0x21c/0x22c, 26 MHz * (bits 0-21) / 2^14 >> (bits 24-26)
+  (Linux clk-mt6768.c; HakiOS-MTK mtkloader.c, which reads LK leaving the A75s at 1087 MHz). Read only.
+
+Boot-args: sweetamp=0 every core E, one cluster (all eight as equals, as before); sweetamp=2 two clusters, nothing
+preferred; sweetcpuclk=0 no clock lines. The bindings stay: sweetbig=- unbinds the render thread, sweetfb_cpu=-1
+the presenter.
+
+Risk (UniXNU): their first AMP boots panicked on IPIs until every core sent itself one at start (see above).
+
+diff --git a/iokit/Kernel/arm/SweetCPU.cpp b/iokit/Kernel/arm/SweetCPU.cpp
+index 2094eff..4848dec 100644
+--- a/iokit/Kernel/arm/SweetCPU.cpp
++++ b/iokit/Kernel/arm/SweetCPU.cpp
+@@ -21,6 +21,7 @@
+ 
+ extern "C" void sweet_secondary_entry(void);
+ extern "C" boolean_t sweet_cpu_signal_is_enabled(unsigned int cpu);
++extern "C" uint32_t sweet_amp_prefer_p(uint32_t p_cluster);   /* osfmk/kern/thread_group.c, 0192 */
+ 
+ class SweetCPU;
+ static SweetCPU *sweet_cpus[MAX_CPUS];
+@@ -81,6 +82,97 @@ sweet_psci_cpu_on(uint64_t target, uint64_t entry, uint64_t context)
+ 	return (int32_t)x0;
+ }
+ 
++/*
++ * 0192 (2026-12-18): the clock of the cores, said. Nothing under XNU sets it: the cores keep what Android's governor
++ * had set when iOS was started (HakiOS-MTK's loader reads LK leaving the A75s at 1087 MHz). The MT6768's CPU PLLs
++ * (apmixedsys 0x1000c000; Linux clk-mt6768.c, HakiOS-MTK mtkloader.c and redwood_mtkkeys.c): ARMPLL_L (the A75s)
++ * CON1 at 0x20c, ARMPLL_LL (the A55s) 0x21c, CCIPLL (the bus between them) 0x22c; CON1 bits 0-21 a multiplier of
++ * 26 MHz / 2^14, bits 24-26 a power-of-two post divider. Read only. Said at start and once more after a minute
++ * (boot-arg sweetcpuclk=0: not said).
++ */
++#define SWEET_APMIXED_PA        0x1000c000ULL
++
++static void
++sweet_cpu_clock_say(const char *when)
++{
++	static const struct {
++		const char *name;
++		uint32_t con1;
++	} plls[3] = {
++		{ "A75 ARMPLL_L", 0x20c }, { "A55 ARMPLL_LL", 0x21c }, { "bus CCIPLL", 0x22c },
++	};
++	vm_offset_t apmixed = ml_io_map(SWEET_APMIXED_PA, 0x1000);
++	char line[200];
++	int at = 0;
++
++	if (apmixed == 0) {
++		IOLog("SWEET CPU: clock %s: apmixedsys not mapped (0192)\n", when);
++		return;
++	}
++	for (int i = 0; i < 3; i++) {
++		uint32_t c = *(volatile uint32_t *)(apmixed + plls[i].con1);
++		uint64_t mhz = ((26ULL * (c & 0x3fffffU)) >> 14) >> ((c >> 24) & 7U);
++
++		at += snprintf(line + at, sizeof(line) - (size_t)at, "%s%s %llu MHz (CON1 %#x)", i ? ", " : "",
++		    plls[i].name, (unsigned long long)mhz, c);
++		if (at >= (int)sizeof(line)) {
++			at = (int)sizeof(line) - 1;
++		}
++	}
++	IOLog("SWEET CPU: clock %s: %s (0192)\n", when, line);
++	ml_io_unmap(apmixed, 0x1000);
++}
++
++static void
++sweet_cpu_clock_later(void *arg __unused, wait_result_t result __unused)
++{
++	IOSleep(60 * 1000);
++	sweet_cpu_clock_say("after 60 s");
++	thread_terminate(current_thread());
++}
++
++/*
++ * 0192: the two clusters (osfmk/arm64/machine_routines.c makes them from the MPIDR, osfmk/kern/thread_group.c says
++ * where the work goes). Boot-arg sweetamp: 1 (default) two clusters, UI and default work prefers the A75s;
++ * 2 two clusters, nothing preferred (the scheduler's own start: all on the A55s but the threads bound to an A75);
++ * 0 one cluster, all eight as equals (as before 0192).
++ */
++static void
++sweet_amp_setup(const ml_topology_info_t *topology)
++{
++	uint32_t mode = 1;
++	int p_cluster = -1;
++
++	(void)PE_parse_boot_argn("sweetamp", &mode, sizeof(mode));
++	for (unsigned int i = 0; i < topology->num_clusters; i++) {
++		const ml_topology_cluster_t *cluster = &topology->clusters[i];
++		char type = cluster->cluster_type == CLUSTER_TYPE_P ? 'P' : cluster->cluster_type == CLUSTER_TYPE_E ? 'E' : 'S';
++
++		IOLog("SWEET AMP: cluster %u type %c, %u CPUs (mask %#llx), first CPU %u (0192)\n", cluster->cluster_id, type,
++		    cluster->num_cpus, (unsigned long long)cluster->cpu_mask, cluster->first_cpu_id);
++		if (cluster->cluster_type == CLUSTER_TYPE_P) {
++			p_cluster = (int)cluster->cluster_id;
++		}
++	}
++	if (p_cluster < 0) {
++		IOLog("SWEET AMP: one cluster (sweetamp=%u, %u CPUs): all cores scheduled as equals (0192)\n", mode,
++		    topology->num_cpus);
++		return;
++	}
++	if (mode == 2) {
++		IOLog("SWEET AMP: P cluster %d up, nothing prefers it (sweetamp=2) (0192)\n", p_cluster);
++		return;
++	}
++	uint32_t moved = sweet_amp_prefer_p((uint32_t)p_cluster);
++	if (moved == UINT32_MAX) {
++		IOLog("SWEET AMP: P cluster %d up, but this kernel has no Edge scheduler: nothing preferred (0192)\n",
++		    p_cluster);
++		return;
++	}
++	IOLog("SWEET AMP: UI and default work (FIXPRI FG IN DF) prefers the P cluster %d, utility and background stay "
++	    "on E; %u thread groups so far (0192)\n", p_cluster, moved);
++}
++
+ class SweetCPU : public IOCPU {
+ 	OSDeclareDefaultStructors(SweetCPU);
+ 	const OSSymbol *cpuName = NULL;
+@@ -218,6 +310,20 @@ SweetCPU::startAll(void *arg __unused, wait_result_t result __unused)
+ 	}
+ 	/* Publish exactly once, after every selected CPU has completed initCPU(). */
+ 	ml_cpu_init_completed();
++	sweet_amp_setup(topology);                          /* 0192 */
++	{
++		uint32_t clock_say = 1;
++
++		(void)PE_parse_boot_argn("sweetcpuclk", &clock_say, sizeof(clock_say));
++		if (clock_say) {
++			thread_t later;
++
++			sweet_cpu_clock_say("at start");
++			if (kernel_thread_start(sweet_cpu_clock_later, NULL, &later) == KERN_SUCCESS) {
++				thread_deallocate(later);
++			}
++		}
++	}
+ 	__atomic_load_n(&sweet_cpus[topology->boot_cpu->cpu_id], __ATOMIC_ACQUIRE)->cpusRunning();
+ 	IOService::publishResource(gIOAllCPUInitializedKey, kOSBooleanTrue);
+ 	ml_set_max_cpus(topology->max_cpu_id + 1);
+diff --git a/osfmk/arm64/machine_routines.c b/osfmk/arm64/machine_routines.c
+index a1f2a91..2241250 100644
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -1039,6 +1039,24 @@ ml_parse_cpu_topology(void)
+ 		} else if (cluster_type == 'P') {
+ 			cpu->cluster_type = CLUSTER_TYPE_P;
+ 		}
++#if defined(SWEET)
++		/*
++		 * ios-sweet 0192: two clusters, as on the iPhone X's A11 (2 P + 4 E). The MT6768's cores are six
++		 * Cortex-A55s (MPIDR Aff1 0-5) and two Cortex-A75s (Aff1 6-7); the device tree made so far says
++		 * cluster-type 0 for all eight, so the type comes from the MPIDR unless the tree names it.
++		 * Boot-arg sweetamp=0: every core an E core, one cluster (all eight scheduled as equals, as before).
++		 */
++		{
++			uint32_t sweet_amp = 1;
++
++			(void)PE_parse_boot_argn("sweetamp", &sweet_amp, sizeof(sweet_amp));
++			if (sweet_amp == 0) {
++				cpu->cluster_type = CLUSTER_TYPE_E;
++			} else if (cluster_type != 'E' && cluster_type != 'P') {
++				cpu->cluster_type = ((cpu->phys_id >> 8) & 0xff) >= 6 ? CLUSTER_TYPE_P : CLUSTER_TYPE_E;
++			}
++		}
++#endif /* SWEET */
+ 
+ 		topology_info.cluster_type_num_cpus[cpu->cluster_type]++;
+ 
+diff --git a/osfmk/kern/thread_group.c b/osfmk/kern/thread_group.c
+index f04b813..fc8ae10 100644
+--- a/osfmk/kern/thread_group.c
++++ b/osfmk/kern/thread_group.c
+@@ -39,6 +39,9 @@
+ #include <kern/locks.h>
+ #include <kern/thread_group.h>
+ #include <kern/sched_clutch.h>
++#if defined(__arm64__)
++#include <pexpert/arm64/board_config.h>
++#endif
+ 
+ #if CONFIG_THREAD_GROUPS
+ 
+@@ -87,6 +90,68 @@ int tg_set_by_bankvoucher;
+ 
+ static bool thread_group_retain_try(struct thread_group *tg);
+ 
++#if CONFIG_SCHED_EDGE && defined(SWEET)
++/*
++ * ios-sweet 0192: where the work goes without CLPC. The Edge scheduler starts every thread group's every QoS
++ * bucket on the boot cluster (pset0: here the E cluster, CPU 0 being an A55) and lets nothing move from E to P
++ * (sched_edge_cpu_init_completed: E->P migration and steal not allowed); on an iPhone, CLPC then recommends the
++ * P cluster. Without it the A75s would run only the threads bound to them. So: once both clusters run, every
++ * thread group, present and future, prefers the P cluster for FIXPRI, FG, IN and DF (UI and default work) and
++ * keeps UT and BG on E -- what sched_perfcontrol_thread_group_recommend() makes of CLPC's "P" (sched_edge_restrict_ut/
++ * bg). Work spills from P to E when the A75s are busy (P->E edge, weight 64; at once when an A55 is idle).
++ * sweet_amp_p_cluster is UINT32_MAX until then (boot-arg sweetamp=2: the cluster set up, this not done).
++ */
++static uint32_t sweet_amp_p_cluster = UINT32_MAX;
++
++static void
++sweet_amp_prefer_locked(struct thread_group *tg, uint32_t p_cluster)
++{
++	uint32_t preferred[TH_BUCKET_SCHED_MAX];
++
++	for (sched_bucket_t bucket = TH_BUCKET_FIXPRI; bucket < TH_BUCKET_SCHED_MAX; bucket++) {
++		preferred[bucket] = bucket < TH_BUCKET_SHARE_UT ? p_cluster : pset0.pset_cluster_id;
++	}
++	sched_edge_tg_preferred_cluster_change(tg, preferred,
++	    SCHED_PERFCONTROL_PREFERRED_CLUSTER_MIGRATE_RUNNING | SCHED_PERFCONTROL_PREFERRED_CLUSTER_MIGRATE_RUNNABLE);
++}
++
++#endif /* CONFIG_SCHED_EDGE && SWEET */
++
++#if defined(SWEET)
++/*
++ * From SweetCPU::startAll, after ml_cpu_init_completed(). Returns how many thread groups now prefer the P
++ * cluster, UINT32_MAX in a kernel without the Edge scheduler (nothing done).
++ */
++uint32_t sweet_amp_prefer_p(uint32_t p_cluster);
++uint32_t
++sweet_amp_prefer_p(uint32_t p_cluster)
++{
++#if CONFIG_SCHED_EDGE
++	struct thread_group *tg;
++	uint32_t count = 0;
++
++	lck_mtx_lock(&tg_lock);
++	os_atomic_store(&sweet_amp_p_cluster, p_cluster, relaxed);
++	/*
++	 * Under tg_lock a thread group in tg_queue is whole: thread_group_deallocate_complete() takes it off the queue
++	 * under this lock before its clutch is destroyed. One whose last reference is gone is left alone.
++	 */
++	qe_foreach_element(tg, &tg_queue, tg_queue_chain) {
++		if (os_ref_get_count(&tg->tg_refcount) == 0) {
++			continue;
++		}
++		sweet_amp_prefer_locked(tg, p_cluster);
++		count++;
++	}
++	lck_mtx_unlock(&tg_lock);
++	return count;
++#else /* CONFIG_SCHED_EDGE */
++	(void)p_cluster;
++	return UINT32_MAX;
++#endif /* CONFIG_SCHED_EDGE */
++}
++#endif /* SWEET */
++
+ static struct mpsc_daemon_queue thread_group_deallocate_queue;
+ static void thread_group_deallocate_queue_invoke(mpsc_queue_chain_t e,
+     __assert_only mpsc_daemon_queue_t dq);
+@@ -282,6 +347,11 @@ thread_group_create_and_retain(uint32_t flags)
+ 
+ 	// call machine layer init before this thread group becomes visible
+ 	machine_thread_group_init(tg);
++#if CONFIG_SCHED_EDGE && defined(SWEET)
++	if (sweet_amp_p_cluster != UINT32_MAX) {
++		sweet_amp_prefer_locked(tg, sweet_amp_p_cluster);   /* ios-sweet 0192 */
++	}
++#endif
+ 	lck_mtx_unlock(&tg_lock);
+ 
+ 	KDBG_RELEASE(MACHDBG_CODE(DBG_MACH_THREAD_GROUP, MACH_THREAD_GROUP_NEW), thread_group_id(tg), thread_group_get_flags(tg));
+diff --git a/pexpert/pexpert/arm64/SWEET.h b/pexpert/pexpert/arm64/SWEET.h
+index b99c2f4..1f2e8e8 100644
+--- a/pexpert/pexpert/arm64/SWEET.h
++++ b/pexpert/pexpert/arm64/SWEET.h
+@@ -13,15 +13,20 @@
+ #define _PEXPERT_ARM64_SWEET_H
+ 
+ #define NO_MONITOR                1
+-#define NO_ECORE                  1
++/*
++ * ios-sweet 0192: XNU's AMP scheduler (Edge) with one E cluster (the six Cortex-A55s) and one P cluster
++ * (the two Cortex-A75s), without Apple's cluster registers (no HAS_CLUSTER: ml_parse_cpu_topology puts
++ * a P core in cluster 1, an E core in cluster 0). As UniXNU-merlinx on the same MT6768 and xnu-8796
++ * (patch xnu-8796-bcm2837-amp.patch). Was NO_ECORE.
++ */
++#define __ARM_AMP__               1
+ 
+ #define SWEET                     1
+ 
+ /*
+- * All eight cores (six A55 + two A76) as one homogeneous SMP cluster:
+- * cpus=N is clamped here. Same ISA level (ARMv8.2), 64-byte lines, PSCI
+- * CPU_ON; the scheduler does not know the A76s are faster (no AMP/P-E
+- * clusters yet).
++ * All eight cores (six A55 + two A75 on the MT6768): cpus=N is clamped
++ * here. Same ISA level (ARMv8.2), 64-byte lines, PSCI CPU_ON. Since 0192
++ * the scheduler knows the A75s are faster (two clusters, __ARM_AMP__).
+  */
+ #define SWEET_SMP_MAX_CPUS         8
+ 
+diff --git a/pexpert/pexpert/arm64/board_config.h b/pexpert/pexpert/arm64/board_config.h
+index 88e524a..f2b74ec 100644
+--- a/pexpert/pexpert/arm64/board_config.h
++++ b/pexpert/pexpert/arm64/board_config.h
+@@ -102,7 +102,7 @@
+ 
+ #define MAX_L2_CLINE                   6
+ #define MAX_CPUS                       8
+-#define MAX_CPU_CLUSTERS               1
++#define MAX_CPU_CLUSTERS               2 /* ios-sweet 0192: E (6x A55) + P (2x A75) */
+ 
+ #define CORE_NCTRS                     8 /* Placeholder; KPC is not enabled for this target */
+ 

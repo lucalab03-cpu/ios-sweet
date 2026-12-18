@@ -4409,3 +4409,50 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   fetch46: "0171 vsync every 167xx us (panel 167xx us, sweetfb_vsync_div 1): in phase ... (0191)"; never-shown swaps
   every 10 s (0190 line) against fetch45's 4-9; late frames / fps; lskdd execs (expected the same in the first boot
   with the drop, 0 from the next).
+
+### 2026-12-18 — air_fetch46 (payload-metal24-720sb + drop-air31): 0190 works, 0191 idle at 90 Hz; research; 0192 written
+- 0190: never-shown swaps 0-4 every 10 s (18 in all) against fetch45's 4-9; copy out of the surface ~2.9 ms, into the
+  panel ~1.8 ms; no error, no GPU fault or reset in the whole boot.
+- 0191 did not engage: "panel 11127 us ... a timer, the panel is not at 60 Hz". Android was at 90 Hz when iOS was
+  started (after an Android reboot the refresh rate goes back to automatic). Next boot: `adb shell settings put system
+  peak_refresh_rate 60.0` and `min_refresh_rate 60.0` first (then into go-ios.sh if it helps).
+- Smoothness as fetch45: first ~15 s (warm-up of 204 pipelines) 18-23 % late frames, then 6-11 %, almost all "commit
+  late" (CPU side, CoreAnimation). lskdd: 0 starts (was 765), xpcproxy 247 (was 1110). Crashes as before: PridePoster
+  9 (MPS), assetsd 3, contextstored 1.
+- Research (iosonand.com did not open; Reddit nothing new). Read: UniXNU-merlinx + MaliMetal (Dracen-W, same MT6768,
+  same xnu-8796.141.3 / 20H392), HakiOS-MTK (suchit-7x/hakios-xnu-kernel: userland/src/redwoodmetal.m,
+  mtkloader/mtkloader.c), Entity1313/hakitos-poco-c75-lake-, iDroid release notes (Mali-G52 refused there: its Vulkan
+  lacks 1.2 features, so the native path is the right one). Next fixes, most useful first: (1) two core clusters so
+  XNU knows the A75s (merlinx, verified on the phone) -> 0192; (2) pipeline cache on disk (iDroid keeps it between
+  boots; here 11.1 s translating + 2.6 s compiling every boot) -> air32; (3) thread priorities (iDroid: GPU threads on
+  the big cores, background below the window server; mostly follows from 1); (4) 90 Hz judder: Android at 60 Hz
+  first, a kernel patch only if that is not enough (MediaTek changes the rate in video mode through the DSI VFP);
+  (5) PridePoster: MPS walks Apple8..Apple2 and gives up if none answers; here Apple2/3 already answer yes, so the nil
+  more likely comes from the missing methods of M5; quick fix: PridePosterExtension out of metal.allow; (6) per-frame
+  cache cleaning: iDroid stopped flushing ~76 MB of lines a frame on Mali-G52, count ours; (7) display overlay double
+  buffer (merlinx: address latched at the next frame start, then FME_CPL): the presenter's 5-6 ms wait, later;
+  (8) the CPU clock under XNU never read (HakiOS: LK leaves the A75s at 1087 MHz) -> a log line in 0192.
+- Rounds proposed: 47 nothing to build (Android at 60 Hz, PridePoster out of metal.allow); 48 kernel 0192; 49 air32.
+
+### 2026-12-18 — 0192 written (round 48): two clusters (6 E + 2 P), UI work prefers the A75s; the CPU clock said
+- xnu/patches/0192-mt6768-amp-two-clusters.patch (after 0191; its header has the details): SWEET.h __ARM_AMP__ 1
+  (was NO_ECORE), MAX_CPU_CLUSTERS 2 -> the Edge scheduler (macOS-target kernel). Cluster type from the MPIDR (Aff1
+  6-7 = P) when the ADT says 0, so the payload's old ADT is fine; mkadt.py writes 'E'/'P' too.
+- Found in the xnu-8796 sources, not in merlinx: Edge without CLPC keeps every thread group on pset0 (the E cluster,
+  CPU 0 is an A55) and forbids E->P migration and steal, so the A75s would only run the bound threads. 0192 does what
+  sched_perfcontrol_thread_group_recommend() does for CLPC's "P": every thread group (present at start and created
+  later) prefers P for FIXPRI/FG/IN/DF, UT and BG stay on E; spill P->E by the Edge defaults (weight 64, at once to an
+  idle A55). Same shape as the A11 (2 P + 4 E).
+- merlinx's IPI panics (wait_while_equals32) were cores that never took a first IPI: SweetCPU::initCPU already sends
+  the self-IPI and startAll already calls ml_cpu_init_completed().
+- Clock: "SWEET CPU: clock at start / after 60 s: A75 ARMPLL_L N MHz, A55 ARMPLL_LL N MHz, bus CCIPLL N MHz (0192)"
+  (apmixedsys 0x1000c000 + 0x20c/0x21c/0x22c, read only).
+- Boot-args: sweetamp=0 one cluster as before, sweetamp=2 two clusters with nothing preferred, sweetcpuclk=0 no clock
+  lines; sweetbig=- / sweetfb_cpu=-1 unbind the render thread / the presenter (both on the A75s since 0170/0146).
+- Checked here: applies after 0001-0191 (git apply on xnu-8796.141.3); the new SweetCPU.cpp and thread_group.c code
+  syntax-checked with stub headers (-Wall -Wextra -Wformat=2 -Wshadow, no warning). Not built yet.
+- Round 48: xnu.yml -> payload-metal25-720sb.bin (`repayload.py payload-metal24-720sb.bin K/kernel.development.sweet
+  payload-metal25-720sb.bin --expect "(0192)"`), same drop-air31, Android at 60 Hz first. Read: the "SWEET AMP"
+  lines (cluster 0 E mask 0x3f, cluster 1 P mask 0xc0), the clock lines, no panic; late frames / "commit late"
+  against fetch46 (6-11 % after the warm-up), the warm-up time (14.3 s), per-CPU busy (A75s no longer idle apart from
+  the two bound threads); by hand: smoother or not.

@@ -130,8 +130,12 @@ def build(seed=None, qemu=False, highmem=False):
         node('asmb', [ph(), ('lp-sip0', u64(0x6f)), ('lp-sip1', u32(1))])])
 
     # SWEET SMP: all eight cores in physical-core order (0-5 Cortex-A55,
-    # 6-7 Cortex-A76), one homogeneous cluster. The kernel defaults to one
-    # and uses cpus=N to select an initial prefix (N <= 8).
+    # 6-7 Cortex-A75 on the MT6768). The kernel defaults to one and uses
+    # cpus=N to select an initial prefix (N <= 8). Since patch 0192 two
+    # clusters: cluster-type 'E' for the A55s, 'P' for the A75s (as XNU's
+    # ml_parse_cpu_topology reads it, the character as a u32; UniXNU-merlinx
+    # make-merlinx-adt.py). Kernels from 0192 on derive the same from the
+    # MPIDR when a tree says 0, so older trees still boot two clusters.
     # QEMU retains its original single-CPU tree: its MPIDRs differ from sweet.
     cpu_nodes = []
     for core in range(1 if qemu else 8):
@@ -141,8 +145,8 @@ def build(seed=None, qemu=False, highmem=False):
             ('compatible', cstr('qcom,kryo470') + cstr('ARM,v8')),
             ('reg', u32(core << 8)),  # actual MPIDR Aff1:Aff0, NOT logical ID
             ('cpu-id', u32(core)),   # descriptive: XNU assigns IDs by DT order
-            ('cluster-id', u32(0)),  # descriptive; see ml_parse_cpu_topology
-            ('cluster-type', u32(0)),  # homogeneous CLUSTER_TYPE_SMP, not AMP
+            ('cluster-id', u32(1 if core >= 6 else 0)),  # descriptive; see ml_parse_cpu_topology
+            ('cluster-type', u32(ord('P' if core >= 6 else 'E'))),  # AMP (0192)
             ('die-cluster-id', u32(0)),
             ('cluster-core-id', u32(core)),
             ('l2-cache-id', u32(core)),  # distinct per-core L2 nodes in live FDT
