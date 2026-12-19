@@ -4789,3 +4789,57 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   when Luca wants it; read the "air26: #N" tables of phase 1 (which labels own the 720x1604 passes) and phase 2 against
   round 58.
 
+
+### 2026-12-19 21:25 — evening research (Luca: "documentati fino alle 23:59", GitHub allowed); air37; payload-metal33g
+- **Glitch report** (Luca 20:49 UTC, most likely round 59 = payload-metal33 + drop-air36; no fetch/log-area yet): only
+  the light-blue wallpaper, everything else (icons, numbers, the whole UI) solid coloured squares (purple, red),
+  glitching. Suspects, not confirmed: (1) the GPU at 900 MHz / VGPU 800 mV with no thermal throttling under XNU (an
+  unstable GPU gives wrong tiles: squares, flicker); (2) texture sampling giving one colour per texture (constant
+  coordinates or the smallest mip: each icon its own flat colour), which would point at air, not the clock. air36's
+  passtime code read again: a flush + fence wait in place of a flush, nothing that changes what is drawn (air26 ran on
+  12-15 without trouble). The air caches are keyed by the library's LC_UUID (a new drop starts empty) and checked by
+  SHA-1: a stale cache is unlikely. Quarantine hides draws, it does not colour them. Asked: the photo, fetch +
+  log-area of that boot, when it happened (first 200 s = passtime phase, or later) and whether the next boot had it.
+- **payload-metal33g-720sb.bin** (/mnt/project-files/giro59/, sha256 967a328d...): payload-metal33 with sweetgpumhz=0
+  (0195 returns before touching anything: Android's 823 MHz and voltages), sweetamp=0 removed (default since 0194) and
+  sweetprof=backboardd.orig (PosterBoard dropped) to fit the boot line (593/607 bytes); only the boot line differs.
+  Only for the case the squares come back on payload-metal33: if they go away at 823 MHz, it is the clock.
+- **air37** (e1431f6; tools/air/README.md "air37"): our HakiOS pin fa0e15f (12 Nov) draws every pass into level 0 of
+  slice 0 whatever the attachment names, silently. HakiOS-MTK 274cb80 (17 Nov, not in our pin) found the iOS 27 window
+  server blurring level by level of one texture. air37 only says it ("air37: pass #N into attachment I at level L ...",
+  first 24, then every 1024th), for the grainy icons after the App Library. Built: air-ios 50540432165, drop-metal
+  50540681196 -> **drop-air37** (sha256:eb4e0fa7..., abtest "150 air;0 air;replay 45 10": no passtime phase, so if the
+  squares come back with it, passtime is cleared). Next round = payload-metal33 + drop-air37 (or metal33g, see above).
+  Read: "air37:" lines (none = iOS 16 does not draw into levels: look elsewhere), the usual air10/rwm lines vs round 58.
+- **Late frames, round 58 data again** (no new boot):
+  - air10 detail lines: 134 heavy frames (>= 6 passes) with a late commit, the commit 23.8 ms after the previous on
+    average, their own commit->done 13.8 ms. The light "late" ones (1 pass, 3 draws, 30-50 ms apart) are content
+    changing at 20-30 fps, not stutter.
+  - PRF in the 26 replay windows: backboardd ~29 % of one CPU (display.primary 12684 samples, sweet-air-display 11381,
+    render-server 3071) plus the sampler sweet-waitprof 11469 (~10 % of a CPU on its own). Leaf PCs: 89 % in
+    libsystem_kernel's trap stubs (kernel time, Mach messages), 3.6 % libsweet-air, 0.3 % libsweet-air-metal: our
+    Mesa/air code is not where the CPU goes. Kernel side (KC): mach_msg to kernel objects (IOKit connect_method,
+    mach_vm_read_overwrite = the sampler), SweetMali externalMethod/syncobjWait, log file writes (~480 samples).
+  - "rwm waits: until completed x150 1000 ms / 5 s" = HakiOS's completion queue fencing each buffer, off CA's thread.
+  - The kernel queue already spins on JOB_INT_RAWSTAT (0142, 2 us steps) and sweetmaliahead=64: neither is the limit.
+  - So the chain is serial (round 51's finding holds): CA's own part + our encoding (~4 ms) + GPU (8-10 ms), and the
+    next commit only after the previous done. Levers: less GPU per heavy frame (the framebuffer re-entries, rtLpw), or
+    letting CoreAnimation run a frame ahead (HakiOS's rwm_async exists, off by default: "breakcore" there).
+- **HakiOS-MTK after our pin** (origin/ios27 to 11-19, origin/mali-native to 11-22; none of these in fa0e15f): 274cb80
+  mip-level attachments; 8795a7f pipeline stages built on a second context (draws don't wait for builds); ddb89cb
+  shrink_decided for all stages (NIR memory 2.3 -> 0.47 GB in backboardd); 8804597 invalidate memoryless/DontCare
+  attachments (done our way by air35); 2d17f95 attachments not kept are not written back; db32d08/7bd4eb9 held swaps
+  (fb_queue) and frame pacing measures; 4a76052 Mali job IRQ on MT6768 (SPI 276 active low, intpol 0x0c53a650; no fps
+  change there); c562659/1664898/69c0f73/77b07a2/614cc45 failed fragment chains = a missing sampler in a declared slot.
+  Mesa 25.1-25.3 release notes: nothing for Bifrost GL speed.
+- **UI width** (keyboard cut at 360 pt): every iOS 16 iPhone is >= 375 pt wide except Display Zoom (320 pt on SE 2/8,
+  rendered 640x1136 and scaled), so there is no 360-pt keyboard. Options: (a) 375 pt @2 = 750 px scaled to 720: RSZ0
+  cannot (tile_length 736 on MT6768, 0188), a GPU scale pass costs ~1.8 ms at 823 MHz (air26) and +8 % pixels in every
+  pass; (b) a 320-pt "Display Zoom" screen: 640x1426 rendered (-21 % pixels), RSZ0 scales up x1.125 (640 <= 736;
+  routing from Motorola's mtk_drm_ddp.c in 0188's notes), bigger UI and a little soft; (c) keep 360 pt and scale the
+  keyboard inside each app with an injected library: sweetenv matches exact names and the boot line is full, so it
+  needs a kernel change (a file instead of the boot-arg, or one name for all apps). Luca's choice later.
+- **Zero-copy scanout, facts**: the presenter copies twice a frame with the CPU (out of the surface ~2.4 ms, into the
+  panel ~1.6 ms: memmove 4.6 MB each, ~17 % of kernel samples); OVL0 reads physical addresses (no M4U); the 16 MB
+  reserve at 0x78200000 holds 3 frames of 720x1604; CoreAnimation draws into 2 surfaces and SwapWait returns at once
+  (0190), so direct scanout needs real swap-complete/SwapWait first.
