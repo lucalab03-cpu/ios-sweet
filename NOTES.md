@@ -4809,8 +4809,14 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   server blurring level by level of one texture. air37 only says it ("air37: pass #N into attachment I at level L ...",
   first 24, then every 1024th), for the grainy icons after the App Library. Built: air-ios 50540432165, drop-metal
   50540681196 -> **drop-air37** (sha256:eb4e0fa7..., abtest "150 air;0 air;replay 45 10": no passtime phase, so if the
-  squares come back with it, passtime is cleared). Next round = payload-metal33 + drop-air37 (or metal33g, see above).
-  Read: "air37:" lines (none = iOS 16 does not draw into levels: look elsewhere), the usual air10/rwm lines vs round 58.
+  squares come back with it, passtime is cleared).
+- **air38** (e893eec; README "air38"): 274cb80 itself brought to our pin (render surface per level, pass of the level's
+  size; only passes naming a level other than 0 change; air.args air_levels=0 off). Plug-in half checked with
+  clang -fsyntax-only (stub Apple headers); library half applies on a fresh Mesa 25.0.7 + patch-mesa; both compiled by
+  CI. Built: air-ios 50541159196, drop-metal 50541451212 -> **drop-air38** (sha256:e4e6bb2a..., same abtest "150 air;0
+  air;replay 45 10"). **Next round = payload-metal33 + drop-air38** (metal33g instead if the squares came back).
+  Read: "air37:" lines (none = iOS 16 does not draw into levels: the grainy icons are elsewhere), "air38: ... on",
+  whether the icons after the App Library are sharp, the usual air10/rwm lines vs round 58.
 - **Late frames, round 58 data again** (no new boot):
   - air10 detail lines: 134 heavy frames (>= 6 passes) with a late commit, the commit 23.8 ms after the previous on
     average, their own commit->done 13.8 ms. The light "late" ones (1 pass, 3 draws, 30-50 ms apart) are content
