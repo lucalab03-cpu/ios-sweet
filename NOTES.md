@@ -4728,3 +4728,27 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   100-160 draws, 13-29 ms of GPU) need about half the GPU work, not 5-10 %. The clock chase stops here: 0201 (950 at
   /2, xnu/patches/0201-mt6768-gpu-posdiv2.patch) rides along with the next kernel change, no boot of its own. New daily
   base: payload-metal33 + drop-air34. Next: per-pass GPU cost of the heavy frames (kernel chain times) and an AFBC check.
+
+### 2026-12-19 12:10 — air35: QuartzCore's second target on every pass (no memoryless, as metal2), chain tags with layouts
+- fetch57's slow chains (sweetmalislow=1000, capped at 20 a second) are mostly full-screen 720x1604 fragment passes,
+  median 2.0 ms, up to 7.3 ms; 2327 of 8354 fragment chains are full-screen. air18 says each such pass has TWO colour
+  attachments: [0] the target (load 1/2, store 1) and [1] fmt 80 720x1604, load DontCare, store Store.
+- [1] is CoreAnimation's tile scratch (NOTES 2026-12-01 23:30: on metal2 it was storage 3 = memoryless). On air every
+  texture reports storage 0 whatever was asked (hakiosmetal.m), the device has no -supportsMemorylessRenderTargets of
+  its own (Apple's _MTLDevice answers for feature profile 0), and panfrost writes back every target with a write mask
+  (pan_helpers.c panfrost_set_batch_masks_blend): ~4.6 MB of RAM writes per full-screen pass for an image nobody reads.
+- Precedent on this phone: metal6b/metal7 (NOTES 2026-12-02 01:00): answering NO made QuartzCore drop the scratch from
+  every pass; fragment time of the slow chains 13.8 -> 6.3 s in the same 79 s replay. Arm's guidance agrees: a target
+  that is not needed after the pass should not be stored (developer.arm.com "Picking the most efficient load/store
+  operations", "Mali performance 2: how to correctly handle framebuffers").
+- fp16 (metal8's other halving) is already native on air: air_to_nir keeps `half` as 16-bit NIR (air_nir_bit_size,
+  GLSL_TYPE_FLOAT16), and Bifrost compiles it as such; nothing to do there.
+- air35 (tools/air/README.md "air35"): HakiosMetalDevice answers supportsMemorylessRenderTargets NO under
+  SWEET_NO_MEMORYLESS (SweetMTLDriver's default for every process; /var/sweet/memoryless or the abtest token "memless"
+  gives Apple's answer back); chain tag + " rt<layout><c|p|w|d>,..." and " t<us>". Checked: patch-mesa + patch-air
+  mesa/plugin apply on a clean Mesa 25.0.7; the new tag code compiled with stubs (clang -Wall -Wextra -Wformat=2
+  -Wshadow): no warning.
+- drop-air35: abtest "150 air+memless;150 air;0 air;replay 45 10": phase 1 = as today (scratch on), phase 2 = without,
+  same scripted touches each; phase 3 stays without. Read: "air35:" answers per phase; air18 "pass with 1 colour
+  attachment" in phases 2-3; slow-chain fragment time inside each replay window; air10 late frames A vs B; the rt flags
+  of the full-screen chains (AFBC or not).

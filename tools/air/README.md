@@ -480,3 +480,20 @@ Records `<SHA-1>.pan` beside the `.nir` ones, checked the same way. air.args `ai
 off both). Read: "air34: compiled shaders kept ..." once a process, the "; compiled (air34): N read in X ms, N not
 there, N written" tail of "!rwm pipelines", "N shader variants compiled in X ms" (now the lookups' time too), and
 "!rwm warm-up: ... built in X ms" (expected ~1 s from the second boot of a new drop, 3 s before).
+
+## air35 (2026-12-19): no memoryless render targets, and what each target costs
+
+Every QuartzCore pass on air has a second colour attachment the size of the first (air18: "[1] fmt 80 720x1604 load 0
+store 1"): CoreAnimation's tile scratch, made because the device says it has memoryless targets. HakiOS's device has no
+answer of its own (Apple's `_MTLDevice` answers from its table for feature profile 0), and every texture here is real
+memory (`storageMode` 0 whatever was asked), so on the Mali the scratch is a full-size image in the tile buffer and
+written back to RAM at the end of each pass (panfrost writes back every target whose write mask is on): 4.6 MB for each
+full-screen pass. metal2 answers NO since metal7 and QuartzCore then drops the scratch from every pass (NOTES
+2026-12-02: fragment time 13.8 -> 6.3 s in the same 79 s replay). patch-air.py `air35_plugin` gives HakiosMetalDevice
+`-supportsMemorylessRenderTargets`: NO while SWEET_NO_MEMORYLESS is set, which SweetMTLDriver does for every process
+unless /var/sweet/memoryless exists; the abtest token `memless` unsets it (then Apple's answer, or YES where Apple's base
+has none). "air35: supportsMemorylessRenderTargets asked, answering N (Apple's table ...: M ...)" once a process.
+
+The chain tag (air6) also gets, for each colour target, its layout (A AFBC, U tiled, L linear) and what the pass does
+with it (c cleared, p preloaded from memory, w written back, d discarded), e.g. " rtAw,Uw", and the mach clock in us
+(" t123456789", the kernel's time line), so the kernel's slow-chain lines say what a slow pass reads and writes.

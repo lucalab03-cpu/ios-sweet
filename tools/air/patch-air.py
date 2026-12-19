@@ -1386,6 +1386,45 @@ rwm_render_begin(struct rwm_render_state *s, struct rwa_device *device)
     print("patch-air plugin: air19 in (pipeline labels to the compiler library)")
 
 
+def air35_plugin(out):
+    """air35 (2026-12-19): no memoryless render targets, as metal2 since metal7. Every QuartzCore pass on air pairs its
+    target with a second colour attachment of the same size (air18: "[1] fmt 80 720x1604 load 0 store 1"): QuartzCore's
+    tile scratch, which it makes only where the device says it has memoryless targets. HakiOS's device has no answer of
+    its own, so Apple's _MTLDevice answers from its table for feature profile 0 -- and every texture here is real memory
+    (storage 0 whatever was asked), so on the Mali that scratch is a full-size image written back to RAM at the end of
+    each pass (720x1604x4 = 4.6 MB a full-screen pass). On metal2 the same answer NO made QuartzCore drop the scratch
+    from every pass and halved the GPU's fragment time (NOTES 2026-12-02, fetchult52: 13.8 -> 6.3 s in 79 s of replay).
+    The switch is metal2's own: SweetMTLDriver sets SWEET_NO_MEMORYLESS for every process (/var/sweet/memoryless
+    gives memoryless back, the abtest token "memless" too). "air35:" says the answer once a process, with Apple's."""
+    hm = os.path.join(out, 'hakiosmetal.m')
+    sub_once(hm, "- (BOOL)supportsSampleCount:(NSUInteger)count { return count == 1; }\n",
+             """- (BOOL)supportsSampleCount:(NSUInteger)count { return count == 1; }
+
+/* ios-sweet air35 (tools/air/patch-air.py): no memoryless render targets unless SweetMTLDriver's switch says so
+ * (SWEET_NO_MEMORYLESS unset: /var/sweet/memoryless, or the abtest token "memless"); then Apple's own answer */
+- (BOOL)supportsMemorylessRenderTargets
+{
+\tstatic int answer = -1;
+
+\tif (answer < 0) {
+\t\tstruct objc_super up = { self, class_getSuperclass([HakiosMetalDevice class]) };
+\t\tint apple = -1;
+
+\t\tif (class_getInstanceMethod(up.super_class, _cmd) != NULL) {
+\t\t\tapple = ((BOOL (*)(struct objc_super *, SEL))objc_msgSendSuper)(&up, _cmd) ? 1 : 0;
+\t\t}
+\t\t/* Apple's base without an answer (-1): QuartzCore made its scratch until now, so it took memoryless as there */
+\t\tanswer = getenv("SWEET_NO_MEMORYLESS") == NULL && apple != 0;
+\t\trw_print("air35: supportsMemorylessRenderTargets asked, answering %d (Apple's table for this profile: %d; "
+\t\t         "memoryless %s: /var/sweet/memoryless or the abtest token memless gives it back)\\n",
+\t\t         answer, apple, getenv("SWEET_NO_MEMORYLESS") != NULL ? "off" : "on");
+\t}
+\treturn answer ? YES : NO;
+}
+""")
+    print("patch-air plugin: air35 in (supportsMemorylessRenderTargets NO under SWEET_NO_MEMORYLESS)")
+
+
 def air22_plugin(out):
     """air22, the plug-in's half (HakiOS-MTK 1bbe2d5's rw_apply_swizzle): a descriptor's swizzle onto the texture made
     from it, for -newTextureWithDescriptor: and for a surface's texture. "air22: texture fmt F WxH swizzled R G B A"
@@ -2811,17 +2850,33 @@ panfrost_emit_frag_shader_meta(struct panfrost_batch *batch)
     # command buffer hangs (tools/air/sweet_air_worker.cpp)
     pj = os.path.join(tree, 'src/gallium/drivers/panfrost/pan_job.c')
     sub_once(pj, "static void\npanfrost_batch_submit(struct panfrost_context *ctx,\n",
-             "#ifdef SWEET_IOS\nvoid sweet_drm_chain_tag(const char *tag);    /* ios-sweet: the shim (sweet-drm) */\n#endif\n\n"
+             "#ifdef SWEET_IOS\n#include <mach/mach_time.h>\nvoid sweet_drm_chain_tag(const char *tag);    /* ios-sweet: the shim (sweet-drm) */\n#endif\n\n"
              "static void\npanfrost_batch_submit(struct panfrost_context *ctx,\n")
     sub_once(pj, "   ret = screen->vtbl.submit_batch(batch, &fb);\n",
              "#ifdef SWEET_IOS\n"
              "   {\n"
-             "      char tag[96];\n"
+             "      char tag[160];\n"
              "      const struct pipe_surface *c0 = batch->key.nr_cbufs ? batch->key.cbufs[0] : NULL;\n"
-             "      snprintf(tag, sizeof(tag), \"air b%llu %ux%u f%d d%u%s%s p%u/%u\", (unsigned long long)batch->seqnum,\n"
+             "      int at = snprintf(tag, sizeof(tag), \"air b%llu %ux%u f%d d%u%s%s p%u/%u\", (unsigned long long)batch->seqnum,\n"
              "               (unsigned)batch->key.width, (unsigned)batch->key.height, c0 ? (int)c0->format : -1,\n"
              "               (unsigned)batch->draw_count, batch->clear ? \" clear\" : \"\", batch->key.zsbuf ? \" zs\" : \"\",\n"
              "               panfrost_pool_num_bos(&batch->pool), panfrost_pool_num_bos(&batch->invisible_pool));\n"
+             "      /* air35: each colour target -- A AFBC, U tiled, L linear, then c cleared, p preloaded (read back from\n"
+             "       * memory), w written back or d discarded -- and the mach clock in us, the kernel's own time line */\n"
+             "      for (unsigned i = 0; i < batch->key.nr_cbufs && i < 4 && at > 0 && at < (int)sizeof(tag) - 8; i++) {\n"
+             "         const struct pipe_surface *cb = batch->key.cbufs[i];\n"
+             "         uint64_t mod = cb && cb->texture ? pan_resource(cb->texture)->image.layout.modifier : DRM_FORMAT_MOD_INVALID;\n"
+             "         at += snprintf(tag + at, sizeof(tag) - at, \"%s%c%s%s%s\", i ? \",\" : \" rt\",\n"
+             "                        !cb ? '-' : drm_is_afbc(mod) ? 'A' : mod == DRM_FORMAT_MOD_LINEAR ? 'L' : 'U',\n"
+             "                        fb.rts[i].clear ? \"c\" : \"\", fb.rts[i].preload ? \"p\" : \"\", fb.rts[i].discard ? \"d\" : \"w\");\n"
+             "      }\n"
+             "      if (at > 0 && at < (int)sizeof(tag) - 24) {\n"
+             "         static mach_timebase_info_data_t tb;\n"
+             "         if (tb.denom == 0)\n"
+             "            mach_timebase_info(&tb);\n"
+             "         snprintf(tag + at, sizeof(tag) - at, \" t%llu\",\n"
+             "                  (unsigned long long)(mach_absolute_time() * tb.numer / tb.denom / 1000));\n"
+             "      }\n"
              "      sweet_drm_chain_tag(tag);\n"
              "   }\n"
              "#endif\n"
@@ -3391,6 +3446,7 @@ void sweet_air_specialize(void)
 ''')
     air21_plugin(out)
     air22_plugin(out)
+    air35_plugin(out)
     print("patch-air plugin: ok (%d files, sweet_air_specialize.c from %d lines of 157adaa's inject.c)" % (len(files), hooks.count("\n")))
 
 
