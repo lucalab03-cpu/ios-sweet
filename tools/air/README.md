@@ -504,3 +504,15 @@ air26's pass timer ("air26: #N WxH fmt F label: passes, ms in all, ms each, max,
 for, so the GPU is serialised while it runs) can now be turned on by the abtest token `passtime` as well as by air.args
 `air_passtime=1`: SweetMTLDriver puts the phase's name in SWEET_AB_PHASE. drop-air36: "200 air+passtime;0 air;replay
 45 10" -- the replay measured pass by pass in phase 1, then the usual driver (and the same replay) in phase 2.
+
+## air37 (2026-12-19): does iOS 16 draw into a mip level?
+
+The HakiOS pin (fa0e15f, 12 Nov) draws every pass into level 0 of slice 0, whatever the colour attachment's `level`,
+`slice` or `depthPlane` names, and says nothing about it. HakiOS-MTK found after our pin (274cb80, 17 Nov) that the
+iOS 27 window server makes its blur by drawing level after level of one texture (each pass sampling the level above);
+drawn into level 0, every pass cleared what the next one read and the glass was black. The icons going grainy for
+~1 s when coming back from the App Library could be the same thing on iOS 16 (the levels below 0 never drawn, level 0
+drawn over). patch-air.py `air37_plugin` only says it: "air37: pass #N into attachment I at level L slice S plane P of
+a WxH texture of N levels, format F, load A store B" for the first 24 such attachments, then every 1024th. The level
+blits (generateMipmaps) were already said by air13 ("air13: mipmaps N asked"). If lines come, the next step is
+274cb80's change (a render surface per level, a pass of that level's size) brought to our pin.

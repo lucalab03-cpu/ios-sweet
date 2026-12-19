@@ -1425,6 +1425,40 @@ def air35_plugin(out):
     print("patch-air plugin: air35 in (supportsMemorylessRenderTargets NO under SWEET_NO_MEMORYLESS)")
 
 
+def air37_plugin(out):
+    """air37 (2026-12-19): whether iOS 16's CoreAnimation draws into a mip level (or a slice) of a texture. The HakiOS
+    pin we build (fa0e15f, 12 Nov) draws every pass into level 0 of slice 0 whatever the colour attachment names, and
+    says nothing; HakiOS-MTK found on 16-17 Nov (274cb80, after our pin) that the iOS 27 window server blurs by drawing
+    level after level of one texture (levels 1 to 6, each pass sampling the level above): drawn into level 0, every pass
+    cleared what the next one read. If iOS 16 does the same for the icons' zoom (App Library -> home: icons, names and
+    widgets grainy at about half resolution for ~1 s, the status bar sharp; ios-ui-issues), the levels below 0 are
+    never drawn and level 0 is drawn over. Only says, changes nothing: "air37: pass #N into attachment I at level L
+    slice S plane P of a WxH texture of N levels ..." for the first 24 such attachments, then every 1024th. (The blits
+    that make the levels, generateMipmaps, are done by the GPU and already said by air13: "air13: mipmaps N asked".)"""
+    hm = os.path.join(out, 'hakiosmetal.m')
+    sub_once(hm, "\t\tair18_values[air18_n * 7 + 6] = i;\n\t\tair18_n++;\n",
+             """\t\tair18_values[air18_n * 7 + 6] = i;
+\t\tair18_n++;
+\t\t/* ios-sweet air37: an attachment naming a level, slice or depth plane other than 0 (drawn into level 0 here) */
+\t\tif ([attachment level] != 0 || [attachment slice] != 0 || [attachment depthPlane] != 0) {
+\t\t\tstatic unsigned air37_seen;
+\t\t\tunsigned n37 = __atomic_add_fetch(&air37_seen, 1, __ATOMIC_RELAXED);
+
+\t\t\tif (n37 <= 24 || (n37 & 1023) == 0) {
+\t\t\t\trw_print("air37: pass #%u into attachment %u at level %lu slice %lu plane %lu of a %lux%lu texture of %lu "
+\t\t\t\t         "levels, format %lu, load %lu store %lu (drawn into level 0 of slice 0 here)\\n", n37, i,
+\t\t\t\t         (unsigned long)[attachment level], (unsigned long)[attachment slice],
+\t\t\t\t         (unsigned long)[attachment depthPlane], (unsigned long)[(id<MTLTexture>)texture width],
+\t\t\t\t         (unsigned long)[(id<MTLTexture>)texture height],
+\t\t\t\t         (unsigned long)[(id<MTLTexture>)texture mipmapLevelCount],
+\t\t\t\t         (unsigned long)[(id<MTLTexture>)texture pixelFormat], (unsigned long)[attachment loadAction],
+\t\t\t\t         (unsigned long)[attachment storeAction]);
+\t\t\t}
+\t\t}
+""")
+    print("patch-air plugin: air37 in (passes into a mip level or slice said)")
+
+
 def air22_plugin(out):
     """air22, the plug-in's half (HakiOS-MTK 1bbe2d5's rw_apply_swizzle): a descriptor's swizzle onto the texture made
     from it, for -newTextureWithDescriptor: and for a surface's texture. "air22: texture fmt F WxH swizzled R G B A"
@@ -3451,6 +3485,7 @@ void sweet_air_specialize(void)
     air21_plugin(out)
     air22_plugin(out)
     air35_plugin(out)
+    air37_plugin(out)
     print("patch-air plugin: ok (%d files, sweet_air_specialize.c from %d lines of 157adaa's inject.c)" % (len(files), hooks.count("\n")))
 
 
