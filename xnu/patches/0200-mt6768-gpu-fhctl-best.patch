@@ -1,0 +1,104 @@
+Patch 0200 (2026-12-19, after round 56): the GPU kept at the highest clock FHCTL reaches.
+
+Round 56 (payload-metal32, kernel 0199):
+- "FHCTL holding: HP_EN 0x8 ... DDS 0x2489d9 DVFS 0x2489d9 MON 0x2489d9; CON1 0x821fa762" then "FHCTL holds MFGPLL at
+  DDS 0x2489d9: MON there in 10 us, 900 MHz counted (0199)": with FHCTL holding the channel the PLL follows FHCTL,
+  the first clock over 823 MHz under XNU, but 900, not 950. 0199 wanted 950 +-5 % and let go.
+- The CON1 probes (GPU parked): the target 0x822489d9 written read 0x21fa762 at once (the register unchanged), 800 MHz
+  0x821ec4ec read 0x21ec4ec at once (taken, PCW_CHG cleared), the target with PCW_CHG 0 then 1 read 0x821fa762 at
+  once (unchanged). So a CON1 write with a PCW above some limit is dropped as it is written (no firmware putting it
+  back later), lower ones are taken. FHCTL's DDS gets past that limit.
+
+bsd/dev/sweet_mali.c, gpu_clock_raise: when the held DDS of the target does not count within 5 % of it, the DDS of
+925, 900 and 875 MHz are held in turn (FHCTL glides between them; each "FHCTL holds MFGPLL at DDS ... (N MHz asked):
+MON there in N us, M MHz counted (0200)"). Kept: the lowest DDS whose count is within 1.5 % of the highest count (a
+PLL that stops at ~900 then sits at a DDS it reaches, locked; one that falls short in proportion at the top), if that
+count is more than 3 % above Android's clock and not over the target's 5 %; held again and counted ("GPU from 823 to N
+MHz, MFGPLL held by FHCTL at DDS ... (counted .../.../.../... MHz for 950/925/900/875 asked), HP_EN bit 3 left on, CON1
+untouched ... (0200)", then the FHCTL registers "kept"). Else let go as 0199. Voltages as 0195 (VGPU ~825 mV, VSRAM
+~925 mV: enough for 950 by lamu's EEM table), so any clock kept is under them.
+
+Sources: as 0198/0199 (MediaTek clk-fhctl-ap.c __hopping_hw_flow_v1, clk-fhctl-pll.c DATA_6768_TOP, mainline
+clk-fhctl.c); round 56's log-area (Luca's log-area56).
+
+Checked here: applies after 0001-0199; gpu_clock_raise with the FHCTL helpers passes clang -fsyntax-only -Wall -Wextra
+-Wmissing-prototypes -Wformat=2 -Wshadow against stubs; the rest is compiled by CI.
+
+diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
+index 1ab48bb..e3e9c65 100644
+--- a/bsd/dev/sweet_mali.c
++++ b/bsd/dev/sweet_mali.c
+@@ -2463,6 +2463,73 @@ gpu_clock_raise(bool kept, uint32_t clk)
+ 			    gpu_step_mv(s));
+ 			return;
+ 		}
++		/*
++		 * 0200: round 56 (0199) counted 900 MHz with FHCTL holding the DDS of 950 (HP_EN 0x8, MON 0x2489d9): the
++		 * PLL follows FHCTL, but not all the way. Whether it stops at about 900 (then a lower DDS reaches the same
++		 * clock, locked) or falls short in proportion (then every DDS gives ~5 % less) is not known, so a few
++		 * lower DDS are held and counted too, from the top down. Kept: the lowest DDS whose count is within 1.5 %
++		 * of the highest count (a saturated PLL then sits at a DDS it reaches; a proportional one at the top),
++		 * if that count is over 3 % above Android's clock and not over the target's 5 %.
++		 */
++		if (use_fh != 2 && reached) {
++			static const unsigned lower_mhz[] = { 925, 900, 875 };
++			unsigned asked[4], counted[4], n = 0, maxc = 0;
++			uint32_t dds[4];
++			bool ok[4];
++
++			asked[0] = want_mhz;
++			counted[0] = now;
++			dds[0] = pcw;
++			ok[0] = now <= want_mhz + want_mhz / 20u;
++			n = 1;
++			for (unsigned i = 0; i < sizeof(lower_mhz) / sizeof(lower_mhz[0]); i++) {
++				if (lower_mhz[i] >= want_mhz) {
++					continue;
++				}
++				unsigned us2 = 0;
++				asked[n] = lower_mhz[i];
++				dds[n] = (uint32_t)(((((uint64_t)lower_mhz[i] * 10u) << pd) << 14) / 26u + 5u) / 10u;
++				bool there = fhctl_mfg_hold(fh, apmixed, dds[n], &us2);
++				mali_wait(1);
++				counted[n] = gpu_mhz();
++				ok[n] = there && counted[n] <= want_mhz + want_mhz / 20u;
++				printf("SWEET GPUCLK: FHCTL holds MFGPLL at DDS %#x (%u MHz asked): MON %s in %u us, %u MHz counted "
++				    "(0200)\n", dds[n], asked[n], there ? "there" : "NOT there", us2, counted[n]);
++				n++;
++			}
++			for (unsigned i = 0; i < n; i++) {
++				if (ok[i] && counted[i] > maxc) {
++					maxc = counted[i];
++				}
++			}
++			unsigned pick = n;
++			for (unsigned i = 0; i < n; i++) {
++				if (ok[i] && counted[i] * 1000u >= maxc * 985u) {
++					pick = i;               /* the lowest DDS within 1.5 % of the best */
++				}
++			}
++			if (pick < n && maxc > was + was * 3u / 100u) {
++				unsigned us2 = 0;
++				bool there = fhctl_mfg_hold(fh, apmixed, dds[pick], &us2);
++				mali_wait(1);
++				now = gpu_mhz();
++				if (there && now * 100u >= counted[pick] * 98u && now <= want_mhz + want_mhz / 20u) {
++					gpu_clock_mhz = now;
++					printf("SWEET GPUCLK: GPU from %u to %u MHz, MFGPLL held by FHCTL at DDS %#x (%u MHz asked; "
++					    "counted %u/%u/%u/%u MHz for %u/%u/%u/%u asked), HP_EN bit 3 left on, CON1 untouched, VGPU "
++					    "step %u (%u mV), VSRAM_GPU step %u (%u mV) (0200)\n", was, now, dds[pick], asked[pick],
++					    counted[0], n > 1 ? counted[1] : 0, n > 2 ? counted[2] : 0, n > 3 ? counted[3] : 0,
++					    asked[0], n > 1 ? asked[1] : 0, n > 2 ? asked[2] : 0, n > 3 ? asked[3] : 0, g,
++					    gpu_step_mv(g), s, gpu_step_mv(s));
++					fhctl_say(fh, apmixed, "kept");
++					return;
++				}
++				printf("SWEET GPUCLK: FHCTL back at DDS %#x counted %u MHz, not %u: let go (0200)\n", dds[pick], now,
++				    counted[pick]);
++			} else {
++				printf("SWEET GPUCLK: FHCTL's best %u MHz is not over 3 %% above %u: let go (0200)\n", maxc, was);
++			}
++		}
+ 		fhctl_mfg_release(fh, apmixed);
+ 		mali_wait(1);
+ 		now = gpu_mhz();

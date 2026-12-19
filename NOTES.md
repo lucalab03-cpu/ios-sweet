@@ -4705,3 +4705,14 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   the channel stays under FHCTL (HP_EN bit 3 on, CON1 untouched); otherwise CON1 probed at microsecond steps with the
   target and 800 MHz, and with PCW_CHG cleared then set (edge); a write that stayed is then done for real. What to look for: "FHCTL holds MFGPLL at DDS 0x2489d9: ... N MHz counted (0199)" and, if not 950,
   the two "CON1 probe" lines.
+
+### 2026-12-19 10:40 — round 56 observed (Luca's air+fetch56 + log-area56, payload-metal32 = 0199): 900 MHz with FHCTL holding; CON1 drops high PCWs; 0200 written
+- "FHCTL holds MFGPLL at DDS 0x2489d9: MON there in 10 us, 900 MHz counted (0199)" (HP_EN 0x8 while held): the PLL
+  follows FHCTL, the first GPU clock over 823 under XNU, but 900 rather than 950; 0199's 950 +-5 % rule let it go and
+  the boot ran at 822/823 MHz, no GPU error.
+- CON1 probes (GPU parked): target 0x822489d9 -> read 0x21fa762 at once (unchanged); 800 MHz 0x821ec4ec -> 0x21ec4ec
+  at once (taken); target with PCW_CHG 0 then 1 -> unchanged. A PCW above some limit is dropped as it is written (a
+  hardware limit, likely this chip's segment; not a firmware putting it back), lower ones go through. FHCTL's DDS is
+  not held to it (900 reached), though something still stops it short of 950 (PLL limit or proportional error: 0200
+  tells).
+- 0200: holds 925/900/875 too, counts each, keeps the lowest DDS within 1.5 % of the best count (if > 3 % above 823).
