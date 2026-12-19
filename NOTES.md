@@ -4849,3 +4849,15 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   panel ~1.6 ms: memmove 4.6 MB each, ~17 % of kernel samples); OVL0 reads physical addresses (no M4U); the 16 MB
   reserve at 0x78200000 holds 3 frames of 720x1604; CoreAnimation draws into 2 surfaces and SwapWait returns at once
   (0190), so direct scanout needs real swap-complete/SwapWait first.
+- **Open question for the CPU phase: where CoreAnimation waits.** The display thread idles ~63 % in its run loop, SwapEnd
+  and SwapWait return at once (0190), our -commit replays synchronously on CA's thread (~4 ms) and the GPU runs after
+  it; yet the next commit comes only after the previous done. HakiOS 8804597 measured on iOS 27 (rwm_early_done=1:
+  completed handlers delivered before the GPU is done) the same frame rate: there the window server did not wait for
+  completion; their fb_queue=1 (SwapEnd waits for the frame before) held swaps, fb_queue=2 did not. Candidates here:
+  (1) completion handlers (test: an early-done abtest phase, risky for buffer reuse, so a phase of its own); (2) CA's
+  two surfaces and when the presenter lets one go (copy-out after GPU done); (3) presentation feedback in the vsync
+  notification (time, time presented, counter) moving CA's next update. Not built: one question at a time, after the
+  glitch is understood.
+- Also from HakiOS after our pin: 49da41f (tools/mesa/panfrost-v7-b8csel.patch: Bifrost's b8csel of 16-bit values
+  emitted as MUX.v4i8 + SWZ.v4i8, refused by the Mali-G52 r1 = ours, chains ending with status 0x51). Round 58 had 0
+  faults in 1281 "256 chains" lines, so not needed now; first thing to try if failed chains ever appear.
