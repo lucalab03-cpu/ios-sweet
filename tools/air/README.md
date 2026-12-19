@@ -527,3 +527,15 @@ draw into it, released with it), the pass the size of that level (the smallest a
 render area); a level past the texture's last is refused and said. A pass into level 0 is checked and drawn exactly as
 before; a pass that only clears still clears level 0 (as theirs). air.args `air_levels=0`: level 0 for all, as before
 ("air38: ... on/off" once a process). With air37's lines the next boot says whether iOS 16 draws into levels at all.
+
+## air39 (2026-12-19): when CoreAnimation starts a frame, against the frame before's done
+
+Round 58's late frames are commits 18-30 ms after the one before, while the display thread idles in its run loop and
+`-commit` returns once our encoding is done; yet the next commit comes only after the frame before is done. Where
+CoreAnimation waits is the open question of the CPU phase (completion handlers, its two surfaces, or presentation
+feedback in the vsync notification). sweet_air_worker.cpp now keeps each frame's `rwm_command.born` (made in their
+`rwm_command_begin`, mach clock in ns like `now_ns`) and counts, for frames in motion, whether it was made before the
+frame before was done (CoreAnimation runs a frame ahead: it waits for nothing of ours), within 4 ms after that done (it
+waits for it), or later (it waits for something else, e.g. the next vsync): "...; made before the frame before was done
+N, within 4 ms after it N, later N (air39)" at the end of the "air10 10s" lines, and "made X ms after the last frame's
+done, recording Y ms (air39)" at the end of the late frames' lines. Log only.

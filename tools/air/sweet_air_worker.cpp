@@ -430,6 +430,7 @@ struct record {
 	const void *last_target;
 	bool frame;                     /* air10: draws into a surface the display shows */
 	uint64_t ran_ns;                /* air10: its works executed (sweet_air_ran) */
+	uint64_t born_ns;               /* air39: when CoreAnimation made it (their rwm_command_begin), same clock */
 };
 
 pthread_mutex_t q_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -443,6 +444,8 @@ bool q_loaded;
 /* air10: frames and late frames (frame_done_locked, below) */
 std::atomic<uint64_t> g_frames{0}, g_frames_late{0}, g_late_commit{0}, g_late_encode{0}, g_late_gpu{0}, g_late_other{0};
 std::atomic<unsigned> g_late_told{0};
+/* air39: frames in motion by when CoreAnimation made them, against the frame before's done */
+std::atomic<uint64_t> g_made_before{0}, g_made_soon{0}, g_made_later{0};
 std::atomic<uint64_t> g_probes{0}, g_probe_ns{0}, g_unrasterized{0}, g_slow{0}, g_quarantined{0}, g_invalidated{0},
 	g_invalidated_bytes{0};
 
@@ -748,12 +751,16 @@ report_maybe(void)
 		const uint64_t lc = g_late_commit.exchange(0), le = g_late_encode.exchange(0), lg = g_late_gpu.exchange(0),
 			       lo = g_late_other.exchange(0);
 
+		const uint64_t mb = g_made_before.exchange(0), ms = g_made_soon.exchange(0), ml = g_made_later.exchange(0);
+
 		g_late_told = 0;
 		if (frames != 0) {
 			rwm_print("air10 %.0fs: %llu frames, %llu of them over 20 ms after the previous (%.0f%%): the commit late %llu, "
-				  "our encoding %llu, the GPU %llu, the rest %llu\n",
+				  "our encoding %llu, the GPU %llu, the rest %llu; made before the frame before was done %llu, "
+				  "within 4 ms after it %llu, later %llu (air39)\n",
 				  secs, (unsigned long long)frames, (unsigned long long)late, 100.0 * late / frames,
-				  (unsigned long long)lc, (unsigned long long)le, (unsigned long long)lg, (unsigned long long)lo);
+				  (unsigned long long)lc, (unsigned long long)le, (unsigned long long)lg, (unsigned long long)lo,
+				  (unsigned long long)mb, (unsigned long long)ms, (unsigned long long)ml);
 		}
 	}
 
@@ -1009,6 +1016,7 @@ sweet_air_commit(struct rwm_command *cmd, struct rwm_work *const *works, unsigne
 	*r = record{};
 	r->c = cmd;
 	r->committed_ns = from;
+	r->born_ns = cmd->born;         /* air39 */
 	r->frame = frame;
 	r->ndrawn = self_coherent() ? ndrawn : 0;
 	memcpy(r->drawn, drawn, sizeof(uint32_t) * r->ndrawn);
@@ -1152,6 +1160,15 @@ sweet_air_ran(struct rwm_command *cmd, bool sent)
  * beside its chain lines.
  */
 static uint64_t f_prev_commit, f_prev_done;
+/*
+ * air39 (2026-12-19): where CoreAnimation waits between frames. Round 58: the late frames are commits 18-30 ms after the
+ * one before, while its display thread idles in its run loop and -commit returns once our encoding is done -- yet the
+ * next commit comes only after the frame before is done (round 51). A frame's command buffer is made when CoreAnimation
+ * starts it (their rwm_command_begin: rwm_command.born, mach clock in ns like now_ns), so for each frame in motion:
+ * made before the frame before was done (CoreAnimation runs a frame ahead: it waits for nothing of ours), made within
+ * 4 ms after that done (it waits for it: the completion, or the surface), or later (it waits for something else, such as
+ * the next vsync). Counted in the "air10 10s" lines; the late frames' lines say both times.
+ */
 
 /* with q_lock */
 static void
@@ -1163,6 +1180,19 @@ frame_done_locked(const record &r, std::string &text)
 	const uint64_t gpu = r.ran_ns && done > r.ran_ns ? done - r.ran_ns : 0;
 
 	g_frames++;
+	/* air39: when this frame was made, against the frame before's done (frames in motion only) */
+	const double made_ms = f_prev_done && r.born_ns ? ((double)(int64_t)(r.born_ns - f_prev_done)) / 1e6 : 0.0;
+	const double recording_ms = r.born_ns && r.committed_ns > r.born_ns ? (r.committed_ns - r.born_ns) / 1e6 : 0.0;
+
+	if (f_prev_done && r.born_ns && gap < 250000000ull) {
+		if (made_ms < 0.0) {
+			g_made_before++;
+		} else if (made_ms < 4.0) {
+			g_made_soon++;
+		} else {
+			g_made_later++;
+		}
+	}
 	if (gap > 20000000ull && gap < 250000000ull) {
 		const char *why;
 
@@ -1181,7 +1211,7 @@ frame_done_locked(const record &r, std::string &text)
 			why = "the rest";
 		}
 		if (g_late_told++ < 8) {
-			char line[300];
+			char line[420];
 			unsigned draws = 0;
 
 			for (unsigned i = 0; i < r.npasses; i++) {
@@ -1189,9 +1219,10 @@ frame_done_locked(const record &r, std::string &text)
 			}
 			snprintf(line, sizeof(line),
 				 "air10: a frame %.1f ms after the last, done at %llu us: commit %.1f ms after the last frame's, "
-				 "encoding %.1f ms, GPU %.1f ms (queue included); %u passes, %u draws: %s\n",
+				 "encoding %.1f ms, GPU %.1f ms (queue included); %u passes, %u draws: %s; made %.1f ms after the last "
+				 "frame's done, recording %.1f ms (air39)\n",
 				 gap / 1e6, (unsigned long long)(done / 1000), commit_gap / 1e6, encode / 1e6, gpu / 1e6, r.npasses,
-				 draws, why);
+				 draws, why, made_ms, recording_ms);
 			text += line;
 		}
 	}
