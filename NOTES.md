@@ -4716,3 +4716,15 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   not held to it (900 reached), though something still stops it short of 950 (PLL limit or proportional error: 0200
   tells).
 - 0200: holds 925/900/875 too, counts each, keeps the lowest DDS within 1.5 % of the best count (if > 3 % above 823).
+
+### 2026-12-19 11:20 — round 57 observed (Luca's air+fetch57 + log-area57, payload-metal33 = 0200): GPU at 900 MHz all boot; 0201 written, not built yet
+- "counted 900/900/900/875 MHz for 950/925/900/875 asked" then "GPU from 823 to 900 MHz, MFGPLL held by FHCTL at DDS
+  0x229d8a ... VGPU step 48 (800 mV), VSRAM_GPU step 64 (900 mV) (0200)": the PLL saturates at a VCO of ~3600 MHz at
+  /4; 562 blocks of 256 chains at 900 MHz, no fault, no reset.
+- Against round 55 (823 MHz, DDR at top, same drop and abtest): late frames 12.8 -> 8.9 % (979 -> 617 of ~7000),
+  GPU-caused 211 -> 109, commit late 635 -> 404, the slowest quarter of 10 s windows 16 -> 7 %; heavy frames' GPU time
+  5-10 % lower (16 passes/100 draws 13.6 -> 13.0 ms, 12/90 13.9 -> 12.9).
+- Luca (11:16): "vedo ancora gli stessi scatti/lag". The frames that stutter (widgets page, transitions: 16 passes,
+  100-160 draws, 13-29 ms of GPU) need about half the GPU work, not 5-10 %. The clock chase stops here: 0201 (950 at
+  /2, xnu/patches/0201-mt6768-gpu-posdiv2.patch) rides along with the next kernel change, no boot of its own. New daily
+  base: payload-metal33 + drop-air34. Next: per-pass GPU cost of the heavy frames (kernel chain times) and an AFBC check.

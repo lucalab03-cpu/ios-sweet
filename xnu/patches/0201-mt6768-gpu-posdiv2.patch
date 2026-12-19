@@ -1,0 +1,124 @@
+Patch 0201 (2026-12-19, after round 57): 950 MHz with MFGPLL's post divider at /2; 900 MHz held by FHCTL stays the
+way back.
+
+Round 57 (payload-metal33, kernel 0200): "FHCTL holds MFGPLL at DDS ... counted 900/900/900/875 MHz for
+950/925/900/875 asked" and "GPU from 823 to 900 MHz, MFGPLL held by FHCTL at DDS 0x229d8a ... (0200)": the PLL stops at
+a VCO of about 3600 MHz at /4, and CON1 drops a PCW that high as it is written (round 56). The whole boot ran at 900
+MHz (562 blocks of 256 chains), no GPU error; against round 55 (823 MHz, same DDR level) late frames 12.8 -> 8.9 %,
+GPU-caused 211 -> 109. Luca: the stutter looks the same by eye.
+
+bsd/dev/sweet_mali.c: mfgpll_posdiv2, called after 0200 kept a clock short of the target: 950 MHz at /2 is a VCO of 1900
+MHz (CON1 posdiv 1, PCW 0x1244ec), inside MT6768's 1500-3800 MHz (gpufreq_mt6768.c __gpufreq_calculate_pcw table) and
+far under both limits seen; MediaTek's __gpufreq_get_posdiv_by_fgpu uses /2 above 950 MHz. With the GPU parked on
+syspll_d3 and FHCTL letting go of the channel (HP_EN bit 3 off), CON1 is written (PCW_CHG 0 then 1) and read back; the
+GPU goes back on MFGPLL only when CON1 reads exactly the new value, and is counted ("/2: CON1 ... (VCO 1900 MHz) read
+..., N MHz counted (0201)"). Not within 5 % of the target, or not taken: Android's CON1 back and read back before the
+GPU leaves syspll_d3 (if it does not read back, the GPU stays on syspll_d3), FHCTL holds 0200's DDS again ("/2 let go:
+... (0201)"). Last line "GPU at N MHz (/2 ... | held by FHCTL), MFGPLL CON1 ..., FHCTL HP_EN ... (0201)". Boot-arg
+sweetgpupd2=0: not tried (0200's 900 held by FHCTL).
+
+Sources: MediaTek v2_legacy gpufreq_mt6768.c (__gpufreq_calculate_pcw VCO table, __gpufreq_get_posdiv_by_fgpu) and
+include/gpufreq_mt6768.h (POSDIV_2_MAX_FREQ 1900000, POSDIV_2_MIN_FREQ 750000), github.com/Badmaneers/
+kernel_realme_even-6.6; rounds 56-57 log-areas.
+
+Checked here: applies after 0001-0200; gpu_clock_raise with mfgpll_posdiv2 and the FHCTL helpers passes clang
+-fsyntax-only -Wall -Wextra -Wmissing-prototypes -Wformat=2 -Wshadow against stubs; the rest is compiled by CI.
+
+diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
+index e3e9c65..2c22a41 100644
+--- a/bsd/dev/sweet_mali.c
++++ b/bsd/dev/sweet_mali.c
+@@ -2307,6 +2307,75 @@ mfgpll_con1_probe(vm_offset_t apmixed, uint32_t value, uint32_t android, const c
+ 	return at20;
+ }
+ 
++/*
++ * 0201 (2026-12-19, after round 57): the target with MFGPLL's post divider at /2. Round 57 (0200): FHCTL holding the
++ * DDS of 950, 925 or 900 MHz (at /4) counted 900 every time, 875 counted 875: the PLL stops at a VCO of about 3600 MHz,
++ * and round 56's probes showed CON1 dropping a PCW that high as it is written (800 MHz's taken). 950 MHz at /2 is a VCO
++ * of 1900 MHz (PCW 0x1244ec), well inside MT6768's 1500-3800 and under both limits; MediaTek's gpufreq_mt6768.c
++ * (__gpufreq_get_posdiv_by_fgpu) moves to /2 above 950 MHz, so the divider is one the GPU's PLL is used at. Done with
++ * the GPU parked on syspll_d3 and FHCTL letting go of the channel: CON1 written (PCW_CHG 0 then 1) and read back; the
++ * GPU goes back on MFGPLL only when CON1 reads exactly that (a dropped or half-taken write is seen before), else
++ * Android's CON1 goes back and is read back, and FHCTL holds the best DDS again. Boot-arg sweetgpupd2=0: not tried.
++ * Returns the clock counted at the end.
++ */
++static unsigned
++mfgpll_posdiv2(vm_offset_t apmixed, vm_offset_t fh, uint32_t android, unsigned want, uint32_t held_dds, unsigned held)
++{
++	uint32_t pcw2 = (uint32_t)(((((uint64_t)want * 10u) << 1) << 14) / 26u + 5u) / 10u;
++	uint32_t con1_2 = (android & ~((7u << 24) | 0x3fffffu | (1u << 31))) | (1u << 24) | (pcw2 & 0x3fffffu);
++	unsigned parked, now = 0, us = 0;
++	uint32_t rb;
++
++	mfg_sel_to(MFG_SEL_SYSPLL_D3);
++	mali_wait(1);
++	parked = gpu_mhz();
++	if (parked < 300 || parked > 430) {
++		mfg_sel_to(MFG_SEL_MFGPLL);
++		printf("SWEET GPUCLK: /2: syspll_d3 counted %u MHz, not 364: not parked, stays at %u MHz held by FHCTL "
++		    "(0201)\n", parked, held);
++		return held;
++	}
++	wr(fh, FHCTL_HP_EN, rd(fh, FHCTL_HP_EN) & ~(1u << FHCTL_MFG_ID));       /* the PLL back on CON1 (823) */
++	delay(30);
++	wr(apmixed, MFGPLL_CON1, con1_2);
++	delay(2);
++	wr(apmixed, MFGPLL_CON1, con1_2 | (1u << 31));
++	rb = rd(apmixed, MFGPLL_CON1);
++	if ((rb & ~(1u << 31)) == con1_2) {
++		delay(20);
++		mfg_sel_to(MFG_SEL_MFGPLL);
++		mali_wait(1);
++		now = gpu_mhz();
++		printf("SWEET GPUCLK: /2: CON1 %#x (VCO %u MHz) read %#x, %u MHz counted (0201)\n", con1_2 | (1u << 31),
++		    want * 2u, rb, now);
++		if (now + want / 20u >= want && now <= want + want / 20u) {
++			return now;
++		}
++		mfg_sel_to(MFG_SEL_SYSPLL_D3);
++		mali_wait(1);
++	} else {
++		printf("SWEET GPUCLK: /2: CON1 %#x written, reads %#x: not taken (0201)\n", con1_2 | (1u << 31), rb);
++	}
++	/* Android's CON1 back, read back before the GPU leaves syspll_d3 */
++	wr(apmixed, MFGPLL_CON1, android & ~(1u << 31));
++	delay(2);
++	wr(apmixed, MFGPLL_CON1, android | (1u << 31));
++	rb = rd(apmixed, MFGPLL_CON1);
++	if ((rb & ~(1u << 31)) != (android & ~(1u << 31))) {
++		printf("SWEET GPUCLK: /2: Android's CON1 %#x reads back %#x: the GPU stays on syspll_d3, %u MHz (0201)\n",
++		    android | (1u << 31), rb, parked);
++		return parked;
++	}
++	bool there = fhctl_mfg_hold(fh, apmixed, held_dds, &us);
++	delay(20);
++	mfg_sel_to(MFG_SEL_MFGPLL);
++	mali_wait(1);
++	now = gpu_mhz();
++	printf("SWEET GPUCLK: /2 let go: CON1 %#x again, FHCTL holds DDS %#x again (MON %s in %u us), %u MHz counted "
++	    "(0201)\n", rb, held_dds, there ? "there" : "NOT there", us, now);
++	return now;
++}
++
+ static void
+ gpu_clock_raise(bool kept, uint32_t clk)
+ {
+@@ -2522,6 +2591,17 @@ gpu_clock_raise(bool kept, uint32_t clk)
+ 					    asked[0], n > 1 ? asked[1] : 0, n > 2 ? asked[2] : 0, n > 3 ? asked[3] : 0, g,
+ 					    gpu_step_mv(g), s, gpu_step_mv(s));
+ 					fhctl_say(fh, apmixed, "kept");
++					uint32_t use_pd2 = 1;
++					(void)PE_parse_boot_argn("sweetgpupd2", &use_pd2, sizeof(use_pd2));
++					if (use_pd2 && now + want_mhz / 20u < want_mhz && want_mhz * 2u >= MFGPLL_VCO_MIN &&
++					    want_mhz * 2u <= MFGPLL_VCO_MAX) {
++						unsigned held = now;
++						now = mfgpll_posdiv2(apmixed, fh, con1, want_mhz, dds[pick], held);
++						gpu_clock_mhz = now;
++						printf("SWEET GPUCLK: GPU at %u MHz (%s), MFGPLL CON1 %#x, FHCTL HP_EN %#x (0201)\n", now,
++						    now + want_mhz / 20u >= want_mhz ? "/2, VCO twice the clock" : "held by FHCTL",
++						    rd(apmixed, MFGPLL_CON1), rd(fh, FHCTL_HP_EN));
++					}
+ 					return;
+ 				}
+ 				printf("SWEET GPUCLK: FHCTL back at DDS %#x counted %u MHz, not %u: let go (0200)\n", dds[pick], now,
