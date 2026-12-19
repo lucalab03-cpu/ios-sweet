@@ -20,7 +20,12 @@ bsd/dev/sweet_mali.c, gpu_clock_raise:
   time) and at 20 ms, then Android's value back (read at once, 20 us, 1 ms). "SWEET GPUCLK: CON1 probe target/800 MHz:
   wrote ..., read ... at once, then ... at N us; ... at 20 ms. Android's ... back: ... (0199)". Tells a write that never
   lands from one put back, how fast (microseconds = hardware, milliseconds = firmware that polls), and whether only
-  higher values are refused.
+  higher values are refused. A third probe writes the target with PCW_CHG clear, then set (a rising edge: Android
+  leaves PCW_CHG set in CON1, so a plain write with it set is no edge, in case the PLL latches on one; mainline
+  clk-pll.c writes the PCW and the change bit in two writes). Android's value always goes back the same way.
+- If the target stayed in CON1 in a probe (plain or edge), the write is done for real, parked, the way that stayed, and
+  counted: "GPU from 823 to 950 MHz, CON1 ... written with PCW_CHG 0 then 1 / once with the GPU parked ... (0199)";
+  else Android's value goes back.
 - sweetgpufh=2: 0198 (hop and write-back); sweetgpufh=0: 0196's parked write only.
 
 Sources: MediaTek clk-fhctl-ap.c / mainline clk-fhctl.c as for 0198; MediaTek v2_legacy gpufreq_mt6768.c
@@ -31,7 +36,7 @@ Checked here: applies after 0001-0198; the new functions pass clang -fsyntax-onl
 -Wformat=2 -Wshadow; the rest is compiled by CI.
 
 diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
-index 28dc38a..5c3a901 100644
+index 28dc38a..1ab48bb 100644
 --- a/bsd/dev/sweet_mali.c
 +++ b/bsd/dev/sweet_mali.c
 @@ -2167,7 +2167,7 @@ fhctl_say(vm_offset_t fh, vm_offset_t apmixed, const char *when)
@@ -56,7 +61,7 @@ index 28dc38a..5c3a901 100644
  	/* 2. DVFS mode and hopping on, the slopes */
  	wr(fh, FHCTL_MFG_CFG, rd(fh, FHCTL_MFG_CFG) | FHCTL_SFSTRX_EN | FHCTL_FHCTLX_EN);
  	wr(fh, FHCTL_SLOPE0, FHCTL_SLOPE_6768);
-@@ -2199,13 +2201,93 @@ fhctl_mfg_hop(vm_offset_t fh, vm_offset_t apmixed, uint32_t new_dds, unsigned *u
+@@ -2199,13 +2201,110 @@ fhctl_mfg_hop(vm_offset_t fh, vm_offset_t apmixed, uint32_t new_dds, unsigned *u
  		delay(10);
  	}
  	*us = t;
@@ -99,10 +104,13 @@ index 28dc38a..5c3a901 100644
 + * Android's own value written back read 0x21fa762 (PCW_CHG cleared). Written here: value, then CON1 read at once and
 + * every ~5 us for 2 ms (the first 4 changes kept, with their time), then at 20 ms; Android's value back the same way
 + * for 1 ms. One line: tells a write that never lands from one put back (and how fast: microseconds = hardware,
-+ * milliseconds = a firmware that polls), and with a lower value whether only higher ones are refused.
++ * milliseconds = a firmware that polls), and with a lower value whether only higher ones are refused. edge: the value
++ * first written with PCW_CHG clear, then with it set (a rising edge; Android's CON1 already has PCW_CHG set, so a
++ * write with it set again is no edge, in case the PLL latches on one). Android's value goes back the same way.
++ * Returns CON1 as read at 20 ms.
 + */
-+static void
-+mfgpll_con1_probe(vm_offset_t apmixed, uint32_t value, uint32_t android, const char *what)
++static uint32_t
++mfgpll_con1_probe(vm_offset_t apmixed, uint32_t value, uint32_t android, const char *what, bool edge)
 +{
 +	uint32_t seen[5], back[3];
 +	uint64_t when[5], t0;
@@ -115,10 +123,16 @@ index 28dc38a..5c3a901 100644
 +		mfg_sel_to(MFG_SEL_MFGPLL);
 +		printf("SWEET GPUCLK: CON1 probe %s: syspll_d3 counted %u MHz, not 364: not parked, not written (0199)\n",
 +		    what, parked);
-+		return;
++		return 0;
++	}
++	uint32_t pre = 0;
++	if (edge) {
++		wr(apmixed, MFGPLL_CON1, value & ~(1u << 31));
++		pre = rd(apmixed, MFGPLL_CON1);
++		delay(2);
 +	}
 +	t0 = mach_absolute_time();
-+	wr(apmixed, MFGPLL_CON1, value);
++	wr(apmixed, MFGPLL_CON1, value | (1u << 31));
 +	seen[0] = rd(apmixed, MFGPLL_CON1);
 +	when[0] = 0;
 +	n = 1;
@@ -135,8 +149,9 @@ index 28dc38a..5c3a901 100644
 +		delay(500);
 +	}
 +	uint32_t at20 = rd(apmixed, MFGPLL_CON1);
-+	t0 = mach_absolute_time();
-+	wr(apmixed, MFGPLL_CON1, android);
++	wr(apmixed, MFGPLL_CON1, android & ~(1u << 31));
++	delay(2);
++	wr(apmixed, MFGPLL_CON1, android | (1u << 31));
 +	back[0] = rd(apmixed, MFGPLL_CON1);
 +	delay(20);
 +	back[1] = rd(apmixed, MFGPLL_CON1);
@@ -145,16 +160,23 @@ index 28dc38a..5c3a901 100644
 +	mfg_sel_to(MFG_SEL_MFGPLL);
 +	mali_wait(1);
 +	unsigned now = gpu_mhz();
-+	printf("SWEET GPUCLK: CON1 probe %s: wrote %#x, read %#x at once%s", what, value, seen[0], n > 1 ? ", then" : "");
++	if (edge) {
++		printf("SWEET GPUCLK: CON1 probe %s: wrote %#x (read %#x), then %#x, read %#x at once%s", what,
++		    value & ~(1u << 31), pre, value | (1u << 31), seen[0], n > 1 ? ", then" : "");
++	} else {
++		printf("SWEET GPUCLK: CON1 probe %s: wrote %#x, read %#x at once%s", what, value | (1u << 31), seen[0],
++		    n > 1 ? ", then" : "");
++	}
 +	for (unsigned i = 1; i < n; i++) {
 +		printf(" %#x at %llu us", seen[i], (unsigned long long)when[i]);
 +	}
-+	printf("; %#x at 20 ms. Android's %#x back: %#x at once, %#x at 20 us, %#x at 1 ms; GPU %u MHz on mfgpll "
-+	    "(0199)\n", at20, android, back[0], back[1], back[2], now);
++	printf("; %#x at 20 ms. Android's %#x back (PCW_CHG 0 then 1): %#x at once, %#x at 20 us, %#x at 1 ms; GPU %u "
++	    "MHz on mfgpll (0199)\n", at20, android | (1u << 31), back[0], back[1], back[2], now);
++	return at20;
  }
  
  static void
-@@ -2344,7 +2426,27 @@ gpu_clock_raise(bool kept, uint32_t clk)
+@@ -2344,7 +2443,27 @@ gpu_clock_raise(bool kept, uint32_t clk)
  		unsigned us = 0;
  
  		fhctl_say(fh, apmixed, "before");
@@ -183,16 +205,44 @@ index 28dc38a..5c3a901 100644
  		mali_wait(1);
  		now = gpu_mhz();
  		fhctl_say(fh, apmixed, "after");
-@@ -2360,6 +2462,14 @@ gpu_clock_raise(bool kept, uint32_t clk)
+@@ -2360,6 +2479,42 @@ gpu_clock_raise(bool kept, uint32_t clk)
  			}
  			gpu_clock_mhz = back ? back : gpu_mhz();
  			fhctl_say(fh, apmixed, "back");
 +			/* 0199: what CON1 does with the target and with a lower value (800 MHz, same post divider) */
 +			uint32_t android = con1 | (1u << 31);
 +			uint32_t pcw800 = (uint32_t)(((((uint64_t)800u * 10u) << pd) << 14) / 26u + 5u) / 10u;
-+			mfgpll_con1_probe(apmixed, new_con1 | (1u << 31), android, "target");
-+			mfgpll_con1_probe(apmixed, (new_con1 & ~0x3fffffu) | (pcw800 & 0x3fffffu) | (1u << 31), android,
-+			    "800 MHz");
++			uint32_t got = mfgpll_con1_probe(apmixed, new_con1, android, "target", false);
++			(void)mfgpll_con1_probe(apmixed, (new_con1 & ~0x3fffffu) | (pcw800 & 0x3fffffu), android, "800 MHz",
++			    false);
++			uint32_t got_edge = mfgpll_con1_probe(apmixed, new_con1, android, "target, PCW_CHG 0 then 1", true);
++			bool edge = (got_edge & 0x3fffffu) == (new_con1 & 0x3fffffu);
++			if (edge || (got & 0x3fffffu) == (new_con1 & 0x3fffffu)) {
++				/* a write that stayed: done for real, parked, the way that stayed */
++				mfg_sel_to(MFG_SEL_SYSPLL_D3);
++				mali_wait(1);
++				parked = gpu_mhz();
++				if (parked >= 300 && parked <= 430) {
++					if (edge) {
++						wr(apmixed, MFGPLL_CON1, new_con1 & ~(1u << 31));
++						delay(2);
++					}
++					wr(apmixed, MFGPLL_CON1, new_con1 | (1u << 31));
++					delay(20);
++				}
++				mfg_sel_to(MFG_SEL_MFGPLL);
++				mali_wait(1);
++				now = gpu_mhz();
++				if (now + want_mhz / 20u >= want_mhz && now <= want_mhz + want_mhz / 20u) {
++					gpu_clock_mhz = now;
++					printf("SWEET GPUCLK: GPU from %u to %u MHz, CON1 %#x written %s with the GPU parked, VGPU "
++					    "step %u (%u mV), VSRAM_GPU step %u (%u mV) (0199)\n", was, now,
++					    rd(apmixed, MFGPLL_CON1), edge ? "with PCW_CHG 0 then 1" : "once", g, gpu_step_mv(g),
++					    s, gpu_step_mv(s));
++					return;
++				}
++				(void)mfgpll_con1_probe(apmixed, android, android, "Android's", true);
++			}
 +			mali_wait(1);
 +			gpu_clock_mhz = gpu_mhz();
  			printf("SWEET GPUCLK: counted %u MHz after FHCTL, not %u: Android's DDS %#x back, %u MHz (0198)\n", now,

@@ -4703,5 +4703,5 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   "grainy zoom"); keyboard cut on the right (360 pt screen width vs a 375 pt layout).
 - 0199 (xnu/patches/0199-mt6768-gpu-fhctl-hold.patch): the clock counted while FHCTL holds the channel; at the target
   the channel stays under FHCTL (HP_EN bit 3 on, CON1 untouched); otherwise CON1 probed at microsecond steps with the
-  target and 800 MHz. What to look for: "FHCTL holds MFGPLL at DDS 0x2489d9: ... N MHz counted (0199)" and, if not 950,
+  target and 800 MHz, and with PCW_CHG cleared then set (edge); a write that stayed is then done for real. What to look for: "FHCTL holds MFGPLL at DDS 0x2489d9: ... N MHz counted (0199)" and, if not 950,
   the two "CON1 probe" lines.
