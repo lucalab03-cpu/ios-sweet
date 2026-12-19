@@ -1,0 +1,178 @@
+Patch 0198 (2026-12-19, after round 54): the GPU's clock moved through FHCTL, MediaTek's frequency-hopping controller.
+
+Round 54 (payload-metal30, kernel 0195-0197): the GPU parked on syspll_d3 as 0196 meant it to, MFGPLL CON1 took
+0x822489d9 (950 MHz, /4), and 823 MHz was counted again; CON1's PCW_CHG read back cleared after Android's value went
+back. lamu-info/live.dts hands MFGPLL to FHCTL (fhctl@1000ce00, domain "top", method "fhctl-sspm", mfgpll fh-id 3, no
+SSC; dmesg says "FHCTL SSPM"). While a channel's HP_EN bit is set the PLL takes its frequency from FHCTL's DDS, so a
+CON1 write alone changes nothing.
+
+bsd/dev/sweet_mali.c, gpu_clock_raise: with the post divider unchanged (823 and 950 MHz are both /4) the PCW moves the way
+MediaTek's AP driver does it on this SoC (drivers/clk/mediatek/clk-fhctl-ap.c __hopping_hw_flow_v1, the same as
+mainline clk-fhctl.c hopping_hw_flow): FHCTL's DDS synced from CON1 with TGL_ORG, SFSTRX_EN and FHCTLX_EN set in the
+channel's CFG, both slopes 0x6003c97, HP_EN bit 3 on, the target in DVFS with DVFS_TRI, MON polled (10 us steps, here up
+to 2 ms) until it reaches it, MON's value written back to CON1 with PCW_CHG, HP_EN bit 3 off. No park needed: the PLL
+glides. The channel's CLK_CON and RST_CON bits are set first if they are clear (ap_init_v1). Layout and values for
+MT6768 from clk-fhctl-pll.c OFFSET_6768_TOP / DATA_6768_TOP (github.com/Badmaneers/kernel_realme_even-6.6): HP_EN 0x4,
+CLK_CON 0x8, RST_CON 0xc, SLOPE0 0x10, SLOPE1 0x14, FHCTL3_CFG 0x78, UPDNLMT 0x7c, DDS 0x80, DVFS 0x84, MON 0x88; DDS
+mask bits 21:0. Every FHCTL register is said before and after ("SWEET GPUCLK: FHCTL before/after: ... (0198)"), then
+"FHCTL moved MFGPLL's DDS to ...: MON there/NOT there in N us, M MHz counted (0198)". If the count is not within 5 % of
+the target: hopped back to Android's DDS, and 0196's parked CON1 write if that does not count 823 either. Boot-arg
+sweetgpufh=0: 0196's parked CON1 write only, as in round 54. Registers reading 0xffffffff: FHCTL left alone.
+
+Checked here: applies after 0001-0197; fhctl_say and fhctl_mfg_hop pass clang -fsyntax-only -Wall -Wextra
+-Wmissing-prototypes; the rest is compiled by CI.
+
+diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
+index 71cbf0b..28dc38a 100644
+--- a/bsd/dev/sweet_mali.c
++++ b/bsd/dev/sweet_mali.c
+@@ -2064,6 +2064,39 @@ mfg_sel_syspll_d3(void)
+ #define MFGPLL_VCO_MIN          1500u
+ #define MFGPLL_VCO_MAX          3800u
+ 
++/*
++ * ios-sweet 0198 (2026-12-19): MFGPLL moved through FHCTL, the frequency-hopping controller. Round 54 (payload-metal30):
++ * the GPU parked on syspll_d3 (0196) and CON1 took 0x822489d9, yet 823 MHz was counted again, and CON1's PCW_CHG read
++ * back cleared after Android's value was written back. lamu-info/live.dts gives MFGPLL to FHCTL (fhctl@1000ce00,
++ * domain top, method "fhctl-sspm", mfgpll fh-id 3; dmesg "[FHCTL] ... pll<mfgpll>"): when its HP_EN bit is set the PLL
++ * takes its DDS from FHCTL and CON1's PCW is only bookkeeping. The move is MediaTek's AP flow for this SoC
++ * (drivers/clk/mediatek/clk-fhctl-ap.c __hopping_hw_flow_v1; the MT6768 layout and values in clk-fhctl-pll.c,
++ * OFFSET_6768_TOP/DATA_6768_TOP: HP_EN 0x4, CLK_CON 0x8, RST_CON 0xc, SLOPE0 0x10, SLOPE1 0x14, FHCTL3_CFG 0x78 then
++ * UPDNLMT +4, DDS +8, DVFS +0xc, MON +0x10; DDS mask bits 21:0; SFSTRX_EN bit 2, FHCTLX_EN bit 0; TGL_ORG, DVFS_TRI and
++ * PCWCHG bit 31; slopes 0x6003c97): DDS synced from CON1, DVFS mode and hopping on, slopes, the channel switched to
++ * FHCTL, the target written to DVFS, MON polled until it reaches it, the reached DDS written back to CON1 with PCW_CHG,
++ * the channel given back to apmixedsys. Glitch-free within one post divider (823 and 950 MHz are both /4), so the
++ * GPU need not park. Every FHCTL register is said before and after. Boot-arg sweetgpufh=0: 0196's parked CON1 write
++ * only, as before.
++ */
++#define FHCTL_PA                0x1000ce00u
++#define FHCTL_HP_EN             0x04u
++#define FHCTL_CLK_CON           0x08u
++#define FHCTL_RST_CON           0x0cu
++#define FHCTL_SLOPE0            0x10u
++#define FHCTL_SLOPE1            0x14u
++#define FHCTL_MFG_CFG           0x78u           /* FHCTL3_CFG: MFGPLL is fh-id 3 */
++#define FHCTL_MFG_UPDNLMT       0x7cu
++#define FHCTL_MFG_DDS           0x80u
++#define FHCTL_MFG_DVFS          0x84u
++#define FHCTL_MFG_MON           0x88u
++#define FHCTL_MFG_ID            3u
++#define FHCTL_DDS_MASK          0x3fffffu
++#define FHCTL_SFSTRX_EN         (1u << 2)
++#define FHCTL_FHCTLX_EN         (1u << 0)
++#define FHCTL_BIT31             (1u << 31)      /* TGL_ORG, DVFS_TRI, PCWCHG */
++#define FHCTL_SLOPE_6768        0x6003c97u
++
+ extern int sweet_pmic_read(uint32_t adr, uint32_t *out);   /* sweet_keys.c, under its WACS2 lock */
+ extern int sweet_pmic_write(uint32_t adr, uint32_t val);
+ 
+@@ -2118,6 +2151,63 @@ mfgpll_write_parked(vm_offset_t apmixed, uint32_t con1, unsigned *parked)
+ 	return gpu_mhz();
+ }
+ 
++/* 0198: FHCTL's registers for MFGPLL, in one line */
++static void
++fhctl_say(vm_offset_t fh, vm_offset_t apmixed, const char *when)
++{
++	printf("SWEET GPUCLK: FHCTL %s: HP_EN %#x CLK_CON %#x RST_CON %#x SLOPE0 %#x SLOPE1 %#x; MFGPLL channel CFG %#x "
++	    "UPDNLMT %#x DDS %#x DVFS %#x MON %#x; CON1 %#x (0198)\n", when, rd(fh, FHCTL_HP_EN), rd(fh, FHCTL_CLK_CON),
++	    rd(fh, FHCTL_RST_CON), rd(fh, FHCTL_SLOPE0), rd(fh, FHCTL_SLOPE1), rd(fh, FHCTL_MFG_CFG),
++	    rd(fh, FHCTL_MFG_UPDNLMT), rd(fh, FHCTL_MFG_DDS), rd(fh, FHCTL_MFG_DVFS), rd(fh, FHCTL_MFG_MON),
++	    rd(apmixed, MFGPLL_CON1));
++}
++
++/*
++ * 0198: MFGPLL's DDS moved to new_dds through FHCTL (MediaTek's __hopping_hw_flow_v1, no SSC on lamu's mfgpll), the
++ * post divider unchanged. The GPU's clock counted after; true when MON reached the target in time.
++ */
++static bool
++fhctl_mfg_hop(vm_offset_t fh, vm_offset_t apmixed, uint32_t new_dds, unsigned *us)
++{
++	const uint32_t bit = 1u << FHCTL_MFG_ID;
++	uint32_t mon = 0;
++
++	new_dds &= FHCTL_DDS_MASK;
++	/* the channel's clock on and out of reset, as MediaTek's ap_init_v1 leaves it (said before, so seen if not) */
++	if (!(rd(fh, FHCTL_CLK_CON) & bit)) {
++		wr(fh, FHCTL_CLK_CON, rd(fh, FHCTL_CLK_CON) | bit);
++	}
++	if (!(rd(fh, FHCTL_RST_CON) & bit)) {
++		wr(fh, FHCTL_RST_CON, rd(fh, FHCTL_RST_CON) | bit);
++	}
++	/* 1. FHCTL's DDS from the PLL's PCW */
++	wr(fh, FHCTL_MFG_DDS, (rd(apmixed, MFGPLL_CON1) & FHCTL_DDS_MASK) | FHCTL_BIT31);
++	/* 2. DVFS mode and hopping on, the slopes */
++	wr(fh, FHCTL_MFG_CFG, rd(fh, FHCTL_MFG_CFG) | FHCTL_SFSTRX_EN | FHCTL_FHCTLX_EN);
++	wr(fh, FHCTL_SLOPE0, FHCTL_SLOPE_6768);
++	wr(fh, FHCTL_SLOPE1, FHCTL_SLOPE_6768);
++	/* 3. the channel under FHCTL */
++	wr(fh, FHCTL_HP_EN, rd(fh, FHCTL_HP_EN) | bit);
++	/* 4. the target, and MON polled until it is there (MediaTek: 10 us steps, 1 ms; here 2 ms) */
++	wr(fh, FHCTL_MFG_DVFS, new_dds | FHCTL_BIT31);
++	unsigned t = 0;
++	for (; t <= 2000; t += 10) {
++		mon = rd(fh, FHCTL_MFG_MON) & FHCTL_DDS_MASK;
++		if (mon == new_dds) {
++			break;
++		}
++		delay(10);
++	}
++	*us = t;
++	/* 5. what FHCTL reached written back to the PLL, with PCW_CHG */
++	uint32_t con1 = rd(apmixed, MFGPLL_CON1) & ~(FHCTL_DDS_MASK | FHCTL_BIT31);
++	wr(apmixed, MFGPLL_CON1, con1 | (rd(fh, FHCTL_MFG_MON) & FHCTL_DDS_MASK) | FHCTL_BIT31);
++	/* 6. the channel back to apmixedsys */
++	wr(fh, FHCTL_HP_EN, rd(fh, FHCTL_HP_EN) & ~bit);
++	delay(30);
++	return mon == new_dds;
++}
++
+ static void
+ gpu_clock_raise(bool kept, uint32_t clk)
+ {
+@@ -2242,8 +2332,43 @@ gpu_clock_raise(bool kept, uint32_t clk)
+ 		    "(0195)\n", g, s, t, st, gpu_clock_mhz);
+ 		return;
+ 	}
+-	/* the clock */
+-	unsigned was = gpu_clock_mhz, parked = 0, now;
++	/* the clock: through FHCTL when the post divider stays (0198), else parked (0195/0196) */
++	unsigned was = gpu_clock_mhz, parked = 0, now = 0;
++	uint32_t use_fh = 1;
++	(void)PE_parse_boot_argn("sweetgpufh", &use_fh, sizeof(use_fh));
++	vm_offset_t fh = use_fh && pd == posdiv ? ml_io_map(FHCTL_PA, 0x200) : 0;
++	if (fh != 0 && rd(fh, FHCTL_HP_EN) == 0xffffffffu) {
++		fh = 0;
++	}
++	if (fh != 0) {
++		unsigned us = 0;
++
++		fhctl_say(fh, apmixed, "before");
++		bool reached = fhctl_mfg_hop(fh, apmixed, pcw, &us);
++		mali_wait(1);
++		now = gpu_mhz();
++		fhctl_say(fh, apmixed, "after");
++		printf("SWEET GPUCLK: FHCTL moved MFGPLL's DDS to %#x: MON %s in %u us, %u MHz counted (0198)\n", pcw,
++		    reached ? "there" : "NOT there", us, now);
++		if (now + want_mhz / 20u < want_mhz || now > want_mhz + want_mhz / 20u) {
++			/* back through FHCTL to Android's DDS; the parked write if that does not count 823 either */
++			fhctl_mfg_hop(fh, apmixed, con1 & FHCTL_DDS_MASK, &us);
++			mali_wait(1);
++			unsigned back = gpu_mhz();
++			if (back + 40u < was || back > was + 40u) {
++				back = mfgpll_write_parked(apmixed, con1 & ~(1u << 31), &parked);
++			}
++			gpu_clock_mhz = back ? back : gpu_mhz();
++			fhctl_say(fh, apmixed, "back");
++			printf("SWEET GPUCLK: counted %u MHz after FHCTL, not %u: Android's DDS %#x back, %u MHz (0198)\n", now,
++			    want_mhz, con1 & FHCTL_DDS_MASK, gpu_clock_mhz);
++			return;
++		}
++		gpu_clock_mhz = now;
++		printf("SWEET GPUCLK: GPU from %u to %u MHz (MFGPLL CON1 %#x through FHCTL), VGPU step %u (%u mV), VSRAM_GPU "
++		    "step %u (%u mV) (0198)\n", was, now, rd(apmixed, MFGPLL_CON1), g, gpu_step_mv(g), s, gpu_step_mv(s));
++		return;
++	}
+ 	now = mfgpll_write_parked(apmixed, new_con1, &parked);
+ 	if (now == 0 && (parked < 300 || parked > 430)) {
+ 		gpu_clock_mhz = gpu_mhz();

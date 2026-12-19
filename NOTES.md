@@ -4663,3 +4663,29 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   air32 full was 3.0 s, 1978 ms of it variant compiles. Source of the idea and of the key/value layout: Mesa 25
   src/gallium/drivers/panfrost/pan_disk_cache.c (upstream's store/retrieve); identity via LC_UUID as air32.
 
+
+### 2026-12-19 10:10 — round 54 observed (Luca's air+fetch53 + log-area53, payload-metal30 = 0195-0197, drop-air34): air34 works, MFGPLL ignores CON1; 0198 written
+- air34: phase 2 and 3 warm-up 1016 and 1012 ms (round 51: 3.0 s); "compiled (air34): 415 read in 55 ms", none
+  unusable. The first boot of the new library took 7.2 s (both caches rebuilt), as expected.
+- GPU: 0196's park works (syspll_d3 counted), but after CON1 = 0x822489d9 the GPU counted 823 MHz again; Android's CON1
+  went back and reads 0x21fa762 (PCW_CHG cleared). Voltages stayed raised (VGPU ~825 mV, VSRAM ~925 mV) with no GPU
+  error. By-hand 10 s windows at 65 % and 82 % late are almost all "the GPU" (148 and 133 frames): the clock matters.
+- Cause (likely, 0198 logs it): lamu-info/live.dts gives MFGPLL to FHCTL (fhctl@1000ce00, method "fhctl-sspm", mfgpll
+  fh-id 3, no ssc-rate; dmesg "FHCTL SSPM"). With the channel's HP_EN bit set the PLL follows FHCTL's DDS and CON1 is
+  only bookkeeping. MediaTek's v2_legacy gpufreq_mt6768.c (GPUFREQ_FHCTL_ENABLE 0 there) writes CON1 directly, but on
+  lamu Motorola's Android routes the GPU's PLL through the SSPM's FHCTL.
+- 0197 (DDR): DVFSRC starts at level 4 (vcore opp 2, dram opp 1), SW_REQ 0x8, BASIC_CONTROL 0x17b. As GPU chains end
+  the level moves by itself among L3 (dram 0), L4 (dram 1) and L9 (dram 2 = top); top only about half the time, in
+  one window L3 231 of 256. payload-metal30d (= 30 + sweetddr=2) pins the DRAM request at top for the next test.
+- Photos crash: NSInternalInconsistencyException in PhotosUICore ("assetsDataSourceManager.dataSource.numberOfSections
+  == 1"), the photo library's data source, not graphics. Square corners in the switcher and Settings: the video stills
+  confirm, fetch has 0 quarantined pipelines and 0 skipped draws; to study in air's corner-mask compositing.
+- 0198 (xnu/patches/0198-mt6768-gpu-fhctl-hop.patch): MFGPLL's PCW moved through FHCTL's DVFS hop, the AP flow MediaTek
+  uses on this SoC; every FHCTL register said before and after; boot-arg sweetgpufh=0 = 0196's parked write only.
+  What to look for: "SWEET GPUCLK: FHCTL before: HP_EN ..." (bit 3 set = SSPM owned the PLL, the cause confirmed),
+  "FHCTL moved MFGPLL's DDS to 0x2489d9: MON there in N us, 950 MHz counted (0198)", then GPU ms per 256 chains and
+  late frames against round 54.
+- Sources: github.com/Badmaneers/kernel_realme_even-6.6 drivers/clk/mediatek/clk-fhctl-pll.c (OFFSET_6768_TOP,
+  DATA_6768_TOP), clk-fhctl-ap.c (__hopping_hw_flow_v1, ap_init_v1), clk-fhctl-sspm.c; mainline Linux
+  drivers/clk/mediatek/clk-fhctl.c (hopping_hw_flow, fhctl_hw_init) and clk-pllfh.c; lamu-info live.dts (fhctl node)
+  and dmesg.txt.
