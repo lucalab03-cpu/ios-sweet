@@ -1,0 +1,200 @@
+Patch 0199 (2026-12-19, after round 55): MFGPLL held by FHCTL instead of written back to CON1; CON1 probed when that
+fails.
+
+Round 55 (payload-metal31, kernel 0198): "FHCTL before: HP_EN 0 CLK_CON 0x1ff RST_CON 0x1ff ...; MFGPLL channel CFG 0
+... MON 0": FHCTL did not own MFGPLL, so 0198's guess was wrong. The hop itself worked (MON at 0x2489d9 in 10 us), but
+CON1 read 0x821fa762 after 0x822489d9 was written back, and 823 MHz was counted after the channel went back to
+apmixedsys. Android's own value written back read 0x21fa762 (PCW_CHG cleared). So a higher PCW in CON1 does not stay
+(round 54's parked write the same), while the same PCW does. The clock was never counted while FHCTL held the channel.
+
+bsd/dev/sweet_mali.c, gpu_clock_raise:
+- fhctl_mfg_hop split into fhctl_mfg_hold (MediaTek's __hopping_hw_flow_v1 up to MON reaching the target, HP_EN bit 3
+  left on) and fhctl_mfg_release (MON written to CON1 with PCW_CHG, HP_EN bit 3 off; 0198's end).
+- The clock is counted while FHCTL holds the channel: "SWEET GPUCLK: FHCTL holds MFGPLL at DDS ...: MON there in N us,
+  M MHz counted, CON1 ... (0199)". Within 5 % of the target: the channel stays under FHCTL, CON1 untouched ("GPU from
+  823 to 950 MHz, MFGPLL held by FHCTL (HP_EN bit 3 left on, CON1 untouched) ... (0199)"). A channel with SSC stays
+  under FHCTL for good in MediaTek's drivers (clk-fhctl.c fhctl_ssc_enable), so this is a state the hardware is made
+  for.
+- Otherwise 0198's release and way back, then mfgpll_con1_probe twice, with the GPU parked on syspll_d3: the target
+  and 800 MHz (same post divider) written to CON1, CON1 read at once, every ~5 us for 2 ms (first 4 changes with their
+  time) and at 20 ms, then Android's value back (read at once, 20 us, 1 ms). "SWEET GPUCLK: CON1 probe target/800 MHz:
+  wrote ..., read ... at once, then ... at N us; ... at 20 ms. Android's ... back: ... (0199)". Tells a write that never
+  lands from one put back, how fast (microseconds = hardware, milliseconds = firmware that polls), and whether only
+  higher values are refused.
+- sweetgpufh=2: 0198 (hop and write-back); sweetgpufh=0: 0196's parked write only.
+
+Sources: MediaTek clk-fhctl-ap.c / mainline clk-fhctl.c as for 0198; MediaTek v2_legacy gpufreq_mt6768.c
+__gpufreq_freq_scale_gpu (Android writes CON1 = 0x80000000 | posdiv << 24 | pcw with the GPU parked, and aborts if the
+counted frequency differs: on Android the write stays); round 55's log-area (Luca's log-area55).
+
+Checked here: applies after 0001-0198; the new functions pass clang -fsyntax-only -Wall -Wextra -Wmissing-prototypes
+-Wformat=2 -Wshadow; the rest is compiled by CI.
+
+diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
+index 28dc38a..5c3a901 100644
+--- a/bsd/dev/sweet_mali.c
++++ b/bsd/dev/sweet_mali.c
+@@ -2167,7 +2167,7 @@ fhctl_say(vm_offset_t fh, vm_offset_t apmixed, const char *when)
+  * post divider unchanged. The GPU's clock counted after; true when MON reached the target in time.
+  */
+ static bool
+-fhctl_mfg_hop(vm_offset_t fh, vm_offset_t apmixed, uint32_t new_dds, unsigned *us)
++fhctl_mfg_hold(vm_offset_t fh, vm_offset_t apmixed, uint32_t new_dds, unsigned *us)
+ {
+ 	const uint32_t bit = 1u << FHCTL_MFG_ID;
+ 	uint32_t mon = 0;
+@@ -2180,8 +2180,10 @@ fhctl_mfg_hop(vm_offset_t fh, vm_offset_t apmixed, uint32_t new_dds, unsigned *u
+ 	if (!(rd(fh, FHCTL_RST_CON) & bit)) {
+ 		wr(fh, FHCTL_RST_CON, rd(fh, FHCTL_RST_CON) | bit);
+ 	}
+-	/* 1. FHCTL's DDS from the PLL's PCW */
+-	wr(fh, FHCTL_MFG_DDS, (rd(apmixed, MFGPLL_CON1) & FHCTL_DDS_MASK) | FHCTL_BIT31);
++	/* 1. FHCTL's DDS from the PLL's PCW, unless FHCTL already holds the channel (then from where it is) */
++	if (!(rd(fh, FHCTL_HP_EN) & bit)) {
++		wr(fh, FHCTL_MFG_DDS, (rd(apmixed, MFGPLL_CON1) & FHCTL_DDS_MASK) | FHCTL_BIT31);
++	}
+ 	/* 2. DVFS mode and hopping on, the slopes */
+ 	wr(fh, FHCTL_MFG_CFG, rd(fh, FHCTL_MFG_CFG) | FHCTL_SFSTRX_EN | FHCTL_FHCTLX_EN);
+ 	wr(fh, FHCTL_SLOPE0, FHCTL_SLOPE_6768);
+@@ -2199,13 +2201,93 @@ fhctl_mfg_hop(vm_offset_t fh, vm_offset_t apmixed, uint32_t new_dds, unsigned *u
+ 		delay(10);
+ 	}
+ 	*us = t;
+-	/* 5. what FHCTL reached written back to the PLL, with PCW_CHG */
++	return mon == new_dds;
++}
++
++/* 0198's end of the hop: what FHCTL reached written back to the PLL with PCW_CHG, the channel back to apmixedsys */
++static void
++fhctl_mfg_release(vm_offset_t fh, vm_offset_t apmixed)
++{
+ 	uint32_t con1 = rd(apmixed, MFGPLL_CON1) & ~(FHCTL_DDS_MASK | FHCTL_BIT31);
+ 	wr(apmixed, MFGPLL_CON1, con1 | (rd(fh, FHCTL_MFG_MON) & FHCTL_DDS_MASK) | FHCTL_BIT31);
+-	/* 6. the channel back to apmixedsys */
+-	wr(fh, FHCTL_HP_EN, rd(fh, FHCTL_HP_EN) & ~bit);
++	wr(fh, FHCTL_HP_EN, rd(fh, FHCTL_HP_EN) & ~(1u << FHCTL_MFG_ID));
+ 	delay(30);
+-	return mon == new_dds;
++}
++
++static bool
++fhctl_mfg_hop(vm_offset_t fh, vm_offset_t apmixed, uint32_t new_dds, unsigned *us)
++{
++	bool reached = fhctl_mfg_hold(fh, apmixed, new_dds, us);
++	fhctl_mfg_release(fh, apmixed);
++	return reached;
++}
++
++static uint64_t
++sweet_us(uint64_t abs)
++{
++	uint64_t ns;
++	absolutetime_to_nanoseconds(abs, &ns);
++	return ns / 1000u;
++}
++
++/*
++ * 0199: what becomes of a CON1 write, with the GPU parked on syspll_d3 (so MFGPLL's own frequency does not matter to
++ * it). Round 55: CON1 = 0x822489d9 read back 0x821fa762 (Android's, PCW_CHG still set) about 20 ms later, while
++ * Android's own value written back read 0x21fa762 (PCW_CHG cleared). Written here: value, then CON1 read at once and
++ * every ~5 us for 2 ms (the first 4 changes kept, with their time), then at 20 ms; Android's value back the same way
++ * for 1 ms. One line: tells a write that never lands from one put back (and how fast: microseconds = hardware,
++ * milliseconds = a firmware that polls), and with a lower value whether only higher ones are refused.
++ */
++static void
++mfgpll_con1_probe(vm_offset_t apmixed, uint32_t value, uint32_t android, const char *what)
++{
++	uint32_t seen[5], back[3];
++	uint64_t when[5], t0;
++	unsigned n = 0, parked;
++
++	mfg_sel_to(MFG_SEL_SYSPLL_D3);
++	mali_wait(1);
++	parked = gpu_mhz();
++	if (parked < 300 || parked > 430) {
++		mfg_sel_to(MFG_SEL_MFGPLL);
++		printf("SWEET GPUCLK: CON1 probe %s: syspll_d3 counted %u MHz, not 364: not parked, not written (0199)\n",
++		    what, parked);
++		return;
++	}
++	t0 = mach_absolute_time();
++	wr(apmixed, MFGPLL_CON1, value);
++	seen[0] = rd(apmixed, MFGPLL_CON1);
++	when[0] = 0;
++	n = 1;
++	while (sweet_us(mach_absolute_time() - t0) < 2000) {
++		uint32_t v = rd(apmixed, MFGPLL_CON1);
++		if (v != seen[n - 1] && n < 5) {
++			seen[n] = v;
++			when[n] = sweet_us(mach_absolute_time() - t0);
++			n++;
++		}
++		delay(5);
++	}
++	while (sweet_us(mach_absolute_time() - t0) < 20000) {
++		delay(500);
++	}
++	uint32_t at20 = rd(apmixed, MFGPLL_CON1);
++	t0 = mach_absolute_time();
++	wr(apmixed, MFGPLL_CON1, android);
++	back[0] = rd(apmixed, MFGPLL_CON1);
++	delay(20);
++	back[1] = rd(apmixed, MFGPLL_CON1);
++	delay(1000);
++	back[2] = rd(apmixed, MFGPLL_CON1);
++	mfg_sel_to(MFG_SEL_MFGPLL);
++	mali_wait(1);
++	unsigned now = gpu_mhz();
++	printf("SWEET GPUCLK: CON1 probe %s: wrote %#x, read %#x at once%s", what, value, seen[0], n > 1 ? ", then" : "");
++	for (unsigned i = 1; i < n; i++) {
++		printf(" %#x at %llu us", seen[i], (unsigned long long)when[i]);
++	}
++	printf("; %#x at 20 ms. Android's %#x back: %#x at once, %#x at 20 us, %#x at 1 ms; GPU %u MHz on mfgpll "
++	    "(0199)\n", at20, android, back[0], back[1], back[2], now);
+ }
+ 
+ static void
+@@ -2344,7 +2426,27 @@ gpu_clock_raise(bool kept, uint32_t clk)
+ 		unsigned us = 0;
+ 
+ 		fhctl_say(fh, apmixed, "before");
+-		bool reached = fhctl_mfg_hop(fh, apmixed, pcw, &us);
++		/*
++		 * 0199: round 55 (0198) hopped right (MON at 0x2489d9 in 10 us, HP_EN was 0: FHCTL did not own the PLL) but
++		 * the CON1 write-back did not stay, and the clock was only counted after the channel went back to
++		 * apmixedsys. Now counted while FHCTL holds the channel; if that is the target the channel stays under
++		 * FHCTL (HP_EN bit 3 on, as a channel with SSC stays for good) and CON1 is not touched. sweetgpufh=2: 0198's
++		 * write-back only.
++		 */
++		bool reached = fhctl_mfg_hold(fh, apmixed, pcw, &us);
++		mali_wait(1);
++		now = gpu_mhz();
++		fhctl_say(fh, apmixed, "holding");
++		printf("SWEET GPUCLK: FHCTL holds MFGPLL at DDS %#x: MON %s in %u us, %u MHz counted, CON1 %#x (0199)\n",
++		    pcw, reached ? "there" : "NOT there", us, now, rd(apmixed, MFGPLL_CON1));
++		if (use_fh != 2 && reached && now + want_mhz / 20u >= want_mhz && now <= want_mhz + want_mhz / 20u) {
++			gpu_clock_mhz = now;
++			printf("SWEET GPUCLK: GPU from %u to %u MHz, MFGPLL held by FHCTL (HP_EN bit 3 left on, CON1 untouched), "
++			    "VGPU step %u (%u mV), VSRAM_GPU step %u (%u mV) (0199)\n", was, now, g, gpu_step_mv(g), s,
++			    gpu_step_mv(s));
++			return;
++		}
++		fhctl_mfg_release(fh, apmixed);
+ 		mali_wait(1);
+ 		now = gpu_mhz();
+ 		fhctl_say(fh, apmixed, "after");
+@@ -2360,6 +2462,14 @@ gpu_clock_raise(bool kept, uint32_t clk)
+ 			}
+ 			gpu_clock_mhz = back ? back : gpu_mhz();
+ 			fhctl_say(fh, apmixed, "back");
++			/* 0199: what CON1 does with the target and with a lower value (800 MHz, same post divider) */
++			uint32_t android = con1 | (1u << 31);
++			uint32_t pcw800 = (uint32_t)(((((uint64_t)800u * 10u) << pd) << 14) / 26u + 5u) / 10u;
++			mfgpll_con1_probe(apmixed, new_con1 | (1u << 31), android, "target");
++			mfgpll_con1_probe(apmixed, (new_con1 & ~0x3fffffu) | (pcw800 & 0x3fffffu) | (1u << 31), android,
++			    "800 MHz");
++			mali_wait(1);
++			gpu_clock_mhz = gpu_mhz();
+ 			printf("SWEET GPUCLK: counted %u MHz after FHCTL, not %u: Android's DDS %#x back, %u MHz (0198)\n", now,
+ 			    want_mhz, con1 & FHCTL_DDS_MASK, gpu_clock_mhz);
+ 			return;

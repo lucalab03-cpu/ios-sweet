@@ -4689,3 +4689,19 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   DATA_6768_TOP), clk-fhctl-ap.c (__hopping_hw_flow_v1, ap_init_v1), clk-fhctl-sspm.c; mainline Linux
   drivers/clk/mediatek/clk-fhctl.c (hopping_hw_flow, fhctl_hw_init) and clk-pllfh.c; lamu-info live.dts (fhctl node)
   and dmesg.txt.
+
+### 2026-12-19 10:00 — round 55 observed (Luca's air+fetch55 + log-area55, payload-metal31 = 0198 + sweetddr=2): FHCTL hops, CON1 does not keep a higher PCW; 0199 written
+- 0198's lines: "FHCTL before: HP_EN 0 CLK_CON 0x1ff RST_CON 0x1ff SLOPE0 0x6003c97 SLOPE1 0x6003d2c; MFGPLL channel CFG 0
+  UPDNLMT 0 DDS 0 DVFS 0 MON 0; CON1 0x821fa762": FHCTL did NOT own MFGPLL (my round-54 guess was wrong). The hop
+  worked ("MON there in 10 us", MON 0x2489d9), but after the write-back CON1 still read 0x821fa762 and 823 MHz was
+  counted; the way back wrote Android's 0x821fa762 and it read 0x21fa762. Round 54's parked write behaved the same.
+  Reading: a higher PCW written to CON1 does not stay (never lands, or is put back), Android's own does. Android's
+  gpufreq_mt6768.c writes CON1 the same way and checks the count, so on Android the write stays: something differs
+  under XNU (a firmware or secure-side guard; not known yet).
+- sweetddr=2 again: L9 in every block; GPU 823 MHz (796 in 40 of 1148 blocks), no GPU error.
+- Luca: back from the App Library to home, icons and labels blurred/grainy for about 1 s (photo; known since 12/12 as
+  "grainy zoom"); keyboard cut on the right (360 pt screen width vs a 375 pt layout).
+- 0199 (xnu/patches/0199-mt6768-gpu-fhctl-hold.patch): the clock counted while FHCTL holds the channel; at the target
+  the channel stays under FHCTL (HP_EN bit 3 on, CON1 untouched); otherwise CON1 probed at microsecond steps with the
+  target and 800 MHz. What to look for: "FHCTL holds MFGPLL at DDS 0x2489d9: ... N MHz counted (0199)" and, if not 950,
+  the two "CON1 probe" lines.
