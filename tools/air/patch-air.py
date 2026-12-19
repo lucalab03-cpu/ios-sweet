@@ -1459,6 +1459,133 @@ def air37_plugin(out):
     print("patch-air plugin: air37 in (passes into a mip level or slice said)")
 
 
+AIR38_DRAW_FIELD = (
+    "\tunsigned sweet_clear_mask;\n\tfloat sweet_clear[8][4];\n};",
+    "\tunsigned sweet_clear_mask;\n\tfloat sweet_clear[8][4];\n\n"
+    "\t/* ios-sweet air38 (appended after air18's, in both copies): the mip level each colour attachment is drawn into\n"
+    "\t * -- NULL, or one per attachment (MTLRenderPassColorAttachmentDescriptor.level); the pass is the size of the\n"
+    "\t * smallest. HakiOS-MTK 274cb80 (17 Nov), after our pin. */\n"
+    "\tconst unsigned *color_level;\n};")
+
+
+def air38_mesa(tree):
+    """air38 (2026-12-19), the library's half: a pass draws into the mip level its colour attachment names, HakiOS-MTK's
+    274cb80 (17 Nov: the iOS 27 window server blurs by drawing level after level of one texture, each pass sampling the
+    level above; drawn into level 0 every pass cleared what the next one read) brought to our pin fa0e15f, which draws
+    into level 0 whatever is named. A render surface per level (kept with the texture, made at the first draw into
+    it), the pass the size of that level (the smallest attachment's when they differ, Metal's render area). A pass
+    into level 0 is drawn exactly as before; a pass that only clears still clears level 0 (as theirs). The plug-in
+    gives the levels (air38_plugin); air.args "air_levels=0" gives none (level 0 for all, as before). air37 says
+    whether iOS 16 draws into levels at all (for the icons grainy for ~1 s after the App Library)."""
+    dst = os.path.join(tree, 'src', 'compiler', 'air')
+    sub_once(os.path.join(dst, 'air_metal.h'), AIR38_DRAW_FIELD[0], AIR38_DRAW_FIELD[1])
+    am = os.path.join(dst, 'air_metal.c')
+    sub_once(am, "   struct pipe_surface *rt;\n",
+             "   struct pipe_surface *rt;\n"
+             "   /* ios-sweet air38: ... and one for each other mip level drawn into (rwa_draw.color_level), made at the first\n"
+             "    * draw into it */\n"
+             "   struct pipe_surface *sweet_rt_level[16];\n")
+    sub_once(am, "   pipe_surface_reference(&texture->rt, NULL);\n",
+             "   pipe_surface_reference(&texture->rt, NULL);\n"
+             "   for (unsigned l = 0; l < ARRAY_SIZE(texture->sweet_rt_level); l++)   /* ios-sweet air38 */\n"
+             "      pipe_surface_reference(&texture->sweet_rt_level[l], NULL);\n")
+    sub_once(am, """      unsigned tw = t->shape.width;
+      unsigned th = t->shape.height ? t->shape.height : 1;
+      if (i == 0) {
+         w = tw;
+         h = th;
+      } else if (tw != w || th != h) {""", """      /* ios-sweet air38: the mip level the attachment names, and that level's size */
+      unsigned level = draw->color_level ? draw->color_level[i] : 0;
+      if (level >= ARRAY_SIZE(t->sweet_rt_level) || level > t->res->last_level) {
+         say(why, why_size, "colour attachment %u is drawn into mip level %u of a texture of %u", i, level,
+             t->res->last_level + 1);
+         return -1;
+      }
+      unsigned tw = u_minify(t->shape.width, level);
+      unsigned th = u_minify(t->shape.height ? t->shape.height : 1, level);
+      if (i == 0) {
+         w = tw;
+         h = th;
+      } else if (draw->color_level && (tw != w || th != h)) {
+         /* attachments of different levels: the pass is the size of the smallest (Metal's render area) */
+         w = MIN2(w, tw);
+         h = MIN2(h, th);
+      } else if (tw != w || th != h) {""")
+    sub_once(am, """      if (!t->rt)
+         t->rt = pipe->create_surface(pipe, t->res,
+            &(struct pipe_surface){ .format = t->res->format });
+      surf[i] = t->rt;
+""", """      unsigned level = draw->color_level ? draw->color_level[i] : 0;   /* ios-sweet air38 */
+      if (level != 0) {
+         if (!t->sweet_rt_level[level])
+            t->sweet_rt_level[level] = pipe->create_surface(pipe, t->res,
+               &(struct pipe_surface){ .format = t->res->format, .u.tex.level = level });
+         surf[i] = t->sweet_rt_level[level];
+      } else {
+         if (!t->rt)
+            t->rt = pipe->create_surface(pipe, t->res,
+               &(struct pipe_surface){ .format = t->res->format });
+         surf[i] = t->rt;
+      }
+""")
+    print("patch-air mesa: air38 in (a pass draws into the mip level its colour attachment names)")
+
+
+def air38_plugin(out):
+    """air38, the plug-in's half (see air38_mesa): each colour attachment's level kept by the encoder
+    (sweet_render_level, beside air18's sweet_render_action), carried in rwm_draw.color_level, and handed to the library
+    as rwa_draw.color_level unless air.args says "air_levels=0" (said once a process: "air38: ...")."""
+    sub_once(os.path.join(out, 'air_metal.h'), AIR38_DRAW_FIELD[0], AIR38_DRAW_FIELD[1])
+    rh = os.path.join(out, 'metal', 'rwm.h')
+    sub_once(rh, "\tstruct rwa_texture *color[8];\n\tunsigned color_count;\n",
+             "\tstruct rwa_texture *color[8];\n"
+             "\tunsigned color_level[8];        /* ios-sweet air38: the mip level of each (rwa_draw.color_level) */\n"
+             "\tunsigned color_count;\n")
+    sub_once(rh, "struct rwm_render_state {\n\tstruct rwa_device *device;\n",
+             "struct rwm_render_state {\n\tstruct rwa_device *device;\n"
+             "\tunsigned sweet_color_level[8];  /* ios-sweet air38: the mip level each colour attachment is drawn into */\n")
+    sub_once(rh, "void sweet_air18_pass(const unsigned long *values, unsigned n);\n",
+             "void sweet_air18_pass(const unsigned long *values, unsigned n);\n"
+             "/* ios-sweet air38: colour attachment `index` is drawn into mip level `level` */\n"
+             "void sweet_render_level(struct rwm_render_state *state, unsigned index, unsigned long level);\n")
+    rc = os.path.join(out, 'metal', 'render.cpp')
+    sub_once(rc, "\tfor (unsigned i = 0; i < s->color_count; i++) {\n\t\td->color[i] = mesa_of(s->color[i].core);\n\t}\n",
+             "\tfor (unsigned i = 0; i < s->color_count; i++) {\n\t\td->color[i] = mesa_of(s->color[i].core);\n"
+             "\t\td->color_level[i] = s->sweet_color_level[i];   /* ios-sweet air38 */\n\t}\n")
+    sub_once(rc, "/* ios-sweet air18: the pass's colour attachments, once per kind */\n",
+             """/* ios-sweet air38: the mip level a colour attachment names (0 for all with air.args "air_levels=0") */
+extern "C" void
+sweet_render_level(struct rwm_render_state *s, unsigned index, unsigned long level)
+{
+	static int on = -1;
+
+	if (on < 0) {
+		on = !rwm_boot_arg("air_levels=0");
+		rwm_print("air38: a pass draws into the mip level its colour attachment names %s\\n",
+			  on ? "on" : "off (air_levels=0: level 0 for all, as before)");
+	}
+	if (index < 8) {
+		s->sweet_color_level[index] = on ? (unsigned)level : 0;
+	}
+}
+
+/* ios-sweet air18: the pass's colour attachments, once per kind */
+""")
+    dr = os.path.join(out, 'metal', 'draw.cpp')
+    sub_once(dr, "\tdraw.color = d->color;\n\tdraw.color_count = d->color_count;\n",
+             "\tdraw.color = d->color;\n\tdraw.color_count = d->color_count;\n"
+             "\t/* ios-sweet air38: the levels only when one is not 0, so a pass into level 0 is checked and drawn as before */\n"
+             "\tfor (unsigned i = 0; i < d->color_count && i < 8; i++) {\n"
+             "\t\tif (d->color_level[i] != 0) {\n\t\t\tdraw.color_level = d->color_level;\n\t\t\tbreak;\n\t\t}\n\t}\n")
+    hm = os.path.join(out, 'hakiosmetal.m')
+    sub_once(hm, "\t\tsweet_render_action(&_state, i, (unsigned long)[attachment loadAction],\n"
+                 "\t\t\t\t    (const double[4]){ c.red, c.green, c.blue, c.alpha });\n",
+             "\t\tsweet_render_action(&_state, i, (unsigned long)[attachment loadAction],\n"
+             "\t\t\t\t    (const double[4]){ c.red, c.green, c.blue, c.alpha });\n"
+             "\t\tsweet_render_level(&_state, i, (unsigned long)[attachment level]);   /* ios-sweet air38 */\n")
+    print("patch-air plugin: air38 in (each colour attachment's mip level to the library)")
+
+
 def air22_plugin(out):
     """air22, the plug-in's half (HakiOS-MTK 1bbe2d5's rw_apply_swizzle): a descriptor's swizzle onto the texture made
     from it, for -newTextureWithDescriptor: and for a surface's texture. "air22: texture fmt F WxH swizzled R G B A"
@@ -2983,6 +3110,7 @@ panfrost_emit_frag_shader_meta(struct panfrost_batch *batch)
    }
 """)
     air15_mesa_fixes(tree, a, air)
+    air38_mesa(tree)
     print("patch-air mesa: ok")
 
 
@@ -3486,6 +3614,7 @@ void sweet_air_specialize(void)
     air22_plugin(out)
     air35_plugin(out)
     air37_plugin(out)
+    air38_plugin(out)
     print("patch-air plugin: ok (%d files, sweet_air_specialize.c from %d lines of 157adaa's inject.c)" % (len(files), hooks.count("\n")))
 
 

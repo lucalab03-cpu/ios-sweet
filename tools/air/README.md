@@ -516,3 +516,14 @@ drawn over). patch-air.py `air37_plugin` only says it: "air37: pass #N into atta
 a WxH texture of N levels, format F, load A store B" for the first 24 such attachments, then every 1024th. The level
 blits (generateMipmaps) were already said by air13 ("air13: mipmaps N asked"). If lines come, the next step is
 274cb80's change (a render surface per level, a pass of that level's size) brought to our pin.
+
+## air38 (2026-12-19): draw into the mip level the attachment names
+
+HakiOS-MTK's 274cb80 brought to our pin. Plug-in: each colour attachment's `level` kept by the encoder
+(`sweet_render_level`, beside air18's `sweet_render_action`), carried in `rwm_draw.color_level`, handed to the library
+as `rwa_draw.color_level` (appended after air18's fields, in both copies) only when one of the pass's levels is not 0.
+Library (`rwa_render_draw`): a render surface per level (`sweet_rt_level[16]`, kept with the texture, made at the first
+draw into it, released with it), the pass the size of that level (the smallest attachment's when they differ, Metal's
+render area); a level past the texture's last is refused and said. A pass into level 0 is checked and drawn exactly as
+before; a pass that only clears still clears level 0 (as theirs). air.args `air_levels=0`: level 0 for all, as before
+("air38: ... on/off" once a process). With air37's lines the next boot says whether iOS 16 draws into levels at all.
