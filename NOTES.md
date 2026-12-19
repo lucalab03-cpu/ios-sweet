@@ -4784,4 +4784,8 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   slower than a 693x807 AFBC clear pass (1.12 ms / 0.56 Mpx), so shading may weigh as much as memory. air36 measures
   pass by pass with labels before choosing (AFBC copy of the framebuffer vs cheaper shaders).
 - air36 (tools/air/README.md "air36"): air26's pass timer also by the abtest token "passtime".
+- Built: air-ios 50484538235 (16ef853), drop-metal 50484833581 -> drop-air36 (sha256:5484ae86..., abtest "200
+  air+passtime;0 air;replay 45 10", metal2_run 47572593298, allow AegirPoster). Round 59 = payload-metal33 + drop-air36
+  when Luca wants it; read the "air26: #N" tables of phase 1 (which labels own the 720x1604 passes) and phase 2 against
+  round 58.
 
