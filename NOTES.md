@@ -4869,3 +4869,22 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   = CA's own pacing (vsync feedback, candidate 3). drop-air39 = air-ios 50545582833 + drop-metal 50545977091, abtest
   "150 air;0 air;replay 45 10", contains air37 + air38. Next round: payload-metal33 + drop-air39 (in place of
   drop-air38).
+- **Coloured squares (round 59), what to read when the logs come**: the 256-chain lines' "N faults, N resets" and
+  "MMU fault" lines (GPU errors: clock/voltage or memory); air's import failures "no texture to copy a surface into",
+  "no drawable", "no texture to pack a YCbCr surface" and "quarantined" pipelines (a layer drawn without its texture
+  would read a stale slot = one flat colour per layer, which fits "everything became squares, wallpaper fine");
+  jetsam/memorystatus kills and backboardd changing pid (a respawned window server); the time it started against the
+  abtest phases (passtime only in the first 200 s of drop-air36). The disk caches are an unlikely cause: each record
+  carries a SHA-1 of its payload and the key holds the dylib's LC_UUID and the boot line, so a torn or stale record is
+  not read; a wrong compile would come back on every boot (test: air.args air_pcache=0, then air_cache=0). If it comes
+  back: payload-metal33g (823 MHz) first, then drop-air35 (no passtime).
+- **0202 (giro51 ede7a64, xnu run 50546685462): the SoC's temperature, read only.** No kernel line said how warm the
+  chip gets while the GPU runs at 900 MHz / 800 mV without throttling. therm_setup reads MT6768's thermal controller
+  (0x1100b000) only if infracfg's therm/auxadc clocks run and TEMPMONCTL0 shows it still measuring as Linux left it;
+  calibration from efuse data1 (0x190, devinfo words 100-117) with the lamu-info atag,devinfo values as fallback
+  (cali_en 1, degc_cali 30.0 C, adc_ge 613, adc_oe 481, slope 0); conversion = MediaTek mtk_tc.c
+  raw_to_temperature_roomt (raw 0xe10 ~ 37 C, about 1.3 C per 10 counts). Lines "SWEET TEMP: ... (0202)" at bring-up
+  and after every 256-chain block (GPU TS_MCU2, A55s TS4-6, A75s TS7-8, hottest GPU so far). Sources in the patch
+  header (UP01-Kernel mt6768 mtk_tc.c/tscpu_settings.h/clk-mt6768.c, onn mt6768-thermal.c, lamu-info/live.dts). The
+  next kernel = 0201 + 0202: 0201 tries 950 MHz at /2 (boot-arg sweetgpupd2=0 skips it, sweetgpumhz=0 = 823 MHz); while
+  the squares are open, make its payload with sweetgpupd2=0 so only the temperature is new.
