@@ -4756,3 +4756,26 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   50482526483 -> artifact drop-air35 (sha256:d1ebc7fc..., 12670829 bytes; metal2_run 47572593298, allow AegirPoster,
   abtest as above). Round 58 = payload-metal33 (no kernel change; 0201 still waits) + drop-air35: hands off ~6
   minutes, then by hand; fetch + log-area.
+
+### 2026-12-19 12:05 — round 58 observed (Luca's air+fetch58 + log-area58, payload-metal33 + drop-air35): the scratch target is gone, heavy frames ~30 % less GPU
+- Drop installed ("16 file(s) installed, 0 problem(s)"); phases 1 "air+memless" pid 214, 2 "air" pid 295, 3 "air" pid
+  331; replays ran in all three (79.1 s each). Warm-up 7.7 s in phase 1 (new drop: caches keyed by the library's
+  identity), 0.95 / 0.91 s after.
+- "air35: supportsMemorylessRenderTargets asked, answering 0 (Apple's table for this profile: 0 ...)" in every phase:
+  Apple's _MTLDevice already says NO for feature profile 0, so the "memless" phase answered NO as well and was no A
+  phase. Yet from this drop QuartzCore's full-screen passes have ONE colour attachment ("pass with 1 colour
+  attachment(s): [0] fmt 80 720x1604", round 57: 2 on every pass; the 776x24 status-bar passes keep 2). So
+  QuartzCore did not see Apple's answer before (it took memoryless as there while HakiosMetalDevice had no method of
+  its own; how exactly is not known). The comparison is therefore round 57 (same payload-metal33, same replays).
+- Replays, round 57 -> 58: late frames 6.6/6.6/6.2 % -> 5.1/4.3/5.3 %; GPU-caused late frames 35+42+5 -> 0+0+0; GPU
+  busy 25-26 % -> 20 %; logged slow fragment chains (>1 ms, capped 20/s, ~830 per replay both rounds) 2.7 -> 1.35 s,
+  median 2.0 -> 1.5 ms, over 5 ms ~250 -> 0. Heavy frames (air10, 14-16 passes, >= 90 draws): GPU median 13.3 ->
+  9.4 ms, p90 14.9 -> 12.0. What remains late is "the commit came late" (CoreAnimation's CPU side) and our encoding.
+- No GPU fault or reset; crashes only assetsd (known, photo library) and BatteriesWidget once.
+- New chain tags (phase 3, last 89 s): every full-screen fragment pass is "720x1604 ... rtLpw": the IOSurface
+  framebuffer, LINEAR, preloaded from memory and written back (4.6 MB each way); a heavy frame enters it ~5 times (15
+  passes, 5 of them full-screen), ~1.5 ms each: about 7.5 of the 9.4 ms. Offscreen targets are AFBC (A..). Next lever:
+  those re-entries (an AFBC copy of the framebuffer for the frame's passes with one copy out at the end, or passes
+  limited to the area drawn).
+- New daily base: payload-metal33 + drop-air35.
+
