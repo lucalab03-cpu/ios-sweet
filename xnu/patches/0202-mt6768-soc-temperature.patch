@@ -1,0 +1,206 @@
+Patch 0202 (2026-12-19, evening, after round 59): the SoC's temperature, read only.
+
+Nothing under XNU throttles the GPU: since 0200 it runs at 900 MHz with VGPU 800 mV the whole boot, and no kernel line
+says how warm the chip gets. Round 59 (Luca, 19/12 20:49 UTC) showed the whole UI as coloured squares once; one suspect
+is the GPU at 900 MHz / 800 mV on a warm chip. This says the temperature beside every 256-chain block.
+
+bsd/dev/sweet_mali.c: therm_setup at the GPU's bring-up (after 0197's ddr_setup) maps the thermal controller
+(0x1100b000; lamu-info/live.dts "mediatek,therm_ctrl", clocks infracfg 10 "therm-main" and 33 "auxadc-main"), reads it
+only if both clocks run (infracfg CG status 0x90 bit 10 and 0x94 bit 10 clear, MediaTek clk-mt6768.c ifr2/ifr3_cg_regs,
+CLK_IFR_THERM/CLK_IFR_AUXADC) and the controller still measures as Linux left it (TEMPMONCTL0 not 0); nothing is written.
+Calibration from the efuse ("data1" <0x190 0x48> in live.dts = devinfo words 100-117; mtk_tc.c reads words 100, 101,
+102, 114), checked as mtk_tc.c checks it; if that does not look calibrated, this phone's own values from
+lamu-info/live.dts atag,devinfo (cali_en 1, degc_cali 30.0 C, adc_ge 613, adc_oe 481, o_slope 0, vts 308 307 308 312
+309 311 310 310), and the line says which. Conversion = mtk_tc.c raw_to_temperature_roomt (tenths of a degree); sensors
+as tscpu_g_tc: bank 0x000 TS_MCU1-3, 0x100 TS_MCU4-6, 0x200 TS_MCU7-8, TEMPMSR0-2 at 0x90/0x94/0x98 bits 11:0; TS_MCU2
+is the GPU, 4-6 the A55s, 7-8 the A75s. Lines: "SWEET TEMP: calibration from ... (0202)", "SWEET TEMP: now (raw=C):
+TS1 ... (0202)", then after every 256-chain block "SWEET TEMP: GPU (TS_MCU2) N C, A55s N C, A75s N C; GPU hottest so
+far N C (0202)". If the clocks are off or the controller stopped: one line, nothing read.
+
+Sources: MediaTek kernel-4.19 drivers/misc/mediatek/thermal/mt6768/src/mtk_tc.c and inc/tscpu_settings.h
+(github.com/werunplugged/UP01-Kernel), drivers/clk/mediatek/clk-mt6768.c and include/dt-bindings/clock/mt6768-clk.h
+(same tree); github.com/yamada-sexta/android_device_onn_100135925 kernel/experiments/6.12/mt6768-thermal.c (same
+registers and formula, mainline style); lamu-info/live.dts (thermal_ctrl@1100b000, efuse@11c10000 data1, atag,devinfo).
+
+Checked here: applies after 0001-0201 (sweet_mali.c rebuilt from the series); therm_c10/therm_setup/therm_line compiled
+with clang -Wall -Wextra -Wformat=2 -Wshadow -Wmissing-prototypes against fake registers and run: efuse path, the
+lamu-info fallback (same numbers: raw 0xe10 on TS_MCU1 = 37.4 C) and the clocks-off path; the rest is compiled by CI.
+
+diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
+index 2c22a41..659d65a 100644
+--- a/bsd/dev/sweet_mali.c
++++ b/bsd/dev/sweet_mali.c
+@@ -1335,6 +1335,76 @@ ddr_dram_opp(unsigned level)
+ 	return ddr_opp_table[level & 15][1];
+ }
+ 
++/*
++ * ios-sweet 0202 (2026-12-19): the SoC's temperature, read only. Nothing under XNU throttles the GPU (900 MHz at
++ * VGPU 800 mV since 0200), and round 59 showed the UI as coloured squares once. MT6768's thermal controller
++ * (0x1100b000, lamu-info/live.dts "mediatek,therm_ctrl", clocks infracfg 10 "therm-main" and 33 "auxadc-main") keeps
++ * measuring as Linux left it: three banks (0x000 TS_MCU1-3, 0x100 TS_MCU4-6, 0x200 TS_MCU7-8), TEMPMSR0-2 at
++ * 0x90/0x94/0x98 bits 11:0, read only while both clocks run (infracfg 0x90 bit 10 and 0x94 bit 10 clear). Sensors and
++ * conversion as MediaTek's drivers/misc/mediatek/thermal/mt6768 (mtk_tc.c raw_to_temperature_roomt, devinfo words
++ * 100/101/102/114, tscpu_g_tc; tscpu_settings.h): TS_MCU2 is the GPU, 4-6 the A55s, 7-8 the A75s.
++ */
++#define THERM_PA        0x1100b000u
++#define THERM_INFRA_PA  0x10001000u
++#define THERM_EFUSE_PA  0x11c10000u
++#define THERM_EFUSE_CAL 0x190u                  /* live.dts efuse "data1" <0x190 0x48>: devinfo words 100-117 */
++static vm_offset_t therm;
++static int32_t therm_degc = 60, therm_oe, therm_gain = 10000, therm_slope, therm_xr[8];
++static int therm_gpu_hot = -9999;               /* hottest GPU reading so far, tenths of a degree */
++static const uint16_t therm_msr[8] = { 0x090, 0x094, 0x098, 0x190, 0x194, 0x198, 0x290, 0x294 };
++
++/* tenths of a degree C from a TEMPMSR value (mtk_tc.c raw_to_temperature_roomt); -9999: no reading */
++static int
++therm_c10(unsigned ts, uint32_t raw)
++{
++	if (raw == 0 || raw >= 0xfffu || ts > 7) {
++		return -9999;
++	}
++	int32_t f1 = (therm_degc * 10) >> 1;
++	int32_t f2 = (int32_t)raw - therm_oe;
++	int32_t f3 = ((((f2 * 10000) >> 12) * 10000) / therm_gain) - therm_xr[ts];
++	int32_t den = 1534 + therm_slope * 10;
++
++	f3 = f3 * 15 / 18;
++	if (den <= 0) {
++		den = 1534;
++	}
++	return f1 - (f3 * 1000) / den;
++}
++
++static int
++therm_read(unsigned ts)
++{
++	return therm != 0 && ts < 8 ? therm_c10(ts, rd(therm, therm_msr[ts]) & 0xfffu) : -9999;
++}
++
++static int
++therm_max(unsigned from, unsigned to)
++{
++	int m = -9999;
++
++	for (unsigned ts = from; ts <= to; ts++) {
++		m = MAX(m, therm_read(ts));
++	}
++	return m;
++}
++
++#define THERM_C(v) ((v) < 0 ? "-" : ""), (((v) < 0 ? -(v) : (v)) / 10), (((v) < 0 ? -(v) : (v)) % 10)
++
++/* one line after each 256-chain block: GPU, A55s, A75s now, and the GPU's hottest so far */
++static void
++therm_line(void)
++{
++	if (therm == 0) {
++		return;
++	}
++	int gpu = therm_read(1), a55 = therm_max(3, 5), a75 = therm_max(6, 7);
++
++	therm_gpu_hot = MAX(therm_gpu_hot, gpu);
++	printf("SWEET TEMP: GPU (TS_MCU2) %s%d.%d C, A55s %s%d.%d C, A75s %s%d.%d C; GPU hottest so far %s%d.%d C (0202)\n",
++	    THERM_C(gpu), THERM_C(a55), THERM_C(a75), THERM_C(therm_gpu_hot));
++}
++
+ static bool
+ queue_on(void)
+ {
+@@ -1542,6 +1612,7 @@ finish_job(uint32_t s, uint32_t status, uint64_t now)
+ 			printf("SWEET DDR: DVFSRC level as those chains ended:%s%s; none %u (0197)\n", lv,
+ 			    at >= sizeof(lv) ? "..." : "", qstats.ddr_none);
+ 		}
++		therm_line();                   /* 0202 */
+ 		printf("SWEET MALI: idle in those chains (0178): nothing runs %llu ms (nothing queued %llu, ready %llu, held %llu, "
+ 		    "waiting %llu); one slot runs %llu ms (other empty %llu, other waits for it %llu, other ready or held %llu)\n",
+ 		    abs_to_us(qstats.idle[0] + qstats.idle[1] + qstats.idle[2] + qstats.idle[3]) / 1000,
+@@ -2719,6 +2790,80 @@ ddr_current(vm_offset_t base)
+ 	return cur != 0 ? (unsigned)__builtin_ctz(cur) : 99u;
+ }
+ 
++/*
++ * 0202: map the thermal controller if its clocks run and it measures, take the calibration from the efuse (devinfo words
++ * 100/101/102/114 = efuse 0x190/0x194/0x198/0x1c8 in "data1"), checked as mtk_tc.c checks it; an uncalibrated or
++ * unreadable efuse falls back to this phone's own words (lamu-info/live.dts atag,devinfo: cali_en 1, degc_cali 30.0 C,
++ * adc_ge 613, adc_oe 481, o_slope 0, vts 308 307 308 312 309 311 310 310), said in the line.
++ */
++static void
++therm_setup(void)
++{
++	vm_offset_t infra = ml_io_map(THERM_INFRA_PA, 0x1000), efuse = ml_io_map(THERM_EFUSE_PA, 0x1000);
++	vm_offset_t base = ml_io_map(THERM_PA, 0x1000);
++
++	if (infra == 0 || efuse == 0 || base == 0) {
++		printf("SWEET TEMP: not mapped (0202)\n");
++		return;
++	}
++	uint32_t cg2 = rd(infra, 0x90), cg3 = rd(infra, 0x94);
++	if ((cg2 & (1u << 10)) || (cg3 & (1u << 10))) {
++		printf("SWEET TEMP: thermal clocks off (infracfg CG 0x90 %#x, 0x94 %#x): not read (0202)\n", cg2, cg3);
++		return;
++	}
++	uint32_t mon[3] = { rd(base, 0x000), rd(base, 0x100), rd(base, 0x200) };
++	if (mon[0] == 0 && mon[1] == 0 && mon[2] == 0) {
++		printf("SWEET TEMP: thermal controller not measuring (TEMPMONCTL0 0 in all banks): not read (0202)\n");
++		return;
++	}
++	uint32_t t0 = rd(efuse, THERM_EFUSE_CAL + 4), t1 = rd(efuse, THERM_EFUSE_CAL), t2 = rd(efuse, THERM_EFUSE_CAL + 8);
++	uint32_t t3 = rd(efuse, THERM_EFUSE_CAL + 0x38);
++	int32_t ge = (int32_t)((t0 >> 22) & 0x3ffu), oe = (int32_t)((t0 >> 12) & 0x3ffu), degc = (int32_t)((t1 >> 1) & 0x3fu);
++	int32_t slope = ((t0 >> 9) & 1u) != 0 ? (int32_t)((t1 >> 26) & 0x3fu) : 0;
++	int32_t vts[8] = {
++		(int32_t)((t1 >> 17) & 0x1ffu), (int32_t)((t1 >> 8) & 0x1ffu), (int32_t)(t0 & 0x1ffu), (int32_t)((t2 >> 23) & 0x1ffu),
++		(int32_t)((t2 >> 5) & 0x1ffu), (int32_t)(t3 & 0x1ffu), (int32_t)((t3 >> 9) & 0x1ffu), (int32_t)((t3 >> 18) & 0x1ffu),
++	};
++	bool ok = (t1 & 1u) && ge >= 265 && ge <= 758 && oe >= 265 && oe <= 758 && degc >= 1 && degc <= 63;
++	for (unsigned i = 0; i < 8; i++) {
++		ok = ok && vts[i] >= 0 && vts[i] <= 484;
++	}
++	if (((t1 >> 7) & 1u) != 0) {
++		slope = -slope;
++	}
++	if (!ok) {
++		static const int32_t lamu_vts[8] = { 308, 307, 308, 312, 309, 311, 310, 310 };
++
++		ge = 613;
++		oe = 481;
++		degc = 60;
++		slope = 0;
++		memcpy(vts, lamu_vts, sizeof(vts));
++	}
++	therm_oe = oe - 512;
++	therm_gain = 10000 + ((ge - 512) * 10000) / 4096;
++	therm_degc = degc;
++	therm_slope = slope;
++	for (unsigned i = 0; i < 8; i++) {
++		therm_xr[i] = ((((vts[i] + 3350 - therm_oe) * 10000) / 4096) * 10000) / therm_gain;
++	}
++	printf("SWEET TEMP: calibration from %s: degc_cali %d.%d C, adc_ge %d, adc_oe %d, o_slope %d, vts %d %d %d %d %d %d %d %d; "
++	    "TEMPMONCTL0 %#x %#x %#x (0202)\n", ok ? "the efuse" : "lamu-info (efuse not calibrated or not readable)",
++	    degc / 2, (degc & 1) ? 5 : 0, ge, oe, slope, vts[0], vts[1], vts[2], vts[3], vts[4], vts[5], vts[6], vts[7],
++	    mon[0], mon[1], mon[2]);
++	therm = base;
++	char line[200];
++	size_t at = 0;
++	line[0] = 0;
++	for (unsigned ts = 0; ts < 8 && at < sizeof(line); ts++) {
++		uint32_t raw = rd(base, therm_msr[ts]) & 0xfffu;
++		int c = therm_c10(ts, raw);
++		int n = snprintf(line + at, sizeof(line) - at, " TS%u %#x=%s%d.%d", ts + 1, raw, THERM_C(c));
++		at += n > 0 ? (size_t)n : 0;
++	}
++	printf("SWEET TEMP: now (raw=C):%s (0202)\n", line);
++}
++
+ static void
+ ddr_setup(void)
+ {
+@@ -2852,6 +2997,7 @@ mali_up(int mode)
+ 	}
+ 	gpu_clock_raise(kept, clk);             /* 0195 */
+ 	ddr_setup();                            /* 0197 */
++	therm_setup();                          /* 0202 */
+ 	{
+ 		/* ios-sweet 0175: which SHA-256 the kernel uses (osfmk/corecrypto/ccsha256_ltc_compress.c) */
+ 		extern int sweet_sha256_mode(void);
