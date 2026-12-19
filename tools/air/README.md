@@ -497,3 +497,10 @@ has none). "air35: supportsMemorylessRenderTargets asked, answering N (Apple's t
 The chain tag (air6) also gets, for each colour target, its layout (A AFBC, U tiled, L linear) and what the pass does
 with it (c cleared, p preloaded from memory, w written back, d discarded), e.g. " rtAw,Uw", and the mach clock in us
 (" t123456789", the kernel's time line), so the kernel's slow-chain lines say what a slow pass reads and writes.
+
+## air36 (2026-12-19): the pass timer for one abtest phase
+
+air26's pass timer ("air26: #N WxH fmt F label: passes, ms in all, ms each, max, draws" every 10 s; every pass waited
+for, so the GPU is serialised while it runs) can now be turned on by the abtest token `passtime` as well as by air.args
+`air_passtime=1`: SweetMTLDriver puts the phase's name in SWEET_AB_PHASE. drop-air36: "200 air+passtime;0 air;replay
+45 10" -- the replay measured pass by pass in phase 1, then the usual driver (and the same replay) in phase 2.

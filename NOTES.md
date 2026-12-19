@@ -4778,4 +4778,10 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   those re-entries (an AFBC copy of the framebuffer for the frame's passes with one copy out at the end, or passes
   limited to the area drawn).
 - New daily base: payload-metal33 + drop-air35.
+- Is the framebuffer re-entry bandwidth or shading? Panfrost preloads colour with the INTERSECT frame shader and no
+  forced clean writes on a linear target (pan_fb_preload.c, pan_desc.c), so only tiles with geometry are read and
+  written; CRC is off in our build (__APPLE__, 27 October). Per pixel a 720x1604 Lpw pass (1.53 ms / 1.15 Mpx) is not
+  slower than a 693x807 AFBC clear pass (1.12 ms / 0.56 Mpx), so shading may weigh as much as memory. air36 measures
+  pass by pass with labels before choosing (AFBC copy of the framebuffer vs cheaper shaders).
+- air36 (tools/air/README.md "air36"): air26's pass timer also by the abtest token "passtime".
 

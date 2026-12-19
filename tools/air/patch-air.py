@@ -2281,6 +2281,10 @@ sweet_passtime_on(void)
          fclose(f);
       }
       on = strstr(text, "air_passtime=1") != NULL;
+      /* air36: or the abtest token "passtime" (SweetMTLDriver puts the phase's name in SWEET_AB_PHASE), so one phase of
+       * a round measures and the others run as usual */
+      if (!on && getenv("SWEET_AB_PHASE") != NULL && strstr(getenv("SWEET_AB_PHASE"), "passtime") != NULL)
+         on = 1;
    }
    return on;
 }
