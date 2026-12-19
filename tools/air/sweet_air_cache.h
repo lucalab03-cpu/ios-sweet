@@ -27,4 +27,12 @@ void sweet_air_cache_put(const struct sweet_air_cache_key *key, const nir_shader
                          const struct air_shader_info *info);
 int sweet_air_cache_said(char *out, size_t room);
 
+/* air34: what panfrost compiled, kept beside the translations (pan_disk_cache.c calls these; sweet_air_cache.c says
+ * why). The key is false when the cache is off; get gives a malloc'd payload or NULL. */
+#include <stdbool.h>
+bool sweet_air_blob_key(unsigned char out[20], const char *kind, const void *data, size_t size);
+void *sweet_air_blob_get(const unsigned char key[20], const char *kind, size_t *size);
+void sweet_air_blob_put(const unsigned char key[20], const char *kind, const void *data, size_t size);
+void sweet_air_blob_bad(const unsigned char key[20], const char *kind, const char *why);
+
 #endif

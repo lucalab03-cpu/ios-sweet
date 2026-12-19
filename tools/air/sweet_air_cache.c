@@ -47,6 +47,7 @@
 #ifdef __APPLE__
 #include <dlfcn.h>
 #include <mach-o/loader.h>
+#include <sys/sysctl.h>
 #endif
 
 #include "nir.h"
@@ -100,6 +101,10 @@ static uint8_t cache_uuid[16];
 static char *cache_args;        /* /var/sweet/air.args as it is, for the key */
 static size_t cache_args_size;
 static uint64_t n_hits, n_misses, n_stored, n_bad, n_store_failed, n_hit_ns;
+/* air34: what panfrost compiled from it (sweet_air_blob_*, called by pan_disk_cache.c) */
+static bool blob_on;
+static char boot_args[1024];
+static uint64_t b_hits, b_misses, b_stored, b_stored_all, b_bad, b_store_failed, b_hit_ns;
 
 static void
 say(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -248,6 +253,14 @@ cache_init(void)
    cache_read = !(cache_args && strstr(cache_args, "air_cache=2") != NULL);
    say("air32: pipeline cache in %s (%s)%s", cache_dir, made ? "new" : "kept from before",
        cache_read ? "" : ", air_cache=2: written, not read");
+#ifdef __APPLE__
+   size_t n = sizeof(boot_args) - 1;
+   if (sysctlbyname("kern.bootargs", boot_args, &n, NULL, 0) != 0)
+      boot_args[0] = '\0';
+   boot_args[sizeof(boot_args) - 1] = '\0';
+#endif
+   blob_on = !(cache_args && strstr(cache_args, "air_pcache=0") != NULL);
+   say("air34: compiled shaders %s", blob_on ? "kept in the same place (air_pcache=0: off)" : "not kept (air_pcache=0)");
 }
 
 void
@@ -398,69 +411,122 @@ read_info(struct blob_reader *r, void *ctx, struct air_shader_info *info)
 
 /* -- the records ---------------------------------------------------------------------------------------------------- */
 
+/* a record's payload, checked (header, key, length, SHA-1), in a malloc'd buffer the caller frees; NULL and *why when it
+ * is not there (why NULL) or not usable (why says what; the file is removed) */
+static uint8_t *
+read_record(const char *path, const uint8_t key[20], size_t *payload_size, const char **why)
+{
+   *why = NULL;
+   int fd = open(path, O_RDONLY);
+   if (fd < 0)
+      return NULL;
+   struct stat st;
+   uint8_t *data = NULL;
+   if (fstat(fd, &st) != 0 || st.st_size < (off_t)sizeof(struct record_header) || st.st_size > (off_t)CACHE_MAX_FILE)
+      *why = "its size";
+   else if ((data = malloc((size_t)st.st_size)) == NULL)
+      *why = "no memory";
+   else if (pread(fd, data, (size_t)st.st_size, 0) != (ssize_t)st.st_size)
+      *why = "a short read";
+   close(fd);
+
+   struct record_header h;
+   if (*why == NULL) {
+      memcpy(&h, data, sizeof(h));
+      uint8_t sum[20];
+
+      if (memcmp(h.magic, CACHE_MAGIC, 8) != 0 || h.format != CACHE_FORMAT || h.header_size != sizeof(h))
+         *why = "its header";
+      else if (memcmp(h.key, key, sizeof(h.key)) != 0)
+         *why = "its key";
+      else if (h.payload_size != (uint64_t)st.st_size - sizeof(h))
+         *why = "its length";
+      else {
+         _mesa_sha1_compute(data + sizeof(h), (size_t)h.payload_size, sum);
+         if (memcmp(sum, h.sum, sizeof(sum)) != 0)
+            *why = "its checksum";
+      }
+   }
+   if (*why != NULL) {
+      free(data);
+      unlink(path);
+      return NULL;
+   }
+   memmove(data, data + sizeof(h), (size_t)h.payload_size);
+   *payload_size = (size_t)h.payload_size;
+   return data;
+}
+
+/* a record written whole under a temporary name and renamed: false (errno kept) when it could not be */
+static bool
+write_record(const char *path, const uint8_t key[20], const void *payload, size_t size)
+{
+   static unsigned seq;
+   char tmp[300];
+   struct record_header h;
+
+   memset(&h, 0, sizeof(h));
+   memcpy(h.magic, CACHE_MAGIC, 8);
+   h.format = CACHE_FORMAT;
+   h.header_size = sizeof(h);
+   memcpy(h.key, key, sizeof(h.key));
+   h.payload_size = size;
+   _mesa_sha1_compute(payload, size, h.sum);
+
+   snprintf(tmp, sizeof(tmp), "%s.%d.%u.tmp", path, getpid(), __atomic_fetch_add(&seq, 1, __ATOMIC_RELAXED));
+   int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL, 0644);
+   bool ok = fd >= 0 && write(fd, &h, sizeof(h)) == (ssize_t)sizeof(h) &&
+             write(fd, payload, size) == (ssize_t)size;
+   if (fd >= 0)
+      ok = close(fd) == 0 && ok;
+   ok = ok && rename(tmp, path) == 0;
+   if (!ok) {
+      int e = errno;
+      unlink(tmp);
+      errno = e;
+   }
+   return ok;
+}
+
 nir_shader *
 sweet_air_cache_get(const struct sweet_air_cache_key *key, void *mem_ctx, const nir_shader_compiler_options *options,
                     struct air_shader_info *info)
 {
    char path[260];
    uint64_t began = now_ns();
+   const char *why = NULL;
+   size_t size = 0;
 
    if (!key->ok || !cache_read)
       return NULL;
    record_path(key, path, sizeof(path));
-   int fd = open(path, O_RDONLY);
-   if (fd < 0) {
+   uint8_t *data = read_record(path, key->sha, &size, &why);
+   if (data == NULL && why == NULL) {
       __atomic_fetch_add(&n_misses, 1, __ATOMIC_RELAXED);
       return NULL;
    }
-   struct stat st;
-   uint8_t *data = NULL;
-   const char *why = NULL;
-   if (fstat(fd, &st) != 0 || st.st_size < (off_t)sizeof(struct record_header) || st.st_size > (off_t)CACHE_MAX_FILE)
-      why = "its size";
-   else if ((data = malloc((size_t)st.st_size)) == NULL)
-      why = "no memory";
-   else if (pread(fd, data, (size_t)st.st_size, 0) != (ssize_t)st.st_size)
-      why = "a short read";
-   close(fd);
 
-   struct record_header h;
    nir_shader *nir = NULL;
    void *ctx = NULL;
-   if (why == NULL) {
-      memcpy(&h, data, sizeof(h));
-      uint8_t sum[20];
-
-      if (memcmp(h.magic, CACHE_MAGIC, 8) != 0 || h.format != CACHE_FORMAT || h.header_size != sizeof(h))
-         why = "its header";
-      else if (memcmp(h.key, key->sha, sizeof(h.key)) != 0)
-         why = "its key";
-      else if (h.payload_size != (uint64_t)st.st_size - sizeof(h))
-         why = "its length";
-      else {
-         _mesa_sha1_compute(data + sizeof(h), (size_t)h.payload_size, sum);
-         if (memcmp(sum, h.sum, sizeof(sum)) != 0)
-            why = "its checksum";
-      }
-   }
    if (why == NULL) {
       struct blob_reader r;
       struct air_shader_info got;
 
       ctx = ralloc_context(mem_ctx);
-      blob_reader_init(&r, data + sizeof(h), (size_t)h.payload_size);
+      blob_reader_init(&r, data, size);
       if (ctx == NULL || !read_info(&r, ctx, &got))
          why = "its shader description";
       else if ((nir = nir_deserialize(ctx, options, &r)) == NULL || r.overrun || r.current != r.end)
          why = "its NIR";
       else
          *info = got;
+      if (why != NULL)
+         unlink(path);
    }
    free(data);
    if (why != NULL) {
       if (ctx != NULL)
          ralloc_free(ctx);
-      unlink(path);
       if (__atomic_fetch_add(&n_bad, 1, __ATOMIC_RELAXED) < 8)
          say("!air32: record %s not used (%s): removed, translated again", strrchr(path, '/') + 1, why);
       return NULL;
@@ -473,8 +539,7 @@ sweet_air_cache_get(const struct sweet_air_cache_key *key, void *mem_ctx, const 
 void
 sweet_air_cache_put(const struct sweet_air_cache_key *key, const nir_shader *nir, const struct air_shader_info *info)
 {
-   char path[260], tmp[300];
-   static unsigned seq;
+   char path[260];
 
    if (!key->ok || nir == NULL || info == NULL)
       return;
@@ -493,30 +558,122 @@ sweet_air_cache_put(const struct sweet_air_cache_key *key, const nir_shader *nir
       __atomic_fetch_add(&n_store_failed, 1, __ATOMIC_RELAXED);
       return;
    }
-   struct record_header h;
-   memset(&h, 0, sizeof(h));
-   memcpy(h.magic, CACHE_MAGIC, 8);
-   h.format = CACHE_FORMAT;
-   h.header_size = sizeof(h);
-   memcpy(h.key, key->sha, sizeof(h.key));
-   h.payload_size = b.size;
-   _mesa_sha1_compute(b.data, b.size, h.sum);
-
-   snprintf(tmp, sizeof(tmp), "%s.%d.%u.tmp", path, getpid(), __atomic_fetch_add(&seq, 1, __ATOMIC_RELAXED));
-   int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL, 0644);
-   bool ok = fd >= 0 && write(fd, &h, sizeof(h)) == (ssize_t)sizeof(h) &&
-             write(fd, b.data, b.size) == (ssize_t)b.size;
-   if (fd >= 0)
-      ok = close(fd) == 0 && ok;
-   ok = ok && rename(tmp, path) == 0;
-   if (!ok) {
-      unlink(tmp);
+   if (!write_record(path, key->sha, b.data, b.size)) {
       if (__atomic_fetch_add(&n_store_failed, 1, __ATOMIC_RELAXED) < 4)
          say("!air32: a record could not be written to %s (errno %d)", cache_dir, errno);
    } else {
       __atomic_fetch_add(&n_stored, 1, __ATOMIC_RELAXED);
    }
    blob_finish(&b);
+}
+
+/* -- air34: what panfrost compiled, kept beside the translations ------------------------------------------------------
+ *
+ * With the translations read back (air32) the warm-up still took 3.0 s, 2.0 s of it panfrost compiling the two
+ * variants of each pipeline ("416 shader variants compiled in 1978 ms", round 51). Mesa keeps those in its own disk
+ * cache (src/gallium/drivers/panfrost/pan_disk_cache.c: key = the shader's NIR SHA-1 + the variant key, value = the
+ * binary, its pan_shader_info and its sysvals); that cache is not built here (-Dshader-cache=disabled, and its identity
+ * is an ELF build-id). pan_disk_cache.c is given these three calls instead (tools/air/patch-air.py, air34_mesa): the
+ * same key and the same value, stored as a record like the translations. The key adds this library's LC_UUID, the
+ * whole of air.args and the whole of kern.bootargs (pushubo=0, scratchregs=0 and widen16=0 change panfrost's compile),
+ * so a new library or new boot arguments start the compiled half again.
+ */
+bool
+sweet_air_blob_key(unsigned char out[20], const char *kind, const void *data, size_t size)
+{
+   struct mesa_sha1 ctx;
+   static const char tag[] = "ios-sweet air34 compiled";
+   uint32_t u;
+   uint64_t q;
+
+   pthread_once(&cache_once, cache_init);
+   if (!cache_on || !blob_on || kind == NULL || data == NULL)
+      return false;
+   _mesa_sha1_init(&ctx);
+   _mesa_sha1_update(&ctx, tag, sizeof(tag));
+   u = CACHE_FORMAT;
+   _mesa_sha1_update(&ctx, &u, sizeof(u));
+   _mesa_sha1_update(&ctx, cache_uuid, sizeof(cache_uuid));
+   _mesa_sha1_update(&ctx, kind, strlen(kind) + 1);
+   q = size;
+   _mesa_sha1_update(&ctx, &q, sizeof(q));
+   _mesa_sha1_update(&ctx, data, size);
+   q = cache_args_size;
+   _mesa_sha1_update(&ctx, &q, sizeof(q));
+   if (cache_args_size)
+      _mesa_sha1_update(&ctx, cache_args, cache_args_size);
+   _mesa_sha1_update(&ctx, boot_args, strlen(boot_args) + 1);
+   _mesa_sha1_final(&ctx, out);
+   return true;
+}
+
+static void
+blob_path(const unsigned char key[20], const char *kind, char *path, size_t room)
+{
+   char hex[41];
+
+   _mesa_sha1_format(hex, key);
+   snprintf(path, room, "%s/%s.%s", cache_dir, hex, kind);
+}
+
+void *
+sweet_air_blob_get(const unsigned char key[20], const char *kind, size_t *size)
+{
+   char path[260];
+   const char *why = NULL;
+   uint64_t began = now_ns();
+
+   if (!cache_on || !blob_on || !cache_read)
+      return NULL;
+   blob_path(key, kind, path, sizeof(path));
+   uint8_t *data = read_record(path, key, size, &why);
+   if (data == NULL) {
+      if (why == NULL) {
+         __atomic_fetch_add(&b_misses, 1, __ATOMIC_RELAXED);
+      } else if (__atomic_fetch_add(&b_bad, 1, __ATOMIC_RELAXED) < 8) {
+         say("!air34: record %s not used (%s): removed, compiled again", strrchr(path, '/') + 1, why);
+      }
+      return NULL;
+   }
+   __atomic_fetch_add(&b_hits, 1, __ATOMIC_RELAXED);
+   __atomic_fetch_add(&b_hit_ns, now_ns() - began, __ATOMIC_RELAXED);
+   return data;
+}
+
+/* a record the caller found it could not use after all: removed, and counted */
+void
+sweet_air_blob_bad(const unsigned char key[20], const char *kind, const char *why)
+{
+   char path[260];
+
+   if (!cache_on)
+      return;
+   blob_path(key, kind, path, sizeof(path));
+   unlink(path);
+   __atomic_fetch_sub(&b_hits, 1, __ATOMIC_RELAXED);
+   if (__atomic_fetch_add(&b_bad, 1, __ATOMIC_RELAXED) < 8)
+      say("!air34: record %s not used (%s): removed, compiled again", strrchr(path, '/') + 1, why);
+}
+
+void
+sweet_air_blob_put(const unsigned char key[20], const char *kind, const void *data, size_t size)
+{
+   char path[260];
+
+   if (!cache_on || !blob_on || data == NULL || size == 0 || size > CACHE_MAX_FILE - sizeof(struct record_header))
+      return;
+   if (__atomic_load_n(&b_stored_all, __ATOMIC_RELAXED) >= CACHE_MAX_STORES)
+      return;
+   blob_path(key, kind, path, sizeof(path));
+   if (cache_read && access(path, F_OK) == 0)
+      return;
+   if (!write_record(path, key, data, size)) {
+      if (__atomic_fetch_add(&b_store_failed, 1, __ATOMIC_RELAXED) < 4)
+         say("!air34: a record could not be written to %s (errno %d)", cache_dir, errno);
+   } else {
+      __atomic_fetch_add(&b_stored, 1, __ATOMIC_RELAXED);
+      __atomic_fetch_add(&b_stored_all, 1, __ATOMIC_RELAXED);
+   }
 }
 
 /* for the "!rwm pipelines" line: the counts since the last call */
@@ -532,8 +689,21 @@ sweet_air_cache_said(char *out, size_t room)
 
    if (!cache_on)
       return snprintf(out, room, "; cache off");
-   return snprintf(out, room, "; cache (air32): %llu read in %llu ms, %llu not there, %llu written; %llu unusable, "
-                   "%llu not written so far", (unsigned long long)hits, (unsigned long long)(ns / 1000000),
-                   (unsigned long long)misses, (unsigned long long)stored, (unsigned long long)bad,
-                   (unsigned long long)failed);
+   int n = snprintf(out, room, "; cache (air32): %llu read in %llu ms, %llu not there, %llu written; %llu unusable, "
+                    "%llu not written so far", (unsigned long long)hits, (unsigned long long)(ns / 1000000),
+                    (unsigned long long)misses, (unsigned long long)stored, (unsigned long long)bad,
+                    (unsigned long long)failed);
+   if (n < 0 || (size_t)n >= room)
+      return n;
+   uint64_t bh = __atomic_exchange_n(&b_hits, 0, __ATOMIC_RELAXED);
+   uint64_t bm = __atomic_exchange_n(&b_misses, 0, __ATOMIC_RELAXED);
+   uint64_t bs = __atomic_exchange_n(&b_stored, 0, __ATOMIC_RELAXED);
+   uint64_t bns = __atomic_exchange_n(&b_hit_ns, 0, __ATOMIC_RELAXED);
+   if (!blob_on)
+      return n + snprintf(out + n, room - (size_t)n, "; compiled (air34): off");
+   return n + snprintf(out + n, room - (size_t)n, "; compiled (air34): %llu read in %llu ms, %llu not there, "
+                       "%llu written; %llu unusable, %llu not written so far", (unsigned long long)bh,
+                       (unsigned long long)(bns / 1000000), (unsigned long long)bm, (unsigned long long)bs,
+                       (unsigned long long)__atomic_load_n(&b_bad, __ATOMIC_RELAXED),
+                       (unsigned long long)__atomic_load_n(&b_store_failed, __ATOMIC_RELAXED));
 }

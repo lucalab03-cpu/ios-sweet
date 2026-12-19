@@ -467,3 +467,16 @@ air.args `air_cache=0`: off; `air_cache=2`: written, not read. Read: "air32: pip
 before)" once a process, the "; cache (air32): N read in X ms, N not there, N written" tail of the "!rwm pipelines"
 line, "!rwm warm-up: ... built in X ms", and any "!air32:" line. Ideas from HakiOS-MTK mali-native cbf4dcc (their
 stage cache, keyed on everything a compile reads) and Mesa's own disk cache (nir_serialize, build identity in the key).
+
+## air34 (2026-12-19): panfrost's compiled variants kept on disk too
+
+With air32's translations read back the warm-up still took 3.0 s, 2.0 s of it panfrost compiling the variants ("416
+shader variants compiled in 1978 ms", round 51). patch-air.py `air34_mesa` gives panfrost's own disk-cache calls
+(src/gallium/drivers/panfrost/pan_disk_cache.c, empty in this build: -Dshader-cache=disabled, ELF build-id identity) our
+store instead: `sweet_air_blob_key/get/put` in sweet_air_cache.c. Key = upstream's (the shader's NIR SHA-1 + the variant
+key) plus the library's LC_UUID, the whole of air.args and the whole of kern.bootargs (pushubo=0, scratchregs=0,
+widen16=0 change the compile); value = upstream's (binary, pan_shader_info, sysvals) with the two struct sizes in front.
+Records `<SHA-1>.pan` beside the `.nir` ones, checked the same way. air.args `air_pcache=0`: off (`air_cache=0` turns
+off both). Read: "air34: compiled shaders kept ..." once a process, the "; compiled (air34): N read in X ms, N not
+there, N written" tail of "!rwm pipelines", "N shader variants compiled in X ms" (now the lookups' time too), and
+"!rwm warm-up: ... built in X ms" (expected ~1 s from the second boot of a new drop, 3 s before).

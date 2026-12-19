@@ -4651,3 +4651,15 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
 - 0196: the update write in 0195's park/return and in mfg_sel_syspll_d3. Round 53 = payload-metal29 (0195 + 0196),
   same drop-air33. Source: github.com/Badmaneers/kernel_realme_even-6.6 drivers/clk/mediatek/clk-mt6768.c (lines
   25-31 and 1001-1002) and clk-mux.c (set_parent, upd_ofs).
+### 2026-12-19 00:40 — night work (Luca: "fai tutto tu stanotte per circa 2 ore"): 0197 built, air34 written
+- 0197 (DDR level from DVFSRC, read only unless boot-arg sweetddr=N) built by xnu run 50408737832 on giro51 17304dc
+  (xnu-kernel digest sha256:9e0f2905...). Register offsets from MediaTek mtk-dvfsrc.c mt6768_regs (DVFSRC_LEVEL 0xdc,
+  SW_REQ 0x4) and lamu live.dts (mediatek,mt6768-dvfsrc at 0x10012000).
+- The research's "air34 = submit pass by pass" is NOT needed: HakiOS-MTK's air_metal.c rwa_render_draw already flushes
+  when the attachments change (flush_on_switch, on by default since their 26 October change, RWA_FLUSH_ON_SWITCH=0
+  turns it off; we never set it). The GPU already starts on pass 1 while pass 2 is recorded; what is left in heavy
+  frames is GPU time itself (clock 0195/0196, memory 0197).
+- air34 is instead panfrost's compiled variants kept on disk (tools/air/README.md "air34"): round 51's warm-up with
+  air32 full was 3.0 s, 1978 ms of it variant compiles. Source of the idea and of the key/value layout: Mesa 25
+  src/gallium/drivers/panfrost/pan_disk_cache.c (upstream's store/retrieve); identity via LC_UUID as air32.
+

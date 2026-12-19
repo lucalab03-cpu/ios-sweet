@@ -1995,6 +1995,7 @@ store_output(struct air_ctx *c, nir_variable *var, nir_def *v)
     air24_mesa(tree)
     air26_mesa(tree)
     air32_mesa(tree)
+    air34_mesa(tree)
     # air25: HakiOS-MTK a135b47 (MIT), rebased on this tree -- what the static initializer wrote is known while
     # translating, so the uber-shader's colour opcodes are constants (compile time of its pipelines)
     run_patch(tree, rd(os.path.join(air, 'mesa-fixes', 'air25-static-init-fold.patch')), 'air25-static-init-fold.patch')
@@ -2072,7 +2073,7 @@ def air32_mesa(tree):
          snprintf(line, sizeof(line), "!rwm pipelines: %llu made, %llu ms translating, %llu ms compiling",
                   (unsigned long long)rwa_pipelines_made, (unsigned long long)(rwa_pipelines_translate_ns / 1000000),
                   (unsigned long long)(rwa_pipelines_compile_ns / 1000000));
-""", """      char line[400];
+""", """      char line[640];   /* ios-sweet air34: room for both caches' counts */
 
       if (rwa_pipelines_made) {
          snprintf(line, sizeof(line), "!rwm pipelines: %llu made, %llu ms translating, %llu ms compiling",
@@ -2084,6 +2085,134 @@ def air32_mesa(tree):
          }
 """)
     print("patch-air mesa: air32 in (AIR -> NIR translations kept on disk, /var/tmp/aircache; air_cache=0 off)")
+
+
+def air34_mesa(tree):
+    """air34 (2026-12-19): panfrost's compiled variants kept on disk beside air32's translations. Round 51 with the
+    translations read back: warm-up 3.0 s, of it "416 shader variants compiled in 1978 ms". Mesa's own answer is
+    pan_disk_cache.c (key: the shader's NIR SHA-1 + the variant key; value: the binary, pan_shader_info, sysvals), which
+    does nothing in this build (-Dshader-cache=disabled; its identity is an ELF build-id a Mach-O image has not). Its two
+    calls are given our store instead (sweet_air_blob_* in tools/air/sweet_air_cache.c): the same key and value as
+    upstream's, records checked by SHA-1 when read. air.args air_pcache=0: off (air_cache=0 turns off both halves)."""
+    pc = os.path.join(tree, 'src/gallium/drivers/panfrost/pan_disk_cache.c')
+    # upstream's two functions renamed out of the way; ours, with their names, at the end of the file
+    sub_once(pc, '#include "pan_context.h"\n', """#include "pan_context.h"
+
+#ifdef SWEET_IOS
+/* ios-sweet air34 (tools/air/patch-air.py): the store and the lookup below are this file's own at its end */
+#define panfrost_disk_cache_store panfrost_disk_cache_store_upstream
+#define panfrost_disk_cache_retrieve panfrost_disk_cache_retrieve_upstream
+/* (prototypes of the renamed ones: -Werror=missing-prototypes) */
+void panfrost_disk_cache_store(struct disk_cache *cache, const struct panfrost_uncompiled_shader *uncompiled,
+                               const struct panfrost_shader_key *key, const struct panfrost_shader_binary *binary);
+bool panfrost_disk_cache_retrieve(struct disk_cache *cache, const struct panfrost_uncompiled_shader *uncompiled,
+                                  const struct panfrost_shader_key *key, struct panfrost_shader_binary *binary);
+#endif
+""")
+    wr(pc, rd(pc) + r"""
+#ifdef SWEET_IOS
+#undef panfrost_disk_cache_store
+#undef panfrost_disk_cache_retrieve
+#include <stdlib.h>
+
+/* ios-sweet air34: tools/air/sweet_air_cache.c (in the same image, libsweet-air.dylib) */
+bool sweet_air_blob_key(unsigned char out[20], const char *kind, const void *data, size_t size);
+void *sweet_air_blob_get(const unsigned char key[20], const char *kind, size_t *size);
+void sweet_air_blob_put(const unsigned char key[20], const char *kind, const void *data, size_t size);
+void sweet_air_blob_bad(const unsigned char key[20], const char *kind, const char *why);
+
+#define SWEET_PAN_KIND "pan"
+#define SWEET_PAN_FORMAT 1u
+
+/* upstream's key (panfrost_disk_cache_compute_key): the NIR's SHA-1 and the variant key; sweet_air_blob_key adds the
+ * library, air.args and the boot arguments */
+static bool
+sweet_pan_key(const struct panfrost_uncompiled_shader *uncompiled, const struct panfrost_shader_key *key,
+              unsigned char out[20])
+{
+   uint8_t data[sizeof(uncompiled->nir_sha1) + sizeof(*key)];
+
+   memcpy(data, uncompiled->nir_sha1, sizeof(uncompiled->nir_sha1));
+   memcpy(data + sizeof(uncompiled->nir_sha1), key, sizeof(*key));
+   return sweet_air_blob_key(out, SWEET_PAN_KIND, data, sizeof(data));
+}
+
+void
+panfrost_disk_cache_store(struct disk_cache *cache, const struct panfrost_uncompiled_shader *uncompiled,
+                          const struct panfrost_shader_key *key, const struct panfrost_shader_binary *binary)
+{
+   unsigned char k[20];
+
+   (void)cache;
+   if (binary == NULL || binary->binary.size == 0 || !sweet_pan_key(uncompiled, key, k))
+      return;
+
+   /* upstream's blob, with the sizes of the two structs in front so a build that lays them out otherwise misses */
+   struct blob blob;
+   blob_init(&blob);
+   blob_write_uint32(&blob, SWEET_PAN_FORMAT);
+   blob_write_uint32(&blob, (uint32_t)sizeof(binary->info));
+   blob_write_uint32(&blob, (uint32_t)sizeof(binary->sysvals));
+   blob_write_uint32(&blob, binary->binary.size);
+   blob_write_bytes(&blob, binary->binary.data, binary->binary.size);
+   blob_write_bytes(&blob, &binary->info, sizeof(binary->info));
+   blob_write_bytes(&blob, &binary->sysvals, sizeof(binary->sysvals));
+   if (!blob.out_of_memory)
+      sweet_air_blob_put(k, SWEET_PAN_KIND, blob.data, blob.size);
+   blob_finish(&blob);
+}
+
+bool
+panfrost_disk_cache_retrieve(struct disk_cache *cache, const struct panfrost_uncompiled_shader *uncompiled,
+                             const struct panfrost_shader_key *key, struct panfrost_shader_binary *binary)
+{
+   unsigned char k[20];
+   size_t size = 0;
+
+   (void)cache;
+   if (!sweet_pan_key(uncompiled, key, k))
+      return false;
+   void *buffer = sweet_air_blob_get(k, SWEET_PAN_KIND, &size);
+   if (buffer == NULL)
+      return false;
+
+   struct blob_reader r;
+   blob_reader_init(&r, buffer, size);
+   uint32_t format = blob_read_uint32(&r);
+   uint32_t info_size = blob_read_uint32(&r);
+   uint32_t sysvals_size = blob_read_uint32(&r);
+   uint32_t binary_size = blob_read_uint32(&r);
+   if (r.overrun || format != SWEET_PAN_FORMAT || info_size != sizeof(binary->info) ||
+       sysvals_size != sizeof(binary->sysvals) || binary_size == 0 || binary_size > size) {
+      free(buffer);
+      sweet_air_blob_bad(k, SWEET_PAN_KIND, "another layout");
+      return false;
+   }
+
+   util_dynarray_init(&binary->binary, NULL);
+   void *ptr = util_dynarray_resize_bytes(&binary->binary, binary_size, 1);
+   if (ptr == NULL) {
+      free(buffer);
+      util_dynarray_fini(&binary->binary);
+      return false;
+   }
+   blob_copy_bytes(&r, ptr, binary_size);
+   blob_copy_bytes(&r, &binary->info, sizeof(binary->info));
+   blob_copy_bytes(&r, &binary->sysvals, sizeof(binary->sysvals));
+   bool whole = !r.overrun && r.current == r.end;
+   free(buffer);
+   if (!whole) {
+      util_dynarray_fini(&binary->binary);
+      memset(&binary->info, 0, sizeof(binary->info));
+      memset(&binary->sysvals, 0, sizeof(binary->sysvals));
+      sweet_air_blob_bad(k, SWEET_PAN_KIND, "its length");
+      return false;
+   }
+   return true;
+}
+#endif
+""")
+    print("patch-air mesa: air34 in (panfrost's compiled variants kept on disk with air32's records; air_pcache=0 off)")
 
 
 def air26_mesa(tree):
