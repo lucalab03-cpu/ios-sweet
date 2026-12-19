@@ -4888,3 +4888,7 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   header (UP01-Kernel mt6768 mtk_tc.c/tscpu_settings.h/clk-mt6768.c, onn mt6768-thermal.c, lamu-info/live.dts). The
   next kernel = 0201 + 0202: 0201 tries 950 MHz at /2 (boot-arg sweetgpupd2=0 skips it, sweetgpumhz=0 = 823 MHz); while
   the squares are open, make its payload with sweetgpupd2=0 so only the temperature is new.
+- 0202 built (xnu run 50546685462 succeeded 22:36 UTC, only the usual declaration-after-statement warnings): xnu-kernel
+  61615711 bytes, digest sha256:2cd035e2b6e04aec1c4d40b8eed71ddbff82220734502a80c9d5e492b466b151. Its payload
+  (payload-metal34) once Luca downloads the zip: the metal33 boot line with `--unset sweetamp --set
+  sweetprof=backboardd.orig --set sweetgpupd2=0` (593 bytes; sweetgpupd2=0 alone does not fit, 616/607).
