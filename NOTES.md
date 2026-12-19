@@ -4861,3 +4861,11 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
 - Also from HakiOS after our pin: 49da41f (tools/mesa/panfrost-v7-b8csel.patch: Bifrost's b8csel of 16-bit values
   emitted as MUX.v4i8 + SWZ.v4i8, refused by the Mali-G52 r1 = ours, chains ending with status 0x51). Round 58 had 0
   faults in 1281 "256 chains" lines, so not needed now; first thing to try if failed chains ever appear.
+- **air39 (giro51 2275adc, log only)**: answers the open question above with numbers. Each frame keeps its
+  rwm_command's birth time (made by CoreAnimation) and the air10 lines classify frames in motion (gap < 250 ms) as made
+  before the frame before was done, within 4 ms after its done, or later; late frames add "made X ms after the last
+  frame's done, recording Y ms (air39)". Reading: mostly "within 4 ms" = CA waits for our done (completion handlers or
+  surface release, candidates 1/2); mostly "before" = CA does not wait and the serial chain is our own; mostly "later"
+  = CA's own pacing (vsync feedback, candidate 3). drop-air39 = air-ios 50545582833 + drop-metal 50545977091, abtest
+  "150 air;0 air;replay 45 10", contains air37 + air38. Next round: payload-metal33 + drop-air39 (in place of
+  drop-air38).
