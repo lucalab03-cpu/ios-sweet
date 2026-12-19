@@ -4752,3 +4752,7 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   same scripted touches each; phase 3 stays without. Read: "air35:" answers per phase; air18 "pass with 1 colour
   attachment" in phases 2-3; slow-chain fragment time inside each replay window; air10 late frames A vs B; the rt flags
   of the full-screen chains (AFBC or not).
+- Built: air-ios 50482213266 (905ef45, push run on macos-15, 2.5 min; job log: "patch-air plugin: air35 in"); drop-metal
+  50482526483 -> artifact drop-air35 (sha256:d1ebc7fc..., 12670829 bytes; metal2_run 47572593298, allow AegirPoster,
+  abtest as above). Round 58 = payload-metal33 (no kernel change; 0201 still waits) + drop-air35: hands off ~6
+  minutes, then by hand; fetch + log-area.
