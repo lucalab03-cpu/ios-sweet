@@ -5071,3 +5071,19 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   all "commit late" (SpringBoard starting again).
 - air39: of the frames in motion ~45-55 % are made within 4 ms after the frame before is done, ~30 % later, ~15-20 %
   before: CoreAnimation mostly waits for our previous frame before it starts the next (the serial chain of round 58).
+
+### 2026-12-20 11:55 — round 69: 375 points wide (payload-metal36-750sb), Luca's choice of 10:09
+- Why: iOS 16 has no keyboard narrower than 375 pt (except Display Zoom's 320); at 360 pt the keyboard is cut on the
+  right and the status bar is Split828 squeezed to 360 (evening research of 19/12, option (a)).
+- How, without new code: the kernel already presents any size and scales it to the panel (0138 sweetfb_w/sweetfb_h;
+  0156 + SweetMTLDriver airhook: a frame of the presented size gets one GPU pass into a panel-sized shadow, linear
+  filter, before its commit). payload-metal36-750sb.bin = payload-metal35-720sb + sweetfb_w=750 sweetfb_h=1670 + ADT
+  /arm-io/disp0 canvas 750x1670 (tools/payload-set.py; 159 bytes differ; sha256 e3c59764...). 375x835 pt @2, the same
+  shape as the panel (720/750 = 0.96, 1604/1670 = 0.9605: circles stay round); 375x812 (the iPhone X's points) would
+  stretch the UI 2.9 % in height, as the 828x1792 era did. The status bar stays Split828 forced by sweetsbar (scaled
+  to referenceWidth 375); Split58 (the iPhone X's) is the next thing to try if it looks wrong.
+- Cost expected: the shadow pass, ~1.8 ms at 823 MHz (air26), plus 8.7 % more pixels in every pass. Driver stays
+  drop-air46 (no new drop). Fallback: payload-metal35-720sb.bin. payload-u (750x1624 with crop, 26/11, GL era) showed
+  a black lock screen once; not seen since the poster fixes, to watch.
+- Read: keyboard whole (Spotlight), status bar, lock clock/wallpaper, "SWEET FB: ... presented as 750x1670 (scaled",
+  the 720x1604 shadow passes in air's chain tags, air10 late frames against round 68, the shots (750x1670 now).
