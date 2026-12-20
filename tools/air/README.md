@@ -618,3 +618,31 @@ kept thread the whole time it runs, so CoreAnimation's frame waited at priority 
    buffer and what its draws name stay held until the real fence, so nothing is freed early, but CoreAnimation may
    write into a buffer the GPU has still to read (a wrong frame now and then): only for one phase. If the window server
    waits for completion, air39's "made before the frame before was done" goes up in that phase.
+
+Round 72 (drop-air48): the kept thread ran at 54 and its waits fell from ~100 to ~13 ms every 10 s, but CoreAnimation's
+display thread now waits behind it (both 54 on core 6) and late frames stayed 7.6-7.8 %; no wait by the caller at all.
+air43 stays on; `earlydone` stays a measurement (one window GPU-bound at 40 %, one broken shot).
+
+## air44 (2026-12-20): the window server's frame in AFBC memory of the GPU's own
+
+The heavy frames (openings, folders, widgets) go back into CoreAnimation's 750x1670 frame ~5 times: a blur reads what
+was drawn so far, then drawing goes on. Every pass into the frame loads the whole of it into the tiles and writes it
+all back, LINEAR (chain tag `rtLpw`): ~5 MB read and ~5 MB written, ~1.5 ms at the phone's memory bandwidth. At 375 pt
+nobody but the GPU reads that frame's memory: SweetMTLDriver's airhook scales it on the GPU into a panel-sized shadow
+(720x1604) and the kernel copies the shadow (0156: once a surface has a shadow, its swaps always use it).
+
+1. Library (patch-air.py `air44_mesa`): a presented-size BGRA8 texture over an IOSurface that the shadow pass samples
+   (one panel-sized target) is marked; at its next draw its resource is moved into AFBC (16x16 blocks, sparse, tiled
+   headers with solid-colour blocks, as CoreAnimation's own scratch `Acw` already is) by panfrost's
+   `pan_resource_modifier_convert` (copies what it holds, swaps the BO; samplers and render surfaces follow the
+   resource). Every other texture over the same surface, made before or after, gets the same moved resource. Lines:
+   "air44: surface N (750x1670) is drawn into the panel's shadow", "... now drawn in memory of the GPU's own: AFBC
+   modifier ...; X ms with the copy". The chain tags of those passes become `rtApw`.
+2. Worker (sweet_air_worker.cpp section 11): a moved surface's old memory is not invalidated after the GPU any more,
+   and the shots come from the shadow (what the panel shows): `/var/tmp/sweetair-shot-<boot>-<pid>-<100+n>.txt`, 5 s
+   after the first move and then every 20 s. SweetMTLDriver's own shots (n 0-7) read the moved surface's old memory and
+   stay at the frame before the move in such a process. "air44 10s: ..." lines.
+3. Off unless air.args `air_fbafbc=1` or the abtest token `fbafbc` (`air_fbafbc=0` wins), and only when presented
+   scaled (panel != presented in sweetmali.fbshadow). Sources: Arm, AFBC ("up to 50 %" less bandwidth) and the Vulkan
+   best-practice AFBC sample (-33 % write bandwidth measured); Mesa "panfrost: add resource modifier conversion"
+   (mesa-commit, January 2021).

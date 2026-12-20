@@ -164,7 +164,7 @@ jobs:
           link() {
             $C -dynamiclib -install_name /usr/local/lib/libsweet-air-metal.dylib obj/air/*.o \
               -framework Foundation -framework IOKit -framework IOSurface -framework Metal -framework CoreFoundation \
-              -lobjc -lc++ "$@" -o "$D"
+              -lobjc -lc++ -lz "$@" -o "$D"
           }
           # Metal's private base classes (_MTLDevice, _MTLResource, ...) and calls are not in the SDK's stubs: looked up at load
           if ! link > obj/air/link1.log 2>&1; then

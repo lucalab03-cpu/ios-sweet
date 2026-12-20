@@ -1818,6 +1818,400 @@ sweet_air42_says_memoryless(const struct rwa_texture *texture)
     print("patch-air plugin: air42 in (textures asked memoryless told to the library)")
 
 
+def air44_mesa(tree):
+    """air44 (2026-12-20), the GPU in the openings: CoreAnimation's frame kept in AFBC memory of the GPU's own.
+    Round 70's chain sample: the heavy frames re-enter the window server's 750x1670 frame ~5 times (a blur reads what
+    was drawn so far, then drawing goes on), and each pass into it loads the whole frame into the tiles and writes it
+    all back, LINEAR (chain tag "rtLpw"): ~5 MB read + ~5 MB written, ~1.5 ms a pass. At 375 pt the frame's own memory
+    is read by nobody but the GPU: SweetMTLDriver's airhook scales it into a panel-sized shadow (720x1604) on the GPU
+    and the kernel copies the shadow (0156: once a surface has a shadow, its swaps always use the shadow). So once a
+    surface is seen sampled by that shadow pass (one panel-sized target, a presented-size texture), its texture's
+    resource is moved into AFBC (16x16, sparse, tiled headers with solid-colour blocks where panfrost picks them, as
+    CoreAnimation's own scratch "Acw" already is): pan_resource_modifier_convert (Mesa, "panfrost: add resource
+    modifier conversion", Jan 2021) copies what it holds and swaps the BO; samplers and render surfaces follow the
+    resource (panfrost_update_sampler_view checks the BO and the modifier). AFBC is lossless and up to ~50 % less
+    bandwidth (Arm; their Vulkan sample measured -33 % write bandwidth), more on flat UI blocks. Every other texture
+    over the same surface, made before or after, is pointed at the same moved resource (else it would read the old
+    memory). Only for big BGRA8 surfaces sampled by the panel's shadow pass, so nothing another process reads (poster
+    snapshots, widgets) moves. Off unless air.args "air_fbafbc=1" or the abtest token "fbafbc" ("air_fbafbc=0" wins),
+    and only when the frame is presented scaled (kernel sysctl sweetmali.fbshadow: panel != presented)."""
+    pr = os.path.join(tree, 'src', 'gallium', 'drivers', 'panfrost', 'pan_resource.c')
+    sub_once(pr, "/* Validate that an AFBC/AFRC resource may be used as a particular format. If it\n",
+             r"""/* ios-sweet air44: an imported (IOSurface, linear) colour image moved into AFBC memory of the GPU's own, what it
+ * holds copied over (pan_resource_modifier_convert's blit, which flushes its writer first). 1, or 0 with the reason. */
+#include <stdio.h>
+int sweet_air44_make_private(struct pipe_context *pctx, struct pipe_resource *prsrc, char *why, size_t why_size);
+int
+sweet_air44_make_private(struct pipe_context *pctx, struct pipe_resource *prsrc, char *why, size_t why_size)
+{
+   struct panfrost_context *ctx = pan_context(pctx);
+   struct panfrost_device *dev = pan_device(pctx->screen);
+   struct panfrost_resource *rsrc = pan_resource(prsrc);
+
+   if (rsrc->image.layout.modifier != DRM_FORMAT_MOD_LINEAR) {
+      snprintf(why, why_size, "not linear (modifier %#llx)", (unsigned long long)rsrc->image.layout.modifier);
+      return 0;
+   }
+   if (prsrc->target != PIPE_TEXTURE_2D || prsrc->last_level != 0 || prsrc->array_size != 1 ||
+       prsrc->nr_samples > 1 || prsrc->next != NULL) {
+      snprintf(why, why_size, "not one plain 2D image");
+      return 0;
+   }
+   if (!dev->has_afbc || !panfrost_format_supports_afbc(dev->arch, prsrc->format)) {
+      snprintf(why, why_size, "no AFBC for %s here", util_format_name(prsrc->format));
+      return 0;
+   }
+   uint64_t afbc = AFBC_FORMAT_MOD_BLOCK_SIZE_16x16 | AFBC_FORMAT_MOD_SPARSE;
+   if (panfrost_afbc_can_ytr(prsrc->format))
+      afbc |= AFBC_FORMAT_MOD_YTR;
+   if (panfrost_should_tile_afbc(dev, rsrc))
+      afbc |= AFBC_FORMAT_MOD_TILED | AFBC_FORMAT_MOD_SC;
+   const uint64_t mod = DRM_FORMAT_MOD_ARM_AFBC(afbc);
+
+   /* the import's modifier is fixed (panfrost_resource_from_handle); from here on the memory is the GPU's own */
+   rsrc->modifier_constant = false;
+   pan_resource_modifier_convert(ctx, rsrc, mod, true, "ios-sweet air44: the window server's frame in AFBC");
+   if (rsrc->image.layout.modifier != mod) {
+      rsrc->modifier_constant = true;
+      snprintf(why, why_size, "the conversion left modifier %#llx", (unsigned long long)rsrc->image.layout.modifier);
+      return 0;
+   }
+   snprintf(why, why_size, "AFBC modifier %#llx%s%s, %u KB", (unsigned long long)mod,
+            (afbc & AFBC_FORMAT_MOD_TILED) ? ", tiled headers" : "", (afbc & AFBC_FORMAT_MOD_YTR) ? ", YTR" : "",
+            (unsigned)(panfrost_bo_size(rsrc->bo) >> 10));
+   return 1;
+}
+
+/* Validate that an AFBC/AFRC resource may be used as a particular format. If it
+""")
+    am = os.path.join(tree, 'src', 'compiler', 'air', 'air_metal.c')
+    sub_once(am, """   unsigned char sweet_swizzle[4];
+   bool sweet_swizzled;
+};
+""", """   unsigned char sweet_swizzle[4];
+   bool sweet_swizzled;
+
+   /* ios-sweet air44: the IOSurface it was made over (0: none), and its frame's move into AFBC: 0 not asked, 1 to move
+    * at its next draw, 2 moved (or sharing the moved resource), -1 refused */
+   uint32_t sweet_air44_id;
+   int sweet_air44_state;
+};
+""")
+    sub_once(am, """struct rwa_texture *
+rwa_texture_create(struct rwa_device *device, const struct rwa_texture_shape *shape,
+                   char *why, size_t why_size)
+{
+""", r"""/* ---- ios-sweet air44: the window server's frame in AFBC (tools/air/patch-air.py air44_mesa) ---- */
+typedef struct __IOSurface *SweetAir44SurfaceRef;
+extern SweetAir44SurfaceRef IOSurfaceLookup(uint32_t csid);
+extern void *IOSurfaceGetBaseAddress(SweetAir44SurfaceRef buffer);
+extern size_t IOSurfaceGetAllocSize(SweetAir44SurfaceRef buffer);
+extern void CFRelease(const void *cf);
+extern void sweet_air_line(const char *text, size_t len);
+extern int sweet_air44_make_private(struct pipe_context *pctx, struct pipe_resource *prsrc, char *why, size_t why_size);
+
+#define SWEET_AIR44_KEPT 8
+#define SWEET_AIR44_LIVE 64
+/* the moved frames, by surface (number, base address and size: a number can come back for another surface); each holds
+ * a reference, so a texture made later over the same surface gets the moved resource and not the old memory */
+static struct {
+   uint32_t id;
+   uintptr_t base;
+   size_t size;
+   struct pipe_resource *res;
+} sweet_air44_kept[SWEET_AIR44_KEPT];
+static struct rwa_texture *sweet_air44_live[SWEET_AIR44_LIVE];   /* textures over big BGRA8 surfaces, alive */
+static pthread_mutex_t sweet_air44_lock = PTHREAD_MUTEX_INITIALIZER;
+static unsigned sweet_air44_moved, sweet_air44_shared, sweet_air44_told;
+
+static void
+sweet_air44_say(const char *fmt, ...)
+{
+   char line[300];
+   va_list ap;
+
+   va_start(ap, fmt);
+   int len = vsnprintf(line, sizeof(line), fmt, ap);
+   va_end(ap);
+   if (len > 0)
+      sweet_air_line(line, MIN2((size_t)len, sizeof(line) - 1));
+}
+
+/* air.args "air_fbafbc=1" or the abtest token "fbafbc" (SWEET_AB_PHASE); "air_fbafbc=0" wins; said once a process */
+__attribute__((visibility("default"))) int sweet_air44_on(void);
+int
+sweet_air44_on(void)
+{
+   static int on = -1;
+
+   if (on < 0) {
+      char text[1024] = "";
+      const char *phase = getenv("SWEET_AB_PHASE");
+      FILE *f = fopen("/var/sweet/air.args", "r");
+      int v;
+
+      if (f != NULL) {
+         size_t n = fread(text, 1, sizeof(text) - 1, f);
+
+         text[n] = '\0';
+         fclose(f);
+      }
+      v = strstr(text, "air_fbafbc=1") != NULL || (phase != NULL && strstr(phase, "fbafbc") != NULL);
+      if (strstr(text, "air_fbafbc=0") != NULL)
+         v = 0;
+      sweet_air44_say("air44: the window server's frame %s (phase %s)",
+                      v ? "moved into AFBC once the panel's shadow samples it" : "in its surface's memory, as before",
+                      phase ? phase : "none");
+      on = v;
+   }
+   return on;
+}
+
+/* the moved frames so far (the plug-in's shots of the panel's shadow start with the first) */
+__attribute__((visibility("default"))) unsigned sweet_air44_count(void);
+unsigned
+sweet_air44_count(void)
+{
+   return sweet_air44_moved;
+}
+
+/* whether surface `id` is a moved frame: its memory is not drawn any more (the plug-in does not clean it after the GPU) */
+__attribute__((visibility("default"))) int sweet_air44_private_surface(uint32_t id);
+int
+sweet_air44_private_surface(uint32_t id)
+{
+   int found = 0;
+
+   if (id == 0 || sweet_air44_moved == 0)
+      return 0;
+   pthread_mutex_lock(&sweet_air44_lock);
+   for (unsigned i = 0; i < SWEET_AIR44_KEPT; i++)
+      found |= sweet_air44_kept[i].id == id;
+   pthread_mutex_unlock(&sweet_air44_lock);
+   return found;
+}
+
+static bool
+sweet_air44_where(uint32_t id, uintptr_t *base, size_t *size)
+{
+   SweetAir44SurfaceRef s = IOSurfaceLookup(id);
+
+   if (s == NULL)
+      return false;
+   *base = (uintptr_t)IOSurfaceGetBaseAddress(s);
+   *size = IOSurfaceGetAllocSize(s);
+   CFRelease(s);
+   return true;
+}
+
+static bool
+sweet_air44_big_bgra(const struct pipe_resource *res)
+{
+   return res != NULL && (res->format == PIPE_FORMAT_B8G8R8A8_UNORM || res->format == PIPE_FORMAT_B8G8R8A8_SRGB) &&
+          res->target == PIPE_TEXTURE_2D && res->width0 >= 256 && res->height0 >= 256;
+}
+
+/* a texture just made over surface `id` (rwa_texture_from_surface, any thread): remembered when big BGRA8, and given the
+ * moved resource when that surface's frame was moved already (same size and format) */
+static void
+sweet_air44_imported(struct rwa_texture *t, int id)
+{
+   if (t == NULL || id <= 0)
+      return;
+   t->sweet_air44_id = (uint32_t)id;
+   if (!sweet_air44_big_bgra(t->res) || !sweet_air44_on())
+      return;
+   pthread_mutex_lock(&sweet_air44_lock);
+   for (unsigned i = 0; i < SWEET_AIR44_KEPT; i++) {
+      uintptr_t base = 0;
+      size_t size = 0;
+
+      if (sweet_air44_kept[i].id == 0)
+         continue;
+      if (!sweet_air44_where(sweet_air44_kept[i].id, &base, &size) || base != sweet_air44_kept[i].base ||
+          size != sweet_air44_kept[i].size) {
+         /* that surface is gone (or its number is another's now): its moved frame goes too */
+         pipe_resource_reference(&sweet_air44_kept[i].res, NULL);
+         sweet_air44_kept[i].id = 0;
+         continue;
+      }
+      if (sweet_air44_kept[i].id != (uint32_t)id)
+         continue;
+      if (sweet_air44_kept[i].res->format == t->res->format && sweet_air44_kept[i].res->width0 == t->res->width0 &&
+          sweet_air44_kept[i].res->height0 == t->res->height0) {
+         pipe_resource_reference(&t->res, sweet_air44_kept[i].res);
+         t->sweet_air44_state = 2;
+         if (sweet_air44_shared++ < 8)
+            sweet_air44_say("air44: a new texture over surface %d gets its moved frame", id);
+      } else if (sweet_air44_told++ < 8) {
+         sweet_air44_say("air44: surface %d asked again as %s %ux%u, unlike its moved frame: over its old memory", id,
+                         util_format_name(t->res->format), t->res->width0, t->res->height0);
+      }
+   }
+   for (unsigned i = 0; i < SWEET_AIR44_LIVE; i++) {
+      if (sweet_air44_live[i] == NULL) {
+         sweet_air44_live[i] = t;
+         break;
+      }
+   }
+   pthread_mutex_unlock(&sweet_air44_lock);
+}
+
+/* rwa_texture_destroy: out of the list */
+static void
+sweet_air44_forget(struct rwa_texture *t)
+{
+   if (t->sweet_air44_id == 0 || !sweet_air44_big_bgra(t->res))
+      return;
+   pthread_mutex_lock(&sweet_air44_lock);
+   for (unsigned i = 0; i < SWEET_AIR44_LIVE; i++) {
+      if (sweet_air44_live[i] == t)
+         sweet_air44_live[i] = NULL;
+   }
+   pthread_mutex_unlock(&sweet_air44_lock);
+}
+
+/* at a draw into `t`, asked to move (state 1): its frame into AFBC, and every other texture over its surface with it */
+static void
+sweet_air44_move(struct pipe_context *pipe, struct rwa_texture *t)
+{
+   char why[200] = "";
+   uintptr_t base = 0;
+   size_t size = 0;
+   const uint64_t t0 = os_time_get_nano();
+
+   t->sweet_air44_state = -1;
+   if (!sweet_air44_where(t->sweet_air44_id, &base, &size)) {
+      sweet_air44_say("air44: surface %u is gone: its texture stays as it was", t->sweet_air44_id);
+      return;
+   }
+   /* every pass so far sent off, those into other textures over this surface as well */
+   pipe->flush(pipe, NULL, 0);
+   if (!sweet_air44_make_private(pipe, t->res, why, sizeof(why))) {
+      sweet_air44_say("air44: surface %u (%ux%u) stays in its own memory: %s", t->sweet_air44_id, t->res->width0,
+                      t->res->height0, why);
+      return;
+   }
+   t->sweet_air44_state = 2;
+
+   unsigned others = 0, slot = 0;
+
+   pthread_mutex_lock(&sweet_air44_lock);
+   for (unsigned i = 0; i < SWEET_AIR44_LIVE; i++) {
+      struct rwa_texture *o = sweet_air44_live[i];
+
+      if (o == NULL || o == t || o->sweet_air44_id != t->sweet_air44_id || o->res == t->res || o->res == NULL ||
+          o->res->format != t->res->format || o->res->width0 != t->res->width0 || o->res->height0 != t->res->height0)
+         continue;
+      pipe_sampler_view_reference(&o->view, NULL);
+      pipe_surface_reference(&o->rt, NULL);
+      for (unsigned l = 0; l < ARRAY_SIZE(o->sweet_rt_level); l++)
+         pipe_surface_reference(&o->sweet_rt_level[l], NULL);
+      pipe_resource_reference(&o->res, t->res);
+      o->sweet_air44_state = 2;
+      others++;
+   }
+   for (unsigned i = 0; i < SWEET_AIR44_KEPT; i++) {
+      if (sweet_air44_kept[i].id == 0 || sweet_air44_kept[i].id == t->sweet_air44_id) {
+         slot = i;
+         break;
+      }
+      slot = (sweet_air44_moved + 1) % SWEET_AIR44_KEPT;
+   }
+   pipe_resource_reference(&sweet_air44_kept[slot].res, t->res);
+   sweet_air44_kept[slot].id = t->sweet_air44_id;
+   sweet_air44_kept[slot].base = base;
+   sweet_air44_kept[slot].size = size;
+   sweet_air44_moved++;
+   pthread_mutex_unlock(&sweet_air44_lock);
+   sweet_air44_say("air44: surface %u (%ux%u %s) now drawn in memory of the GPU's own: %s; %.1f ms with the copy, %u other "
+                   "textures over it moved with it", t->sweet_air44_id, t->res->width0, t->res->height0,
+                   util_format_name(t->res->format), why, (os_time_get_nano() - t0) / 1e6, others);
+}
+
+/* rwa_render_draw, before its framebuffer: the shadow pass names the frames to move; a draw into one moves it */
+static void
+sweet_air44_draw(struct pipe_context *pipe, const struct rwa_draw *draw)
+{
+   static int on = -1;
+   static uint32_t dims[4];   /* panel w, h, presented w, h */
+
+   if (on < 0) {
+      uint32_t v[8];
+      size_t n = sizeof(v);
+
+      on = sweet_air44_on();
+      if (on && (sysctlbyname("sweetmali.fbshadow", v, &n, NULL, 0) != 0 || n < sizeof(v) || v[0] == 0 || v[2] == 0 ||
+                 (v[0] == v[2] && v[1] == v[3]))) {
+         sweet_air44_say("air44: off, the frame is not presented scaled (panel %ux%u, presented %ux%u)",
+                         n >= sizeof(v) ? v[0] : 0, n >= sizeof(v) ? v[1] : 0, n >= sizeof(v) ? v[2] : 0,
+                         n >= sizeof(v) ? v[3] : 0);
+         on = 0;
+      }
+      if (on)
+         memcpy(dims, v, sizeof(dims));
+   }
+   if (!on)
+      return;
+   /* SweetMTLDriver's airhook: one panel-sized target, the presented-size frame sampled */
+   if (draw->color_count == 1 && draw->color[0] != NULL && draw->color[0]->res != NULL &&
+       draw->color[0]->res->width0 == dims[0] && draw->color[0]->res->height0 == dims[1]) {
+      for (unsigned i = 0; i < draw->fragment.texture_count; i++) {
+         struct rwa_texture *t = draw->fragment.textures[i];
+
+         if (t != NULL && t->sweet_air44_state == 0 && t->sweet_air44_id != 0 && sweet_air44_big_bgra(t->res) &&
+             t->res->width0 == dims[2] && t->res->height0 == dims[3]) {
+            t->sweet_air44_state = 1;
+            sweet_air44_say("air44: surface %u (%ux%u) is drawn into the panel's shadow: moved at its next draw",
+                            t->sweet_air44_id, t->res->width0, t->res->height0);
+         }
+      }
+      return;
+   }
+   for (unsigned i = 0; i < draw->color_count; i++) {
+      struct rwa_texture *t = draw->color[i];
+
+      if (t != NULL && t->sweet_air44_state == 1)
+         sweet_air44_move(pipe, t);
+   }
+}
+
+struct rwa_texture *
+rwa_texture_create(struct rwa_device *device, const struct rwa_texture_shape *shape,
+                   char *why, size_t why_size)
+{
+""")
+    sub_once(am, """   const struct rwa_surface_import import = {
+      .id = surface_id, .offset = offset, .row_bytes = row_bytes };
+
+   return texture_of_shape(device, shape, &import, why, why_size);
+}
+""", """   const struct rwa_surface_import import = {
+      .id = surface_id, .offset = offset, .row_bytes = row_bytes };
+
+   struct rwa_texture *sweet_t = texture_of_shape(device, shape, &import, why, why_size);
+
+   sweet_air44_imported(sweet_t, surface_id);   /* ios-sweet air44 */
+   return sweet_t;
+}
+""")
+    sub_once(am, """   if (!texture)
+      return;
+   argbuf_scrub(texture->device, NULL, texture, NULL);
+""", """   if (!texture)
+      return;
+   sweet_air44_forget(texture);   /* ios-sweet air44 */
+   argbuf_scrub(texture->device, NULL, texture, NULL);
+""")
+    sub_once(am, """   struct pipe_surface *surf[PIPE_MAX_COLOR_BUFS] = { 0 };
+   struct pipe_surface *zsurf = NULL;
+""", """   sweet_air44_draw(pipe, draw);   /* ios-sweet air44: before the framebuffer is made of its textures */
+   struct pipe_surface *surf[PIPE_MAX_COLOR_BUFS] = { 0 };
+   struct pipe_surface *zsurf = NULL;
+""")
+    print("patch-air mesa: air44 in (the window server's frame moved into AFBC, while air_fbafbc=1 / token fbafbc)")
+
+
 def air43_plugin(out):
     """air43 (2026-12-20), step 3 (CoreAnimation and the CPU), the plug-in's half: two measures of where CoreAnimation
     waits for a frame before starting the next (air39: about half of the frames in motion are made within 4 ms after
@@ -3486,6 +3880,7 @@ panfrost_emit_frag_shader_meta(struct panfrost_batch *batch)
     air15_mesa_fixes(tree, a, air)
     air38_mesa(tree)
     air42_mesa(tree)
+    air44_mesa(tree)
     print("patch-air mesa: ok")
 
 

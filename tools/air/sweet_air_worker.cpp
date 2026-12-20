@@ -96,6 +96,7 @@
 #include <unistd.h>
 #include <unordered_map>
 #include <vector>
+#include <zlib.h>
 
 extern "C" void *objc_autoreleasePoolPush(void);
 extern "C" void objc_autoreleasePoolPop(void *pool);
@@ -491,6 +492,35 @@ std::atomic<unsigned> g_late_told{0};
 std::atomic<uint64_t> g_made_before{0}, g_made_soon{0}, g_made_later{0};
 std::atomic<uint64_t> g_probes{0}, g_probe_ns{0}, g_unrasterized{0}, g_slow{0}, g_quarantined{0}, g_invalidated{0},
 	g_invalidated_bytes{0};
+std::atomic<uint64_t> g_air44_skipped{0}, g_air44_shots{0};   /* air44: invalidations skipped, shots of the shadow */
+
+/* air44: the library's word on a surface whose frame it moved into AFBC, and how many it moved (section 11 below) */
+int
+air44_private(uint32_t id)
+{
+	static int (*fn)(uint32_t);
+	static std::atomic<int> looked{0};
+
+	if (!looked.load(std::memory_order_acquire)) {
+		fn = (int (*)(uint32_t))dlsym(rwm_air()->handle, "sweet_air44_private_surface");
+		looked.store(1, std::memory_order_release);
+	}
+	return fn != nullptr ? fn(id) : 0;
+}
+
+unsigned
+air44_moved(void)
+{
+	static unsigned (*fn)(void);
+	static std::atomic<int> looked{0};
+
+	if (!looked.load(std::memory_order_acquire)) {
+		fn = (unsigned (*)(void))dlsym(rwm_air()->handle, "sweet_air44_count");
+		looked.store(1, std::memory_order_release);
+	}
+	return fn != nullptr ? fn() : 0;
+}
+
 
 /* with q_lock: a label's number */
 int
@@ -788,6 +818,17 @@ report_maybe(void)
 		  secs, self_coherent() ? "this process (mode 3)" : "the kernel (mode 1)", (unsigned long long)inval,
 		  (unsigned long long)(inval_bytes >> 20), (unsigned long long)probes, probe_wait / 1e6,
 		  (unsigned long long)quarantined, (unsigned long long)unrast, (unsigned long long)slow);
+
+	{	/* air44 */
+		const uint64_t skipped = g_air44_skipped.exchange(0);
+		const unsigned moved = air44_moved();
+
+		if (moved != 0 || skipped != 0) {
+			rwm_print("air44 %.0fs: %u frames moved into AFBC so far; %llu invalidations of their old memory skipped; %llu "
+				  "shots of the panel's shadow\n", secs, moved, (unsigned long long)skipped,
+				  (unsigned long long)g_air44_shots.load());
+		}
+	}
 
 	{
 		const uint64_t frames = g_frames.exchange(0), late = g_frames_late.exchange(0);
@@ -1273,6 +1314,136 @@ frame_done_locked(const record &r, std::string &text)
 	f_prev_done = done;
 }
 
+/*
+ * ---- 11. air44 (2026-12-20): the window server's frame moved into AFBC (patch-air.py air44_mesa). Its surface's own
+ * memory is not drawn any more, so it is not invalidated after the GPU; and the shots come from the panel's shadow,
+ * which is what the kernel shows (SweetMTLDriver's shots read the surface's memory, left at the frame before the move):
+ * /var/tmp/sweetair-shot-<boot>-<pid>-<100+n>.txt, the same text as theirs, 5 s after the first move and then every
+ * 20 s, 8 at most ----
+ */
+static void
+air44_shot_write(uint32_t id, int n)
+{
+	IOSurfaceRef s = IOSurfaceLookup(id);
+
+	if (s == nullptr) {
+		return;
+	}
+	IOSurfaceLock(s, kIOSurfaceLockReadOnly, nullptr);
+
+	const uint8_t *base = (const uint8_t *)IOSurfaceGetBaseAddress(s);
+	const size_t row = IOSurfaceGetBytesPerRow(s), w = IOSurfaceGetWidth(s), h = IOSurfaceGetHeight(s);
+	const size_t ow = w / 4, oh = h / 4;
+	std::vector<uint8_t> px(ow * oh * 4);
+
+	if (base != nullptr && row >= w * 4) {
+		clean_range((uintptr_t)base, row * h);        /* what the GPU wrote, not lines the CPU kept */
+		for (size_t y = 0; y < oh; y++) {
+			for (size_t x = 0; x < ow; x++) {
+				memcpy(&px[(y * ow + x) * 4], base + y * 4 * row + x * 16, 4);
+			}
+		}
+	}
+	IOSurfaceUnlock(s, kIOSurfaceLockReadOnly, nullptr);
+	CFRelease(s);
+
+	uLongf zlen = compressBound((uLong)px.size());
+	std::vector<uint8_t> z(zlen);
+
+	if (compress2(z.data(), &zlen, px.data(), (uLong)px.size(), 6) != Z_OK) {
+		return;
+	}
+
+	static const char table[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+	std::string text;
+
+	text.reserve(zlen * 4 / 3 + zlen / 57 + 8);
+	for (size_t i = 0, col = 0; i < zlen; i += 3) {
+		const uint32_t b = (uint32_t)z[i] << 16 | (i + 1 < zlen ? (uint32_t)z[i + 1] << 8 : 0) | (i + 2 < zlen ? z[i + 2] : 0);
+
+		text += table[b >> 18 & 63];
+		text += table[b >> 12 & 63];
+		text += i + 1 < zlen ? table[b >> 6 & 63] : '=';
+		text += i + 2 < zlen ? table[b & 63] : '=';
+		if ((col += 4) == 76) {
+			text += '\n';
+			col = 0;
+		}
+	}
+
+	char uuid[64] = "", tag[16] = "0", path[160];
+	size_t ulen = sizeof(uuid) - 1;
+
+	if (sysctlbyname("kern.bootsessionuuid", uuid, &ulen, nullptr, 0) == 0 && uuid[0] != 0) {
+		snprintf(tag, sizeof(tag), "%.8s", uuid);
+	}
+	snprintf(path, sizeof(path), "/var/tmp/sweetair-shot-%s-%d-%d.txt", tag, getpid(), n);
+
+	FILE *f = fopen(path, "w");
+
+	if (f == nullptr) {
+		return;
+	}
+	fprintf(f, "sweetshot-air %d: %s pid %d, surface %u %zux%zu (row %zu), one pixel in 4 (%zux%zu kept); BGRA rows top down, "
+		   "zlib, %lu bytes, base64:\n%s\n", n, getprogname(), getpid(), id, w, h, row, ow, oh, (unsigned long)zlen,
+		text.c_str());
+	fclose(f);
+	chmod(path, 0666);
+	g_air44_shots++;
+}
+
+static void
+air44_shot(const uint32_t *drawn, unsigned ndrawn)
+{
+	static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+	static uint64_t first_ns, last_ns;
+	static uint32_t panel[2];
+	static int shots;
+
+	if (ndrawn == 0 || air44_moved() == 0) {
+		return;
+	}
+
+	const uint64_t now = now_ns();
+	uint32_t id = 0;
+	int n = -1;
+
+	pthread_mutex_lock(&lock);
+	if (panel[0] == 0) {
+		uint32_t v[8];
+		size_t len = sizeof(v);
+
+		if (sysctlbyname("sweetmali.fbshadow", v, &len, nullptr, 0) == 0 && len >= sizeof(v)) {
+			panel[0] = v[0];
+			panel[1] = v[1];
+		}
+	}
+	if (first_ns == 0) {
+		first_ns = now;
+	}
+	if (panel[0] != 0 && shots < 8 && now - first_ns >= 5000000000ull && (last_ns == 0 || now - last_ns >= 20000000000ull)) {
+		for (unsigned i = 0; i < ndrawn && id == 0; i++) {
+			IOSurfaceRef s = IOSurfaceLookup(drawn[i]);
+
+			if (s != nullptr) {
+				if (IOSurfaceGetWidth(s) == panel[0] && IOSurfaceGetHeight(s) == panel[1] &&
+				    IOSurfaceGetPixelFormat(s) == 0x42475241u) {
+					id = drawn[i];
+				}
+				CFRelease(s);
+			}
+		}
+		if (id != 0) {
+			last_ns = now;
+			n = 100 + shots++;
+		}
+	}
+	pthread_mutex_unlock(&lock);
+	if (id != 0) {
+		air44_shot_write(id, n);
+	}
+}
+
 /* the GPU done with the buffer (their rwm_command_wait_completed, once): its own targets invalidated (mode 3) */
 extern "C" void
 sweet_air_completed(struct rwm_command *cmd)
@@ -1328,6 +1499,11 @@ sweet_air_completed(struct rwm_command *cmd)
 		write_hang(hang_text);
 	}
 	for (unsigned i = 0; i < ndrawn; i++) {
+		if (air44_private(drawn[i])) {     /* air44: its frame is drawn elsewhere now, nothing writes this memory */
+			g_air44_skipped++;
+			continue;
+		}
+
 		IOSurfaceRef s = IOSurfaceLookup(drawn[i]);
 
 		if (s != nullptr) {
@@ -1342,6 +1518,7 @@ sweet_air_completed(struct rwm_command *cmd)
 			CFRelease(s);
 		}
 	}
+	air44_shot(drawn, ndrawn);
 }
 
 /* -getBytes: on a texture that lies over a surface (mode 3): the processor's lines of it invalidated first */
