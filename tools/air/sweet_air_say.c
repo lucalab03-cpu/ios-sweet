@@ -12,25 +12,48 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
+#include <sys/time.h>
 #include <sys/types.h>
 #include <unistd.h>
 
 #define SWEET_AIR_LOG "/var/tmp/sweetair.log"
 #define SWEET_AIR_ARGS "/var/sweet/air.args"
 #define SWEET_AIR_LOG_MAX (16 << 20)
+/* air41: the log of the boots before this one (one file, replaced each boot; not "sweet...", so not fetched) */
+#define SWEET_AIR_LOG_PREV "/var/tmp/air-prev.log"
 
 int sweet_air_sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *newp, size_t newlen);
 void sweet_air_line(const char *text, size_t len);
 
+/* air41 (2026-12-20): a new log each boot. Until now the file only grew and stopped at 16 MB ("log full"), and the
+ * fetch, which keeps the last 1 MB of a file, showed the same old lines boot after boot (fetch63-67: nothing of their
+ * own boot). The first line a process writes checks the file: written before this boot (kern.boottime), it becomes
+ * air-prev.log and this boot starts an empty one. rename() is atomic; a second process finds the new, fresh file. */
+static void new_log_each_boot(void)
+{
+	struct timeval boot;
+	size_t n = sizeof(boot);
+	struct stat st;
+
+	if (sysctlbyname("kern.boottime", &boot, &n, NULL, 0) != 0 || n != sizeof(boot) || boot.tv_sec <= 0)
+		return;
+	if (stat(SWEET_AIR_LOG, &st) == 0 && st.st_mtime < boot.tv_sec)
+		rename(SWEET_AIR_LOG, SWEET_AIR_LOG_PREV);
+}
+
 /* one line into the log (also used by rwm_print in sweet_air_log.c) */
 void sweet_air_line(const char *text, size_t len)
 {
-	static int full;
+	static int full, checked;
 	char buf[1024];
 	int fd, n;
 
 	if (full)
 		return;
+	if (!checked) {
+		checked = 1;
+		new_log_each_boot();
+	}
 	while (len > 0 && (text[len - 1] == '\n' || text[len - 1] == '\0'))
 		len--;
 	n = snprintf(buf, sizeof(buf), "[%s %d] %.*s\n", getprogname(), getpid(), (int)(len > 900 ? 900 : len), text);

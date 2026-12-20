@@ -557,3 +557,11 @@ how it draws masks and backdrops without one, and what of that air gets wrong, i
 NO since metal7 without this breakage). `air35_plugin` stays in patch-air.py but is no longer called: HakiosMetalDevice
 has no `-supportsMemorylessRenderTargets` again, as up to round 57. The scratch target's write-back (~1.5 ms a
 full-screen pass) comes back with it; cutting it is to be done another way (e.g. not writing it back).
+
+## air41 (2026-12-20): a new sweetair.log each boot
+
+/var/tmp/sweetair.log only grew and stopped at 16 MB ("[sweetair] log full (16 MB): nothing more is written"); the
+fetch keeps the last 1 MB of a file, so fetch63-67 showed the same old lines (backboardd pids 55/211/290/291) and none
+of their own boot. `sweet_air_say.c`: the first line a process writes checks the file's mtime against kern.boottime;
+a file from before this boot is renamed /var/tmp/air-prev.log (replaced each boot, not fetched) and the boot starts an
+empty log.

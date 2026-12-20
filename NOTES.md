@@ -5048,3 +5048,15 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
 - Built: air-ios 50617797651 (ab59749; job log lists air18/19/22/37/38, no air35), drop-metal 50618083588 -> drop-air45
   (sha256:40ac46af..., 12682962 bytes; root.cmd without sweetdu/sweetgrow/sweetrecent). Round 67 = payload-metal35 +
   drop-air45. Comparison picture (shots of rounds 56, 58, 66) in the project files, giro66/confronto-schermate.png.
+
+### 2026-12-20 11:40 — round 67 observed (payload-metal35 + drop-air45, air35 off): everything drawn again; air41
+- Luca's photos and air's own shots (fetch67: pids 208 and 303, i.e. before and after the abtest restart of
+  backboardd): lock-screen clock, dock material, "Search" pill, round badge, rounded widget, blurred App Library
+  folders, wallpaper and icons after the restart. Settings > About: capacity 26 GB, 9.52 GB free. The breakage of
+  rounds 58-66 was air35 alone. New daily base: payload-metal35 + drop-air45.
+- GPU (kernel slow-chain lines, >1 ms on slot 0, whole boot, so a rough comparison): round 56 (823 MHz, no air35)
+  median 2.19 ms, 24 % over 5 ms; round 58/66 (air35) 1.53/1.55 ms, 4-5 %; round 67 1.70 ms, 14 %. The scratch target
+  costs again, as expected; less than round 56 (900 MHz now).
+- The air10 late-frame lines could not be read: /var/tmp/sweetair.log had reached its 16 MB stop ("log full") some
+  rounds ago and the fetch shows its last 1 MB, the same old lines every time (also why fetch58 vs fetch63 looked
+  alike). air41 (tools/air/README.md): a new log each boot, the previous one kept as /var/tmp/air-prev.log.
