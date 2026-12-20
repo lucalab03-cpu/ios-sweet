@@ -40,6 +40,10 @@ on:
         description: "mtltest runs at every boot: empty = none (air3), metal2 = mtltest, all = mtltest, mtltest-air, mtltest-airqc"
         required: false
         default: ''
+      rootcmd:
+        description: "extra root.cmd lines at the end, ';'-separated (round 62: run /usr/local/bin/sweetgrow --grow)"
+        required: false
+        default: ''
 jobs:
   drop:
     runs-on: ubuntu-latest
@@ -79,6 +83,7 @@ jobs:
           PANVK_RUN: ${{ inputs.panvk_run }}
           ABTEST: ${{ inputs.abtest }}
           ALLOW: ${{ inputs.allow }}
+          ROOTCMD: ${{ inputs.rootcmd }}
         run: |
           set -e
           D=out/$NAME
@@ -139,6 +144,10 @@ jobs:
             # round 60: what fills the iOS volume (tools/sweetdu, read only; /var/tmp/sweetdu.log)
             if [ -f "$D/usr/local/bin/sweetdu" ]; then printf 'run /usr/local/bin/sweetdu\n' >> "$D/var/sweet/root.cmd"; fi
             echo "air.allow:"; cat "$D/var/sweet/air.allow"
+          fi
+          # round 62: extra lines asked for by hand (e.g. "run /usr/local/bin/sweetgrow --grow", Luca's OK 20/12 10:15)
+          if [ -n "$ROOTCMD" ]; then
+            echo "$ROOTCMD" | tr ';' '\n' | sed 's/^ *//; s/ *$//' | grep -v '^$' >> "$D/var/sweet/root.cmd"
           fi
           cat "$D/var/sweet/root.cmd"
           find "$D" -type f -exec ls -l {} \;
