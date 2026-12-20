@@ -470,6 +470,8 @@ struct record {
 	int labels[32];
 	int fresh[32];
 	uint32_t drawn[8];
+	uint32_t shown[4];              /* air44: the display's surfaces (and shadows) it draws into */
+	unsigned nshown;
 	pass passes[16];
 	const void *last_target;
 	bool frame;                     /* air10: draws into a surface the display shows */
@@ -492,22 +494,9 @@ std::atomic<unsigned> g_late_told{0};
 std::atomic<uint64_t> g_made_before{0}, g_made_soon{0}, g_made_later{0};
 std::atomic<uint64_t> g_probes{0}, g_probe_ns{0}, g_unrasterized{0}, g_slow{0}, g_quarantined{0}, g_invalidated{0},
 	g_invalidated_bytes{0};
-std::atomic<uint64_t> g_air44_skipped{0}, g_air44_shots{0};   /* air44: invalidations skipped, shots of the shadow */
+std::atomic<uint64_t> g_air44_shots{0};   /* air44: shots of the shadow */
 
-/* air44: the library's word on a surface whose frame it moved into AFBC, and how many it moved (section 11 below) */
-int
-air44_private(uint32_t id)
-{
-	static int (*fn)(uint32_t);
-	static std::atomic<int> looked{0};
-
-	if (!looked.load(std::memory_order_acquire)) {
-		fn = (int (*)(uint32_t))dlsym(rwm_air()->handle, "sweet_air44_private_surface");
-		looked.store(1, std::memory_order_release);
-	}
-	return fn != nullptr ? fn(id) : 0;
-}
-
+/* air44: how many frames the library moved into AFBC (section 11 below) */
 unsigned
 air44_moved(void)
 {
@@ -820,12 +809,10 @@ report_maybe(void)
 		  (unsigned long long)quarantined, (unsigned long long)unrast, (unsigned long long)slow);
 
 	{	/* air44 */
-		const uint64_t skipped = g_air44_skipped.exchange(0);
 		const unsigned moved = air44_moved();
 
-		if (moved != 0 || skipped != 0) {
-			rwm_print("air44 %.0fs: %u frames moved into AFBC so far; %llu invalidations of their old memory skipped; %llu "
-				  "shots of the panel's shadow\n", secs, moved, (unsigned long long)skipped,
+		if (moved != 0) {
+			rwm_print("air44 %.0fs: %u frames moved into AFBC so far; %llu shots of the panel's shadow\n", secs, moved,
 				  (unsigned long long)g_air44_shots.load());
 		}
 	}
@@ -1006,9 +993,9 @@ sweet_air_commit(struct rwm_command *cmd, struct rwm_work *const *works, unsigne
 	}
 
 	const uint64_t from = now_ns();
-	uint32_t ids[64], drawn[8];
+	uint32_t ids[64], drawn[8], shown[4];
 	range ranges[64];
-	unsigned nids = 0, nranges = 0, ndrawn = 0;
+	unsigned nids = 0, nranges = 0, ndrawn = 0, nshown = 0;
 	uint64_t total = 0;
 	bool over = false, frame = false;
 
@@ -1044,6 +1031,9 @@ sweet_air_commit(struct rwm_command *cmd, struct rwm_work *const *works, unsigne
 				c_left++;
 				c_left_bytes += size;
 				frame |= target;        /* air10 */
+				if (target && nshown < 4) {
+					shown[nshown++] = id;   /* air44 */
+				}
 			} else {
 				c_first += first ? 1 : 0;
 				if (mode != 0) {
@@ -1104,6 +1094,8 @@ sweet_air_commit(struct rwm_command *cmd, struct rwm_work *const *works, unsigne
 	r->frame = frame;
 	r->ndrawn = self_coherent() ? ndrawn : 0;
 	memcpy(r->drawn, drawn, sizeof(uint32_t) * r->ndrawn);
+	r->nshown = nshown;
+	memcpy(r->shown, shown, sizeof(uint32_t) * nshown);
 	for (unsigned n = 0; n < count; n++) {
 		struct rwm_work *w = works[n];
 		const void *target = w->kind == RWM_WORK_DRAW && w->target_count ? (const void *)w->targets[0] : nullptr;
@@ -1315,9 +1307,9 @@ frame_done_locked(const record &r, std::string &text)
 }
 
 /*
- * ---- 11. air44 (2026-12-20): the window server's frame moved into AFBC (patch-air.py air44_mesa). Its surface's own
- * memory is not drawn any more, so it is not invalidated after the GPU; and the shots come from the panel's shadow,
- * which is what the kernel shows (SweetMTLDriver's shots read the surface's memory, left at the frame before the move):
+ * ---- 11. air44 (2026-12-20): the window server's frame moved into AFBC (patch-air.py air44_mesa). The shots come from
+ * the panel's shadow, which is what the kernel shows (round 73: taken from the buffer's display surfaces, which are not
+ * in its invalidated list) (SweetMTLDriver's shots read the surface's memory, left at the frame before the move):
  * /var/tmp/sweetair-shot-<boot>-<pid>-<100+n>.txt, the same text as theirs, 5 s after the first move and then every
  * 20 s, 8 at most ----
  */
@@ -1450,8 +1442,8 @@ sweet_air_completed(struct rwm_command *cmd)
 {
 	static unsigned told, hangs;
 	std::string hang_text, late_text;
-	uint32_t drawn[8];
-	unsigned ndrawn = 0;
+	uint32_t drawn[8], shown[4];
+	unsigned ndrawn = 0, nshown = 0;
 
 	pthread_mutex_lock(&q_lock);
 
@@ -1465,6 +1457,8 @@ sweet_air_completed(struct rwm_command *cmd)
 
 		ndrawn = r->ndrawn;
 		memcpy(drawn, r->drawn, sizeof(uint32_t) * ndrawn);
+		nshown = r->nshown;
+		memcpy(shown, r->shown, sizeof(uint32_t) * nshown);
 		if (took > probe_ns) {
 			g_slow++;
 			if (++told <= 12) {
@@ -1499,11 +1493,6 @@ sweet_air_completed(struct rwm_command *cmd)
 		write_hang(hang_text);
 	}
 	for (unsigned i = 0; i < ndrawn; i++) {
-		if (air44_private(drawn[i])) {     /* air44: its frame is drawn elsewhere now, nothing writes this memory */
-			g_air44_skipped++;
-			continue;
-		}
-
 		IOSurfaceRef s = IOSurfaceLookup(drawn[i]);
 
 		if (s != nullptr) {
@@ -1518,7 +1507,7 @@ sweet_air_completed(struct rwm_command *cmd)
 			CFRelease(s);
 		}
 	}
-	air44_shot(drawn, ndrawn);
+	air44_shot(shown, nshown);   /* air44: the display's surfaces are not in drawn (the kernel cleans them) */
 }
 
 /* -getBytes: on a texture that lies over a surface (mode 3): the processor's lines of it invalidated first */

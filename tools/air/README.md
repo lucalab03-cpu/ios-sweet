@@ -638,11 +638,19 @@ nobody but the GPU reads that frame's memory: SweetMTLDriver's airhook scales it
    resource). Every other texture over the same surface, made before or after, gets the same moved resource. Lines:
    "air44: surface N (750x1670) is drawn into the panel's shadow", "... now drawn in memory of the GPU's own: AFBC
    modifier ...; X ms with the copy". The chain tags of those passes become `rtApw`.
-2. Worker (sweet_air_worker.cpp section 11): a moved surface's old memory is not invalidated after the GPU any more,
-   and the shots come from the shadow (what the panel shows): `/var/tmp/sweetair-shot-<boot>-<pid>-<100+n>.txt`, 5 s
-   after the first move and then every 20 s. SweetMTLDriver's own shots (n 0-7) read the moved surface's old memory and
+2. Worker (sweet_air_worker.cpp section 11): the shots come from the shadow (what the panel shows):
+   `/var/tmp/sweetair-shot-<boot>-<pid>-<100+n>.txt`, 5 s after the first move and then every 20 s (round 73 took none:
+   the display's surfaces are left to the kernel and were not in the buffer's invalidated list the shot looked in; now
+   the record keeps them apart). SweetMTLDriver's own shots (n 0-7) read the moved surface's old memory and
    stay at the frame before the move in such a process. "air44 10s: ..." lines.
 3. Off unless air.args `air_fbafbc=1` or the abtest token `fbafbc` (`air_fbafbc=0` wins), and only when presented
    scaled (panel != presented in sweetmali.fbshadow). Sources: Arm, AFBC ("up to 50 %" less bandwidth) and the Vulkan
    best-practice AFBC sample (-33 % write bandwidth measured); Mesa "panfrost: add resource modifier conversion"
    (mesa-commit, January 2021).
+
+Round 73 (drop-air50, air+fetch73 / log-area73): both frame surfaces moved (3.0-3.1 ms each, AFBC 0x800000000000351,
+tiled headers, YTR, 5460 KB), chain tags `rtApw` for 750x1670, 0 faults and 0 resets. No clear gain: GPU per 256 chains
+median 137 -> 129 ms, but in the replay windows the fragment chains over 1 ms took ~10 % more in all (~300 -> ~330 ms
+every 10 s, >5 ms 23 -> 30), and late frames stayed 5-9 % (the first window after the restart 30 %, 54 GPU-caused, the
+restart's own heavy frames). So the framebuffer passes are not limited by memory traffic: the GPU time is in the
+shading. air44 stays off.
