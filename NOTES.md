@@ -5003,3 +5003,16 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   squares are still there. No PosterBoard crash this boot; assetsd crash loop (old), tccd SIGBUS once. Outside: iOS 16
   users saw the Home Screen wallpaper go black with low storage (discussions.apple.com/thread/254554048,
   talk.tidbits.com/t/iphone-wallpaper-goes-black-with-ios-16-1-1/20744): wallpaper caches are purgeable there too.
+- 10:50 round 65 (drop-air42 listing, air+fetch65): /private/var/mobile/Library/Caches/com.apple.PosterBoard holds only
+  an empty com.apple.metalfe (26/11); no poster snapshot anywhere under mobile/Library (sweetfind "napshot": only
+  chrono widget snapshots and SplashBoard dirs); PRBPosterExtensionDataStore/59 has the extensions' descriptors
+  (gallery) but no "poster"-named file under configurations (the 26/11 backup had one; deeper files are past
+  sweetfind's 8 levels, so not proof). lsd IconsCache directory exists. SpringBoard dir: IconState.plist,
+  RecentAppLayouts, no cpbitmap.
+- Photos compared: 19/12 09:36 (good) default iOS 16 wallpaper, Photos widget with round corners; 20/12 09:14 home and
+  lock screen wallpaper also drawn fine (so the wallpaper itself was there at boot), but widget, App Library folders
+  and the Messages badge square, badge without its number, lock-screen time missing. So two problems: (1) icons and
+  wallpaper lost after SpringBoard's restart = purged caches not made again (PosterBoard snapshots); (2) corner masks,
+  vibrant text, badge text = live rendering (CA corner-clip pipelines, label ...Ccl_Icir; vibrancy plus-darker/vcm),
+  present at boot and not cache-related; corners were already flaky on 19/12 morning. Asked Luca which parts remain
+  now with 9 GB free.
