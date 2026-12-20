@@ -5045,3 +5045,6 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   drop-metal: sweetdu no longer at every boot (rootcmd "run /usr/local/bin/sweetdu" when wanted).
 - Next: drop-air45 (air40) with payload-metal35, abtest "150 air;0 air;replay 45 10" (phase 2 = after a backboardd
   restart). Check the shots and Luca's eyes; then GPU numbers against round 57 (the scratch's write-back comes back).
+- Built: air-ios 50617797651 (ab59749; job log lists air18/19/22/37/38, no air35), drop-metal 50618083588 -> drop-air45
+  (sha256:40ac46af..., 12682962 bytes; root.cmd without sweetdu/sweetgrow/sweetrecent). Round 67 = payload-metal35 +
+  drop-air45. Comparison picture (shots of rounds 56, 58, 66) in the project files, giro66/confronto-schermate.png.
