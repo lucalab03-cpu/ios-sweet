@@ -5146,3 +5146,19 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
 - Fetch taken ~1 min after the UI: only 4 air10 windows (21 % warm-up, 16, 13 % with 24 GPU-caused, 7 %), too few to
   compare with round 68. Kept display thread (pid 55 thread 2313) runnable 60-427 ms every 10 s, more than in round
   68: air43 (drop-air48) aims at exactly that. Daily base now payload-metal36-750sb.
+
+### 2026-12-20 15:25 — round 70 result: air42 works but saves nothing measurable (drop-air47, air+fetch70 / log-area70)
+- Phases as planned: pid 206 "1-air+discard" (air42 on), pid 302 "2-air" (off). CoreAnimation asks memoryless for its
+  750x1670 scratch (and 776x24, 555x290, 128x64), all BGRA8 1 sample. Phase 1: ~2,600 batches per 10 s left their
+  memoryless target unwritten, 0 needed the "keep one" rule; phase 2 wrote back the same ~2,700 per 10 s.
+- Safe: 0 faults and 0 resets in all 942 "256 chains" lines; shots of phase 1 (6) as whole as phase 2 (5): lock
+  clock, dock material, Search pill, badge, widget. The black Photos widget in 206-0 is the start of the Photos app
+  launch zoom (206-1), not a missing material.
+- No gain: GPU per 256 chains median 136 ms (phase 1) vs 128 ms (phase 2); kernel slow chains median 1.68 vs 1.71 ms,
+  >5 ms 22 vs 20 %; replay windows late 6/11/10/6 % vs 6/6/7/9 %. Why: the scratch target is AFBC (chain tags "Acw":
+  AFBC, cleared, written) and mostly the clear colour, so its compressed write-back is small. air35's 30 % in round
+  58 was CoreAnimation not drawing masks/backdrops (air40), not this write-back. air42 stays in the tree, off by
+  default (air_discard=1 / token "discard").
+- Where the GPU time is: the chain sample (phase 2, 9 s) has 1296 "rtLpw,Acw" + 448 "rtLpw" passes = the LINEAR
+  IOSurface framebuffer preloaded and written back whole at every pass into it (memory: ~1.5 ms each). That is the next
+  GPU lever (AFBC or tiled framebuffer with the presenter reading it, or fewer re-entries), a bigger job for later.
