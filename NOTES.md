@@ -5016,3 +5016,9 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   vibrant text, badge text = live rendering (CA corner-clip pipelines, label ...Ccl_Icir; vibrancy plus-darker/vcm),
   present at boot and not cache-related; corners were already flaky on 19/12 morning. Asked Luca which parts remain
   now with 9 GB free.
+- 10:52 Luca (drop-air42 boot): icons and wallpaper still go after SpringBoard's restart, corners/clock/badges still
+  wrong. tools/sweetrecent (326edff, fork 5002808): lists files/dirs on / whose mtime or ctime is in a window (skips
+  /private/var/tmp, db/diagnostics, db/uuidtext, vm), oldest first; directories show where entries were removed.
+  drop-air44 = drop-metal 50616587314 (air-ios 50616288362, digest 23fe1d21): sweetrecent 19/12 11:00 -> 20/12 09:00
+  UTC (1797678000..1797757200) into /var/tmp/sweetrecent44.txt, plus sweetroot cat of com.apple.Accessibility,
+  UIKit, springboard and backboardd prefs (mobile). (drop-air43 = same without the fork, not handed out.)
