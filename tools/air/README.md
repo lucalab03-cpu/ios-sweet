@@ -704,3 +704,23 @@ read it, so air47 adds two read-only things:
 
 Outbox: the dumps sort before `sweetair-known.txt` and `sweetair.log`, so they are kept; up to ~3.8 MB more pushes out
 the same amount at the tail, which is the stale `sweetshot-NN` files (6.5 MB in fetch74).
+
+## air48, air49 and air50 (2026-12-20): the visual defects left (Luca's choice after round 75)
+
+Round 75 showed the layer shader already tight and the GPU near the chip's pixel rate, so the GPU work turns to what is
+drawn wrong.
+
+- **air48** (plug-in, their metal/import.cpp + texture.cpp): an A8 surface ('A008', MTLPixelFormatA8Unorm 1) that a
+  shader reads is copied into the library's own A8 texture, as their copy-in road (24/10) does for formats 80, 81, 70,
+  30 and 10. Round 75 refused a 750x1670 'A008' surface ~60-120 times ("no drawable: pixel format 1 ...", printed at
+  powers of two) while the wallpaper gallery was open, and QuartzCore got no texture at all: in place it cannot work,
+  750-byte rows are not 64-byte aligned, which Panfrost requires for linear imports on v7
+  (src/panfrost/lib/pan_layout.c, format_minimum_alignment / pan_image_layout_init).
+- **air49** (worker): the top 100 rows of the window server's frame at full size, `sweetair-shot-<boot>-<pid>-<200+n>.txt`
+  (shot2png.py reads them), 10 s after the first frame and every 30 s, 6 at most: the status bar's battery, whose
+  second white bolt (Luca 19/12) is too small to read in the one-in-4 shots.
+- **air50** (Mesa, pan_cmdstream.c before each direct draw): a ring of the last 24 draws (CoreAnimation label, pass
+  target and size, batch, what the fragment shader writes and reads, both targets' blend func/src/dst factors and write
+  mask, vertices, scissor, viewport). The first draw whose label has "Bdot" (destination-out, rgb 0/5), and up to 4 a
+  process, writes the ring and the 12 draws that follow as "air50:" lines: how QuartzCore builds the charging bolt's
+  knock-out (into its second colour target, "A2S1", read back by framebuffer fetch, "M1").

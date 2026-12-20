@@ -5320,3 +5320,13 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   lr 0x1a3983ffc. Seen only in measuring phases (passtime, shaderdump: both slow the driver), never with drop-air49.
 - Next: Luca chooses (card) between the remaining visual defects, the 750->720 scale on the display hardware, or
   moving on to CPU/hardware.
+
+### 2026-12-20 20:00 — Luca: "Difetti visivi rimasti"; air48 + air49 + air50, drop-air53
+- Decision card (19:13 UTC): GPU performance is near the chip's limit, so the GPU phase ends with the visual defects
+  (square corners in animations, double battery bolt, grainy icons, black app-switcher previews), not the 750->720
+  hardware scaler nor moving on.
+- Round 75 evidence: the double bolt is still in the shots (green battery, white bolt inside, a second white bolt over
+  the tip); the wallpaper gallery shot (330-6) shows empty poster tiles while the log refuses a 750x1670 A8 surface.
+- air48 = A8 surfaces copied in; air49 = full-size status bar crops; air50 = draw log around destination-out draws
+  (tools/air/README.md). Next round reads: air49 crops (shot2png), air50 lines, whether "no drawable: pixel format 1"
+  is gone and the wallpaper gallery tiles show.

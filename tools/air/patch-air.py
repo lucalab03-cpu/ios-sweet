@@ -2455,6 +2455,115 @@ sweet_air47_dump_on(void)
     print("patch-air mesa: air47 in ('air47: LABEL uses bin' lines; shader dumps while air_shaderdump=1 / token shaderdump)")
 
 
+def air48_plugin(out):
+    """air48 (2026-12-20): an A8 surface ('A008', MTLPixelFormatA8Unorm 1) read by a shader is copied in, as their 24/10
+    road does for 80, 81, 70, 30 and 10. Round 75 (fetch75, pid 330): "!rwm surface texture: format 1, surface 'A008'
+    750x1670 ... usage 0x1" and ~60-120 "no drawable: pixel format 1 ..." refusals (printed at powers of two) while the
+    wallpaper gallery was open, whose shot shows its poster tiles empty: the import cannot lay A8 over the surface in
+    place (750-byte rows, not a multiple of 64: Panfrost's pan_image_layout_init rejects linear imports with a row
+    stride not 64-byte aligned on v7, src/panfrost/lib/pan_layout.c format_minimum_alignment), so QuartzCore got no
+    texture at all. Copied in, it is the library's own A8 texture (air's format table: PIPE_FORMAT_A8_UNORM), refreshed
+    whenever the surface's seed moves, one byte a texel."""
+    metal = os.path.join(out, 'metal')
+    imp = os.path.join(metal, 'import.cpp')
+    sub_once(imp, "\t     shape.pixel_format == 30 || shape.pixel_format == 10) && air->texture_create != nullptr &&\n",
+             "\t     shape.pixel_format == 30 || shape.pixel_format == 10 ||\n"
+             "\t     shape.pixel_format == 1 /* ios-sweet air48: A8 */) && air->texture_create != nullptr &&\n")
+    tx = os.path.join(metal, 'texture.cpp')
+    sub_once(tx, "\tcase 10:\n\t\treturn 1;\n", "\tcase 10:\n\tcase 1:         /* ios-sweet air48: A8Unorm, one byte a texel */\n\t\treturn 1;\n")
+    sub_once(tx, '"a surface is copied into formats 80, 81, 70, 30 and 10, not %u"',
+             '"a surface is copied into formats 80, 81, 70, 30, 10 and 1, not %u"')
+    print("patch-air plugin: air48 in (A8 surfaces copied in)")
+
+
+def air50_mesa(tree):
+    """air50 (2026-12-20): the draws around a destination-out draw, for the battery's double bolt (Luca 19/12: a second,
+    bigger all-white bolt right of the battery; still in round 75's shots). The charging bolt's knock-out is drawn with
+    QuartzCore's destination-out pipelines ("Bdot": rgb 0/5 = zero, one minus source alpha), mostly into its second
+    colour target ("A2S1": writes 0x2), which a later draw reads back by framebuffer fetch ("M1", reads 0x2). Before
+    each direct draw a ring keeps the last 24 (label, pass target, what the shader writes and reads, each of the first
+    two targets' blend and write mask, vertices, scissor, viewport); the first time a draw's label has "Bdot", and
+    again for up to 4 such draws a process, the ring is written out with the 12 draws that follow: "air50:" lines."""
+    cs = os.path.join(tree, 'src/gallium/drivers/panfrost/pan_cmdstream.c')
+    sub_once(cs, '#include "util/u_viewport.h"\n', '#include "util/u_viewport.h"\n#include <math.h>   /* ios-sweet air50 */\n#include <string.h>\n')
+    sub_once(cs, "   JOBX(launch_draw)(batch, info, drawid_offset, draw, vertex_count);\n",
+             r"""   {  /* ios-sweet air50: the draws around a destination-out one */
+      extern const char *sweet_air19_current_label;
+      extern void sweet_air_line(const char *text, size_t len);
+      static simple_mtx_t lock50 = SIMPLE_MTX_INITIALIZER;
+      static char ring[24][300];
+      static unsigned head50, dumps50, after50, seq50;
+      const char *label50 = sweet_air19_current_label ? sweet_air19_current_label : "(unnamed)";
+      const struct pipe_framebuffer_state *pfb = &ctx->pipe_framebuffer;
+      const struct pipe_blend_state *bs = ctx->blend ? &ctx->blend->base : NULL;
+      const struct pipe_scissor_state *sc = &ctx->scissor;
+      const struct pipe_viewport_state *vp = &ctx->pipe_viewport;
+      struct panfrost_compiled_shader *fs50 = ctx->prog[PIPE_SHADER_FRAGMENT];
+      char rt[2][48];
+      char line[300];
+
+      for (unsigned i = 0; i < 2; i++) {
+         const struct pipe_rt_blend_state *b = bs ? &bs->rt[bs->independent_blend_enable ? i : 0] : NULL;
+         if (b)
+            snprintf(rt[i], sizeof(rt[i]), "%s%u/%u/%u a%u/%u/%u m%x", b->blend_enable ? "on " : "off ",
+                     (unsigned)b->rgb_func, (unsigned)b->rgb_src_factor, (unsigned)b->rgb_dst_factor,
+                     (unsigned)b->alpha_func, (unsigned)b->alpha_src_factor, (unsigned)b->alpha_dst_factor,
+                     (unsigned)b->colormask);
+         else
+            snprintf(rt[i], sizeof(rt[i]), "-");
+      }
+      const float vx0 = vp->translate[0] - fabsf(vp->scale[0]), vx1 = vp->translate[0] + fabsf(vp->scale[0]);
+      const float vy0 = vp->translate[1] - fabsf(vp->scale[1]), vy1 = vp->translate[1] + fabsf(vp->scale[1]);
+      int n = snprintf(line, sizeof(line),
+                       "%s fb %ux%u (%p) batch %p, fs writes 0x%x reads 0x%x, rt0 [%s] rt1 [%s], %u vertices x%u, "
+                       "scissor %s%u,%u-%u,%u, viewport %.0f,%.0f-%.0f,%.0f",
+                       label50, (unsigned)pfb->width, (unsigned)pfb->height,
+                       pfb->nr_cbufs > 0 && pfb->cbufs[0] ? (void *)pfb->cbufs[0]->texture : NULL, (void *)batch,
+                       fs50 ? (unsigned)fs50->info.fs.outputs_written : 0,
+                       fs50 ? (unsigned)fs50->info.fs.outputs_read : 0, rt[0], rt[1], (unsigned)draw->count,
+                       (unsigned)info->instance_count, ctx->rasterizer && ctx->rasterizer->base.scissor ? "" : "off ",
+                       (unsigned)sc->minx, (unsigned)sc->miny, (unsigned)sc->maxx, (unsigned)sc->maxy, vx0, vy0, vx1,
+                       vy1);
+
+      simple_mtx_lock(&lock50);
+      seq50++;
+      if (n > 0) {
+         if (after50 > 0) {
+            char out[340];
+            int m = snprintf(out, sizeof(out), "air50: +%u %s", seq50, line);
+            after50--;
+            if (m > 0)
+               sweet_air_line(out, (size_t)MIN2(m, (int)sizeof(out) - 1));
+         } else if (dumps50 < 4 && strstr(label50, "Bdot") != NULL) {
+            dumps50++;
+            char out[340];
+            int m = snprintf(out, sizeof(out), "air50: destination-out draw %u (%u of 4 this process), the 24 before:",
+                             seq50, dumps50);
+            if (m > 0)
+               sweet_air_line(out, (size_t)MIN2(m, (int)sizeof(out) - 1));
+            for (unsigned k = 0; k < 24; k++) {
+               const char *old = ring[(head50 + k) % 24];
+               if (old[0]) {
+                  m = snprintf(out, sizeof(out), "air50: -%u %s", 24 - k, old);
+                  if (m > 0)
+                     sweet_air_line(out, (size_t)MIN2(m, (int)sizeof(out) - 1));
+               }
+            }
+            m = snprintf(out, sizeof(out), "air50: >%u %s", seq50, line);
+            if (m > 0)
+               sweet_air_line(out, (size_t)MIN2(m, (int)sizeof(out) - 1));
+            after50 = 12;
+         }
+         snprintf(ring[head50], sizeof(ring[head50]), "%s", line);
+         head50 = (head50 + 1) % 24;
+      }
+      simple_mtx_unlock(&lock50);
+   }
+   JOBX(launch_draw)(batch, info, drawid_offset, draw, vertex_count);
+""")
+    print("patch-air mesa: air50 in (the draws around a destination-out draw)")
+
+
 def air43_plugin(out):
     """air43 (2026-12-20), step 3 (CoreAnimation and the CPU), the plug-in's half: two measures of where CoreAnimation
     waits for a frame before starting the next (air39: about half of the frames in motion are made within 4 ms after
@@ -4127,6 +4236,7 @@ panfrost_emit_frag_shader_meta(struct panfrost_batch *batch)
     air45_mesa(tree)
     air46_mesa(tree)
     air47_mesa(tree)
+    air50_mesa(tree)
     print("patch-air mesa: ok")
 
 
@@ -4638,6 +4748,7 @@ void sweet_air_specialize(void)
     air38_plugin(out)
     air42_plugin(out)
     air43_plugin(out)
+    air48_plugin(out)
     print("patch-air plugin: ok (%d files, sweet_air_specialize.c from %d lines of 157adaa's inject.c)" % (len(files), hooks.count("\n")))
 
 

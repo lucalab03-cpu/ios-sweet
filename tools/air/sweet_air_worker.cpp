@@ -1436,6 +1436,142 @@ air44_shot(const uint32_t *drawn, unsigned ndrawn)
 	}
 }
 
+/*
+ * ---- 12. air49 (2026-12-20): the status bar at full size, for the battery's double bolt (Luca 19/12; round 75's shots,
+ * one pixel in 4, show a second white bolt right of the battery but too small to read). The top 100 rows of the window
+ * server's own frame (a display surface of the buffer, BGRA, not the panel-sized shadow when presented scaled), every
+ * pixel: /var/tmp/sweetair-shot-<boot>-<pid>-<200+n>.txt, the shots' text (tools/air/shot2png.py reads it), 10 s after
+ * the first frame and then every 30 s, 6 at most ----
+ */
+static void
+air49_crop_write(uint32_t id, int n)
+{
+	IOSurfaceRef s = IOSurfaceLookup(id);
+
+	if (s == nullptr) {
+		return;
+	}
+	IOSurfaceLock(s, kIOSurfaceLockReadOnly, nullptr);
+
+	const uint8_t *base = (const uint8_t *)IOSurfaceGetBaseAddress(s);
+	const size_t row = IOSurfaceGetBytesPerRow(s), w = IOSurfaceGetWidth(s), h = IOSurfaceGetHeight(s);
+	const size_t ow = w, oh = h < 100 ? h : 100;
+	std::vector<uint8_t> px(ow * oh * 4);
+
+	if (base != nullptr && row >= w * 4) {
+		clean_range((uintptr_t)base, row * oh);      /* what the GPU wrote, not lines the CPU kept */
+		for (size_t y = 0; y < oh; y++) {
+			memcpy(&px[y * ow * 4], base + y * row, ow * 4);
+		}
+	}
+	IOSurfaceUnlock(s, kIOSurfaceLockReadOnly, nullptr);
+	CFRelease(s);
+
+	uLongf zlen = compressBound((uLong)px.size());
+	std::vector<uint8_t> z(zlen);
+
+	if (compress2(z.data(), &zlen, px.data(), (uLong)px.size(), 6) != Z_OK) {
+		return;
+	}
+
+	static const char table[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+	std::string text;
+
+	text.reserve(zlen * 4 / 3 + zlen / 57 + 8);
+	for (size_t i = 0, col = 0; i < zlen; i += 3) {
+		const uint32_t b = (uint32_t)z[i] << 16 | (i + 1 < zlen ? (uint32_t)z[i + 1] << 8 : 0) | (i + 2 < zlen ? z[i + 2] : 0);
+
+		text += table[b >> 18 & 63];
+		text += table[b >> 12 & 63];
+		text += i + 1 < zlen ? table[b >> 6 & 63] : '=';
+		text += i + 2 < zlen ? table[b & 63] : '=';
+		if ((col += 4) == 76) {
+			text += '\n';
+			col = 0;
+		}
+	}
+
+	char uuid[64] = "", tag[16] = "0", path[160];
+	size_t ulen = sizeof(uuid) - 1;
+
+	if (sysctlbyname("kern.bootsessionuuid", uuid, &ulen, nullptr, 0) == 0 && uuid[0] != 0) {
+		snprintf(tag, sizeof(tag), "%.8s", uuid);
+	}
+	snprintf(path, sizeof(path), "/var/tmp/sweetair-shot-%s-%d-%d.txt", tag, getpid(), n);
+
+	FILE *f = fopen(path, "w");
+
+	if (f == nullptr) {
+		return;
+	}
+	fprintf(f, "sweetshot-air %d: %s pid %d, surface %u %zux%zu (row %zu), the top rows at full size (%zux%zu kept); BGRA rows "
+		   "top down, zlib, %lu bytes, base64:\n%s\n", n, getprogname(), getpid(), id, w, h, row, ow, oh,
+		   (unsigned long)zlen, text.c_str());
+	fclose(f);
+	chmod(path, 0666);
+}
+
+static void
+air49_crop(const uint32_t *shown, unsigned nshown)
+{
+	static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+	static uint64_t first_ns, last_ns;
+	static uint32_t panel[2];
+	static int looked, shots;
+
+	if (nshown == 0) {
+		return;
+	}
+
+	const uint64_t now = now_ns();
+	uint32_t id = 0, fallback = 0;
+	int n = -1;
+
+	pthread_mutex_lock(&lock);
+	if (!looked) {
+		uint32_t v[8];
+		size_t len = sizeof(v);
+
+		looked = 1;
+		if (sysctlbyname("sweetmali.fbshadow", v, &len, nullptr, 0) == 0 && len >= sizeof(v)) {
+			panel[0] = v[0];
+			panel[1] = v[1];
+		}
+	}
+	if (first_ns == 0) {
+		first_ns = now;
+	}
+	if (shots < 6 && now - first_ns >= 10000000000ull && (last_ns == 0 || now - last_ns >= 30000000000ull)) {
+		for (unsigned i = 0; i < nshown && id == 0; i++) {
+			IOSurfaceRef s = IOSurfaceLookup(shown[i]);
+
+			if (s != nullptr) {
+				const size_t w = IOSurfaceGetWidth(s), h = IOSurfaceGetHeight(s);
+
+				if (w >= 600 && h >= 1200 && IOSurfaceGetPixelFormat(s) == 0x42475241u) {
+					if (w == panel[0] && h == panel[1]) {
+						fallback = shown[i];
+					} else {
+						id = shown[i];
+					}
+				}
+				CFRelease(s);
+			}
+		}
+		if (id == 0) {
+			id = fallback;
+		}
+		if (id != 0) {
+			last_ns = now;
+			n = 200 + shots++;
+		}
+	}
+	pthread_mutex_unlock(&lock);
+	if (id != 0) {
+		air49_crop_write(id, n);
+	}
+}
+
 /* the GPU done with the buffer (their rwm_command_wait_completed, once): its own targets invalidated (mode 3) */
 extern "C" void
 sweet_air_completed(struct rwm_command *cmd)
@@ -1508,6 +1644,7 @@ sweet_air_completed(struct rwm_command *cmd)
 		}
 	}
 	air44_shot(shown, nshown);   /* air44: the display's surfaces are not in drawn (the kernel cleans them) */
+	air49_crop(shown, nshown);   /* air49: the status bar at full size */
 }
 
 /* -getBytes: on a texture that lies over a surface (mode 3): the processor's lines of it invalidated first */
