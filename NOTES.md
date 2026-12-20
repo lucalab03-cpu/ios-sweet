@@ -5022,3 +5022,26 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   drop-air44 = drop-metal 50616587314 (air-ios 50616288362, digest 23fe1d21): sweetrecent 19/12 11:00 -> 20/12 09:00
   UTC (1797678000..1797757200) into /var/tmp/sweetrecent44.txt, plus sweetroot cat of com.apple.Accessibility,
   UIKit, springboard and backboardd prefs (mobile). (drop-air43 = same without the fork, not handed out.)
+
+### 2026-12-20 11:30 — round 66 (drop-air44): the breakage began with air35 (round 58); air40 turns it off
+- sweetrecent (19/12 11:00 -> 20/12 09:00 UTC): 70 entries, all 19/12 11:00-11:51 UTC (rounds 57-58); nothing from the
+  later boots in the window. Not followed further: the shots below answer the question.
+- Prefs (sweetroot cat): com.apple.Accessibility.plist has 15 keys incl. EnhancedBackgroundContrastEnabled (Reduce
+  Transparency; our metal4b file of 01/12 set it); the values cannot be read from cat's output (one true, one false, two
+  integers), but Reduce Transparency would give opaque grey platters, not what the shots show.
+- **air's framebuffer shots** (/var/tmp/sweetair-shot-<boot>-<pid>-<n>.txt in every fetch, tools/air/shot2png.py):
+  - round 56 (fetch56, drop-air34): all 19 shots whole: round badge with "1", dock material, "Search" pill, lock-screen
+    clock, rounded widget, App Library folders blurred and rounded.
+  - round 58 (fetch58, drop-air35 = first drop with air35): from the first shots square red badge without number, no
+    dock, the pill a flat cyan rectangle, no lock-screen clock; after each abtest phase change (backboardd restart:
+    pids 214 -> 295 -> 331) no wallpaper and no icons (flat blue, black, red screens). Exactly Luca's photos of 20/12.
+  - round 66 (fetch66, drop-air44): the same (no dock, yellow pill, square badge, flat App Library, no clock).
+- So the cause is air35 (HakiosMetalDevice -supportsMemorylessRenderTargets NO): every drop since has it, drop-air35
+  too, which is why going back to it did not help. Round 58's "30 % less GPU" was partly work QuartzCore no longer did.
+  The disk nearly full was real but unrelated (fixed anyway by sweetgrow). Apple: memoryless = tile memory only, for
+  the length of a pass ("Choosing a resource storage mode for Apple GPUs",
+  https://developer.apple.com/documentation/metal/choosing-a-resource-storage-mode-for-apple-gpus).
+- air40: patch-air.py no longer calls air35_plugin (the method is gone, as up to round 57); README "air40".
+  drop-metal: sweetdu no longer at every boot (rootcmd "run /usr/local/bin/sweetdu" when wanted).
+- Next: drop-air45 (air40) with payload-metal35, abtest "150 air;0 air;replay 45 10" (phase 2 = after a backboardd
+  restart). Check the shots and Luca's eyes; then GPU numbers against round 57 (the scratch's write-back comes back).

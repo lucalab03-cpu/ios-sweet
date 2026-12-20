@@ -141,8 +141,8 @@ jobs:
               all) printf 'run /usr/local/bin/mtltest\nrun /usr/local/bin/mtltest-air\nrun /usr/local/bin/mtltest-airqc\n' >> "$D/var/sweet/root.cmd" ;;
               *) echo "::error::air_tests: empty, metal2 or all"; exit 1 ;;
             esac
-            # round 60: what fills the iOS volume (tools/sweetdu, read only; /var/tmp/sweetdu.log)
-            if [ -f "$D/usr/local/bin/sweetdu" ]; then printf 'run /usr/local/bin/sweetdu\n' >> "$D/var/sweet/root.cmd"; fi
+            # round 60: what fills the iOS volume (tools/sweetdu, read only; /var/tmp/sweetdu.log). Round 67: no longer at
+            # every boot (each walk costs ~50-70 % of a CPU for a minute); ask for it with rootcmd "run /usr/local/bin/sweetdu"
             echo "air.allow:"; cat "$D/var/sweet/air.allow"
           fi
           # round 62: extra lines asked for by hand (e.g. "run /usr/local/bin/sweetgrow --grow", Luca's OK 20/12 10:15)

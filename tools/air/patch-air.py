@@ -3612,7 +3612,12 @@ void sweet_air_specialize(void)
 ''')
     air21_plugin(out)
     air22_plugin(out)
-    air35_plugin(out)
+    # air40 (2026-12-20): air35 OFF. air's own framebuffer shots (sweetair-shot-*) show that from the first boot with
+    # air35 (round 58) QuartzCore loses everything that goes through its masks and backdrops: square badges and
+    # widgets, no dock or folder material, no lock-screen clock, badge numbers gone, and after a backboardd restart
+    # no wallpaper or icons; round 56 (drop-air34, no air35) is whole. Without the method QuartzCore keeps its
+    # second (scratch) target as up to round 57. tools/air/README.md "air40".
+    # air35_plugin(out)
     air37_plugin(out)
     air38_plugin(out)
     print("patch-air plugin: ok (%d files, sweet_air_specialize.c from %d lines of 157adaa's inject.c)" % (len(files), hooks.count("\n")))

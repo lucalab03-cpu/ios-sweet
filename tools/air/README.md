@@ -539,3 +539,21 @@ frame before was done (CoreAnimation runs a frame ahead: it waits for nothing of
 waits for it), or later (it waits for something else, e.g. the next vsync): "...; made before the frame before was done
 N, within 4 ms after it N, later N (air39)" at the end of the "air10 10s" lines, and "made X ms after the last frame's
 done, recording Y ms (air39)" at the end of the late frames' lines. Log only.
+
+## air40 (2026-12-20): air35 off again -- without memoryless targets QuartzCore's masks and backdrops are lost on air
+
+From round 59 on Luca saw square badges, widgets and folders, no dock or folder material, the "Search" pill as a flat
+rectangle, no lock-screen clock, no badge numbers, and after a backboardd/SpringBoard restart no wallpaper and no icons.
+air's own framebuffer shots (/var/tmp/sweetair-shot-<boot>-<pid>-<n>.txt, `shot2png.py`) settle where it began: round
+56 (drop-air34) is whole in all 19 shots (round badges with "1", dock material, lock-screen clock, blurred App Library
+folders); round 58 (drop-air35, the first drop with air35) is broken from its first shots, and its later phases (each a
+backboardd restart) lose the wallpaper and icons; round 66 (drop-air44) looks the same. So air35's 30 % less GPU time in
+round 58 was, at least in part, work QuartzCore no longer did. Every drop since air35 had it (drop-air35 included, which
+is why going back to drop-air35 did not help), and the disk being nearly full was a second, unrelated matter.
+
+Apple: a memoryless texture lives only in tile memory for the length of a pass (developer.apple.com, "Choosing a
+resource storage mode for Apple GPUs", MTLStorageMode.memoryless). QuartzCore uses its second target inside the pass;
+how it draws masks and backdrops without one, and what of that air gets wrong, is not known yet (metal2/PanVK answered
+NO since metal7 without this breakage). `air35_plugin` stays in patch-air.py but is no longer called: HakiosMetalDevice
+has no `-supportsMemorylessRenderTargets` again, as up to round 57. The scratch target's write-back (~1.5 ms a
+full-screen pass) comes back with it; cutting it is to be done another way (e.g. not writing it back).
