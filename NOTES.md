@@ -4909,3 +4909,23 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
 - 0203 (giro51 21d40a2, xnu run 50606233540): no efuse read, calibration = lamu-info atag,devinfo words (same values),
   a "reading the controller (0203)" line before the first thermal read, boot-arg sweettemp=0 = off. Meanwhile Luca boots
   payload-metal33 + drop-air39 (works) and pulls a fresh log-area.
+- 0203 built (xnu run 50606233540, xnu-kernel digest c5bcc7f6). payload-metal35-720sb.bin = 0203 kernel + metal33 line
+  (sweetamp unset, sweetprof=backboardd.orig, sweetgpupd2=0), sha256 e81b4324, in /mnt/project-files/giro60/ and
+  Luca's Downloads; handed over 09:45 UTC with drop-air35 (one boot: does 0203 boot, do the squares come with the
+  round 58 driver).
+
+### 2026-12-20 09:40 — the coloured squares, round 60 (metal33 + drop-air39, fetch60 + log-area60 + photos)
+- Photos 09:14 (phone clock 01:14, boot 01:13): icons, labels and wallpaper fine; every material flat (App Library
+  folders, search field pink, widgets, flashlight button), all corners square, lock-screen time missing, Messages
+  badge a red square without its number. Photos 09:34 (~20 min after boot): wallpaper gone (flat blue), icons gone,
+  labels still drawn, page dots as rectangles.
+- Driver: no GPU fault or reset, no refused texture/import, 0 quarantined, caches per build (new dir, 418 records
+  of the old build removed). air38 is "on" but the only level != 0 passes (CA's blur pyramid, levels 1-4 of
+  448x64/448x96 BGRA8 textures of 9 levels) came in the second window server (pid 291); the first (pid 211), when
+  the 09:14 photos were taken, drew none. So air38 is not the cause of the first symptoms; yesterday's squares
+  predate air37/38 anyway.
+- iOS volume: "hfs: set NearLowDisk ... freeblks 276641 (limit 287744)" at mount (round 58 too: 276364), then
+  "set LowDisk: freeblks 261448, warninglimit 262144" ~19 min into the boot (~1 GB free; ~60 MB used per session).
+  LowDisk makes iOS purge caches: the 09:34 state (no icons, no wallpaper) and Luca's 19/12 evening "only light blue"
+  fit. Next: measure what fills the volume (read-only), then free space with Luca's OK. The flat materials/corners
+  in the first minute are not explained yet: metal35 + drop-air35 decides driver vs phone state.
