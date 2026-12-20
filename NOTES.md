@@ -4897,3 +4897,15 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   sweetgpupd2=0 (GPU stays at 900 MHz held by FHCTL, 0201 not tried); payload sha256 8a411f45, boot line 593 bytes.
   In /mnt/project-files/giro60/ and Luca's Downloads; drop-air39.zip in Downloads verified (digest eca6b7ec). Read
   "SWEET TEMP ... (0202)", "(air39)", "air37:"/"air38:" lines, and the icons after App Library.
+
+### 2026-12-20 09:20 — round 60: payload-metal34 (0202) reset the phone during the boot; 0203
+- Luca 09:10 UTC: "si è riavviato all'improvviso durante il boot" with payload-metal34. The files he sent next
+  (log-area59.bin, air+fetch59.txt) are byte-identical to log-area58/air+fetch58: no data on the reset nor on the
+  round 59 squares yet.
+- Cause (likely, not seen in a log): 0202 read the calibration from the efuse at 0x11c10000 + 0x190. Android never
+  reads it there: lamu's nvmem_mtk-devinfo.ko (MediaTek drivers/nvmem/mtk-devinfo.c,
+  github.com/MotorolaMobilityLLC/kernel-mtk) only copies /chosen "atag,devinfo" and serves reads from that copy, and
+  live.dts maps mipi_rx_ana_csi0a at the same address. A normal-world read there most likely stalled the bus.
+- 0203 (giro51 21d40a2, xnu run 50606233540): no efuse read, calibration = lamu-info atag,devinfo words (same values),
+  a "reading the controller (0203)" line before the first thermal read, boot-arg sweettemp=0 = off. Meanwhile Luca boots
+  payload-metal33 + drop-air39 (works) and pulls a fresh log-area.
