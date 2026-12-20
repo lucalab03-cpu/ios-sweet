@@ -5209,3 +5209,22 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
 - Read: "air44:" lines (surface marked, "now drawn in memory of the GPU's own", ms of the copy, others moved), chain tags
   rtApw instead of rtLpw for 750x1670 passes, GPU per 256 chains and slow chains phase 2 vs 3, air10 late frames (GPU
   part), Mali faults/resets, shots 100+ of phase 2 (whole? same as phase 3's).
+
+### 2026-12-20 16:20 — round 73 result (drop-air50, air44): works, no clear gain; air44 stays off
+- Files air+fetch73 / log-area73. Phases: pid 209 "1-air", pid 293 "2-air+fbafbc", pid 331 "3-air" (fetch ~20 s into
+  phase 3, too short to compare: phase 2 against phase 1's replay windows). log-area73's tail (pids 328/329) is round 72.
+- air44 did what it should: surfaces 93 and 94 (750x1670 BGRA8) marked by the shadow pass and moved at their next draw,
+  3.0-3.1 ms each, AFBC modifier 0x800000000000351 (16x16, sparse, YTR, tiled headers + solid colour), 5460 KB; later
+  textures over them got the moved frame. Last phase-2 chain tagged 750x1670 "rtApw,Acw" (was rtLpw). 0 faults, 0
+  resets. SweetMTLDriver's shots of pid 293 all show the frame at the move (restart spinner): the old memory is no
+  longer written, as expected. The worker's shadow shots did not fire (display surfaces are not in the record's
+  invalidated list): fixed in 28be751 (record keeps the display targets apart).
+- Measures, phase 1 vs phase 2: GPU per 256 chains median 137 -> 129 ms (p75 150 -> 142, p90 212 -> 200); presenter GPU
+  wait ~4.5 -> ~4.0 ms; but in the replay windows (40-110 s) the fragment chains over 1 ms add up to ~300 -> ~330 ms
+  per 10 s (>5 ms 23 -> 30 per 10 s, median 1.7 -> 1.9 ms). air10 late frames 5/8/7/9/5 % vs 7/7/6/8/5 % (first window
+  after the restart 30 %, 54 GPU-caused: 7-pass frames of 43-128 ms right after the restart, queue included).
+- Reading: the framebuffer passes are not limited by memory traffic (air42 and air44 both cut traffic, neither moved
+  the late frames). The heavy frames' GPU time is shading (blur/material passes, 12-16 passes, ~100 draws) plus the
+  fixed 720x1604 shadow pass of 375 pt (air26, round 34: ~1.8 ms a frame). Daily drop back to drop-air49.
+- Zero-code test proposed to Luca: Settings > Accessibility > Display & Text Size > Reduce Transparency (iOS replaces
+  the blurred materials with solid ones): if the openings get smooth, the blurs are the GPU cost to work on.
