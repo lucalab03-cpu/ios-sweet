@@ -5295,3 +5295,6 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
 - Read next: hot labels from round 74's air26 table -> their bins -> the variants' disassembly; look for conversions
   (f16<->f32 widening of air's half values), redundant clamps/multiplies by constants and work that function constants
   should have folded away.
+- Built: air-ios 50653699696 (bda6d64, no new warnings), drop-air52 = drop-metal 50654164717 (artifact sha256
+  525875ad...), abtest "150 air+shaderdump;0 air;replay 45 10". Boot with payload-metal36-750sb, Reduce Transparency
+  OFF, fetch + log-area after ~5 min. Read: sweetair-dump-* files (phase 1 pid), "air47:" lines.
