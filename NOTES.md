@@ -4998,3 +4998,8 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   SystemGroup, "icon" in SystemGroup + mobile/Library/Caches, "poster" in mobile/Library (old baseline:
   sweetfind-posterdata.txt from November). sweetroot cannot take paths with spaces (whitespace tokens).
   Side note: fetch58 vs fetch63 sweetair.log hold the same kinds of lines and the same vertex/fragment function pairs.
+- 10:41 fetch64/log-area64 = the plain reboot after the grow (boot 02:35 phone clock): sweetgrow "the volume already
+  fills the partition up to the log ring: nothing to do" (9114 MB free), no LowDisk/NearLowDisk in this boot, Luca: the
+  squares are still there. No PosterBoard crash this boot; assetsd crash loop (old), tccd SIGBUS once. Outside: iOS 16
+  users saw the Home Screen wallpaper go black with low storage (discussions.apple.com/thread/254554048,
+  talk.tidbits.com/t/iphone-wallpaper-goes-black-with-ios-16-1-1/20744): wallpaper caches are purgeable there too.
