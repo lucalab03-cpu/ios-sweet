@@ -5228,3 +5228,32 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   fixed 720x1604 shadow pass of 375 pt (air26, round 34: ~1.8 ms a frame). Daily drop back to drop-air49.
 - Zero-code test proposed to Luca: Settings > Accessibility > Display & Text Size > Reduce Transparency (iOS replaces
   the blurred materials with solid ones): if the openings get smooth, the blurs are the GPU cost to work on.
+
+### 2026-12-20 16:40 — blurs: air45 (shader cost per unit) + air46 (half varyings at 16 bits), drop-air51
+- Luca 16:12: with Reduce Transparency the stutters are fewer, so the blurs are the cost; "finiamo la GPU" (GPU first,
+  to the end). Luca 16:09: "uso di tutti i giorni" only once GPU, CPU and the rest are stable: say "ultima versione
+  buona" (payload-metal36-750sb + drop-air49) for the best test combination.
+- Round 73 read again: heavy frames (13+ passes) GPU ~14 ms median, encoding ~4 ms; kernel 0178 "slot 0 132, slot 1 6"
+  of 138 ms, both slots never at once: the GPU is busy shading (fragment), geometry ~5 %. Blur pipelines seen (air21):
+  downsample_4/8_frag_lph (from the 750x1670 frame to 190x420), narrow_blur_7..27_frag_lph (190x420, 128x64, 64x64,
+  100x215), single_pass_blur_3_lph, all with downsample_blur_vert_lph; every CoreAnimation pipeline here has 2 colour
+  targets and blends reading the target. Presenter copy at 375 pt ~3.3 ms of CPU 7 a frame; a CPU scale in the kernel
+  took 13.6 ms (0156's note), so the shadow pass stays on the GPU for now.
+- Found (HakiOS air_to_nir.c make_io_var): every 16-bit varying is widened to 32 bits on both sides, their 24 October
+  fix, still needed on the vertex side (bifrost_compile.c bi_emit_store_vary asserts 32-bit stores on v7) and for flat
+  loads (bi_emit_load_vary: 32-bit only). The fragment side can read interpolated ones at 16 bits the way Panfrost
+  reads a GLES mediump varying. Arm's counter guide: "32-bit interpolation is half the performance of 16-bit".
+- **air46** (e7e4215): the fragment shader's interpolated half inputs marked GLSL_PRECISION_MEDIUM -> F16 in memory
+  (pan_collect_varyings.c), vertex stage still 32-bit through the descriptor's conversion, read at 16 bits by
+  nir_lower_mediump_io except flat inputs and texture coordinates (bi_fp32_varying_mask). Token "fp16vary" /
+  air.args air_fp16vary=1; the air32 translation key carries the switch. **air45**: "air45:" line per fragment variant
+  with Mesa's shader-db statistics (arith/texture/vary/ldst cycles, registers, threads) and the Metal function's name.
+  Details and sources: tools/air/README.md "air45 and air46". Patches applied clean to a local tree first.
+- Built: air-ios 50650490541 (e7e4215, patch log "air45 in", "air46 in", no new warnings), drop-metal 50650824751 ->
+  drop-air51, abtest "150 air;150 air+fp16vary;150 air+passtime;0 air;replay 45 10" (phase 1 baseline + all air45
+  lines, phase 2 air46, phase 3 air26 pass timer without air46, phase 4 baseline). Boot with payload-metal36-750sb;
+  fetch + log-area after ~9 min (phase 4 running), with Reduce Transparency OFF.
+- Read: "air46:" lines (on in phase 2 only, which inputs), air45 lines of phase 1 vs phase 2 (vary cycles of the same
+  functions), shots of phase 2's process against phase 1's (must look the same), air10 late frames and GPU per 256
+  chains phase 2 vs phase 1 (replay windows), faults/resets, air26 table of phase 3 (cost by kind of pass: blur passes
+  vs 750x1670 passes vs the 720x1604 shadow).
