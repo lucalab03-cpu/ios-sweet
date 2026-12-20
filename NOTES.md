@@ -5134,3 +5134,15 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   backboardd restart, the case that was worst), phase 3 air43 + earlydone. Contains air42 (off). After drop-air47.
 - Read: SWEET WAIT "its priority" of the kept thread per phase (37 -> 54) and its runnable ms; air10 late frames per
   phase; air39 split in phase 3; "air43: waits by the caller"; shots of phase 3 for wrong frames.
+
+### 2026-12-20 15:10 — round 69 result (payload-metal36-750sb + drop-air46, air+fetch69 / log-area69)
+- Luca: everything normal at 375 pt (keyboard whole). Kernel: "presented as 750x1670 (scaled, 326 ppi)", swaps of
+  750x1670 surfaces, "frames come scaled by the GPU (surface 5 for 3), copied one to one", GPU-scaled 241-337 frames
+  per 10 s. Shots (3, backboardd pid 55, 750x1670): lock clock, dock material, Search pill, badge all drawn. The home
+  shot with a flat blue band and no status bar items is a transient also seen in round 68 (207-5).
+- Cost: presenter's GPU wait 3.3-6.3 ms average per 10 s (round 68: 2.0-3.6): the shadow pass + 8.7 % more pixels.
+  Copy into the panel 2.7-3.3 ms in one step (round 68: 2.4 out + 1.5 in). 0190 (copy out at GPU done, frames whose
+  surface is drawn again not shown) is off when presented scaled: a later kernel patch can extend it to the shadows.
+- Fetch taken ~1 min after the UI: only 4 air10 windows (21 % warm-up, 16, 13 % with 24 GPU-caused, 7 %), too few to
+  compare with round 68. Kept display thread (pid 55 thread 2313) runnable 60-427 ms every 10 s, more than in round
+  68: air43 (drop-air48) aims at exactly that. Daily base now payload-metal36-750sb.
