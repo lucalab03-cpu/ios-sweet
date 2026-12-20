@@ -4929,3 +4929,13 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   LowDisk makes iOS purge caches: the 09:34 state (no icons, no wallpaper) and Luca's 19/12 evening "only light blue"
   fit. Next: measure what fills the volume (read-only), then free space with Luca's OK. The flat materials/corners
   in the first minute are not explained yet: metal35 + drop-air35 decides driver vs phone state.
+- 09:47 Luca (metal35 + drop-air35): 0203 boots (no reset); the squares are there with the round 58 driver too: first
+  the flat materials (as the 09:14 photos), then after SpringBoard restarts (abtest phase) icons and wallpaper gone.
+  So not air36-39: the phone's state. Lead: wallpaper-derived materials (folders, dock, widgets, search field,
+  lock-screen buttons) use blurred wallpaper snapshots kept on disk; the iOS volume crossed LowDisk (round 59/60),
+  iOS purged caches and they are not made again (PosterBoard also asserts at every launch, NOTES 2026-11-15).
+- sweetdu (tools/sweetdu/sweetdu.c, giro51 88d33f7): walks the iOS volume at 60 s and 16 min after boot, directories
+  >= 8 MB down to depth 5 with growth, /var/tmp/sweetdu.log; built by air-ios (50609077315), run from root.cmd by
+  drop-metal when present. drop-air40 = drop-metal 50609416864 (digest 3a8e4989), abtest "150 air;0 air;replay 45 10",
+  = drop-air39 + sweetdu. Next boot: metal35 + drop-air40, fetch after ~17 min. payload-metal35t (= metal35 +
+  sweettemp=0, sha 99717455) in giro60/ as a spare. Freeing space waits for Luca's OK (AGENTS.md).
