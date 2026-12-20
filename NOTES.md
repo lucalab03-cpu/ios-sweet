@@ -5191,3 +5191,21 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   "rtLpw"), the rest CA starting late. Source for the comparison: HakiOS-MTK 7bd4eb9 ("80-85 % of the gaps in motion on
   time; the late ones GPU-bound in openings, CoreAnimation starting late otherwise") and db32d08 (swaps held in
   SwapEnd for a place in the display queue keep CA's render thread from its next tick; ours returns at once, 0190).
+
+### 2026-12-20 16:00 — air44: the window server's frame in AFBC (giro51 0dafdc4), drop-air50
+- Luca's choice (decision card, 15:39): the GPU in the openings first, then hardware.
+- Why: the heavy frames go back into CoreAnimation's 750x1670 frame ~5 times (blur reads, drawing goes on); each pass
+  into it preloads and writes back the whole LINEAR frame (`rtLpw`, ~5 MB in + ~5 MB out, ~1.5 ms). At 375 pt only the
+  GPU reads that memory (airhook's shadow pass; kernel 0156 always uses the shadow once a surface has one).
+- air44 (patch-air.py air44_mesa, tools/air/README.md): a presented-size BGRA8 surface texture sampled by the shadow
+  pass is moved at its next draw into AFBC (16x16, sparse, tiled headers + solid colour, like CA's scratch "Acw") with
+  panfrost's pan_resource_modifier_convert; every texture over the same surface shares the moved resource. Worker:
+  no invalidation of the moved surface's old memory; shots of the shadow as sweetair-shot-...-<100+n> (SweetMTLDriver's
+  own shots of such a process stay at the frame before the move). Off unless air_fbafbc=1 / token fbafbc.
+- Sources: Arm AFBC page ("up to 50 %" bandwidth), Arm Vulkan best-practice AFBC sample (write bandwidth 788 -> 529
+  MiB/s, -33 %), Mesa commit "panfrost: add resource modifier conversion" (mesa-commit list, January 2021).
+- Built: air-ios 50646439715 (0dafdc4, patch log "air44 in"), drop-metal 50646762865 -> drop-air50, abtest "150 air;150
+  air+fbafbc;0 air;replay 45 10" (phase 2 = air44 after a restart, phase 3 = off after a restart: the clean A/B).
+- Read: "air44:" lines (surface marked, "now drawn in memory of the GPU's own", ms of the copy, others moved), chain tags
+  rtApw instead of rtLpw for 750x1670 passes, GPU per 256 chains and slow chains phase 2 vs 3, air10 late frames (GPU
+  part), Mali faults/resets, shots 100+ of phase 2 (whole? same as phase 3's).
