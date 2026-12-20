@@ -9,9 +9,15 @@
  *   sweetdu            started by sweetroot (root.cmd "run /usr/local/bin/sweetdu"): forks, the parent returns at once.
  *                      The child waits 60 s, then walks the volume of "/" (never crossing into another file system),
  *                      adds up the blocks each file takes (st_blocks, hard links once), and writes the directories
- *                      down to depth 5 that hold at least 8 MB, biggest first, with the volume's free space; again 15
+ *                      down to depth 5 that hold at least 8 MB, biggest first, with the volume's free space; again 10
  *                      minutes later, with each directory's growth since the first walk. Log: /var/tmp/sweetdu.log
  *                      (the outbox fetches /var/tmp/sweet*).
+ *
+ * Round 62 (drop-air40, fetch62): walk 1 counted 14862 MB in 149515 directories, but listed only /Applications and
+ * /Library at depth 1: slots were taken when a directory was done (children first), so /Applications' and /Library's
+ * subdirectories used all 20000 before /System, /private and /usr were done. Now a directory gets its slot when the
+ * walk enters it (parents before children), there are 300000 slots, and the 40 biggest files (>= 32 MB) are listed
+ * too, since one big file (a swap file, a log, an image) would hide inside its directory's total.
  */
 #include <dirent.h>
 #include <errno.h>
@@ -32,8 +38,10 @@
 #define LOG       "/var/tmp/sweetdu.log"
 #define MAXDEPTH  5
 #define MINSHOW   (8ull << 20)
-#define MAXDIRS   20000
-#define MAXINODES 200000
+#define MAXDIRS   300000
+#define MAXINODES 400000
+#define NBIG      40
+#define MINBIG    (32ull << 20)
 
 struct dir {
 	char *path;
@@ -46,7 +54,32 @@ static unsigned ndirs;
 static unsigned ninodes;
 static FILE *lf;
 static dev_t root_dev;
-static unsigned long files_seen, dirs_seen, errors;
+static unsigned long files_seen, dirs_seen, errors, noslot;
+
+struct big {
+	char path[2048];
+	uint64_t bytes;
+};
+
+static struct big bigs[NBIG];           /* biggest files of the current walk, biggest first */
+static unsigned nbig;
+
+static void
+big_file(const char *path, uint64_t bytes)
+{
+	unsigned i;
+
+	if (bytes < MINBIG || (nbig == NBIG && bytes <= bigs[NBIG - 1].bytes)) {
+		return;
+	}
+	i = nbig < NBIG ? nbig++ : NBIG - 1;
+	while (i > 0 && bigs[i - 1].bytes < bytes) {
+		bigs[i] = bigs[i - 1];
+		i--;
+	}
+	snprintf(bigs[i].path, sizeof(bigs[i].path), "%s", path);
+	bigs[i].bytes = bytes;
+}
 
 static void say(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
@@ -61,8 +94,8 @@ say(const char *fmt, ...)
 	fflush(lf);
 }
 
-#define DIRHASH 32768                    /* power of two, above MAXDIRS */
-#define INOHASH 262144                   /* power of two, above MAXINODES */
+#define DIRHASH 524288                   /* power of two, above MAXDIRS */
+#define INOHASH 1048576                  /* power of two, above MAXINODES */
 static int dirhash[DIRHASH];             /* index + 1 into dirs, 0 = empty */
 static uint64_t inohash[INOHASH];        /* inode + 1, 0 = empty */
 
@@ -130,12 +163,19 @@ walk(const char *path, unsigned depth, int pass)
 	DIR *d = opendir(path);
 	struct dirent *e;
 	uint64_t total = 0;
+	struct dir *slot = NULL;
 
 	if (d == NULL) {
 		errors++;
 		return 0;
 	}
 	dirs_seen++;
+	if (depth <= MAXDEPTH) {
+		slot = dir_slot(path, depth);   /* taken on the way in: parents always have one */
+		if (slot == NULL) {
+			noslot++;
+		}
+	}
 	while ((e = readdir(d)) != NULL) {
 		char child[2048];
 		struct stat st;
@@ -159,15 +199,12 @@ walk(const char *path, unsigned depth, int pass)
 				continue;
 			}
 			total += (uint64_t)st.st_blocks * 512u;
+			big_file(child, (uint64_t)st.st_blocks * 512u);
 		}
 	}
 	closedir(d);
-	if (depth <= MAXDEPTH) {
-		struct dir *slot = dir_slot(path, depth);
-
-		if (slot != NULL) {
-			slot->bytes[pass] = total;
-		}
+	if (slot != NULL) {
+		slot->bytes[pass] = total;
 	}
 	return total;
 }
@@ -209,13 +246,23 @@ report(int pass)
 {
 	time_t t0 = time(NULL);
 
-	files_seen = dirs_seen = errors = 0;
+	files_seen = dirs_seen = errors = noslot = 0;
 	ninodes = 0;
+	nbig = 0;
 	memset(inohash, 0, sizeof(inohash));
 	uint64_t all = walk(top, 0, pass);
 
 	say("walk %d: %llu MB in %lu files and %lu directories on the root volume, %lu unreadable, %ld s\n", pass + 1,
 	    (unsigned long long)(all >> 20), files_seen, dirs_seen, errors, (long)(time(NULL) - t0));
+	if (noslot != 0) {
+		say("walk %d: %lu directories down to depth %d got no slot (more than %d)\n", pass + 1, noslot, MAXDEPTH,
+		    MAXDIRS);
+	}
+	say("walk %d: biggest files (>= %llu MB)\n", pass + 1, MINBIG >> 20);
+	for (unsigned i = 0; i < nbig; i++) {
+		say("  %8llu MB  file  %s\n", (unsigned long long)(bigs[i].bytes >> 20), bigs[i].path);
+	}
+	say("walk %d: directories (>= %llu MB)\n", pass + 1, MINSHOW >> 20);
 	static struct dir sorted[MAXDIRS];
 
 	memcpy(sorted, dirs, ndirs * sizeof(dirs[0]));     /* dirs stays in place: the hash points into it */
@@ -261,12 +308,12 @@ main(int argc, char **argv)
 		return 1;
 	}
 	root_dev = st.st_dev;
-	say("sweetdu: what fills the iOS volume (read only); first walk in 60 s, second 15 min later\n");
+	say("sweetdu: what fills the iOS volume (read only); first walk in 60 s, second 10 min later\n");
 	free_space("start");
 	sleep(now ? 0 : 60);
 	free_space("walk 1");
 	report(0);
-	sleep(now ? 0 : 15 * 60);
+	sleep(now ? 0 : 10 * 60);
 	free_space("walk 2");
 	report(1);
 	say("sweetdu: done\n");
