@@ -18,6 +18,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 
 #define MAXHITS 30000
 
@@ -127,6 +128,9 @@ main(int argc, char **argv)
 		return 1;
 	}
 	dev0 = st.st_dev;
+	if (strcmp(argv[1], "-") && fork() != 0) {
+		return 0;               /* sweetroot goes on at once (it waits for what it runs); the walk is in the child */
+	}
 	out = strcmp(argv[1], "-") ? fopen(argv[1], "w") : stdout;
 	if (out == NULL) {
 		return 1;
