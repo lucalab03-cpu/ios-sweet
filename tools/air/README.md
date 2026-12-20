@@ -654,3 +654,31 @@ median 137 -> 129 ms, but in the replay windows the fragment chains over 1 ms to
 every 10 s, >5 ms 23 -> 30), and late frames stayed 5-9 % (the first window after the restart 30 %, 54 GPU-caused, the
 restart's own heavy frames). So the framebuffer passes are not limited by memory traffic: the GPU time is in the
 shading. air44 stays off.
+
+## air45 and air46 (2026-12-20): the blurs' shaders, measured and read at 16 bits
+
+Luca (20/12 16:12): with Reduce Transparency the openings stutter less, so the blurs are the cost. Round 73's heavy
+frames (13+ passes, the blurs' downsample_4/8, narrow_blur_7..27 and single_pass_blur_3 passes) take ~14 ms of GPU
+(queue included), and the kernel's 0178 line says the GPU is busy on the fragment slot only ("slot 0 132, slot 1 6" of
+138 ms; the two slots never at once): it is shading, not geometry, memory (air42, air44) or the CPU (air43).
+
+- **air45** (patch-air.py `air45_mesa`, measure only): bifrost_compile.c keeps Mesa's own shader-db statistics of every
+  variant it compiles (bi_print_stats: arithmetic, texture, varying and load/store cycles, registers, threads), and
+  pan_shader.c says them once per fragment variant with the Metal function's name: "air45: narrow_blur_23_frag_lph
+  (bin XXXXXXXX, N bytes, R registers): fragment shader: ... cycles, ... arith, ... texture, ... vary, ...". Only at a
+  compile: the first process of a new build compiles everything (the records of the other build are removed), and a
+  phase with air46 compiles again what it changes. At most 700 lines a process.
+- **air46** (patch-air.py `air46_mesa`, sweet_air_cache.c `sweet_air46_on`): air_to_nir.c widens every 16-bit varying to
+  32 bits on both sides (HakiOS-MTK's fix of 24 October, needed: Bifrost's vertex stage stores 32-bit varyings only,
+  bifrost_compile.c bi_emit_store_vary, and a flat load is 32-bit only, bi_emit_load_vary). The fragment side's
+  interpolated `half` inputs are now also marked mediump: Panfrost then does what it does for a GLES mediump varying --
+  F16 in memory (pan_collect_varyings.c), the vertex stage still storing 32 bits through the descriptor's conversion
+  (pan_cmdstream.c takes the consumer's format for both), and the read at 16 bits (nir_lower_mediump_io in
+  bifrost_preprocess_nir), except flat inputs and texture coordinates (bi_fp32_varying_mask, VAR_TEX wants fp32).
+  Source: Arm's Mali GPU performance counter guide, varying unit: "Each data path can interpolate a scalar 32-bit value
+  or a vec2 16-bit value in a single cycle ... 32-bit interpolation is half the performance of 16-bit interpolation";
+  Mesa's shader-db model (bi_print_stats) counts 16 16-bit channels a cycle. Metal's `half` is 16 bits on Apple's GPU,
+  and the vertex stage's values were half already, so nothing finer than what CoreAnimation asked for is lost.
+  Off unless air.args `air_fp16vary=1` or the abtest token `fp16vary` (`air_fp16vary=0` wins); the translation records
+  (air32) carry the switch in their key, so two phases of one boot do not share them. Lines: "air46: a fragment
+  shader's interpolated half inputs ..." once, "air46: FUNCTION reads NAME (halfN, interpolated) as mediump" (8).

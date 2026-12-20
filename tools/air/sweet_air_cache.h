@@ -27,6 +27,9 @@ void sweet_air_cache_put(const struct sweet_air_cache_key *key, const nir_shader
                          const struct air_shader_info *info);
 int sweet_air_cache_said(char *out, size_t room);
 
+/* air46: interpolated half inputs of fragment shaders read at 16 bits (air.args air_fp16vary=1 / token fp16vary) */
+int sweet_air46_on(void);
+
 /* air34: what panfrost compiled, kept beside the translations (pan_disk_cache.c calls these; sweet_air_cache.c says
  * why). The key is false when the cache is off; get gives a malloc'd payload or NULL. */
 #include <stdbool.h>

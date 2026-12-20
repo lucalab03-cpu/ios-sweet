@@ -302,8 +302,48 @@ sweet_air_cache_key(struct sweet_air_cache_key *key, char stage, const void *bit
    _mesa_sha1_update(&ctx, &q, sizeof(q));
    if (cache_args_size)
       _mesa_sha1_update(&ctx, cache_args, cache_args_size);
+   /* air46: the token can differ between two phases of one boot, and a translation made with it differs */
+   b = (uint8_t)sweet_air46_on();
+   _mesa_sha1_update(&ctx, &b, 1);
    _mesa_sha1_final(&ctx, key->sha);
    key->ok = 1;
+}
+
+/*
+ * air46 (2026-12-20): a fragment shader's interpolated `half` inputs read as Mesa reads a GLSL mediump varying.
+ * air_to_nir.c widens every 16-bit varying to 32 bits on both sides (their 24 October fix: Bifrost's vertex stage
+ * stores 32-bit varyings only, bifrost_compile.c bi_emit_store_vary, and a flat load is 32-bit only, bi_emit_load_vary).
+ * With the fragment side's variable marked mediump (patch-air.py air46_mesa), Panfrost does what it does for GLES:
+ * the varying is kept as F16 in memory (pan_collect_varyings.c: interpolated + medium_precision), the vertex stage
+ * still stores 32 bits and converts through the descriptor, and nir_lower_mediump_io (bifrost_preprocess_nir) reads
+ * it at 16 bits -- except flat ones and texture coordinates (bi_fp32_varying_mask: VAR_TEX wants fp32). Arm: "32-bit
+ * interpolation is half the performance of 16-bit interpolation". Metal's `half` is 16 bits on Apple's GPU too, so
+ * nothing finer than what CoreAnimation asked for is lost. On with air.args "air_fp16vary=1" or the abtest token
+ * "fp16vary"; "air_fp16vary=0" wins.
+ */
+int
+sweet_air46_on(void)
+{
+   static int on = -1;
+
+   if (on < 0) {
+      const char *phase = getenv("SWEET_AB_PHASE");
+      char text[1024] = "";
+      int fd = open("/var/sweet/air.args", O_RDONLY);
+
+      if (fd >= 0) {
+         ssize_t n = read(fd, text, sizeof(text) - 1);
+         text[n > 0 ? n : 0] = '\0';
+         close(fd);
+      }
+      int v = strstr(text, "air_fp16vary=1") != NULL || (phase != NULL && strstr(phase, "fp16vary") != NULL);
+      if (strstr(text, "air_fp16vary=0") != NULL)
+         v = 0;
+      say("air46: a fragment shader's interpolated half inputs %s (phase %s)",
+          v ? "read at 16 bits, kept as F16 between the stages" : "widened to 32 bits as before", phase ? phase : "-");
+      on = v;
+   }
+   return on;
 }
 
 static void

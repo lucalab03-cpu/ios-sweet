@@ -2212,6 +2212,103 @@ rwa_texture_create(struct rwa_device *device, const struct rwa_texture_shape *sh
     print("patch-air mesa: air44 in (the window server's frame moved into AFBC, while air_fbafbc=1 / token fbafbc)")
 
 
+def air45_mesa(tree):
+    """air45 (2026-12-20): what each fragment shader costs the Mali, as Mesa's own shader-db counts it. Round 73 and
+    Luca's Reduce Transparency test: the openings' late frames are the frames with CoreAnimation's blurs (13+ passes,
+    ~14 ms of GPU, 95 % of it fragment work), and four changes to memory and the CPU did not move them. Before changing
+    the shaders' code, their cost by unit: bifrost_compile.c's bi_print_stats (the BIFROST_MESA_DEBUG=shaderdb line:
+    arithmetic, texture, varying and load/store cycles, registers, threads) kept for each variant compiled, and one
+    "air45:" line per fragment variant from pan_shader.c with the shader's function name (air_to_nir.c names the NIR
+    after the Metal function: narrow_blur_23_frag_lph, fixed_frag_lph_cph...). Only at compiles: the first process of a
+    new build compiles everything (air32/air34's records of another build are removed), so phase 1 says them all.
+    Bounded: 700 lines a process."""
+    bc = os.path.join(tree, 'src/panfrost/compiler/bifrost_compile.c')
+    sub_once(bc, '#include "compiler.h"\n', """#include "compiler.h"
+#include <stdio.h>   /* ios-sweet air45 */
+
+#ifdef SWEET_IOS
+/* ios-sweet air45: the statistics of the variant compiled last on this thread (pan_shader.c logs them) */
+__attribute__((visibility("default"))) __thread char sweet_air45_stats[360];
+#endif
+""")
+    sub_once(bc, """   if (!skip_internal &&
+       ((bifrost_debug & BIFROST_DBG_SHADERDB) || inputs->debug)) {
+""", """#ifdef SWEET_IOS
+   if (!skip_internal) {   /* ios-sweet air45: the shader-db line, always, for pan_shader.c */
+      char *st = ctx->arch >= 9 ? va_print_stats(ctx, binary->size - offset)
+                                : bi_print_stats(ctx, binary->size - offset);
+      snprintf(sweet_air45_stats, sizeof(sweet_air45_stats), "%s", st ? st : "");
+      ralloc_free(st);
+   }
+#endif
+   if (!skip_internal &&
+       ((bifrost_debug & BIFROST_DBG_SHADERDB) || inputs->debug)) {
+""")
+    sh = os.path.join(tree, 'src/gallium/drivers/panfrost/pan_shader.c')
+    sub_once(sh, "   {  /* ios-sweet air16: a fragment shader that reads its targets, as compiled */\n",
+             """   {  /* ios-sweet air45: each fragment variant's cost by unit, with the Metal function's name */
+      extern __thread char sweet_air45_stats[360];
+      extern void sweet_air_line(const char *text, size_t len);
+      static unsigned said45;
+
+      if (s->info.stage == MESA_SHADER_FRAGMENT && sweet_air45_stats[0] && said45 < 700) {
+         const uint8_t *p = (const uint8_t *)out->binary.data;
+         uint32_t h = 2166136261u;
+         char line[520];
+
+         for (unsigned i = 0; p != NULL && i < out->binary.size; i++)
+            h = (h ^ p[i]) * 16777619u;
+         said45++;
+         int n = snprintf(line, sizeof(line), "air45: %s (bin %08x, %u bytes, %u registers): %s",
+                          s->info.name ? s->info.name : "?", h, (unsigned)out->binary.size,
+                          (unsigned)out->info.work_reg_count, sweet_air45_stats);
+         if (n > 0)
+            sweet_air_line(line, (size_t)MIN2(n, (int)sizeof(line) - 1));
+      }
+      sweet_air45_stats[0] = '\\0';
+   }
+   {  /* ios-sweet air16: a fragment shader that reads its targets, as compiled */
+""")
+    print("patch-air mesa: air45 in (each fragment variant's shader-db statistics, 'air45:' lines)")
+
+
+def air46_mesa(tree):
+    """air46 (2026-12-20): a fragment shader's interpolated `half` inputs read as Mesa reads a GLSL mediump varying
+    (why and what Mesa then does: tools/air/sweet_air_cache.c sweet_air46_on). air_to_nir.c translate_input: the
+    variable keeps its 32-bit type (make_io_var widens it, and the read narrows it back as before) and is marked
+    GLSL_PRECISION_MEDIUM; nir_lower_io carries that as io_semantics.medium_precision, and Panfrost's own passes do the
+    rest. Flat inputs are left alone (Bifrost has no 16-bit flat varying). The translation records (air32) carry the
+    switch in their key. Off unless air.args "air_fp16vary=1" or the abtest token "fp16vary"."""
+    tx = os.path.join(tree, 'src', 'compiler', 'air', 'air_to_nir.c')
+    sub_once(tx, """      if (c->nir->info.stage == MESA_SHADER_FRAGMENT)
+         add_varying(c, name, slot, air_nir_components(t), node);
+""", """      if (c->nir->info.stage == MESA_SHADER_FRAGMENT)
+         add_varying(c, name, slot, air_nir_components(t), node);
+#ifdef SWEET_IOS
+      if (c->nir->info.stage == MESA_SHADER_FRAGMENT && air_nir_bit_size(c, t) == 16 &&
+          air_type_is_float(air_type_scalar(t)) && var->data.interpolation != INTERP_MODE_FLAT) {
+         /* ios-sweet air46: read at 16 bits and kept as F16 between the stages, as a GLSL mediump varying */
+         extern int sweet_air46_on(void);
+         extern void sweet_air_line(const char *text, size_t len);
+         static unsigned said46;
+
+         if (sweet_air46_on()) {
+            var->data.precision = GLSL_PRECISION_MEDIUM;
+            if (said46++ < 8) {
+               char line[200];
+               int n = snprintf(line, sizeof(line), "air46: %s reads %s (half%u, interpolated) as mediump",
+                                c->nir->info.name ? c->nir->info.name : "?", name ? name : "?",
+                                air_nir_components(t));
+               if (n > 0)
+                  sweet_air_line(line, (size_t)(n < (int)sizeof(line) ? n : (int)sizeof(line) - 1));
+            }
+         }
+      }
+#endif
+""")
+    print("patch-air mesa: air46 in (interpolated half inputs as mediump, while air_fp16vary=1 / token fp16vary)")
+
+
 def air43_plugin(out):
     """air43 (2026-12-20), step 3 (CoreAnimation and the CPU), the plug-in's half: two measures of where CoreAnimation
     waits for a frame before starting the next (air39: about half of the frames in motion are made within 4 ms after
@@ -3881,6 +3978,8 @@ panfrost_emit_frag_shader_meta(struct panfrost_batch *batch)
     air38_mesa(tree)
     air42_mesa(tree)
     air44_mesa(tree)
+    air45_mesa(tree)
+    air46_mesa(tree)
     print("patch-air mesa: ok")
 
 
