@@ -5298,3 +5298,25 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
 - Built: air-ios 50653699696 (bda6d64, no new warnings), drop-air52 = drop-metal 50654164717 (artifact sha256
   525875ad...), abtest "150 air+shaderdump;0 air;replay 45 10". Boot with payload-metal36-750sb, Reduce Transparency
   OFF, fetch + log-area after ~5 min. Read: sweetair-dump-* files (phase 1 pid), "air47:" lines.
+
+### 2026-12-20 19:20 — round 75 result (drop-air52, air47): the layer shader is already tight
+- Files air+fetch75 / log-area75. pid 209 "1-air+shaderdump" (crashed at ~3.6 min, see below), pid 281 (restart,
+  still phase 1), pid 330 "2-air". Dumps: sweetair-dump-209-0/1 (134 fragment variants), -281-0 (5).
+- air47 labels -> variants (pid 330, 148 lines). The hot pipelines of round 74's air26 table:
+  PBGRAXm_A2Xhf / PBGRABsovXm_A2Xhf -> bin 88ce9ba8: 4 instructions (2x V2F32_TO_V2F16 of the preloaded colour, ATEST,
+  BLEND), 0.08 cycles. PBGRABsovXm_TimgA2Xhf_Isrc -> 1a6136b4 and _Ialp -> e425aeed: 14 instructions, texture-bound
+  (0.5); the arithmetic is Metal's bias guard (bias from a uniform, NaN/inf -> 0, clamp, to fixed point) feeding TEXC.
+  Materials Tmua..Isqr 97aee8f0 1.13, Tmua..Isup 849efd6f 1.54, Tmuan..IsrcCcl_Isup c8e3a271 2.25 (continuous-corner
+  mask polynomial in f32 + colour matrix in f16, as Apple's source). No widening waste worth a change.
+- air19: every hot pipeline blends (reads dest 0x1) into 2 colour buffers (frame + CA's scratch, format 54 both), so
+  forward pixel kill cannot apply; 0 blend shaders (fixed-function blending).
+- So the main pass is pixel-bound: Bifrost aims at one 32-bit pixel written per core per clock (Arm, "The Mali GPU: an
+  abstract machine, part 4"): 2 cores x 900 MHz = 1.8 Gpixel/s, a 750x1670 full-screen layer >= 0.7 ms; measured
+  ~1.1 ms (shadow pass 1.65 ms incl. wait for 1.16 Mpixel). Near the hardware limit; Reduce Transparency helps because
+  it removes layers and passes.
+- Crash: backboardd pid 209 SIGSEGV, pc 0x1e28e1e70 lr 0x1b4763ffc, far 0x11c630030 = 0x30 past a 16 KB IOKit (tag 21)
+  region. Round 74's crash (pc 0x1fb759e70, lr 0x1cd5dbffc) has the SAME stack: every address differs by 0x18e78000
+  = the difference of the two boots' shared-cache slides (0x29c58000 vs 0x10de0000). Unslid pc 0x1d1b01e70,
+  lr 0x1a3983ffc. Seen only in measuring phases (passtime, shaderdump: both slow the driver), never with drop-air49.
+- Next: Luca chooses (card) between the remaining visual defects, the 750->720 scale on the display hardware, or
+  moving on to CPU/hardware.
