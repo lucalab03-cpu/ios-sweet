@@ -4939,3 +4939,6 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   drop-metal when present. drop-air40 = drop-metal 50609416864 (digest 3a8e4989), abtest "150 air;0 air;replay 45 10",
   = drop-air39 + sweetdu. Next boot: metal35 + drop-air40, fetch after ~17 min. payload-metal35t (= metal35 +
   sweettemp=0, sha 99717455) in giro60/ as a spare. Freeing space waits for Luca's OK (AGENTS.md).
+- 09:48 Luca: "se c'è da cancellare va bene" = OK to delete files on the iOS volume to free space. Plan: read
+  sweetdu's list first, delete only logs, crash reports and caches (sweetroot "rm"/"rm -r" lines in a drop's
+  root.cmd), and tell Luca what goes before he installs it.
