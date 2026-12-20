@@ -2309,6 +2309,152 @@ def air46_mesa(tree):
     print("patch-air mesa: air46 in (interpolated half inputs as mediump, while air_fp16vary=1 / token fp16vary)")
 
 
+def air47_mesa(tree):
+    """air47 (2026-12-20): the layer shader's code, to see where its arithmetic goes. Round 74 (air26 + air45): ~46 % of
+    a heavy frame's GPU time is the main 750x1670 pass, ~36 draws, nearly all through QuartzCore's one layer shader
+    fixed_frag_lph_cph (117 variants by function constants), arithmetic-bound (median 0.92 normalised cycles, up to 5.6);
+    each full-screen layer ~1.1 ms. Two things, both read by hand afterwards:
+    - pan_shader.c panfrost_shader_get: every fragment variant's binary hashed (FNV-1a, the same hash as air45's
+      "bin"), for disk-cache hits too, kept with the GPU address it was uploaded to (stable: Mesa's variant array can
+      move, the upload does not); pan_cmdstream.c (beside air19): "air47: LABEL uses bin H" once per pipeline label and
+      variant (600 a process), so a costly pipeline's label leads to its code;
+    - while the abtest token "shaderdump" or air.args air_shaderdump=1: each fragment variant compiled is written to
+      /var/tmp/sweetair-dump-PID-N.txt (N 0-3, ~950 KB each: the fetch outbox keeps a file's last 1 MB): its bin, the
+      air45 line, the NIR as Bifrost's backend left it and Bifrost's disassembly. Compiles happen in the first process
+      of a new build (air34 cache), so the token goes on phase 1."""
+    sh = os.path.join(tree, 'src/gallium/drivers/panfrost/pan_shader.c')
+    sub_once(sh, "   screen->vtbl.compile_shader(s, &inputs, &out->binary, &out->info);\n",
+             r"""   screen->vtbl.compile_shader(s, &inputs, &out->binary, &out->info);
+   if (s->info.stage == MESA_SHADER_FRAGMENT && sweet_air47_dump_on()) {   /* ios-sweet air47 */
+      extern __thread char sweet_air45_stats[360];
+      static simple_mtx_t lock47 = SIMPLE_MTX_INITIALIZER;
+      static FILE *f;
+      static unsigned file_no;
+      static int done;
+
+      simple_mtx_lock(&lock47);
+      if (!done && f == NULL) {
+         char path[80];
+         snprintf(path, sizeof(path), "/var/tmp/sweetair-dump-%d-%u.txt", (int)getpid(), file_no);
+         f = fopen(path, "w");
+         if (f == NULL)
+            done = 1;
+      }
+      if (f != NULL) {
+         fprintf(f, "\n##### bin %08x %s, %u bytes, %u registers\n# %s\n", sweet_air47_hash(&out->binary),
+                 s->info.name ? s->info.name : "?", (unsigned)out->binary.size, (unsigned)out->info.work_reg_count,
+                 sweet_air45_stats);
+         nir_print_shader(s, f);
+         fprintf(f, "# disassembly\n");
+         disassemble_bifrost(f, out->binary.data, out->binary.size, false);
+         fflush(f);
+         if (ftell(f) > 950 * 1024) {
+            fclose(f);
+            f = NULL;
+            if (++file_no >= 4)
+               done = 1;
+         }
+      }
+      simple_mtx_unlock(&lock47);
+   }
+""")
+    sub_once(sh, '#include <stdio.h>   /* ios-sweet air16 */\n', r"""#include <stdio.h>   /* ios-sweet air16 */
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+/* ios-sweet air47: Bifrost's disassembler (src/panfrost/compiler/bifrost/disassemble.h, linked in libpanfrost_bifrost) */
+void disassemble_bifrost(FILE *fp, const void *code, size_t size, bool verbose);
+
+/* ios-sweet air47: a fragment variant's binary, hashed as air45's "bin" */
+static uint32_t
+sweet_air47_hash(const struct util_dynarray *bin)
+{
+   const uint8_t *p = (const uint8_t *)bin->data;
+   uint32_t h = 2166136261u;
+
+   for (unsigned i = 0; p != NULL && i < bin->size; i++)
+      h = (h ^ p[i]) * 16777619u;
+   return h;
+}
+
+/* ios-sweet air47: each fragment variant's upload address and bin, for pan_cmdstream.c's "air47: LABEL uses bin" */
+#define SWEET_AIR47_MAX 2048
+uint64_t sweet_air47_gpu[SWEET_AIR47_MAX];
+uint32_t sweet_air47_bin[SWEET_AIR47_MAX];
+unsigned sweet_air47_count;
+
+static int
+sweet_air47_dump_on(void)
+{
+   static int on = -1;
+
+   if (on < 0) {
+      const char *phase = getenv("SWEET_AB_PHASE");
+      char text[1024] = "";
+      FILE *f = fopen("/var/sweet/air.args", "r");
+
+      if (f != NULL) {
+         size_t n = fread(text, 1, sizeof(text) - 1, f);
+         text[n] = '\0';
+         fclose(f);
+      }
+      on = strstr(text, "air_shaderdump=1") != NULL || (phase != NULL && strstr(phase, "shaderdump") != NULL);
+   }
+   return on;
+}
+""")
+    sub_once(sh, """   util_dynarray_fini(&res.binary);
+""", """   if (uncompiled->nir->info.stage == MESA_SHADER_FRAGMENT && res.binary.size) {   /* ios-sweet air47 */
+      unsigned i = __atomic_fetch_add(&sweet_air47_count, 1, __ATOMIC_RELAXED);
+      if (i < SWEET_AIR47_MAX) {
+         sweet_air47_bin[i] = sweet_air47_hash(&res.binary);
+         __atomic_store_n(&sweet_air47_gpu[i], state->bin.gpu, __ATOMIC_RELEASE);
+      }
+   }
+   util_dynarray_fini(&res.binary);
+""")
+    cs = os.path.join(tree, 'src/gallium/drivers/panfrost/pan_cmdstream.c')
+    sub_once(cs, "         {  /* ios-sweet air19: each pipeline (CoreAnimation's label) once per combination */\n",
+             r"""         {  /* ios-sweet air47: which fragment variant (air45's bin) each pipeline draws with */
+            extern const char *sweet_air19_current_label;
+            extern void sweet_air_line(const char *text, size_t len);
+            extern uint64_t sweet_air47_gpu[];
+            extern uint32_t sweet_air47_bin[];
+            extern unsigned sweet_air47_count;
+            static struct { uint32_t label; uint64_t gpu; } seen47[600];
+            static unsigned nseen47;
+            const char *label47 = sweet_air19_current_label ? sweet_air19_current_label : "(unnamed)";
+            const uint64_t gpu47 = fs->bin.gpu;
+            uint32_t lh = 2166136261u;
+            bool fresh = nseen47 < 600 && gpu47 != 0;
+
+            for (const char *c = label47; *c; c++)
+               lh = (lh ^ (uint8_t)*c) * 16777619u;
+            for (unsigned k = 0; fresh && k < nseen47; k++)
+               fresh = !(seen47[k].label == lh && seen47[k].gpu == gpu47);
+            if (fresh) {
+               unsigned n47 = MIN2(__atomic_load_n(&sweet_air47_count, __ATOMIC_ACQUIRE), 2048u);
+               uint32_t bin = 0;
+               char line[200];
+
+               seen47[nseen47].label = lh;
+               seen47[nseen47++].gpu = gpu47;
+               for (unsigned k = n47; k-- > 0;)
+                  if (__atomic_load_n(&sweet_air47_gpu[k], __ATOMIC_ACQUIRE) == gpu47) {
+                     bin = sweet_air47_bin[k];
+                     break;
+                  }
+               int n = snprintf(line, sizeof(line), "air47: %s uses bin %08x", label47, bin);
+               if (n > 0)
+                  sweet_air_line(line, (size_t)MIN2(n, (int)sizeof(line) - 1));
+            }
+         }
+         {  /* ios-sweet air19: each pipeline (CoreAnimation's label) once per combination */
+""")
+    print("patch-air mesa: air47 in ('air47: LABEL uses bin' lines; shader dumps while air_shaderdump=1 / token shaderdump)")
+
+
 def air43_plugin(out):
     """air43 (2026-12-20), step 3 (CoreAnimation and the CPU), the plug-in's half: two measures of where CoreAnimation
     waits for a frame before starting the next (air39: about half of the frames in motion are made within 4 ms after
@@ -3980,6 +4126,7 @@ panfrost_emit_frag_shader_meta(struct panfrost_batch *batch)
     air44_mesa(tree)
     air45_mesa(tree)
     air46_mesa(tree)
+    air47_mesa(tree)
     print("patch-air mesa: ok")
 
 

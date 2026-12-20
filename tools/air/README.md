@@ -682,3 +682,25 @@ frames (13+ passes, the blurs' downsample_4/8, narrow_blur_7..27 and single_pass
   Off unless air.args `air_fp16vary=1` or the abtest token `fp16vary` (`air_fp16vary=0` wins); the translation records
   (air32) carry the switch in their key, so two phases of one boot do not share them. Lines: "air46: a fragment
   shader's interpolated half inputs ..." once, "air46: FUNCTION reads NAME (halfN, interpolated) as mediump" (8).
+
+## air47 (2026-12-20): the layer shader's code, dumped, and which variant each pipeline draws with
+
+Round 74 (air26 + air45): ~46 % of a heavy frame's GPU time is the main 750x1670 pass (~36 draws), nearly all drawn by
+QuartzCore's layer shader `fixed_frag_lph_cph` (117 variants by function constants), which is arithmetic-bound (median
+0.92 normalised arithmetic cycles, range 0.08-5.6). The blurs' own shaders are cheap. To cut that arithmetic we have to
+read it, so air47 adds two read-only things:
+
+- `air47: LABEL uses bin H` (pan_cmdstream.c, beside air19), once per CoreAnimation pipeline label and fragment variant,
+  at most 600 a process. H is the FNV-1a hash of the variant's binary, the same as air45's `bin`, recorded in
+  `panfrost_shader_get` for compiled and disk-cache variants alike and keyed by the GPU address the binary was uploaded
+  to (Mesa's variant array can move, the upload does not). With air26's costly labels this gives the variant's code.
+- With the abtest token `shaderdump` (or `air_shaderdump=1` in /var/sweet/air.args): each fragment variant compiled
+  is appended to `/var/tmp/sweetair-dump-PID-N.txt` (N 0-3, a new file past ~950 KB, because the fetch outbox keeps a
+  file's last 1 MB): `##### bin H name, bytes, registers`, the air45 stats, the NIR as Bifrost's backend left it
+  (`nir_print_shader`, after Panfrost's and Bifrost's NIR passes) and Bifrost's disassembly (`disassemble_bifrost`,
+  linked through libpanfrost_bifrost_disasm). This is what Mesa itself prints with `BIFROST_MESA_DEBUG=shaders`
+  (src/panfrost/compiler/bifrost_compile.c, `BIFROST_DBG_SHADERS`), written to a file instead of stdout. Compiles
+  happen in the first process of a new build (air34 cache), so the token goes on phase 1.
+
+Outbox: the dumps sort before `sweetair-known.txt` and `sweetair.log`, so they are kept; up to ~3.8 MB more pushes out
+the same amount at the tail, which is the stale `sweetshot-NN` files (6.5 MB in fetch74).

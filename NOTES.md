@@ -5283,3 +5283,15 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   log-area48..74. Only seen with air26's per-pass waits; passtime is a measuring mode, never in a daily drop.
 - Next: look inside the layer shader (NIR after Panfrost's passes + Bifrost disassembly of the variants the costly
   pipelines use) to cut its arithmetic; after that, the 720x1604 shadow (MDP hardware scaler) as the other lever.
+
+### 2026-12-20 18:00 — air47: dump the layer shader's code (drop-air52, read only)
+- Goal: cut the arithmetic of fixed_frag_lph_cph, the layer shader behind ~46 % of a heavy frame (round 74). First read
+  what our AIR->NIR translation leaves after Panfrost's and Bifrost's passes, and which variants the costly pipelines
+  use.
+- air47 (tools/air/README.md): "air47: LABEL uses bin H" lines (pipeline label -> fragment variant, H = air45's bin
+  hash); with token "shaderdump" each compiled fragment variant's NIR + Bifrost disassembly goes to
+  /var/tmp/sweetair-dump-PID-N.txt (4 x ~950 KB max). Same output as Mesa's BIFROST_MESA_DEBUG=shaders
+  (bifrost_compile.c BIFROST_DBG_SHADERS -> nir_print_shader + disassemble_bifrost), to a file.
+- Read next: hot labels from round 74's air26 table -> their bins -> the variants' disassembly; look for conversions
+  (f16<->f32 widening of air's half values), redundant clamps/multiplies by constants and work that function constants
+  should have folded away.
