@@ -20,6 +20,7 @@ on:
       - 'tools/air/**'
       - 'tools/sweetdu/**'
       - 'tools/sweetgrow/**'
+      - 'tools/sweetrecent/**'
       - 'tools/metal2/mtltest.*'
       - '.github/workflows/air-ios.yml'
 env:
@@ -195,12 +196,14 @@ jobs:
           $C -O1 tools/sweetdu/sweetdu.c -o out/usr/local/bin/sweetdu
           # round 62: sweetgrow, grows the iOS volume into its partition's empty end (only with --grow; drop-metal rootcmd)
           $C -O1 tools/sweetgrow/sweetgrow.c -o out/usr/local/bin/sweetgrow
+          # round 66: sweetrecent, files and directories changed in a time window (read only; drop-metal rootcmd)
+          $C -O1 tools/sweetrecent/sweetrecent.c -o out/usr/local/bin/sweetrecent
       - name: Sign and finish the tree
         run: |
           set -e
           codesign -s - --force out/usr/local/lib/libsweet-air.dylib out/usr/local/lib/libsweet-air-metal.dylib \
             out/usr/local/bin/mtltest out/usr/local/bin/mtltest-air out/usr/local/bin/mtltest-airqc out/usr/local/bin/mtltest-airmrt \
-            out/usr/local/bin/sweetdu out/usr/local/bin/sweetgrow
+            out/usr/local/bin/sweetdu out/usr/local/bin/sweetgrow out/usr/local/bin/sweetrecent
           # who gets the air driver (SweetMTLDriver reads it; metal.allow stays as it is on the phone)
           # air9: backboardd on air at every boot (air_fetch7_1, the air8 round: 0 GPU resets in a whole boot, 53-56 fps moving; metal2 25-32)
           printf 'backboardd.orig\nmtltest-air\nmtltest-airqc\nmtltest-airmrt\n' > out/var/sweet/air.allow
