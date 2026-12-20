@@ -1586,6 +1586,238 @@ sweet_render_level(struct rwm_render_state *s, unsigned index, unsigned long lev
     print("patch-air plugin: air38 in (each colour attachment's mip level to the library)")
 
 
+AIR42_FLAG = "#define SWEET_RES_MEMORYLESS (PIPE_RESOURCE_FLAG_FRONTEND_PRIV << 4)   /* ios-sweet air42 */\n"
+
+
+def air42_mesa(tree):
+    """air42 (2026-12-20), the library's half: what air35 saved (round 58: CoreAnimation's full-screen scratch
+    attachment, written back to memory at the end of every pass, ~4.6 MB each), taken back without changing what
+    CoreAnimation draws. air35 answered supportsMemorylessRenderTargets NO and CoreAnimation then left out everything
+    drawn through its masks and backdrops (air40). Here the device still says nothing, CoreAnimation still asks for its
+    scratch texture with MTLStorageModeMemoryless, and that texture's resource is flagged (sweet_air42_set_memoryless,
+    called by the plug-in, air42_plugin): panfrost does not write a flagged colour target back at the end of a batch
+    (fb->rts[i].discard, decided at submission in panfrost_batch_to_fb_info on the very batch, with the resolve bits
+    of its other targets in hand) and forgets its contents (valid bit), so no later pass loads garbage back. Metal
+    itself keeps nothing of a memoryless texture past its pass (Apple, "Choosing a resource storage mode for Apple
+    GPUs"). HakiOS-MTK did the same at its pass switch (8804597) and turned it off again (c562659) after the Mali
+    failed fragment chains (0x58/0x5b): at their pass switch the framebuffer bound is the empty one each draw ends
+    with, so pipe->invalidate_resource took another batch (an empty one, or a clear-only pass left bound) and could
+    leave one writing nothing back. Not repeated here: no invalidate at all, the decision is made on the batch itself,
+    a batch keeps at least one target written (else none is discarded), and only 8-bit RGBA/BGRA single-sample
+    targets are discarded (panfrost's discarded-target descriptor forces the tile format to R8G8B8A8 -- HakiOS's
+    iOS 27 memoryless targets were RGBA16Float and R32Float). Off unless air.args "air_discard=1" or the abtest token
+    "discard" (air_discard=0 wins); while off the flagged targets still written back are counted ("air42:" lines)."""
+    am = os.path.join(tree, 'src', 'compiler', 'air', 'air_metal.c')
+    sub_once(am, "void\nrwa_texture_destroy(struct rwa_texture *texture)\n{\n",
+             AIR42_FLAG + r"""
+/* ios-sweet air42: whether memoryless colour targets are left unwritten at the end of a pass (pan_job.c) --
+ * air.args "air_discard=1" or the abtest token "discard" (SWEET_AB_PHASE), "air_discard=0" wins; said once a process */
+__attribute__((visibility("default"))) int sweet_air42_on(void);
+int
+sweet_air42_on(void)
+{
+   extern void sweet_air_line(const char *text, size_t len);
+   static int on = -1;
+
+   if (on < 0) {
+      char text[1024] = "", line[200];
+      const char *phase = getenv("SWEET_AB_PHASE");
+      FILE *f = fopen("/var/sweet/air.args", "r");
+      int len;
+
+      if (f != NULL) {
+         size_t n = fread(text, 1, sizeof(text) - 1, f);
+
+         text[n] = '\0';
+         fclose(f);
+      }
+      on = strstr(text, "air_discard=1") != NULL || (phase != NULL && strstr(phase, "discard") != NULL);
+      if (strstr(text, "air_discard=0") != NULL)
+         on = 0;
+      len = snprintf(line, sizeof(line), "air42: memoryless colour targets %s (phase %s)",
+                     on ? "NOT written back at the end of a pass" : "written back as before", phase ? phase : "none");
+      if (len > 0)
+         sweet_air_line(line, MIN2((size_t)len, sizeof(line) - 1));
+   }
+   return on;
+}
+
+/* ios-sweet air42: the plug-in's word that this texture was asked MTLStorageModeMemoryless */
+__attribute__((visibility("default"))) void sweet_air42_set_memoryless(struct rwa_texture *t);
+void
+sweet_air42_set_memoryless(struct rwa_texture *t)
+{
+   if (t != NULL && t->res != NULL)
+      t->res->flags |= SWEET_RES_MEMORYLESS;
+}
+
+/* ios-sweet air42: whether the texture is to say MTLStorageModeMemoryless (asked so, and air42 on) */
+__attribute__((visibility("default"))) int sweet_air42_is_memoryless(const struct rwa_texture *t);
+int
+sweet_air42_is_memoryless(const struct rwa_texture *t)
+{
+   return t != NULL && t->res != NULL && (t->res->flags & SWEET_RES_MEMORYLESS) != 0 && sweet_air42_on();
+}
+
+void
+rwa_texture_destroy(struct rwa_texture *texture)
+{
+""")
+    pj = os.path.join(tree, 'src', 'gallium', 'drivers', 'panfrost', 'pan_job.c')
+    sub_once(pj, "#include <stdio.h>   /* ios-sweet air17 */\n",
+             "#include <stdio.h>   /* ios-sweet air17 */\n#include <time.h>    /* ios-sweet air42 */\n"
+             "#include \"util/bitscan.h\"   /* ios-sweet air42 */\n")
+    sub_once(pj, "#define foreach_batch(ctx, idx)",
+             AIR42_FLAG + r"""extern int sweet_air42_on(void);
+static uint64_t sweet_air42_n[4];   /* batches with one left unwritten, targets left unwritten, batches that would have
+                                     * written nothing (all kept), targets written back while off */
+static time_t sweet_air42_told;
+
+/* ios-sweet air42: the colour targets of this batch not to write back -- those whose texture was asked memoryless
+ * (air_metal.c flags the resource), drawn into by the batch, 8-bit RGBA/BGRA (the format panfrost's discarded-target
+ * descriptor forces), single sample, and only while another target of the batch is still written back */
+static unsigned
+sweet_air42_mask(const struct panfrost_batch *batch)
+{
+   unsigned ml = 0;
+   bool any = false;
+
+   for (unsigned i = 0; i < batch->key.nr_cbufs; i++) {
+      const struct pipe_surface *surf = batch->key.cbufs[i];
+      const unsigned bit = PIPE_CLEAR_COLOR0 << i;
+
+      if (surf == NULL || surf->texture == NULL || !(surf->texture->flags & SWEET_RES_MEMORYLESS))
+         continue;
+      any = true;
+      if (!(batch->resolve & bit))
+         continue;
+      if (surf->format != PIPE_FORMAT_B8G8R8A8_UNORM && surf->format != PIPE_FORMAT_B8G8R8X8_UNORM &&
+          surf->format != PIPE_FORMAT_R8G8B8A8_UNORM && surf->format != PIPE_FORMAT_R8G8B8X8_UNORM)
+         continue;
+      if (MAX2(surf->nr_samples, surf->texture->nr_samples) > 1)
+         continue;
+      ml |= bit;
+   }
+   if (!any)
+      return 0;
+   if (!sweet_air42_on()) {
+      sweet_air42_n[3] += util_bitcount(ml);
+      ml = 0;
+   } else if (ml != 0 && !(batch->resolve & ~ml & (PIPE_CLEAR_COLOR | PIPE_CLEAR_DEPTHSTENCIL))) {
+      sweet_air42_n[2]++;
+      ml = 0;
+   } else if (ml != 0) {
+      sweet_air42_n[0]++;
+      sweet_air42_n[1] += util_bitcount(ml);
+   }
+   const time_t now = time(NULL);
+   if (now >= sweet_air42_told + 10) {
+      char line[220];
+      int len;
+
+      sweet_air42_told = now;
+      len = snprintf(line, sizeof(line),
+                     "air42: %llu batches left %llu memoryless targets unwritten, %llu kept (nothing else written), "
+                     "%llu written back (off)",
+                     (unsigned long long)sweet_air42_n[0], (unsigned long long)sweet_air42_n[1],
+                     (unsigned long long)sweet_air42_n[2], (unsigned long long)sweet_air42_n[3]);
+      if (len > 0)
+         sweet_air_line(line, MIN2((size_t)len, sizeof(line) - 1));
+   }
+   return ml;
+}
+
+#define foreach_batch(ctx, idx)""")
+    sub_once(pj, """   for (unsigned i = 0; i < fb->rt_count; i++) {
+      struct pipe_surface *surf = batch->key.cbufs[i];
+""", """   const unsigned sweet_ml = reserve ? 0 : sweet_air42_mask(batch);   /* ios-sweet air42 */
+
+   for (unsigned i = 0; i < fb->rt_count; i++) {
+      struct pipe_surface *surf = batch->key.cbufs[i];
+""")
+    sub_once(pj, "      fb->rts[i].discard = !reserve && !(batch->resolve & mask);\n",
+             "      fb->rts[i].discard = !reserve && (!(batch->resolve & mask) || (sweet_ml & mask));   /* ios-sweet air42 */\n")
+    sub_once(pj, """         memset(fb->rts[i].clear_value, 0, sizeof(fb->rts[i].clear_value));
+      }
+   }
+""", """         memset(fb->rts[i].clear_value, 0, sizeof(fb->rts[i].clear_value));
+      }
+      /* ios-sweet air42: not written back, so what memory holds is not this pass's: no later pass loads it back */
+      if (sweet_ml & mask)
+         BITSET_CLEAR(prsrc->valid.data, fb->rts[i].view->first_level);
+   }
+""")
+    print("patch-air mesa: air42 in (memoryless colour targets not written back, while air_discard=1 / token discard)")
+
+
+def air42_plugin(out):
+    """air42, the plug-in's half (see air42_mesa): a texture made from a descriptor asking MTLStorageModeMemoryless (3)
+    is told to the library (sweet_air42_set_memoryless; "air42: texture WxH fmt F asked memoryless" for the first 8),
+    and while air42 is on it says storage mode 3, as Metal would -- so CoreAnimation, which picks its store action and
+    its texture reuse by what the texture says, does not take it for a texture that keeps its contents. Off: storage 0
+    as before (only the flag, for the library's count)."""
+    hm = os.path.join(out, 'hakiosmetal.m')
+    sub_once(hm, """/* whether the lookup below may settle for a pipeline that differs by a blend mode: only once""",
+             """/* ios-sweet air42: a texture asked MTLStorageModeMemoryless (CoreAnimation's scratch attachment of its passes) told
+ * to the library, whose panfrost then leaves it unwritten at the end of a pass while air42 is on (air_discard=1 or
+ * the abtest token "discard") -- Metal keeps nothing of a memoryless texture past its pass */
+static void (*sweet_air42_set)(struct rwa_texture *);
+static int (*sweet_air42_is)(const struct rwa_texture *);
+
+static void
+sweet_air42_look(void)
+{
+	static int looked;
+
+	if (!looked) {
+		sweet_air42_set = (void (*)(struct rwa_texture *))dlsym(rwm_air()->handle, "sweet_air42_set_memoryless");
+		sweet_air42_is = (int (*)(const struct rwa_texture *))dlsym(rwm_air()->handle, "sweet_air42_is_memoryless");
+		if (sweet_air42_set == NULL || sweet_air42_is == NULL)
+			rw_print("air42: the library has no sweet_air42_set_memoryless / sweet_air42_is_memoryless\\n");
+		looked = 1;
+	}
+}
+
+static void
+sweet_air42_memoryless(struct rwa_texture *texture, MTLTextureDescriptor *descriptor, unsigned format, unsigned w,
+		       unsigned h)
+{
+	static unsigned told;
+
+	if ((NSUInteger)[descriptor storageMode] != 3 /* MTLStorageModeMemoryless */)
+		return;
+	sweet_air42_look();
+	if (sweet_air42_set != NULL)
+		sweet_air42_set(texture);
+	if (told++ < 8)
+		rw_print("air42: texture %ux%u fmt %u asked memoryless, %lu sample(s)\\n", w, h, format,
+			 (unsigned long)[descriptor sampleCount]);
+}
+
+/* ios-sweet air42: storage mode 3 for a texture asked memoryless while air42 is on */
+static int
+sweet_air42_says_memoryless(const struct rwa_texture *texture)
+{
+	sweet_air42_look();
+	return sweet_air42_is != NULL && texture != NULL && sweet_air42_is(texture);
+}
+
+/* whether the lookup below may settle for a pipeline that differs by a blend mode: only once""")
+    sub_once(hm, '\tsweet_air22_swizzle(texture, descriptor, shape.pixel_format, shape.width, shape.height, "descriptor");\n',
+             '\tsweet_air22_swizzle(texture, descriptor, shape.pixel_format, shape.width, shape.height, "descriptor");\n'
+             '\tsweet_air42_memoryless(texture, descriptor, shape.pixel_format, shape.width, shape.height);   /* ios-sweet air42 */\n')
+    sub_once(hm, """- (NSUInteger)storageMode
+{
+	return rwm_texture_shape(_core)->sample_count > 1 ? 2 : 0;   /* MTLStorageModePrivate : Shared */
+}""", """- (NSUInteger)storageMode
+{
+	if (sweet_air42_says_memoryless(rwm_texture_mesa(_core)))   /* ios-sweet air42 */
+		return 3;   /* MTLStorageModeMemoryless */
+	return rwm_texture_shape(_core)->sample_count > 1 ? 2 : 0;   /* MTLStorageModePrivate : Shared */
+}""")
+    print("patch-air plugin: air42 in (textures asked memoryless told to the library)")
+
+
 def air22_plugin(out):
     """air22, the plug-in's half (HakiOS-MTK 1bbe2d5's rw_apply_swizzle): a descriptor's swizzle onto the texture made
     from it, for -newTextureWithDescriptor: and for a surface's texture. "air22: texture fmt F WxH swizzled R G B A"
@@ -3111,6 +3343,7 @@ panfrost_emit_frag_shader_meta(struct panfrost_batch *batch)
 """)
     air15_mesa_fixes(tree, a, air)
     air38_mesa(tree)
+    air42_mesa(tree)
     print("patch-air mesa: ok")
 
 
@@ -3620,6 +3853,7 @@ void sweet_air_specialize(void)
     # air35_plugin(out)
     air37_plugin(out)
     air38_plugin(out)
+    air42_plugin(out)
     print("patch-air plugin: ok (%d files, sweet_air_specialize.c from %d lines of 157adaa's inject.c)" % (len(files), hooks.count("\n")))
 
 

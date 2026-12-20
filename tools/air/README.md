@@ -565,3 +565,31 @@ fetch keeps the last 1 MB of a file, so fetch63-67 showed the same old lines (ba
 of their own boot. `sweet_air_say.c`: the first line a process writes checks the file's mtime against kern.boottime;
 a file from before this boot is renamed /var/tmp/air-prev.log (replaced each boot, not fetched) and the boot starts an
 empty log.
+
+## air42 (2026-12-20): CoreAnimation's memoryless scratch target not written back (A/B, off by default)
+
+What air35 saved, taken back without changing what QuartzCore draws. The device still says nothing about memoryless
+targets (air40), QuartzCore still makes its second, full-screen colour attachment with MTLStorageModeMemoryless, and
+the plug-in tells the library so (`sweet_air42_set_memoryless`, "air42: texture WxH fmt F asked memoryless" for the
+first 8). The library flags that texture's resource, and panfrost leaves a flagged colour target unwritten at the end
+of a batch (`fb->rts[i].discard` in `panfrost_batch_to_fb_info`, pan_job.c) and clears its valid bit, so no later pass
+loads garbage back. Metal keeps nothing of a memoryless texture past its pass (Apple, "Choosing a resource storage mode
+for Apple GPUs"), so this changes nothing a correct Metal app can see. While on, such a texture also says storage mode
+3 (Memoryless), as Metal would, so QuartzCore does not reuse it as a texture that keeps its contents and asks
+DontCare as its store action (air18's "store" column).
+
+HakiOS-MTK did the same (8804597, 17 Nov: `rwa_draw.discard_mask` + `pipe->invalidate_resource` at the pass switch)
+and turned it off the same day (c562659): the Mali failed fragment chains (status 0x58/0x5b). Reading their code with
+panfrost's: each draw ends by binding the empty framebuffer (`rwa_render_draw`, `unbind:`), and
+`panfrost_invalidate_resource` works on the batch of the framebuffer bound, so at their pass switch it hit an empty
+batch, or a clear-only pass left bound, and could leave a batch writing nothing back (their own note: "panfrost's
+invalidate, which takes the batch of the framebuffer bound and makes an empty one when that was flushed, is the place
+to look"). air42 uses no invalidate: the choice is made at submission on the batch itself, with its resolve bits;
+a batch keeps at least one target written (else none is discarded); only 8-bit RGBA/BGRA single-sample targets are
+discarded, since panfrost's discarded-target descriptor forces the tile format to R8G8B8A8 (HakiOS's iOS 27 targets
+were RGBA16Float and R32Float; QuartzCore 16.7's here is BGRA8, fmt 80).
+
+Off unless air.args `air_discard=1` or the abtest token `discard` (`air_discard=0` wins). Lines: "air42: memoryless
+colour targets NOT written back ... (phase ...)" once a process, then every 10 s "air42: N batches left M memoryless
+targets unwritten, K kept (nothing else written), W written back (off)". Check the framebuffer shots of the
+"discard" phase against the plain one before keeping it.
