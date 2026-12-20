@@ -4975,3 +4975,16 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   and exactly 24576 MiB, volume exactly 16384 MiB (or already the target: nothing to do on later boots), then
   fsctl("/", HFSIOC_RESIZE_VOLUME, 24555 MiB) = 6286080 blocks (+8171 MiB; log ring starts at block 6290431).
   /var/tmp/sweetgrow.log; the kernel prints "hfs_extendfs: will extend" / "extended ... to N blocks".
+- 10:35 round 63 (metal35 + drop-air41, air+fetch63 + log-area63, boot 02:28 phone clock): sweetgrow worked.
+  sweetgrow.log: before 1003 MB free of 16384 (256911 of 4194304 blocks); partition 50331648 sectors of 512
+  (physical 4096) = 24576 MiB; "growing / to 25747783680 bytes"; "grown in 2 s"; after 9173 MB free of 24555 MB
+  (2348498 of 6286080). Kernel: "hfs_extendfs: will extend "iOSRoot" by 2091776 blocks", "extended "iOSRoot" to
+  6286080 blocks (was 4194304 blocks)", then "hfs: clear NearLowDisk / clear LowDisk ... freeblks:2348587,
+  desiredlevel:326144". No hfs/jnl error after it. Journal replay at mount as usual.
+- sweetdu (fixed) walk 1: 14895 MB in 208161 files. /System 10363 MB (dyld cache 3176 MB: .symbols 564, .42
+  .dyldlinkedit 318, ~20 subcaches of ~110 MB; PrivateFrameworks 2964; LinguisticData 957; Frameworks 710;
+  PreinstalledAssetsV2 667), /private/var 3551 MB (db 1326 = diagnostics 1050 [Special 541, Persist 498] + uuidtext
+  244; mobile 627 [Library/Caches 87, Logs 49, DuetExpertCenter 174]; staged_system_apps 496; sweet 394 [dropbox.bin
+  240, m2v-cache 135]; containers 386; root 160 [coresymbolicationd cache 144]; tmp 134), /usr 615, /Applications
+  226. With 9 GB free, no clean-up needed now; candidates later: diagnostics, coresymbolicationd 20H392 cache.
+  Next: Luca reboots (same payload, drop stays; sweetgrow then says "nothing to do") and checks materials/icons.
