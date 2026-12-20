@@ -4942,3 +4942,9 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
 - 09:48 Luca: "se c'è da cancellare va bene" = OK to delete files on the iOS volume to free space. Plan: read
   sweetdu's list first, delete only logs, crash reports and caches (sweetroot "rm"/"rm -r" lines in a drop's
   root.cmd), and tell Luca what goes before he installs it.
+- 09:55 round 61 (metal35 + drop-air35, air+fetch61 + log-area61, boot 01:42 phone clock): 0203 reads the
+  temperature. "SWEET TEMP: thermal clocks on (infracfg CG 0x90 0x90fff800, 0x94 0x82044812)", TEMPMONCTL0
+  0x7 0x7 0x3; ~28 C on every sensor at boot; in use GPU (TS_MCU2) max 36.7 C, A55s max 46.4 C, A75s max
+  48.4 C (542 lines). Heat is ruled out for the squares. Disk: NearLowDisk at mount (freeblks 273651), LowDisk
+  from early in the boot (261932 < 262144), 16 hfs lines, hovering at 261-262k blocks: the volume now stays at
+  the "disk full" line for the whole session. No sweetdu section (drop-air40 not installed yet).
