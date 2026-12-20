@@ -5109,3 +5109,7 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   "150 air+discard;0 air;replay 45 10" (phase 1 with, phase 2 without). Read: "air42:" lines (targets unwritten per
   phase), any Mali fault/"failed" chain in log-area, air18 store column (0 = DontCare in phase 1), GPU time of heavy
   frames per phase, and above all the framebuffer shots of phase 1 against phase 2 (masks, dock, clock, badges).
+- Built: air-ios 50634967313 (23cc904; job log: "patch-air mesa: air42 in", "patch-air plugin: air42 in") ->
+  drop-air47 = drop-metal 50635291735 (artifact sha256 ca49d548...), abtest "150 air+discard;0 air;replay 45 10",
+  allow AegirPoster. Use with payload-metal36-750sb (round 69 not reported yet: phase 2 is then the 375 pt control,
+  phase 1 against phase 2 is air42 alone) or payload-metal35-720sb.
