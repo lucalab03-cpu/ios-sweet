@@ -1,0 +1,119 @@
+Patch 0203 (2026-12-20, round 60): 0202 without the efuse read; boot-arg sweettemp=0 turns the temperature off.
+
+Round 60 (payload-metal34 = 0202 kernel): the phone reset during the boot, before any "SWEET TEMP" line could be saved.
+0202 read the calibration words from the efuse at 0x11c10000 + 0x190. Android never does: lamu's nvmem_mtk-devinfo.ko
+(MediaTek drivers/nvmem/mtk-devinfo.c, github.com/MotorolaMobilityLLC/kernel-mtk) only copies the "atag,devinfo" the
+bootloader put in /chosen and serves nvmem reads from that copy, and lamu-info/live.dts maps mipi_rx_ana_csi0a at the
+same 0x11c10000. A read there from the normal world most likely stalled the bus until the hardware reset the phone.
+
+bsd/dev/sweet_mali.c, therm_setup: no efuse mapping or read; the calibration is this phone's own devinfo words from
+lamu-info/live.dts atag,devinfo (words 100/101/102/114: cali_en 1, degc_cali 30.0 C, adc_ge 613, adc_oe 481, o_slope
+0, vts 308 307 308 312 309 311 310 310), which is what the efuse read would have given. A line "thermal clocks on ...,
+reading the controller (0203)" before the first thermal-controller read, so a stop there shows. The infracfg CG
+registers are the ones 0122/0123 already read; the thermal controller (0x1100b000) is read by Android's mtk_tc.c with
+readl. Boot-arg sweettemp=0: nothing mapped or read, one line.
+
+Checked here: applies after 0001-0202 (sweet_mali.c rebuilt from the series); therm_setup and therm_line compiled with
+clang -Wall -Wextra -Wformat=2 -Wshadow -Wmissing-prototypes against fake registers and run (measuring, not measuring,
+clocks off); the rest is compiled by CI.
+
+diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
+index 659d65a..87f783f 100644
+--- a/bsd/dev/sweet_mali.c
++++ b/bsd/dev/sweet_mali.c
+@@ -1346,8 +1346,6 @@ ddr_dram_opp(unsigned level)
+  */
+ #define THERM_PA        0x1100b000u
+ #define THERM_INFRA_PA  0x10001000u
+-#define THERM_EFUSE_PA  0x11c10000u
+-#define THERM_EFUSE_CAL 0x190u                  /* live.dts efuse "data1" <0x190 0x48>: devinfo words 100-117 */
+ static vm_offset_t therm;
+ static int32_t therm_degc = 60, therm_oe, therm_gain = 10000, therm_slope, therm_xr[8];
+ static int therm_gpu_hot = -9999;               /* hottest GPU reading so far, tenths of a degree */
+@@ -2791,18 +2789,25 @@ ddr_current(vm_offset_t base)
+ }
+ 
+ /*
+- * 0202: map the thermal controller if its clocks run and it measures, take the calibration from the efuse (devinfo words
+- * 100/101/102/114 = efuse 0x190/0x194/0x198/0x1c8 in "data1"), checked as mtk_tc.c checks it; an uncalibrated or
+- * unreadable efuse falls back to this phone's own words (lamu-info/live.dts atag,devinfo: cali_en 1, degc_cali 30.0 C,
+- * adc_ge 613, adc_oe 481, o_slope 0, vts 308 307 308 312 309 311 310 310), said in the line.
++ * 0202: map the thermal controller if its clocks run and it measures. 0203: the calibration is this phone's own words
++ * (lamu-info/live.dts atag,devinfo, words 100/101/102/114: cali_en 1, degc_cali 30.0 C, adc_ge 613, adc_oe 481,
++ * o_slope 0, vts 308 307 308 312 309 311 310 310): Android never reads the efuse at 0x11c10000 itself (nvmem
++ * mtk-devinfo.c serves the copy the bootloader put in atag,devinfo), and 0202's read there stopped the boot (round 60:
++ * reset before any "SWEET TEMP" line).
+  */
+ static void
+ therm_setup(void)
+ {
+-	vm_offset_t infra = ml_io_map(THERM_INFRA_PA, 0x1000), efuse = ml_io_map(THERM_EFUSE_PA, 0x1000);
+-	vm_offset_t base = ml_io_map(THERM_PA, 0x1000);
++	int on = 1;
+ 
+-	if (infra == 0 || efuse == 0 || base == 0) {
++	(void)PE_parse_boot_argn("sweettemp", &on, sizeof(on));
++	if (on == 0) {
++		printf("SWEET TEMP: not read (sweettemp=0) (0203)\n");
++		return;
++	}
++	vm_offset_t infra = ml_io_map(THERM_INFRA_PA, 0x1000), base = ml_io_map(THERM_PA, 0x1000);
++
++	if (infra == 0 || base == 0) {
+ 		printf("SWEET TEMP: not mapped (0202)\n");
+ 		return;
+ 	}
+@@ -2811,46 +2816,24 @@ therm_setup(void)
+ 		printf("SWEET TEMP: thermal clocks off (infracfg CG 0x90 %#x, 0x94 %#x): not read (0202)\n", cg2, cg3);
+ 		return;
+ 	}
++	printf("SWEET TEMP: thermal clocks on (infracfg CG 0x90 %#x, 0x94 %#x), reading the controller (0203)\n", cg2, cg3);
+ 	uint32_t mon[3] = { rd(base, 0x000), rd(base, 0x100), rd(base, 0x200) };
+ 	if (mon[0] == 0 && mon[1] == 0 && mon[2] == 0) {
+ 		printf("SWEET TEMP: thermal controller not measuring (TEMPMONCTL0 0 in all banks): not read (0202)\n");
+ 		return;
+ 	}
+-	uint32_t t0 = rd(efuse, THERM_EFUSE_CAL + 4), t1 = rd(efuse, THERM_EFUSE_CAL), t2 = rd(efuse, THERM_EFUSE_CAL + 8);
+-	uint32_t t3 = rd(efuse, THERM_EFUSE_CAL + 0x38);
+-	int32_t ge = (int32_t)((t0 >> 22) & 0x3ffu), oe = (int32_t)((t0 >> 12) & 0x3ffu), degc = (int32_t)((t1 >> 1) & 0x3fu);
+-	int32_t slope = ((t0 >> 9) & 1u) != 0 ? (int32_t)((t1 >> 26) & 0x3fu) : 0;
+-	int32_t vts[8] = {
+-		(int32_t)((t1 >> 17) & 0x1ffu), (int32_t)((t1 >> 8) & 0x1ffu), (int32_t)(t0 & 0x1ffu), (int32_t)((t2 >> 23) & 0x1ffu),
+-		(int32_t)((t2 >> 5) & 0x1ffu), (int32_t)(t3 & 0x1ffu), (int32_t)((t3 >> 9) & 0x1ffu), (int32_t)((t3 >> 18) & 0x1ffu),
+-	};
+-	bool ok = (t1 & 1u) && ge >= 265 && ge <= 758 && oe >= 265 && oe <= 758 && degc >= 1 && degc <= 63;
+-	for (unsigned i = 0; i < 8; i++) {
+-		ok = ok && vts[i] >= 0 && vts[i] <= 484;
+-	}
+-	if (((t1 >> 7) & 1u) != 0) {
+-		slope = -slope;
+-	}
+-	if (!ok) {
+-		static const int32_t lamu_vts[8] = { 308, 307, 308, 312, 309, 311, 310, 310 };
++	static const int32_t lamu_vts[8] = { 308, 307, 308, 312, 309, 311, 310, 310 };
++	const int32_t ge = 613, oe = 481, degc = 60;
+ 
+-		ge = 613;
+-		oe = 481;
+-		degc = 60;
+-		slope = 0;
+-		memcpy(vts, lamu_vts, sizeof(vts));
+-	}
+ 	therm_oe = oe - 512;
+ 	therm_gain = 10000 + ((ge - 512) * 10000) / 4096;
+ 	therm_degc = degc;
+-	therm_slope = slope;
++	therm_slope = 0;
+ 	for (unsigned i = 0; i < 8; i++) {
+-		therm_xr[i] = ((((vts[i] + 3350 - therm_oe) * 10000) / 4096) * 10000) / therm_gain;
++		therm_xr[i] = ((((lamu_vts[i] + 3350 - therm_oe) * 10000) / 4096) * 10000) / therm_gain;
+ 	}
+-	printf("SWEET TEMP: calibration from %s: degc_cali %d.%d C, adc_ge %d, adc_oe %d, o_slope %d, vts %d %d %d %d %d %d %d %d; "
+-	    "TEMPMONCTL0 %#x %#x %#x (0202)\n", ok ? "the efuse" : "lamu-info (efuse not calibrated or not readable)",
+-	    degc / 2, (degc & 1) ? 5 : 0, ge, oe, slope, vts[0], vts[1], vts[2], vts[3], vts[4], vts[5], vts[6], vts[7],
+-	    mon[0], mon[1], mon[2]);
++	printf("SWEET TEMP: calibration from lamu-info (this phone's atag,devinfo): degc_cali %d.%d C, adc_ge %d, adc_oe %d, "
++	    "o_slope 0; TEMPMONCTL0 %#x %#x %#x (0203)\n", degc / 2, (degc & 1) ? 5 : 0, ge, oe, mon[0], mon[1], mon[2]);
+ 	therm = base;
+ 	char line[200];
+ 	size_t at = 0;
