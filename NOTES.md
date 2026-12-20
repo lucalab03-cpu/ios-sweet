@@ -5060,3 +5060,5 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
 - The air10 late-frame lines could not be read: /var/tmp/sweetair.log had reached its 16 MB stop ("log full") some
   rounds ago and the fetch shows its last 1 MB, the same old lines every time (also why fetch58 vs fetch63 looked
   alike). air41 (tools/air/README.md): a new log each boot, the previous one kept as /var/tmp/air-prev.log.
+- Built: air-ios 50619058115 (24769bf), drop-metal 50619310260 -> drop-air46 (sha256:e5e1586e..., same driver as
+  drop-air45 plus air41). Next boot with it gives a readable sweetair.log (late frames vs round 57).
