@@ -4988,3 +4988,13 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   240, m2v-cache 135]; containers 386; root 160 [coresymbolicationd cache 144]; tmp 134), /usr 615, /Applications
   226. With 9 GB free, no clean-up needed now; candidates later: diagnostics, coresymbolicationd 20H392 cache.
   Next: Luca reboots (same payload, drop stays; sweetgrow then says "nothing to do") and checks materials/icons.
+- 10:36 Luca: "è ancora come prima" (likely after the reboot asked for): with 9 GB free the flat materials / square
+  corners / missing icons and wallpaper stay. So LowDisk was the trigger, not the ongoing cause. Lead: the LowDisk purge
+  (CacheDelete) removed caches that our port cannot make again: PosterBoard's snapshots (PosterBoard asserts at every
+  launch, NOTES 2026-11-15/26), the icon cache (iconservices), wallpaper-derived material images. drop-air42 (drop-metal
+  50614507730, digest cab5fdc5; same air build as 41, no sweetgrow line) only lists: sweetroot ls of
+  /private/var/mobile/Library/Caches, .../Caches/com.apple.PosterBoard, .../Library/SpringBoard; sweetfind (tools/
+  sweetfind, installed by pbwrap) "napshot" in mobile/Library + Containers/Data/Application + containers/Shared/
+  SystemGroup, "icon" in SystemGroup + mobile/Library/Caches, "poster" in mobile/Library (old baseline:
+  sweetfind-posterdata.txt from November). sweetroot cannot take paths with spaces (whitespace tokens).
+  Side note: fetch58 vs fetch63 sweetair.log hold the same kinds of lines and the same vertex/fragment function pairs.
