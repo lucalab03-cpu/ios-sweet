@@ -5087,3 +5087,25 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   a black lock screen once; not seen since the poster fixes, to watch.
 - Read: keyboard whole (Spotlight), status bar, lock clock/wallpaper, "SWEET FB: ... presented as 750x1670 (scaled",
   the 720x1604 shadow passes in air's chain tags, air10 late frames against round 68, the shots (750x1670 now).
+
+### 2026-12-20 14:10 — air42: step 2, CoreAnimation's memoryless scratch target not written back (giro51 23cc904)
+- Goal (Luca's order of 11:38, step 2): air35's GPU saving without air35's breakage. QuartzCore's second full-screen
+  colour attachment (fmt 80 BGRA8, load DontCare, store Store on air; air18 logs) is written back to RAM at the end of
+  every pass (~4.6 MB each, ~1.5 ms). On Apple GPUs it is memoryless and never leaves tile memory.
+- Sources read: Apple, "Choosing a resource storage mode for Apple GPUs" (memoryless = contents live only for the
+  pass); HakiOS-MTK 8804597 (discard of memoryless/DontCare attachments via pipe->invalidate_resource at the pass
+  switch + panfrost-v7-invalidate.patch) and c562659 (turned off: Mali failed fragment chains 0x58/0x5b); Mesa 25.0.7
+  panfrost pan_job.c (discard = !(batch->resolve & mask), preload rule), pan_resource.c (invalidate works on the batch
+  of the bound framebuffer), pan_desc.c (discarded RT: internal format forced R8G8B8A8, no write_enable).
+- Why HakiOS failed (my reading): rwa_render_draw ends every draw by binding the empty framebuffer, so their
+  invalidate at the switch reached an empty batch or a clear-only pass left bound, never the pass they meant, and could
+  leave a batch writing nothing back; their iOS 27 targets were also RGBA16F/R32F, which the forced R8G8B8A8 tile
+  format does not fit.
+- air42: the plug-in flags textures made with storageMode 3 (Memoryless) (log "air42: texture WxH fmt F asked
+  memoryless"); panfrost decides at submission on the batch itself: a flagged, drawn, 8888 single-sample colour target
+  is not written back and its valid bit is cleared, only if another target of the batch is still written. While on,
+  the texture says storage mode 3 (so CoreAnimation does not reuse it as a normal texture). No invalidate_resource.
+- Off by default: air.args air_discard=1 or abtest token "discard". Next drop: drop-air47, abtest
+  "150 air+discard;0 air;replay 45 10" (phase 1 with, phase 2 without). Read: "air42:" lines (targets unwritten per
+  phase), any Mali fault/"failed" chain in log-area, air18 store column (0 = DontCare in phase 1), GPU time of heavy
+  frames per phase, and above all the framebuffer shots of phase 1 against phase 2 (masks, dock, clock, badges).
