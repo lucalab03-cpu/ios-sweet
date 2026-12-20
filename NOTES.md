@@ -4892,3 +4892,8 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   61615711 bytes, digest sha256:2cd035e2b6e04aec1c4d40b8eed71ddbff82220734502a80c9d5e492b466b151. Its payload
   (payload-metal34) once Luca downloads the zip: the metal33 boot line with `--unset sweetamp --set
   sweetprof=backboardd.orig --set sweetgpupd2=0` (593 bytes; sweetgpupd2=0 alone does not fit, 616/607).
+- Round 60 handed over 20/12 09:10 UTC: payload-metal34-720sb.bin = 0202 kernel (xnu-kernel (11).zip, digest 2cd035e2
+  verified; kernel sha256 a00b6282...) into payload-metal33's line with sweetamp unset, sweetprof=backboardd.orig and
+  sweetgpupd2=0 (GPU stays at 900 MHz held by FHCTL, 0201 not tried); payload sha256 8a411f45, 593-byte line + 14.
+  In /mnt/project-files/giro60/ and Luca's Downloads; drop-air39.zip in Downloads verified (digest eca6b7ec). Read
+  "SWEET TEMP ... (0202)", "(air39)", "air37:"/"air38:" lines, and the icons after App Library.
