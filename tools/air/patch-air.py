@@ -1818,6 +1818,148 @@ sweet_air42_says_memoryless(const struct rwa_texture *texture)
     print("patch-air plugin: air42 in (textures asked memoryless told to the library)")
 
 
+def air43_plugin(out):
+    """air43 (2026-12-20), step 3 (CoreAnimation and the CPU), the plug-in's half: two measures of where CoreAnimation
+    waits for a frame before starting the next (air39: about half of the frames in motion are made within 4 ms after
+    the frame before is done).
+    1. -waitUntilCompleted / -waitUntilScheduled called by CoreAnimation itself (not by the completion queue below):
+       "air43: waits by the caller in 10 s: N waitUntilCompleted, X ms in all, longest Y ms, first on thread T; N
+       waitUntilScheduled" every 10 s with any.
+    2. abtest token "earlydone" (or air.args "air_earlydone=1"), a measurement and not a mode, as HakiOS-MTK 8804597's
+       rwm_early_done=1: a buffer's completed handlers delivered as soon as its work is submitted, before the GPU is
+       done. The buffer and every resource its draws name stay held until the real fence (its works keep them, the
+       completion block keeps the buffer), so nothing is freed early; CoreAnimation may however write into a buffer
+       the GPU is still to read (a frame drawn wrong now and then). If the window server waits for completion, its
+       frames come sooner in that phase (air39's "made before the frame before was done" goes up)."""
+    hm = os.path.join(out, 'hakiosmetal.m')
+    sub_once(hm, """/* (the fence, and why it is the whole point: src/metal/cmdbuf.cpp) */
+- (void)waitUntilCompleted
+{
+	char why[512] = { 0 };
+
+	if (rwm_command_wait_completed(&_core, [[_queue device] mesaDevice], why, sizeof(why)) != 0) {""",
+             """/* ios-sweet air43: the waits CoreAnimation makes itself (not the completion queue's), counted for 10 s */
+static __thread int sweet_air43_in_completions;
+static pthread_mutex_t sweet_air43_lock = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t sweet_air43_from, sweet_air43_n, sweet_air43_ns, sweet_air43_max, sweet_air43_sched;
+static char sweet_air43_thread[64];
+
+static uint64_t
+sweet_air43_now(void)
+{
+	return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+}
+
+static void
+sweet_air43_waited(uint64_t ns, int scheduled)
+{
+	const uint64_t now = sweet_air43_now();
+
+	pthread_mutex_lock(&sweet_air43_lock);
+	if (sweet_air43_from == 0) {
+		sweet_air43_from = now;
+	}
+	if (scheduled) {
+		sweet_air43_sched++;
+	} else {
+		if (sweet_air43_n++ == 0) {
+			pthread_getname_np(pthread_self(), sweet_air43_thread, sizeof(sweet_air43_thread));
+		}
+		sweet_air43_ns += ns;
+		if (ns > sweet_air43_max) {
+			sweet_air43_max = ns;
+		}
+	}
+	if (now - sweet_air43_from >= 10000000000ull) {
+		rw_print("air43: waits by the caller in 10 s: %llu waitUntilCompleted, %.1f ms in all, longest %.1f ms, first "
+			 "on thread \\"%s\\"; %llu waitUntilScheduled\\n", (unsigned long long)sweet_air43_n,
+			 sweet_air43_ns / 1e6, sweet_air43_max / 1e6, sweet_air43_thread,
+			 (unsigned long long)sweet_air43_sched);
+		sweet_air43_from = now;
+		sweet_air43_n = sweet_air43_ns = sweet_air43_max = sweet_air43_sched = 0;
+		sweet_air43_thread[0] = 0;
+	}
+	pthread_mutex_unlock(&sweet_air43_lock);
+}
+
+/* ios-sweet air43: the completed handlers before the GPU is done (abtest token "earlydone", air_earlydone=1) */
+static int
+sweet_air43_early(void)
+{
+	static int early = -1;
+
+	if (early < 0) {
+		const char *phase = getenv("SWEET_AB_PHASE");
+
+		early = rwm_boot_arg("air_earlydone=1") || (phase != NULL && strstr(phase, "earlydone") != NULL);
+		rw_print("air43: completed handlers %s\\n", early ? "delivered at submission, BEFORE the GPU is done (earlydone: "
+			 "a measurement)" : "after the GPU is done, as before");
+	}
+	return early;
+}
+
+/* (the fence, and why it is the whole point: src/metal/cmdbuf.cpp) */
+- (void)waitUntilCompleted
+{
+	char why[512] = { 0 };
+	const uint64_t sweet_from = sweet_air43_in_completions ? 0 : sweet_air43_now();   /* ios-sweet air43 */
+	const int sweet_rc = rwm_command_wait_completed(&_core, [[_queue device] mesaDevice], why, sizeof(why));
+
+	if (sweet_from != 0) {
+		sweet_air43_waited(sweet_air43_now() - sweet_from, 0);
+	}
+	if (sweet_rc != 0) {""")
+    sub_once(hm, """- (void)waitUntilScheduled
+{
+	rwm_command_wait_scheduled(&_core);""", """- (void)waitUntilScheduled
+{
+	sweet_air43_waited(0, 1);       /* ios-sweet air43 */
+	rwm_command_wait_scheduled(&_core);""")
+    sub_once(hm, """		[self retain];
+		[scheduled release];
+		dispatch_async(completions, ^{
+			[self waitUntilCompleted];
+			[self hakiosReleaseSampled];
+			for (id handler in completed) {
+				[self hakiosDeliver:(void (^)(id))handler];
+			}
+			[completed release];
+			[self release];
+		});
+		return;""", """		[self retain];
+		[scheduled release];
+		/* ios-sweet air43: earlydone, the handlers now; the buffer (and what its works hold) until the fence below */
+		const int sweet_early = sweet_air43_early();
+
+		if (sweet_early) {
+			for (id handler in completed) {
+				[self hakiosDeliver:(void (^)(id))handler];
+			}
+		}
+		dispatch_async(completions, ^{
+			sweet_air43_in_completions = 1;
+			[self waitUntilCompleted];
+			sweet_air43_in_completions = 0;
+			[self hakiosReleaseSampled];
+			if (!sweet_early) {
+				for (id handler in completed) {
+					[self hakiosDeliver:(void (^)(id))handler];
+				}
+			}
+			[completed release];
+			[self release];
+		});
+		return;""")
+    sub_once(hm, """		 * handler will read. */
+		[self waitUntilCompleted];
+	}""", """		 * handler will read. */
+		sweet_air43_in_completions = 1;   /* ios-sweet air43: not a wait of the caller's */
+		[self waitUntilCompleted];
+		sweet_air43_in_completions = 0;
+	}""")
+    print("patch-air plugin: air43 in (CoreAnimation's own waits counted; earlydone token)")
+
+
 def air22_plugin(out):
     """air22, the plug-in's half (HakiOS-MTK 1bbe2d5's rw_apply_swizzle): a descriptor's swizzle onto the texture made
     from it, for -newTextureWithDescriptor: and for a surface's texture. "air22: texture fmt F WxH swizzled R G B A"
@@ -3854,6 +3996,7 @@ void sweet_air_specialize(void)
     air37_plugin(out)
     air38_plugin(out)
     air42_plugin(out)
+    air43_plugin(out)
     print("patch-air plugin: ok (%d files, sweet_air_specialize.c from %d lines of 157adaa's inject.c)" % (len(files), hooks.count("\n")))
 
 

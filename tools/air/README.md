@@ -593,3 +593,28 @@ Off unless air.args `air_discard=1` or the abtest token `discard` (`air_discard=
 colour targets NOT written back ... (phase ...)" once a process, then every 10 s "air42: N batches left M memoryless
 targets unwritten, K kept (nothing else written), W written back (off)". Check the framebuffer shots of the
 "discard" phase against the plain one before keeping it.
+
+## air43 (2026-12-20): step 3 -- the display thread's kept thread at the display thread's priority; where CoreAnimation waits
+
+Kernel 0194's "SWEET WAIT" lines of round 68 (log-area68) watch the two threads 0170 binds to core 6: CoreAnimation's
+display thread (priority 54, waits for the CPU ~15 us on average, never over 4 ms) and our kept 16 MB thread that runs
+its Metal work (`rwm_on_big_stack`, sweet_air_worker.cpp part 1), named com.apple.coreanimation.display.primary for
+0170 then sweet-air-display: **priority 37**, 40-130 ms runnable every 10 s, single waits up to 47 ms behind SpringBoard
+(pid 208, priority 46/47) and apps (46/47) that landed on core 6; in the backboardd started after a restart (pid 295)
+~1 s every 10 s, longest 204 ms (the 32 % late frames there). Its QoS (user-interactive) is clamped to user-initiated
+(37) in a daemon, while CoreAnimation gives its display thread a priority of its own. The display thread waits for the
+kept thread the whole time it runs, so CoreAnimation's frame waited at priority 37.
+
+1. sweet_air_worker.cpp: the display thread's kept thread takes the display thread's scheduling
+   (`pthread_getschedparam` on the caller when the thread is made, `pthread_setschedparam` in the thread): "air43: the
+   display thread's kept thread at its scheduling: policy P priority N asked, set (now ...)". The two never run at once.
+   air.args `air_inherit=0` or the abtest token `noinherit`: its QoS alone, as before. Check: the kept thread's "its
+   priority" in the SWEET WAIT lines (54 expected) and its runnable time.
+2. The CPUs need no clock boost for animations: the A75s run at 1999 MHz (0193) and the A55s at 1699 MHz the whole time
+   (no DVFS under XNU here); the CPU lever is which thread runs first.
+3. Plug-in (patch-air.py `air43_plugin`): -waitUntilCompleted / -waitUntilScheduled called by CoreAnimation itself are
+   counted ("air43: waits by the caller in 10 s: ..."), and the abtest token `earlydone` (or `air_earlydone=1`), a
+   measurement as HakiOS-MTK 8804597's rwm_early_done=1, delivers a buffer's completed handlers at submission. The
+   buffer and what its draws name stay held until the real fence, so nothing is freed early, but CoreAnimation may
+   write into a buffer the GPU has still to read (a wrong frame now and then): only for one phase. If the window server
+   waits for completion, air39's "made before the frame before was done" goes up in that phase.

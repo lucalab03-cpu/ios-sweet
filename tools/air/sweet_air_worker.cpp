@@ -137,7 +137,18 @@ struct companion {
 	void (*fn)(void *);
 	void *context;
 	bool pending, quit, bind;
+	bool inherit;                   /* air43: runs at its caller's scheduling (policy, priority) */
+	int policy, priority;           /* air43: the caller's, from pthread_getschedparam when the thread was made */
 };
+
+/* air43: an abtest token in this phase's name (SweetMTLDriver puts it in SWEET_AB_PHASE) */
+bool
+ab_token(const char *token)
+{
+	const char *phase = getenv("SWEET_AB_PHASE");
+
+	return phase != nullptr && strstr(phase, token) != nullptr;
+}
 
 pthread_key_t companion_key;
 pthread_once_t companion_once = PTHREAD_ONCE_INIT;
@@ -157,6 +168,28 @@ companion_main(void *argument)
 		pthread_setname_np("sweet-air-display");
 	} else {
 		pthread_setname_np("sweet-air-big");
+	}
+	if (c->inherit) {
+		/*
+		 * air43 (2026-12-20): the display thread's kept thread at the display thread's own scheduling. Its QoS
+		 * (user-interactive) is clamped to user-initiated in a daemon: kernel 0194's "SWEET WAIT" lines of round 68
+		 * gave it priority 37 against the display thread's 54, bound to the same core (6), so SpringBoard's and the
+		 * apps' threads at 46-47 that landed on core 6 ran first while CoreAnimation's display thread waited for it:
+		 * 40-130 ms runnable every 10 s, single waits up to 47 ms, and after a backboardd restart ~1 s every 10 s with
+		 * waits up to 204 ms (the 32 % late frames there). The two never run at once (the caller waits), so the same
+		 * priority costs nothing to the display thread.
+		 */
+		struct sched_param want = {}, now = {};
+		int policy = 0;
+
+		want.sched_priority = c->priority;
+
+		const int rc = pthread_setschedparam(pthread_self(), c->policy, &want);
+
+		(void)pthread_getschedparam(pthread_self(), &policy, &now);
+		rwm_print("air43: the display thread's kept thread at its scheduling: policy %d priority %d asked, %s "
+			  "(now policy %d priority %d)\n", c->policy, c->priority, rc == 0 ? "set" : "REFUSED", policy,
+			  now.sched_priority);
 	}
 	pthread_mutex_lock(&c->lock);
 	for (;;) {
@@ -225,6 +258,16 @@ companion_make(void)
 	pthread_cond_init(&c->work, nullptr);
 	pthread_cond_init(&c->done, nullptr);
 	c->bind = strcmp(name, display_thread) == 0 && !wanted("SWEET_AIR_NOBIND", "air_nobind=1");
+	/* air43: the display thread's kept thread at its caller's scheduling, unless air.args "air_inherit=0" or the abtest
+	 * token "noinherit" (then its QoS alone, as before) */
+	if (strcmp(name, display_thread) == 0 && !rwm_boot_arg("air_inherit=0") && !ab_token("noinherit")) {
+		struct sched_param param = {};
+
+		c->inherit = pthread_getschedparam(pthread_self(), &c->policy, &param) == 0;
+		c->priority = param.sched_priority;
+	} else if (strcmp(name, display_thread) == 0) {
+		rwm_print("air43: the display thread's kept thread at its QoS alone, as before (air_inherit=0 / noinherit)\n");
+	}
 
 	qos_class_t qos = strcmp(name, display_thread) == 0 ? QOS_CLASS_USER_INTERACTIVE : qos_class_self();
 
