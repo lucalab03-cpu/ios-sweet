@@ -5062,3 +5062,12 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   alike). air41 (tools/air/README.md): a new log each boot, the previous one kept as /var/tmp/air-prev.log.
 - Built: air-ios 50619058115 (24769bf), drop-metal 50619310260 -> drop-air46 (sha256:e5e1586e..., same driver as
   drop-air45 plus air41). Next boot with it gives a readable sweetair.log (late frames vs round 57).
+
+### 2026-12-20 11:45 — round 68 observed (payload-metal35 + drop-air46): air41 works; smoothness back to round 56/57 level
+- sweetair.log now holds this boot only (backboardd 207 = phase 1, 295 = phase 2 after the restart), no "log full".
+- Replay windows of phase 1 (air10): 15-20 late of ~270 frames per 10 s (6-7 %), the GPU the cause of 0-1 a window;
+  "commit late" (CoreAnimation's CPU side) most of the rest. Round 58 (air35, masks not drawn) 4-5 %, round 56 6.6-7 %.
+  The by-hand window at the end: 16 % (22 GPU-caused); phase 2's first window right after the restart 32 %, almost
+  all "commit late" (SpringBoard starting again).
+- air39: of the frames in motion ~45-55 % are made within 4 ms after the frame before is done, ~30 % later, ~15-20 %
+  before: CoreAnimation mostly waits for our previous frame before it starts the next (the serial chain of round 58).
