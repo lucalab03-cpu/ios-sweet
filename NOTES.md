@@ -5257,3 +5257,29 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   functions), shots of phase 2's process against phase 1's (must look the same), air10 late frames and GPU per 256
   chains phase 2 vs phase 1 (replay windows), faults/resets, air26 table of phase 3 (cost by kind of pass: blur passes
   vs 750x1670 passes vs the 720x1604 shadow).
+
+### 2026-12-20 17:05 — round 74 result (drop-air51): air46 safe but no gain; where the GPU time goes
+- Files air+fetch74 / log-area74. Phases: pid 207 "1-air", pid 293 "2-air+fp16vary", pid 327 "3-air+passtime"
+  (crashed after ~20 s, see below) and pid 349 (launchd's restart, still phase 3). Fetch taken in phase 3.
+- air46: on in phase 2 only; it marked fixed_frag_lph_cph, home_affordance_base_lph and luma_boost_lph's `color`
+  (half4) mediump. Shots of pid 293 look like pid 207's (home, widget page blur, lock screen, dock, badges). No gain:
+  heavy frames (13+ passes) GPU median 13.8 -> 13.3 ms, p75 15.4 -> 15.2, replay windows 5-8 % late in both. air45
+  explains it: these varyings are preloaded on v7 (fixed_frag "4/8/12 preloads", vary 0.00 cycles), not the limit.
+  air46 stays off.
+- air45 (shader-db, normalised cycles): fixed_frag_lph_cph (117 variants) arithmetic-bound, median 0.92 arith / 0.50
+  texture, range 0.08-5.6; blurs texture-bound and small: narrow_blur_N (N+1)/4 texture cycles (23 -> 6.0), downsample_4
+  2.0, downsample_8 8.0, single_pass_blur_3 2.0, variable_blur_frag_lph 8.0 arith; all 32 registers, 2 threads, no
+  spills.
+- air26 (phase 3, 9 windows, ~2100 frames, times include each pass's flush + wait): per frame ~12.4 ms; the main
+  750x1670 pass (first pipeline PBGRAXm_A2Xhf, ~36 draws) 5.76 ms = 46 %; material passes
+  PBGRABsovXm_TmuaA2Xhfn_IsrcCcl_Isup 2.37 ms x0.69 = 13 %; the 720x1604 shadow scale 1.41 ms = 11 %; image passes
+  (Timg..Ccl) 2.5 ms each ~10 %; blur downsample 190x420 0.94 ms x0.55 = 4 %; small blur targets (64x64, 128x64)
+  ~0.2 ms each (pass floor). A one-draw full-screen pass costs ~1.4 ms, each more full-screen layer in a pass ~1.1 ms,
+  which matches fixed_frag's arithmetic (0.92 normalised, x24/16 for G52 2EE: ~1.4 cycles a pixel, 1.25 Mpixel / 2
+  cores / 900 MHz ~ 1.0 ms). So the blurs' own shaders are cheap; the frame's cost is CoreAnimation's full-screen
+  layers, shaded by an arithmetic-bound layer shader, plus the fixed shadow scale.
+- Crash: backboardd pid 327 SIGSEGV in system code (pc 0x1fb759e70, far 0x106080030 = 0x30 past a 32 KB region of
+  VM tag 51 = LAYERKIT, CoreAnimation's own memory) ~20 s into the passtime phase. First backboardd crash in
+  log-area48..74. Only seen with air26's per-pass waits; passtime is a measuring mode, never in a daily drop.
+- Next: look inside the layer shader (NIR after Panfrost's passes + Bifrost disassembly of the variants the costly
+  pipelines use) to cut its arithmetic; after that, the 720x1604 shadow (MDP hardware scaler) as the other lever.
