@@ -4948,3 +4948,30 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   48.4 C (542 lines). Heat is ruled out for the squares. Disk: NearLowDisk at mount (freeblks 273651), LowDisk
   from early in the boot (261932 < 262144), 16 hfs lines, hovering at 261-262k blocks: the volume now stays at
   the "disk full" line for the whole session. No sweetdu section (drop-air40 not installed yet).
+
+### 2026-12-20 10:30 — round 62: the iOS volume is 16 GiB in a 24 GiB partition; growing it (drop-air41)
+- fetch62/log-area62 (metal35 + drop-air40, boot 01:52 phone clock, fetched before sweetdu's second walk): volume
+  /dev/ufsroot0 1056 MB free of 16384 MB; walk 1 counted 14862 MB in 208025 files / 149515 directories, but listed
+  only /Applications (226 MB) and /Library (105 MB) at depth 1: sweetdu took a directory's slot when the directory was
+  done (children first), so /Applications' and /Library's subdirectories used all 20000 slots before /System, /private,
+  /usr were done. Fixed (c1f5184): slots taken on the way in, 300000 of them, plus the 40 biggest files (>= 32 MB),
+  second walk at 10 min. NearLowDisk at mount (272288), LowDisk ~at line 4537 (262038).
+- The partition: "SWEET UFS: "ios" on LUN 0: first block 0x343b4f8, 24576 MiB" and "SWEET LOG: console log to the last
+  4100 KiB of the partition (block 0x3a3b0f7)" (0x343b4f8 + 6291456 - 1025). The volume (tools/mkiosroot.sh,
+  `mkfs.hfsplus -s -J`, 16 GiB) ends at block 4194304: 8 GiB unused before the log ring. Luca chose (card, 10:15)
+  to grow it.
+- Source read (apple-oss-distributions/hfs 31d5ec2 = hfs-627.100.6, our 0026): HFSIOC_RESIZE_VOLUME = _IOW('h', 2,
+  u_int64_t) (core/hfs_fsctl.h); hfs_readwrite.c: root or volume owner, vnode must be the volume root, not read-only;
+  hfs_extendfs (core/hfs_resize.c): HFS+ only, journal required (we have one: "jnl: replay_journal" at every mount,
+  "/dev/ufsroot0 on / (hfs, local, journaled, noatime)"), DKIOCGETBLOCKSIZE must equal the mount's logical size,
+  device bytes >= new size, new size a multiple of logical and physical sizes; then one transaction: bitmap extended
+  (ExtendFileC or from the new space), new alternate VH marked, old one freed, headers flushed; journal grown only if
+  below 8 MB per 100 GB (24 GiB -> 8 MB, ours ~8 MB). Files do not move. sweet_ufs: DKIOCGETBLOCKCOUNT = partition
+  (nblocks * 4096 / 512), writes bounds-checked to the partition. Already today HFS writes an alternate VH 1024 bytes
+  before the partition's end (hfs_vfsutils.c: FS smaller than partition keeps two AVHs), i.e. inside the log ring's
+  last block; unchanged by growing.
+- tools/sweetgrow (21f5a8a): run by root.cmd ("run /usr/local/bin/sweetgrow --grow", drop-metal's new rootcmd
+  input), forks, waits 20 s, checks hfs on /dev/ufsroot0, writable, journaled, 4096 blocks, /dev/rufsroot0 512/4096
+  and exactly 24576 MiB, volume exactly 16384 MiB (or already the target: nothing to do on later boots), then
+  fsctl("/", HFSIOC_RESIZE_VOLUME, 24555 MiB) = 6286080 blocks (+8171 MiB; log ring starts at block 6290431).
+  /var/tmp/sweetgrow.log; the kernel prints "hfs_extendfs: will extend" / "extended ... to N blocks".
