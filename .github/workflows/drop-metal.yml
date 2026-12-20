@@ -136,6 +136,8 @@ jobs:
               all) printf 'run /usr/local/bin/mtltest\nrun /usr/local/bin/mtltest-air\nrun /usr/local/bin/mtltest-airqc\n' >> "$D/var/sweet/root.cmd" ;;
               *) echo "::error::air_tests: empty, metal2 or all"; exit 1 ;;
             esac
+            # round 60: what fills the iOS volume (tools/sweetdu, read only; /var/tmp/sweetdu.log)
+            if [ -f "$D/usr/local/bin/sweetdu" ]; then printf 'run /usr/local/bin/sweetdu\n' >> "$D/var/sweet/root.cmd"; fi
             echo "air.allow:"; cat "$D/var/sweet/air.allow"
           fi
           cat "$D/var/sweet/root.cmd"

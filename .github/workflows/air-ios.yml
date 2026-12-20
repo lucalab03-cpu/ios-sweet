@@ -18,6 +18,7 @@ on:
   push:
     paths:
       - 'tools/air/**'
+      - 'tools/sweetdu/**'
       - 'tools/metal2/mtltest.*'
       - '.github/workflows/air-ios.yml'
 env:
@@ -189,11 +190,14 @@ jobs:
           xcrun -sdk iphoneos metallib obj/mtltest.air -o out/usr/local/share/sweet/mtltest.metallib
           # air19: mtltest-airmrt, the two-colour-attachment tests only (tools/metal2/mtltest.m mrt_tests)
           for n in mtltest mtltest-air mtltest-airqc mtltest-airmrt; do cp obj/mtltest out/usr/local/bin/$n; done
+          # round 60: sweetdu, what fills the iOS volume (read only; drop-metal.yml runs it from root.cmd when it is there)
+          $C -O1 tools/sweetdu/sweetdu.c -o out/usr/local/bin/sweetdu
       - name: Sign and finish the tree
         run: |
           set -e
           codesign -s - --force out/usr/local/lib/libsweet-air.dylib out/usr/local/lib/libsweet-air-metal.dylib \
-            out/usr/local/bin/mtltest out/usr/local/bin/mtltest-air out/usr/local/bin/mtltest-airqc out/usr/local/bin/mtltest-airmrt
+            out/usr/local/bin/mtltest out/usr/local/bin/mtltest-air out/usr/local/bin/mtltest-airqc out/usr/local/bin/mtltest-airmrt \
+            out/usr/local/bin/sweetdu
           # who gets the air driver (SweetMTLDriver reads it; metal.allow stays as it is on the phone)
           # air9: backboardd on air at every boot (air_fetch7_1, the air8 round: 0 GPU resets in a whole boot, 53-56 fps moving; metal2 25-32)
           printf 'backboardd.orig\nmtltest-air\nmtltest-airqc\nmtltest-airmrt\n' > out/var/sweet/air.allow
