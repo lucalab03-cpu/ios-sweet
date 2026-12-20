@@ -5113,3 +5113,24 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   drop-air47 = drop-metal 50635291735 (artifact sha256 ca49d548...), abtest "150 air+discard;0 air;replay 45 10",
   allow AegirPoster. Use with payload-metal36-750sb (round 69 not reported yet: phase 2 is then the 375 pt control,
   phase 1 against phase 2 is air42 alone) or payload-metal35-720sb.
+
+### 2026-12-20 14:50 — air43: step 3 (CoreAnimation and the CPU), giro51 69f0c3b
+- Found in log-area68 (kernel 0194 "SWEET WAIT"): the kept 16 MB thread that runs CoreAnimation's Metal work
+  (sweet-air-display, bound to core 6 with the display thread by 0170) runs at **priority 37**, the display thread at
+  54. Its user-interactive QoS is clamped to user-initiated in a daemon. Behind SpringBoard (pid 208, 46/47) and apps
+  (46/47) on core 6 it waited 40-130 ms every 10 s, single waits up to 47 ms; in the backboardd after the restart
+  (pid 295) ~1 s every 10 s, longest 204 ms, 34 waits over 4 ms: the 32 % late frames of that phase. The display
+  thread waits for it the whole time, so CoreAnimation's frame ran at 37.
+- The CPU "boost for animations" of the plan is not needed: A75s at 1999 MHz (0193) and A55s at 1699 MHz (their top
+  on this phone, round 48) the whole time, no DVFS under XNU. The lever is scheduling.
+- air43: (1) sweet_air_worker.cpp: that thread takes the display thread's policy and priority (pthread_getschedparam
+  on the caller, pthread_setschedparam in the thread), log "air43: the display thread's kept thread at its
+  scheduling ..."; air.args air_inherit=0 / token "noinherit" = as before. (2) plug-in: CoreAnimation's own
+  -waitUntilCompleted / -waitUntilScheduled counted every 10 s ("air43: waits by the caller"). (3) token "earlydone":
+  completed handlers at submission (HakiOS 8804597 rwm_early_done=1, a measurement): does the window server wait for
+  completion (air39: ~half of frames made within 4 ms after the previous done)? Resources stay held to the real fence.
+- Built: air-ios 50637900643 -> drop-air48 = drop-metal 50638272998 (sha256 b4c61cfc...), abtest
+  "150 air+noinherit;150 air;0 air+earlydone;replay 45 10": phase 1 as before (boot), phase 2 with air43 (after a
+  backboardd restart, the case that was worst), phase 3 air43 + earlydone. Contains air42 (off). After drop-air47.
+- Read: SWEET WAIT "its priority" of the kept thread per phase (37 -> 54) and its runnable ms; air10 late frames per
+  phase; air39 split in phase 3; "air43: waits by the caller"; shots of phase 3 for wrong frames.
