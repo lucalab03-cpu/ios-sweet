@@ -5162,3 +5162,32 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
 - Where the GPU time is: the chain sample (phase 2, 9 s) has 1296 "rtLpw,Acw" + 448 "rtLpw" passes = the LINEAR
   IOSurface framebuffer preloaded and written back whole at every pass into it (memory: ~1.5 ms each). That is the next
   GPU lever (AFBC or tiled framebuffer with the presenter reading it, or fewer re-entries), a bigger job for later.
+
+### 2026-12-20 15:40 — round 72 result: air43 works, late frames unchanged; CPU side is no longer the limit (drop-air48)
+- Files air+fetch72 / log-area72 (round 71 was a reset in early kernel boot, the retry booted). Phases as planned:
+  pid 212 "1-air+noinherit", pid 291 "2-air" (air43), pid 328 "3-air+earlydone". 0 faults, 0 resets (645 "256
+  chains" lines). Note: log-area72's tail after pid 328 (pid 329, kept thread at 37) is an older boot left in the ring.
+- air43 log: "the display thread's kept thread at its scheduling: policy 4 priority 54 asked, set (now policy 4
+  priority 54)" in phases 2 and 3; phase 1 "at its QoS alone, as before".
+- Kernel 0194 SWEET WAIT, per 10 s in motion: phase 1 kept thread (priority 37) runnable 66-109 ms, longest 4.5-7.7 ms,
+  2-9 waits over 1 ms; CA display thread 12-18 ms. Phase 2 kept thread (54) 10-16 ms, longest 0.5-1.4 ms; but the CA
+  display thread now 31-89 ms, longest 3.4-5.2 ms, waiting behind our thread (both priority 54, both bound to core 6).
+  Together ~115 -> ~70 ms per 10 s: less than 1 % of the time either way.
+- air10: phase 1 1453 frames, 7.8 % late (commit 58, encoding 12, GPU 36, rest 8); phase 2 1281 frames, 7.6 % (44, 8,
+  38, 7). No change. The "commit came late" frames are made a median 10-12 ms after our previous frame's done, with
+  ~2 ms of recording: CoreAnimation is not short of CPU there, it starts late for another reason (its next tick, the
+  client's commit, or a natural pause at the start of a motion, which this counter also counts).
+- No "air43: waits by the caller" line at all: CoreAnimation never calls waitUntilCompleted/waitUntilScheduled.
+- earlydone (phase 3): windows 1-5 like phase 2 (~35 % of frames still made within 4 ms after the real done, so CA also
+  waits on something tied to the real GPU done, not only the completed handlers); the last window ran ahead (403
+  frames, 336 made before the previous was done) and the GPU became the limit: 40 % late, 138 GPU-caused. One shot of
+  phase 3 (328-4) is broken (black with torn rows), as expected from early completion. Measurement only, stays off.
+- Shots: phase 1 (5) and phase 2 (5) whole. Shot 0 of phases 2 and 3 (surface 53/129, not a framebuffer, 4138 bytes) is
+  the Unity poster (red/green/black, "Tuesday, January 9 09:41"): PosterBoard's preview drawn at the restart, correct.
+- Kept: air43 on by default (fewer and shorter waits, nothing worse); air42 and earlydone off. drop-air49 = the same
+  driver (air-ios 50637900643) with the daily abtest "150 air;0 air;replay 45 10" (drop-air48 stays in earlydone after
+  300 s, so not for daily use).
+- What is left of the stutter: about a third GPU-heavy frames (openings: 8-16 passes, LINEAR framebuffer passes
+  "rtLpw"), the rest CA starting late. Source for the comparison: HakiOS-MTK 7bd4eb9 ("80-85 % of the gaps in motion on
+  time; the late ones GPU-bound in openings, CoreAnimation starting late otherwise") and db32d08 (swaps held in
+  SwapEnd for a place in the display queue keep CA's render thread from its next tick; ours returns at once, 0190).
