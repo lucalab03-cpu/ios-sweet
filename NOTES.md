@@ -5330,3 +5330,19 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
 - air48 = A8 surfaces copied in; air49 = full-size status bar crops; air50 = draw log around destination-out draws
   (tools/air/README.md). Next round reads: air49 crops (shot2png), air50 lines, whether "no drawable: pixel format 1"
   is gone and the wallpaper gallery tiles show.
+
+### 2026-12-21 09:20 — Luca: GPU and CPU done properly first; partial passes already cheap
+- Luca (21/12 09:05): never propose moving past GPU/CPU; move to the CPU only once the GPU is stable and finished. His
+  target (20/12): 60 fps, no lag, "impeccabile".
+- Checked the lever proposed on 20/12 evening (restrict each pass to the area it draws): Panfrost already does it.
+  G52 r1 tilebuffer 16384 (pan_props.c) -> budget 8192 B; CA's two BGRA8 targets = 8 B/px -> tile 1024 clamped to
+  16x16 (pan_select_tile_size), equal to the AFBC block, so pan_force_clean_write is false; CRC off -> the preload
+  frame shader runs in INTERSECT mode (pan_fb_preload.c), i.e. only on tiles with geometry, and clean_pixel_write is
+  set only for cleared targets (pan_prepare_rt). A pass that draws the dock costs the dock's tiles, not the frame.
+- The hot CA pipelines all blend One/OneMinusSrcAlpha (air19 "reads dest 0x1", pan_blend_reads_dest), including the
+  plain PBGRAXm_A2Xhf, so forward pixel kill never applies: hidden pixels under (actually opaque) layers are shaded.
+- Remaining GPU levers with an identical picture: zero-copy scanout (the shadow pass draws into the 16 MB panel
+  reservation at 0x78200000, triple-buffered, OVL0 L0 ADDR switched at the swap; OVL0's larb port reads physical
+  addresses; drops the 3.3 ms CPU copy and ~9 MB of memory traffic a frame), the 750->720 scale off the GPU (RSZ0
+  limited to 736-wide input, 0188; MDP memory-to-memory needs its larb ports off the M4U or an M4U table), an overdraw
+  measure, 950 MHz (0201).
