@@ -5346,3 +5346,19 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   addresses; drops the 3.3 ms CPU copy and ~9 MB of memory traffic a frame), the 750->720 scale off the GPU (RSZ0
   limited to 736-wide input, 0188; MDP memory-to-memory needs its larb ports off the M4U or an M4U table), an overdraw
   measure, 950 MHz (0201).
+
+### 2026-12-21 14:40 — round 76 result (drop-air53): the bolt's knock-out is drawn right
+- Files air+fetch76 / log-area76. pid 212 "1-air", pid 296 "2-air". No backboardd crash (the crash of rounds 74/75
+  only came with measuring phases).
+- air49 crops (9, 750x100 full size): the double bolt only in the first one (212-200, 10 s after the first frame);
+  the 8 others show one bolt inside the battery with its knock-out outline, as on an iPhone. So the destination-out
+  path (scratch target 1 + fbfetch composite) works.
+- air50 (8 dumps): QuartzCore's status bar sequence in one pass: TatcA2S1 (clear target 1, colormask 0 on target 0),
+  TcmaA2S1Lln source-over shapes into target 1, A2S1 replace + TcimA2S1_Isup over the battery box (scissor e.g.
+  621,32-675,54), TcmaA2S1Lln, Bdot TcmaA2S1Lln (zero / one-minus-src-alpha) the knock-out, TcmaA2S1Lln the bolt,
+  then TcimA2Xhf_IsrcM1 composites target 1 onto the frame (fs reads 0x2). Blend factors as Gallium values
+  (1 ONE, 17 ZERO, 19 INV_SRC_ALPHA). Across the dumps the battery box moves right 621 -> 642 and the knock-out grows
+  582 -> 750 vertices: an animation at start (status bar layout / charging indicator), which the first crop caught.
+- air48 not exercised: no 'A008' surface asked this boot (wallpaper gallery not opened?). Asked Luca.
+- air10 replay windows 5-10 % late (commit late and GPU about even), as before.
+- Next: zero-copy scanout (shadow pass straight into the panel reservation).
