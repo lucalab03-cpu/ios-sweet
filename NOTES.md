@@ -5461,3 +5461,39 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   back one refresh when the frames before it needed it (Swappy's pipelining).
 - abtest token "noearly" (sysctl sweetmali.fbearly 0) for the A/B.
 - Seen, not looked into: "hfs_clonefile: cluster_write failed - 34" 369 times; assetsd sig 6 (photo library, known).
+
+### 2026-12-22 20:10 — round 79 handed over; research: the "chip limit" is mostly CPU and GPU in a row, not the GPU
+- Round 79: payload-metal39-750sb (metal38 + kernel 0206-0208, xnu run 51074614310, sha256 e3702d4b...) + drop-air56
+  (drop-metal 51071721151, sha256 5d286b12...). Nothing read yet.
+- Luca (20:54 local): find a way round the limit, "un modo ci sara' per non caricarla tutta".
+- **Round 78's air10 lines counted again.** 206 heavy late frames (9+ passes, 20-60 ms after the one before):
+  134 (65 %) = CPU part (recording + encoding) and GPU each under 16.7 ms but not one after the other; 28 (14 %) CPU
+  part alone over; 23 (11 %) begun late (> 4 ms after the last done); 17 (8 %) GPU alone over; 4 other. Medians: CPU
+  part 7.6 ms, GPU 12.7 ms (queue included, so the GPU share is if anything too high). So overlap, not less GPU work,
+  is the first lever. 65 % is a ceiling (each frame taken alone), not a forecast.
+- air39's split in phases 1 and 2: 49 % of the frames were made before the one before was done (overlapped already),
+  33 / 29 % within 4 ms after its done (CoreAnimation waited for it), the rest later. Open: what makes CoreAnimation
+  wait. earlydone (round 72) left ~35 % of the frames within 4 ms of the REAL done, so it is not the completed
+  handlers alone.
+- Apple (tech talk 10855, "Explore UI animation hitches and the render loop"): "To avoid hitches, the system may switch
+  to triple buffering, where the render server is given one extra frame duration to complete its work." It does not say
+  when. HakiOS (userland/src/inject.c, caenv) names CoreAnimation's own switches CA_LOG_TRIPLE_BUFFERING=1 and
+  CA_FORCE_DOUBLE_BUFFERING=1. Our plug-in already sets CA_DISABLE_FRAMEBUFFER_COMPRESSION in ca_plain_framebuffer(),
+  so the log switch can go there; whether CA reads it after the bundle loads is not checked.
+- Double against triple buffering on a Mali G72 (Vulkan samples, swapchain_images): 30 against 60 fps with the same scene.
+- Correction to round 75: the fill-rate floor there used 1 pixel per clock and core. Arm's GPU reference sheet
+  (documentation-service.arm.com/static/6659a973876c8d213b7870b5) lists the G52 at 2 pixels and 2 texels per cycle and
+  core: a 750x1670 layer >= 0.35 ms at 900 MHz, not 0.7. "Near the hardware limit" does not hold; where the rest goes
+  needs the GPU's performance counters (PRFCNT; Linux drivers/gpu/drm/panfrost/panfrost_perfcnt.c does it on Bifrost).
+- Fewer pixels in motion: round 74's air26 windows, 2104 frames, 12.42 ms a frame: 750x1670 passes 10.0 (81 %), shadow
+  1.41 (11 %), small passes 1.0 (8 %). The big passes at 0.8 linear: ~8.8 ms if all of their time went with the pixels
+  (it does not: a pass has a floor of ~0.2 ms), so about a quarter less. Road: air44's private frame texture made smaller,
+  viewport/scissor scaled, the shadow pass scales up. Open: CoreAnimation redraws only what changed, so a change of scale
+  must carry the old picture over. Android does the same for games (Game Mode, WindowManager backbuffer resize: "up to
+  30% of GPU").
+- Found on the way, not checked: pan_cmdstream.h panfrost_overdraw_alpha() tests `!info.enabled` for "enabled"
+  (looks inverted); passes that begin with PBGRABsovXm_TcimA2Xhf_Isrc cost 9-11 ms each (53 of 358 frames in one window
+  of round 74).
+- Not readable today (fetch limit): QuartzInternal's CADebug.h; Scion-Project/hackios-xnu-kernel PR 170, whose title says
+  SpringBoard has 30 fps caps of its own.
+- Order: (1) round 79's cadence line, (2) CoreAnimation overlapping always, (3) counters, (4) fewer pixels in motion.
