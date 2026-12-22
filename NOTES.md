@@ -5425,3 +5425,39 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   (OVL reads the layer address at frame start; at the frame done it has read the old frame to its end; Linux
   mtk_crtc_ddp_irq -> mtk_crtc_ddp_config writes in the same window). START watch only with sweetfb_flipsof=1. The 10 s
   line gains "marks found N (GPU waited avg/max us) (0205)".
+
+### 2026-12-22 14:30 — round 78 (payload-metal38-750sb + drop-air55): 0205 works; crash cause found (0207); 0206, 0208
+- Files air+fetch78 / log-area78. backboardd pids 212 "1-air", 295 "2-air+noflip", 331 "3-air"; no backboardd crash.
+- 0205: the scanout stayed on in both direct phases: 67590 switches (30 late), 41 marks found, 7 undrawn after the wait,
+  24 "same", 632 none free, 2789 CPU copies (nearly all of the noflip phase). Presenter copy in the scripted openings
+  307 / 2959 / 258 us; swaps never shown 2.5 / 4.3 / 2.6 %; late frames (air10, done over 20 ms after the last) 6.9 /
+  6.7 / 7.4 % (131/1909, 108/1615, 120/1619; about half "commit late", half GPU). So the direct path takes the CPU copy
+  away and loses fewer frames, but the late frames do not come from the copy.
+- sweetsym gave nothing: sweetroot's `write` cuts the line into words in place first, so rest_of_line saw one word and
+  wrote an empty file. Fixed in tools/sweetroot (ships with the next pbwrap build); drop-metal.yml's new input `symin`
+  ships /var/sweet/sym.in as a file, named into /var/tmp/sweetair-sym.txt (before "sweetshot-*" in the fetch).
+- **The backboardd crash of rounds 74, 75, 77: cause found in our kernel (0207).** pc 0x1d1b01e70 = libsystem_platform
+  +0xe70 (image list of the fetch's crash reports), caller 0x1a3983ffc in a library none of our reports lists, called from
+  QuartzCore+0xb365c. far 0x10b020030 lies 0x30 into a hole of exactly 16 KB (0x10b01c000-0x10b020000 below it,
+  0x10b024000 above). A surface's state page is one 16 KB page, bulk attachments at +0x30 (2026-10-17, lock result):
+  the state page of a view the kernel had unmapped under its user. IOSurface.framework lets go in two steps, trap 4
+  (under its lock) and trap 5 (after it); ours released at both, so a lookup of the same surface by another thread in
+  between lost its new view to the first thread's trap 5. HakiOS's MiniIOSurface.cpp (fa0e15f, trapDetach/trapRelease)
+  has the two apart and says why. 0207 does the same; also two first lookups at once = one view. NOT yet proven on the
+  phone: look for "looked surface N up again between the two steps" (each was a crash before) and no more crash.
+- **0206**: a swap shows the shadow bound to it at the swap. The presenter looked a surface's newest shadow up at the
+  present; CoreAnimation alternates two surfaces and does not wait (SwapWait returns), so frame N+2's shadow could be shown
+  in N's place (undrawn marks, or a half-drawn copy), then N+1: a step back -- a candidate for Luca's flash going Home
+  -> App Library. Host simulation of the sweet_mali.c bookkeeping (200000 frames, presenter 0-2 swaps behind): 21601
+  wrong pictures before, 0 after, no frame handed out while bound.
+- **0208**: frame done -> next start is 7.2-8.2 ms in the panel's 60 Hz mode (round 77's watch), L0 is read at the start,
+  and the presenter always waited for the NEXT frame done (9-16 ms on average). A frame ready up to 1.5 ms before the
+  start is shown in that blanking: ~22 ms instead of 16.7 for a frame. Same idea as late latching / Android's frame
+  pacing (developer.android.com/games/sdk/frame-pacing: a frame that misses its refresh by little costs a whole one).
+  And a real stutter count: the "cadence (0208)" line, refreshes without a new picture within a movement and whose fault.
+  air10's "late" is GPU-done to GPU-done and says little about the picture. Host model: swap to scan 36.5 -> 22.5 ms at
+  10-18 ms of GPU, no picture outside the blanking; the count of missed refreshes stays about the same there (one per
+  movement, when the queue grows by a refresh) -- if the phone says the same, next is holding a movement's first frame
+  back one refresh when the frames before it needed it (Swappy's pipelining).
+- abtest token "noearly" (sysctl sweetmali.fbearly 0) for the A/B.
+- Seen, not looked into: "hfs_clonefile: cluster_write failed - 34" 369 times; assetsd sig 6 (photo library, known).
