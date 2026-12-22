@@ -1,0 +1,349 @@
+Patch 0208 (2026-12-22): a frame the GPU ends in the panel's blanking is shown in that blanking, not a refresh later; and
+the refreshes that pass without a new picture are counted.
+
+Round 78: the presenter waited 9.2-14.5 ms on average for the next frame done, in the scripted openings and in light
+animations alike (up to 16.1 ms average: frames ready just after a frame done). The 90 Hz panel's 60 Hz mode is a long
+blanking: round 77's watch saw OVL0 start its next frame 7206-8209 us after a frame done. L0's address is read at that
+start (no shadow registers on MT6768, 0204), so a frame ready in those 7 ms can still be the next one: a frame then has
+~22 ms instead of 16.7 from its vsync, and reaches the panel up to a refresh earlier.
+
+iokit/Kernel/arm/SweetFramebuffer.cpp:
+- tearFreeStart also measures frame done -> next start (logged); frames are shown until 1.5 ms before it. With less than
+  2.5 ms (the panel's 90 Hz mode) this is off. Boot-arg sweetfb_early=0: off.
+- scanoutEarly: the last frame done is worked out from the last one seen and the refresh, refined over up to 1200
+  refreshes; one picture a refresh; at the start of a movement a frame swapped after the frame done waits for the next
+  one as before. The direct switch (0204) and the copy (it stays ahead of the scan: 3 ms against 9.5) both use it.
+- scanoutResync: after 20 refreshes of early frames only, the next frame done is waited for once, when nothing can be
+  shown anyway.
+- waitScanout: a frame done seen more than 0.3 ms after the time worked out (the thread did not run) counts at that time.
+- Every 10 s: "SWEET FB: cadence (0208): N pictures one refresh after the last, ... refreshes missed: swap late A, GPU
+  late B, other C; E shown in the blanking (early on/off)": the stutters the eye sees, and whose they are.
+bsd/dev/sweet_mali.c: sysctl sweetmali.fbearly (1/0), for the driver's A/B phases (abtest token "noearly").
+
+Host model of panel, GPU and this code (scratch, not in the repo): never shown outside the blanking nor twice in one,
+swap to scan 36.5 -> 22.5 ms with 10-18 ms of GPU a frame, as many refreshes missed; it also found the boundary case (a
+frame ready within 0.1 ms after a frame done was missing a refresh).
+diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
+index 605eb12..19f912b 100644
+--- a/bsd/dev/sweet_mali.c
++++ b/bsd/dev/sweet_mali.c
+@@ -3684,6 +3684,32 @@ sysctl_ahead SYSCTL_HANDLER_ARGS
+ SYSCTL_PROC(_sweetmali, OID_AUTO, ahead, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, NULL, 0,
+     sysctl_ahead, "I", "chains a queued client may have ahead of the GPU (patch 0179)");
+ 
++/*
++ * Patch 0208: SweetFramebuffer.cpp shows a frame ready in the panel's blanking at once (1, default) or after the next
++ * frame done, as before (0): for A/B phases (SweetMTLDriver's abtest token "noearly").
++ */
++int sweet_fb_early_on = 1;
++
++static int
++sysctl_fbearly SYSCTL_HANDLER_ARGS
++{
++#pragma unused(arg1, arg2)
++	int v = sweet_fb_early_on, err;
++
++	err = sysctl_handle_int(oidp, &v, 0, req);
++	if (err != 0 || req->newptr == USER_ADDR_NULL) {
++		return err;
++	}
++	if (v != 0 && v != 1) {
++		return EINVAL;
++	}
++	sweet_fb_early_on = v;
++	printf("SWEET FB: frames ready in the blanking shown %s (0208)\n", v ? "at once" : "a refresh later, as before");
++	return 0;
++}
++SYSCTL_PROC(_sweetmali, OID_AUTO, fbearly, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, NULL, 0,
++    sysctl_fbearly, "I", "frames ready in the panel's blanking are shown at once (patch 0208)");
++
+ SYSCTL_PROC(_sweetmali, OID_AUTO, fbshadow, CTLTYPE_OPAQUE | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, NULL, 0,
+     sysctl_fbshadow, "S", "panel shadows of presented surfaces (patch 0156)");
+ SYSCTL_PROC(_sweetmali, OID_AUTO, fbscanout, CTLTYPE_OPAQUE | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, NULL, 0,
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index b56f8a5..7489eda 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -54,6 +54,7 @@ extern "C" uint32_t sweet_fb_shadow_take(uint32_t src, uint32_t bound);
+ extern "C" uint32_t sweet_fb_shadow_bind(uint32_t src, uint64_t seq);   /* 0206 */
+ extern "C" void sweet_fb_shadow_bind_stats(uint64_t out[3]);
+ extern "C" void sweet_fb_scanout_settle(uint64_t seq);
++extern "C" int sweet_fb_early_on;               /* 0208: sysctl sweetmali.fbearly */
+ /* bsd/dev/sweet_mali.c: the scanout frames the shadows are drawn into and shown from (patch 0204) */
+ #define SWEET_FB_SHADOW_KEEP    0xffffffffu     /* sweet_fb_shadow_take: keep the picture shown */
+ extern "C" void sweet_fb_scanout_setup(uint32_t n, const uint32_t *ids, const uintptr_t *pixels, uint32_t row_bytes,
+@@ -371,6 +372,23 @@ public:
+ 	uint64_t      fStatTearUs, fStatTearMax, fStatTearMissed;
+ 	void          tearFreeStart(void);
+ 	void          waitScanout(void);
++	/*
++	 * 0208: a frame ready in the panel's blanking, after the frame done, is shown in that blanking and not a refresh
++	 * later; and what reaches the panel, refresh by refresh.
++	 */
++	bool          scanoutEarly(uint64_t arrived);
++	void          scanoutResync(void);
++	void          cadence(uint64_t arrived, uint64_t drawn);
++	uint64_t      fEarlyAbs;        /* how long after a frame done a frame may still be shown (0: off) */
++	uint32_t      fBlankUs;         /* frame done -> the next frame's start, as measured at start */
++	uint64_t      fPanelAbs;        /* the panel's refresh in absolute time, refined over long stretches */
++	bool          fPanelFine;       /* ... it was */
++	uint64_t      fPanelAnchor;     /* a frame done seen, the stretch's start */
++	uint32_t      fDoneOff;         /* frames done in a row seen later than worked out */
++	uint64_t      fDoneAt;          /* the frame done whose blanking the last frame was shown in (seen or worked out) */
++	uint64_t      fCadDone;         /* fDoneAt of the frame shown before */
++	uint64_t      fSwapAt[SWEET_FB_HIST];                   /* when swap seq came, at seq % SWEET_FB_HIST */
++	uint64_t      fStatEarly, fStatCad[4], fStatMissSwap, fStatMissGPU, fStatMissOther;
+ 	/* 0171: the vsync CoreAnimation is paced by, from the panel's own refresh */
+ 	uint64_t      fPanelUs;         /* the panel's refresh as 0169 measured it (0: not known) */
+ 	uint64_t      fVsyncPeriodAbs;  /* the period of the vsync notifications, in absolute time */
+@@ -913,7 +931,7 @@ AppleCLCD::scanoutShow(int idx)
+ 	fScanShown = idx;
+ 	fPixels = fScanPixels[idx];             /* the CPU's drawing (scaled here, fade out) goes to the frame shown */
+ 	fStatFlips++;
+-	freeAt = fScanFrameDone ? fLastFrameDone + period : tw + 2 * period;
++	freeAt = fScanFrameDone ? fDoneAt + period : tw + 2 * period;   /* 0208: fDoneAt */
+ 	if (!fScanFrameDone || late) {
+ 		fStatFlipLate++;
+ 	} else {
+@@ -986,8 +1004,9 @@ AppleCLCD::tearFreeStart(void)
+ 		return;
+ 	}
+ 	fOvl = (volatile uint32_t *)fOvlMap->getVirtualAddress();
+-	uint32_t inten = fOvl[0x4 / 4], first = fOvl[0x8 / 4], seen = 0;
++	uint32_t inten = fOvl[0x4 / 4], first = fOvl[0x8 / 4], seen = 0, blank = 0;
+ 	uint64_t t0 = mach_absolute_time(), last = 0, sum = 0, ns, now;
++	bool started = true;            /* 0208: the start (bit 14) after the last frame done was seen */
+ 
+ 	fOvl[0x8 / 4] = 0;
+ 	for (;;) {
+@@ -996,7 +1015,8 @@ AppleCLCD::tearFreeStart(void)
+ 		if (ns > 100 * NSEC_PER_MSEC) {
+ 			break;
+ 		}
+-		if ((fOvl[0x8 / 4] & 2) != 0) {
++		uint32_t sta = fOvl[0x8 / 4];
++		if ((sta & 2) != 0) {
+ 			fOvl[0x8 / 4] = 0;
+ 			if (last != 0) {
+ 				absolutetime_to_nanoseconds(now - last, &ns);
+@@ -1004,6 +1024,13 @@ AppleCLCD::tearFreeStart(void)
+ 			}
+ 			last = now;
+ 			seen++;
++			started = false;
++		} else if (!started && (sta & (1u << 14)) != 0) {
++			absolutetime_to_nanoseconds(now - last, &ns);
++			if (blank == 0 || ns / 1000 < blank) {
++				blank = (uint32_t)(ns / 1000);
++			}
++			started = true;
+ 		}
+ 		IODelay(50);
+ 	}
+@@ -1012,6 +1039,114 @@ AppleCLCD::tearFreeStart(void)
+ 	IOLog("SWEET FB: 0169 disp_ovl0 inten %#x intsta %#x: %u frames done in 100 ms, one every %llu us: %s\n", inten,
+ 	    first, seen, seen >= 2 ? sum / (seen - 1) : 0, fTearFree ? "frames copied into the panel after a frame done" :
+ 	    "no frame done seen, frames copied at any time");
++	/*
++	 * 0208: the 90 Hz panel's 60 Hz mode is a long blanking: the overlay engine starts its next frame 7.2 ms after a frame
++	 * done (round 77). A frame the GPU ends in that time can still be the next one, so it is shown up to 1.5 ms before
++	 * the start. With a short blanking (the 90 Hz mode): off. sweetfb_early=0: off.
++	 */
++	int early = 1;
++	PE_parse_boot_argn("sweetfb_early", &early, sizeof(early));
++	fBlankUs = blank;
++	clock_interval_to_absolutetime_interval((uint32_t)fPanelUs, kMicrosecondScale, &fPanelAbs);
++	if (fTearFree && early && fPanelUs >= 5000 && fPanelUs <= 34000 && blank >= 2500 && blank < fPanelUs) {
++		clock_interval_to_absolutetime_interval(blank - 1500, kMicrosecondScale, &fEarlyAbs);
++	}
++	IOLog("SWEET FB: 0208 the next frame starts %u us after a frame done: a frame ready up to %u us after it is shown at "
++	    "once\n", blank, fEarlyAbs != 0 ? blank - 1500 : 0);
++}
++
++/*
++ * 0208 (presenter thread, before the wait for a frame done): true when the panel is in the blanking after a frame done,
++ * no frame was shown in it yet and there is time to show one. The last frame done is worked out from the last one seen
++ * (at most 60 refreshes ago, 30 before the refresh is known finely: well under half a millisecond off). A frame swapped
++ * after that frame done, at the start of a movement (nothing shown for 6 refreshes), waits for the next one as before:
++ * the frames after it then have a whole refresh and the blanking to be ready in, and none is shown twice.
++ */
++bool
++AppleCLCD::scanoutEarly(uint64_t arrived)
++{
++	uint64_t now = mach_absolute_time(), k, done, close, ns;
++
++	if (fEarlyAbs == 0 || !sweet_fb_early_on || fPanelAbs == 0 || fLastFrameDone == 0 || now < fLastFrameDone) {
++		return false;
++	}
++	k = (now - fLastFrameDone) / fPanelAbs;
++	done = fLastFrameDone + k * fPanelAbs;
++	nanoseconds_to_absolutetime(400 * NSEC_PER_USEC, &close);
++	if (now - done > fPanelAbs - close) {
++		k++;                    /* the next frame done is due now, or just was: that one (a wait could miss it by a refresh) */
++		done += fPanelAbs;
++	}
++	if (k > (fPanelFine ? 60 : 30) || (now > done && now - done > fEarlyAbs)) {
++		return false;
++	}
++	if (fDoneAt + fPanelAbs / 2 > done) {
++		return false;           /* one was shown in this blanking */
++	}
++	if (arrived > done && done - fDoneAt > 6 * fPanelAbs + fPanelAbs / 2) {
++		return false;
++	}
++	if (k == 0 && (fOvl[0x8 / 4] & (1u << 14)) != 0) {
++		return false;           /* the next frame started already (the bits were cleared at that frame done) */
++	}
++	if (k != 0 && now < done + close) {
++		/* (the frame done is worked out here, not seen: the frame may still have its last lines to go) */
++		absolutetime_to_nanoseconds(done + close - now, &ns);
++		delay_for_interval((uint32_t)ns, 1);
++	}
++	fOvl[0x8 / 4] = 0;              /* a start-of-frame bit from now on is the next frame's (0204) */
++	fScanFrameDone = true;
++	fDoneAt = done;
++	fStatEarly++;
++	return true;
++}
++
++/*
++ * 0208 (presenter thread, after a frame was shown early): the frames done are only seen by waiting for one, and frames
++ * shown early do not wait. Nothing can be shown before the next one now, so with the last one seen long ago it is waited
++ * for here.
++ */
++void
++AppleCLCD::scanoutResync(void)
++{
++	if (fPanelAbs != 0 && fLastFrameDone != 0 && fDoneAt > fLastFrameDone + 20 * fPanelAbs) {
++		uint64_t shown = fDoneAt;
++
++		waitScanout();
++		fDoneAt = shown;
++	}
++}
++
++/*
++ * 0208 (presenter thread, a frame was shown): the refreshes since the frame before it. More than one within 6 of each
++ * other is a picture that stood still in a movement; whose fault: the swap came after the refresh missed, or the GPU ended
++ * after it, or neither (the presenter, or an earlier frame in the way).
++ */
++void
++AppleCLCD::cadence(uint64_t arrived, uint64_t drawn)
++{
++	uint64_t before = fCadDone, k;
++
++	fCadDone = fDoneAt;
++	if (fPanelAbs == 0 || before == 0 || fDoneAt <= before) {
++		return;
++	}
++	k = (fDoneAt - before + fPanelAbs / 2) / fPanelAbs;
++	if (k == 0 || k > 6) {
++		return;
++	}
++	fStatCad[k <= 3 ? k - 1 : 3]++;
++	if (k > 1) {
++		uint64_t missed = before + fPanelAbs + (sweet_fb_early_on ? fEarlyAbs : 0);
++
++		if (arrived > missed) {
++			fStatMissSwap += k - 1;
++		} else if (drawn > missed) {
++			fStatMissGPU += k - 1;
++		} else {
++			fStatMissOther += k - 1;
++		}
++	}
+ }
+ 
+ /* (presenter thread, fPresentLock held) until the overlay engine has sent a frame, so the copy starts in the blanking */
+@@ -1029,7 +1164,43 @@ AppleCLCD::waitScanout(void)
+ 	for (;;) {
+ 		if ((fOvl[0x8 / 4] & 2) != 0) {
+ 			fTearMisses = 0;
+-			fLastFrameDone = mach_absolute_time();  /* (0171: the vsync's phase) */
++			now = mach_absolute_time();
++			if (fPanelFine && now > fLastFrameDone) {
++				/*
++				 * 0208: this thread not running at the frame done sees it late, and a blanking worked out from it would
++				 * be late too: more than 0.3 ms after the time worked out from the one before, that time stands (three in
++				 * a row: the panel moved).
++				 */
++				uint64_t n = (now - fLastFrameDone + fPanelAbs / 2) / fPanelAbs, due = fLastFrameDone + n * fPanelAbs;
++
++				absolutetime_to_nanoseconds(now > due ? now - due : 0, &ns);
++				if (n >= 1 && n <= 60 && ns > 300 * NSEC_PER_USEC && fDoneOff < 3) {
++					fDoneOff++;
++					now = due;
++				} else {
++					fDoneOff = 0;
++				}
++			}
++			fLastFrameDone = now;                   /* (0171: the vsync's phase) */
++			fDoneAt = fLastFrameDone;               /* 0208 */
++			if (fPanelAbs != 0) {
++				/*
++				 * 0208: the refresh, over an ever longer stretch (both clocks run off the same 26 MHz crystal): from 30
++				 * refreshes on, "finely" from 300 on, a new stretch after 1200.
++				 */
++				uint64_t n = (fLastFrameDone - fPanelAnchor + fPanelAbs / 2) / fPanelAbs;
++
++				if (fPanelAnchor == 0 || n > 1200) {
++					fPanelAnchor = fLastFrameDone;
++				} else if (n >= (fPanelFine ? 300 : 30)) {
++					uint64_t fine = (fLastFrameDone - fPanelAnchor) / n;
++
++					if (fine > fPanelAbs - fPanelAbs / 500 && fine < fPanelAbs + fPanelAbs / 500) {
++						fPanelAbs = fine;
++						fPanelFine |= n >= 300;
++					}
++				}
++			}
+ 			if (fScanCount != 0) {
+ 				fOvl[0x8 / 4] = 0;              /* 0204: a start-of-frame bit from now on is the next frame's */
+ 				fScanFrameDone = true;
+@@ -1261,10 +1432,14 @@ AppleCLCD::presenterLoop(void)
+ 		uint64_t t15;
+ 		if (fStage == 0) {
+ 			markShown(seq, rec);    /* 0190 (the stats) */
++			uint64_t arrived = fSwapAt[seq % SWEET_FB_HIST];       /* 0208 */
+ 			IOLockUnlock(fLock);
+-			waitScanout();          /* 0169 */
++			if (!scanoutEarly(arrived)) {   /* 0208 */
++				waitScanout();          /* 0169 */
++			}
+ 			t15 = mach_absolute_time();
+ 			present(rec);
++			cadence(arrived, t1);           /* 0208 */
+ 		} else {
+ 			/* 0190: out of the surface now, into the panel after the frame done */
+ 			int32_t rects[SWEET_FB_LAYERS][4];
+@@ -1315,6 +1490,7 @@ AppleCLCD::presenterLoop(void)
+ 			fStatCopyMax = ns / 1000;
+ 		}
+ 		fStatCopies++;
++		scanoutResync();                        /* 0208 */
+ 		IOLockLock(fLock);
+ 	}
+ }
+@@ -1367,6 +1543,14 @@ AppleCLCD::stats(void)
+ 		fStatFlipSame = fStatFlipKept = fStatFlipUndrawn = fStatFlipCopied = 0;
+ 		fStatFlipWaited = fStatFlipWaitUs = fStatFlipWaitMax = 0;
+ 	}
++	if (fPanelAbs != 0) {
++		IOLog("SWEET FB: cadence (0208): %llu pictures one refresh after the last, %llu after 2, %llu after 3, %llu after "
++		    "4-6; refreshes missed: swap late %llu, GPU late %llu, other %llu; %llu shown in the blanking (early %s)\n",
++		    fStatCad[0], fStatCad[1], fStatCad[2], fStatCad[3], fStatMissSwap, fStatMissGPU, fStatMissOther, fStatEarly,
++		    fEarlyAbs != 0 && sweet_fb_early_on ? "on" : "off");
++		fStatCad[0] = fStatCad[1] = fStatCad[2] = fStatCad[3] = 0;
++		fStatMissSwap = fStatMissGPU = fStatMissOther = fStatEarly = 0;
++	}
+ 	if (fScale) {
+ 		uint64_t k[3];
+ 
+@@ -1474,6 +1658,7 @@ AppleCLCD::swap(const uint8_t *rec)
+ 	fPendingGPU[1] = gpu[1];
+ 	fDirty = true;
+ 	fPendingSeq = ++fSeq;
++	fSwapAt[fSeq % SWEET_FB_HIST] = mach_absolute_time();   /* 0208 */
+ 	/*
+ 	 * 0206: the shadows this swap shows, taken now. They were looked up at the present: by then the window server may
+ 	 * have drawn the surface's next frame, and that one's shadow -- a later frame, maybe not drawn yet -- was shown in

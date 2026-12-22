@@ -540,7 +540,7 @@ main(int argc, char **argv)
 {
 	const char *cmdpath = argc > 1 ? argv[1] : CMD;
 	FILE *f;
-	char line[1024];
+	char line[1024], whole[1024];           /* whole: the line before it is cut into words (for "write") */
 	int n = 0;
 
 	lf = fopen(LOG, "w");
@@ -560,6 +560,7 @@ main(int argc, char **argv)
 		char *p = line;
 
 		line[strcspn(line, "\r\n")] = 0;
+		snprintf(whole, sizeof(whole), "%s", line);
 		while (*p) {
 			while (*p == ' ' || *p == '\t') {
 				*p++ = 0;
@@ -631,7 +632,7 @@ main(int argc, char **argv)
 		} else if (!strcmp(tok[0], "write") && nt >= 2) {
 			char text[900];
 
-			rest_of_line(line, 2, text, sizeof(text));
+			rest_of_line(whole, 2, text, sizeof(text));     /* (round 78: always empty, from the cut line) */
 			write_file(tok[1], text);
 		} else if (!strcmp(tok[0], "touch") && nt >= 2) {
 			mode_t mode = nt >= 3 ? (mode_t)strtol(tok[2], NULL, 8) : 0644;

@@ -1172,6 +1172,19 @@ static void ab_apply(void)
 	char phase[80];
 	snprintf(phase, sizeof(phase), "%d-%s", index + 1, name);
 	setenv("SWEET_AB_PHASE", phase, 1);
+	{
+		/*
+		 * Kernel 0208 (2026-12-22): frames ready in the panel's blanking are shown in it (sysctl sweetmali.fbearly 1, its
+		 * default); token "noearly": a refresh later, as before, for this phase. No sysctl on an older kernel.
+		 */
+		int want = strstr(name, "noearly") == NULL, is = -1;
+		size_t size = sizeof(is);
+		if (sysctlbyname("sweetmali.fbearly", &is, &size, NULL, 0) == 0 && is != want) {
+			int rc = sysctlbyname("sweetmali.fbearly", NULL, NULL, &want, sizeof(want));
+			sm2_log("abtest: frames ready in the blanking shown %s: %s", want ? "at once" : "a refresh later",
+				rc == 0 ? "set" : strerror(errno));
+		}
+	}
 	/* the name's '+'-joined switches (metal7: nomemless is the default now, "memless" turns memoryless back on; metal8: fp16 too, "nofp16"; metal10: "noshadow" turns the GPU-scaled panel frames off; metal11: "aheadN" sets the kernel's chains-ahead limit) */
 	char tokens[64];
 	bool want_rt = false, no_replay = false;        /* metal14: "rt" Reduce Transparency, "wait" no touch replay */
