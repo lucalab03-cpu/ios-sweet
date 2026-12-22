@@ -1,0 +1,162 @@
+Patch 0205 (2026-12-22, after round 77): zero-copy scanout (0204) kept on -- a shadow found unfinished at its swap waits
+for the GPU instead of switching the scanout off, and the frame left is free at the switch instead of at the next start.
+
+Round 77 (payload-metal37-750sb + drop-air54, log-area77): 0204 worked -- 670 switches, 0 late, the presenter's
+"copy" 194-481 us average instead of 2611-2877 -- but after ~45 s three shadows had their frame's marks left at the
+swap and 0204 switched the scanout off for the rest of the boot ("three shadows did not reach their frame"). The swap's
+fences (sweet_mali_submitted at the swap) did not hold those shadows' chains. Also: the start-of-frame watch polled
+7.2-8.2 ms after every switch (the panel's 60 Hz mode has a long blanking: frame done -> next start ~7 ms) on the
+presenter's CPU 7, and the frame left was only free after it, so the next shadow found none free 7-14 % of the time
+(then drawn privately and copied by the CPU).
+
+iokit/Kernel/arm/SweetFramebuffer.cpp:
+- scanoutShow, marks found: the chains submitted by now (sweet_mali_submitted) are waited for, 20 ms at most, and the
+  marks looked at again; drawn by then: shown. Still marked: not shown, the picture shown stays (present() no longer
+  scales the window server's frame with the CPU then: 13.6 ms for a frame lost anyway). Eight in a row: off (the GPU's
+  shadows never reach the frames), "SWEET FB: scanout (0205): eight shadows in a row ...".
+- scanoutShow, switched in the blanking (frame done seen, START not yet set at the write): the frame left is free at
+  once. OVL0 reads its layer address at the start of a frame (MT6768 OVL has no shadow registers, support_shadow false;
+  Android's mediatek_v2 driver and Linux's mtk_crtc_ddp_irq -> mtk_crtc_ddp_config write it after the frame-done event
+  for the next frame), and at the frame done it has read the frame left to its end. Late switches keep the 0204 rule
+  (free a refresh after the frame done). The start-of-frame watch is a measurement only now: sweetfb_flipsof=1.
+- The 10 s line ends with "marks found N (GPU waited avg/max us) (0205)".
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index eb3be93..d493929 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -408,6 +408,7 @@ public:
+ 	uint64_t      fScanPollAbs;             /* the watch's time in the last present (not counted as copy) */
+ 	uint64_t      fStatFlips, fStatFlipSame, fStatFlipLate, fStatFlipNoSof, fStatFlipSofUs, fStatFlipSofMax;
+ 	uint64_t      fStatFlipUndrawn, fStatFlipKept, fStatFlipCopied;
++	uint64_t      fStatFlipWaited, fStatFlipWaitUs, fStatFlipWaitMax;      /* 0205: marks found, the GPU waited for */
+ 	void          scanoutStart(void);
+ 	bool          scanoutShow(int idx);
+ 
+@@ -777,7 +778,7 @@ AppleCLCD::vsyncArm(void)
+ void
+ AppleCLCD::scanoutStart(void)
+ {
+-	int on = 1, sof = 1;
++	int on = 1, sof = 0;           /* 0205: the start-of-frame watch only measures now (sweetfb_flipsof=1) */
+ 	uint64_t frame = round_page((uint64_t)fRowBytes * fHeight);
+ 	const char *why = NULL;
+ 
+@@ -841,7 +842,7 @@ AppleCLCD::scanoutStart(void)
+ 	fScanCount = SWEET_FB_SCAN_N;
+ 	IOLog("SWEET FB: scanout (0204): frames %#llx %#llx %#llx (surfaces %u %u %u, %llu bytes each): shadows drawn into "
+ 	    "them shown by switching OVL0's L0 after the frame done, not copied; start of frame %s\n", fScanPhys[0],
+-	    fScanPhys[1], fScanPhys[2], ids[0], ids[1], ids[2], frame, fScanSof ? "watched" : "not watched (sweetfb_flipsof=0)");
++	    fScanPhys[1], fScanPhys[2], ids[0], ids[1], ids[2], frame, fScanSof ? "watched (sweetfb_flipsof=1)" : "not watched; the frame before is free at the switch (0205)");
+ }
+ 
+ /*
+@@ -864,15 +865,35 @@ AppleCLCD::scanoutShow(int idx)
+ 		return true;
+ 	}
+ 	if (sweet_fb_scanout_marked(idx)) {
+-		fStatFlipUndrawn++;
+-		sweet_fb_scanout_release(idx);
+-		if (++fScanUndrawn == 3) {
+-			sweet_fb_scanout_disable();
+-			IOLog("SWEET FB: scanout (0204): three shadows did not reach their frame (marks left): no more frames handed "
+-			    "out, shadows copied as before\n");
++		/*
++		 * 0205: round 77 (2026-12-22) -- 3 of ~600 shadows had not reached their frame at the swap and 0204 switched the
++		 * scanout off for the rest of the boot after 45 s. The fences taken at the swap did not hold those shadows'
++		 * chains; the chains submitted by now are waited for (20 ms at most) and the marks looked at again. Still
++		 * marked: not shown (the picture shown stays); eight in a row (the GPU's shadows never reach the frames): off.
++		 */
++		uint64_t subm[2], dl, w0 = mach_absolute_time();
++
++		sweet_mali_submitted(subm);
++		clock_interval_to_deadline(20, kMillisecondScale, &dl);
++		(void)sweet_mali_fences_wait(subm, 2, true, dl, NULL);
++		absolutetime_to_nanoseconds(mach_absolute_time() - w0, &ns);
++		fStatFlipWaited++;
++		fStatFlipWaitUs += ns / 1000;
++		if (ns / 1000 > fStatFlipWaitMax) {
++			fStatFlipWaitMax = ns / 1000;
++		}
++		if (sweet_fb_scanout_marked(idx)) {
++			fStatFlipUndrawn++;
++			sweet_fb_scanout_release(idx);
++			if (++fScanUndrawn == 8) {
++				sweet_fb_scanout_disable();
++				IOLog("SWEET FB: scanout (0205): eight shadows in a row did not reach their frame (marks left, the GPU "
++				    "waited for): no more frames handed out, shadows copied as before\n");
++			}
++			return false;
+ 		}
+-		return false;
+ 	}
++	fScanUndrawn = 0;
+ 	clock_interval_to_absolutetime_interval((uint32_t)(fPanelUs >= 5000 && fPanelUs <= 34000 ? fPanelUs : 16700) + 1000,
+ 	    kMicrosecondScale, &period);
+ 	fOvl[0xf40 / 4] = (uint32_t)fScanPhys[idx];
+@@ -886,11 +907,19 @@ AppleCLCD::scanoutShow(int idx)
+ 	freeAt = fScanFrameDone ? fLastFrameDone + period : tw + 2 * period;
+ 	if (!fScanFrameDone || late) {
+ 		fStatFlipLate++;
+-	} else if (fScanSof) {
++	} else {
++		/*
++		 * 0205: written in the blanking (frame done seen, the next start not yet): OVL0 fetches the next frame from the
++		 * new address, and it read the frame before to its end -- that one is free now. 0204 kept it until the next
++		 * start was seen, polling for it: round 77, 7.2 ms after every switch (the 60 Hz mode's long blanking) on the
++		 * presenter's CPU, and the frame before missing when the next shadow wanted one (none free 7-14 %).
++		 */
++		freeAt = tw;
++	}
++	if (fScanFrameDone && !late && fScanSof) {
+ 		for (;;) {
+ 			now = mach_absolute_time();
+ 			if ((fOvl[0x8 / 4] & (1u << 14)) != 0) {
+-				freeAt = now;
+ 				absolutetime_to_nanoseconds(now - tw, &ns);
+ 				fStatFlipSofUs += ns / 1000;
+ 				if (ns / 1000 > fStatFlipSofMax) {
+@@ -911,7 +940,7 @@ AppleCLCD::scanoutShow(int idx)
+ 			delay_for_interval(50, NSEC_PER_USEC);
+ 		}
+ 		fScanPollAbs += mach_absolute_time() - tw;
+-	} else {
++	} else if (fScanSof) {
+ 		fStatFlipNoSof++;
+ 	}
+ 	if (old >= 0 && old != idx) {
+@@ -1321,11 +1350,13 @@ AppleCLCD::stats(void)
+ 		sweet_fb_scanout_stats(k);
+ 		IOLog("SWEET FB: scanout (0204): %llu switched (%llu late; next start %llu us avg %llu max, %llu unseen), %llu "
+ 		    "same, %llu kept, %llu undrawn, %llu CPU copies; handed out %llu, none free %llu, stale dropped %llu, expired "
+-		    "%llu, named back %llu\n", fStatFlips, fStatFlipLate, fStatFlips > fStatFlipLate + fStatFlipNoSof ?
+-		    fStatFlipSofUs / (fStatFlips - fStatFlipLate - fStatFlipNoSof) : 0, fStatFlipSofMax, fStatFlipNoSof,
+-		    fStatFlipSame, fStatFlipKept, fStatFlipUndrawn, fStatFlipCopied, k[0], k[1], k[2], k[3], k[4]);
++		    "%llu, named back %llu; marks found %llu (GPU waited %llu us avg %llu max) (0205)\n", fStatFlips, fStatFlipLate,
++		    fStatFlips > fStatFlipLate + fStatFlipNoSof ? fStatFlipSofUs / (fStatFlips - fStatFlipLate - fStatFlipNoSof) : 0,
++		    fStatFlipSofMax, fStatFlipNoSof, fStatFlipSame, fStatFlipKept, fStatFlipUndrawn, fStatFlipCopied, k[0], k[1],
++		    k[2], k[3], k[4], fStatFlipWaited, fStatFlipWaited ? fStatFlipWaitUs / fStatFlipWaited : 0, fStatFlipWaitMax);
+ 		fStatFlips = fStatFlipLate = fStatFlipSofUs = fStatFlipSofMax = fStatFlipNoSof = 0;
+ 		fStatFlipSame = fStatFlipKept = fStatFlipUndrawn = fStatFlipCopied = 0;
++		fStatFlipWaited = fStatFlipWaitUs = fStatFlipWaitMax = 0;
+ 	}
+ 	fStatStaged = fStatStageUs = fStatStageMax = fStatStageDiscard = fStatReusedSkip = fStatFromHist = 0;
+ 	fStatNeverShown = fStatSwapWaits = 0;
+@@ -1772,8 +1803,16 @@ AppleCLCD::present(const uint8_t *rec, uintptr_t dst, uint32_t dstRowBytes, int3
+ 			int scan = fScanCount != 0 ? sweet_fb_scanout_index(shadowID) : -1;
+ 			if (scan >= 0) {
+ 				/* 0204: the shadow is one of the panel's frames: shown by switching L0, nothing copied */
+-				if (whole && dst == 0 && scanoutShow(scan)) {
+-					sweet_fb_shadow_used++;
++				if (whole && dst == 0) {
++					if (scanoutShow(scan)) {
++						sweet_fb_shadow_used++;
++					} else {
++						/*
++						 * 0205: not drawn (marks left after the GPU wait): the picture shown stays. 0204 scaled the
++						 * window server's frame here with the CPU then (13.6 ms, a frame lost anyway).
++						 */
++						fStatFlipKept++;
++					}
+ 					s->release();
+ 					continue;
+ 				}

@@ -5397,3 +5397,31 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
 - Read next round: "SWEET FB: scanout (0204)" (switched vs CPU copies, late, next start us, none free), the 0141 line
   ("copy" should fall to ~0 in the flip phase, scan wait unchanged), "air5:" lines (drawn in place?), air10 late
   frames flip phase vs noflip phase, GPU per 256 chains (less memory traffic), faults, Luca's eyes (tearing, flashes).
+
+### 2026-12-22 12:45 — round 77 (payload-metal37-750sb + drop-air54): 0204 works, switched itself off; 0205
+- Builds: xnu run 51027005870 (0204). metal2: Homebrew has no Intel bottles any more, so `brew install llvm` on
+  macos-15-intel compiled LLVM (35+ min); metal2.yml (674f742) takes llvm-as from rustup's llvm-tools on x86_64
+  (rust bootstrap dist.rs LLVM_TOOLS ships llvm-as; it only assembles the self-test fixtures), run 51038479523 in
+  15 min. GitHub abandoned queued macOS jobs after ~15 min ("The job was not acquired by Runner of type hosted even
+  after multiple attempts"; arm64 "capacity constraints" annotation). drop-air54 = drop-metal 51043455275.
+- Files air+fetch77 / log-area77. backboardd pids 212 "1-air", 294 "2-air+noflip", 330 "3-air", 352 (restart).
+- 0204 worked from the first swap: "air5: frame N (720x1604, format 80): drawn in place" for all three frames; 670
+  switches in ~45 s, 0 late; the 0141 line's "copy" fell from 2611-2877 us to 194-481 us average. Then "three shadows
+  did not reach their frame (marks left)" and the scanout stayed off for the rest of the boot (air5 then counts every
+  shadow as "no frame free"). So the noflip A/B compared copy against copy: late frames 7.8 % / 8.2 % / 9.3 %.
+- The START watch: "next start 7206-8209 us avg" after every switch: in the 60 Hz mode (90 Hz panel) the blanking is
+  ~7 ms, and the presenter (CPU 7) polled through it; the frame left was busy until then, so 7-14 % of shadows found
+  no frame free.
+- backboardd 330 crashed in phase 3 (scanout already off): SIGSEGV, far 0x10b020030 = 0x30 past a 16 KB VM tag 51
+  (LAYERKIT) region, pc 0x1fe529e70 lr 0x1d03abffc, slide 0x2ca28000 -> unslid pc 0x1d1b01e70 lr 0x1a3983ffc: the
+  SAME crash as rounds 74 and 75 (not only in measuring phases, as written then; Luca: after the widgets page). Frames
+  of the bt are all in QuartzCore (unslid base 0x188284000, e.g. bt[0] QuartzCore+0xb365c). Named next round on the
+  phone with sweetsym (drop-air55 rootcmd).
+- Luca saw a flash of the Home screen going to the App Library and stutters in animations; most of his time was with
+  the copy path (scanout off after 45 s), asked whether he saw the flash before this round.
+- **0205** (xnu/patches/0205-mt6768-fb-scanout-gpu-wait-free-at-switch.patch, SweetFramebuffer.cpp only): marks found
+  at the swap -> wait for the chains submitted by now (sweet_mali_submitted, 20 ms max), look again; still marked ->
+  the picture shown stays (no CPU scaling); 8 in a row -> off. A switch in the blanking frees the frame left at once
+  (OVL reads the layer address at frame start; at the frame done it has read the old frame to its end; Linux
+  mtk_crtc_ddp_irq -> mtk_crtc_ddp_config writes in the same window). START watch only with sweetfb_flipsof=1. The 10 s
+  line gains "marks found N (GPU waited avg/max us) (0205)".
