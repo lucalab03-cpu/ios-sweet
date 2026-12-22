@@ -1,0 +1,710 @@
+Patch 0204 (2026-12-22, after round 76): zero-copy scanout -- the GPU's panel-sized shadows drawn into the framebuffer
+reservation's own frames and shown by switching OVL0's L0 address, instead of the presenter's CPU copy.
+
+Round 76 (375 pt, 750x1670 scaled to the 720x1604 panel): the presenter copied every shadow into the panel memory with
+the CPU, "copy 2611-2877 us average" per frame on an A75, 4.6 MB read and 4.6 MB written while the GPU wants the same
+DRAM. The overlay engine can read the shadow itself, if the shadow is in memory it can address: OVL0's larb port reads
+physical addresses (0188: larb0 port 0 = 0x2, M4U bypassed), only 32-bit ones (Motorola's mtk_disp_ovl.c for this phone,
+mt6768_ovl_driver_data: is_support_34bits false), and XNU's own RAM starts at 0x140000000 (payload phys_base). The
+framebuffer reservation (lamu-info live.dts mblock-15-framebuffer: 0x78200000 + 16 MB, "nomap non-reusable" in dmesg)
+holds three 720x1604 frames (round_page(2880 x 1604) = 0x468000 each, 0xd38000 in all).
+
+iokit/Kernel/arm/SweetFramebuffer.cpp:
+- scanoutStart (after tearFreeStart): presented scaled, OVL0 mapped with its frame done seen (0169) and its L0 on the
+  panel memory, the frames at 0x78200000, +0x468000 and +0x8d0000: the panel memory (surface 1) and two physical
+  surfaces made here, each starting as a copy of the panel's picture; their surfaces named to sweet_mali.c. Boot-arg
+  sweetfb_flip=0: off; sweetfb_flipsof=0: no start-of-frame watch (below). One line at start, on or why off.
+- present(), scaled: a shadow that is one of the frames is shown by scanoutShow; a swap whose newest shadow's frame was
+  handed out again keeps the picture shown; a private shadow is copied as before, into the frame shown (fPixels follows
+  the frame shown, so the CPU's drawing -- copies, scaling, the fade out -- always goes where the panel reads).
+- scanoutShow: right after the frame done (waitScanout now clears INTSTA when it sees it), L0 ADDR (0xf40) := the
+  frame. MT6768's OVL has no shadow registers (mt6768_ovl_driver_data: support_shadow false) and Android's driver writes
+  a frame's layer addresses after the end-of-frame event, in the blanking (mediatek_v2 mtk_drm_crtc.c: the config waits
+  in mtk_crtc_wait_frame_done first): the same moment here. The frame left stays busy until the engine starts its next
+  frame (INTSTA bit 14, START, the bit Motorola's driver names INTEN_FLD_START_INTEN; seen after the write: the new
+  address is the one read), or a refresh after the frame done when START was already set at the write (late), never
+  seen (after 8 such switches the watch stops), or the frame done was missed. Before switching, four marked pixels are
+  checked: still marked, the GPU did not draw that shadow, it is not shown and the surface is scaled here; three times:
+  no more frames handed out.
+- A line every 10 s with swaps: "SWEET FB: scanout (0204): N switched (late; next start us avg/max, unseen), same,
+  kept, undrawn, CPU copies; handed out, none free, stale dropped, expired, named back". The "copy" average of the
+  0141 line leaves the start-of-frame watch out.
+
+bsd/dev/sweet_mali.c (next to 0156's shadow table, under its lock): the frames' bookkeeping. sysctl
+sweetmali.fbscanout: read { frames (0: off), surfaces[3], shown, 0, 0, 0 }; write { 1, src } with a read hands out a
+frame for src's next shadow (word 6, 0: none free); write { 2, surface } names one back unused. A frame handed out is
+none the display shows or may still read, none a swapped surface's fresh shadow (named in the last second, not shown
+yet), none handed out in the last second and not named back; nobody's shadow first, else the oldest stale shadow (its
+surface's entry then says "keep the picture shown"). Its four mark pixels are written when it is handed out. The
+shadow table entries get the time they were named; a frame taken by a swap is busy at once.
+
+Userland: SweetMTLDriver's airhook (air5) asks for a frame for each shadow it draws, draws into a texture over the
+frame's surface only if the air driver draws it in place, and names it as the shadow as before; none free: its own
+shadow, copied as before. Without air5 nothing changes here: no frame is handed out and every shadow is copied into
+the frame shown, which stays the panel memory.
+
+Checked here: applies after 0001-0203 (both files rebuilt from the series); the sweet_mali.c part compiled with clang
+-Wall -Wextra -Wshadow -Wshorten-64-to-32 -Wsign-compare against stubs and its bookkeeping run on the host (rotation of
+the three frames over two alternating surfaces, two frames in flight, the third refused, a swap without a new draw,
+the marks of an undrawn frame); the rest is compiled by CI.
+
+diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
+index 87f783f..3fd53dc 100644
+--- a/bsd/dev/sweet_mali.c
++++ b/bsd/dev/sweet_mali.c
+@@ -3159,12 +3159,272 @@ sweet_mali_init(void)
+ static struct {
+ 	uint32_t src, dst;
+ 	bool fresh;
++	uint64_t when;                          /* 0204: when it was named (absolute time) */
+ } fb_shadows[SWEET_FB_SHADOWS];
+ static uint32_t fb_shadow_info[8];              /* panel w, h, presented w, h, swapped[4] */
+ static uint32_t fb_swapped_at;
+ static int fb_shadow_on = -1;
+ static LCK_MTX_DECLARE(fb_shadow_lock, &mali_lock_group);
+ 
++/*
++ * Patch 0204: zero-copy scanout. Presented scaled (375 pt: 750x1670 on the 720x1604 panel), the presenter copied every
++ * shadow into the panel memory with the CPU: round 76, 2.6-2.9 ms a frame on an A75, 4.6 MB read and 4.6 MB written
++ * while the GPU wants the same memory. The overlay engine can show the shadow itself: OVL0 reads physical addresses
++ * (its larb port bypasses the M4U, 0188), 32-bit ones only (Motorola's mtk_disp_ovl.c, mt6768: is_support_34bits
++ * false), and XNU's memory starts at 0x140000000 -- so only the framebuffer reservation (live.dts mblock-15-framebuffer,
++ * 0x78200000 + 16 MB, nomap) can be shown, and it holds three 720x1604 frames. SweetFramebuffer.cpp makes the two after
++ * the panel memory into surfaces and names the three here; the shadow pass (SweetMTLDriver's airhook) asks for one of
++ * them for each shadow it draws (sysctl sweetmali.fbscanout), names it as the shadow as before (sweetmali.fbshadow),
++ * and at the swap the presenter switches OVL0's L0 address to it after the frame done instead of copying.
++ * A frame handed out is none the display shows or may still read, none a swapped surface's newest shadow that is not
++ * shown yet ("fresh", named in the last second), none handed out in the last second and not named back; among the
++ * rest one that is nobody's shadow first, else the oldest stale shadow -- its surface then has none, and a swap of it
++ * without a new draw keeps the picture shown (SWEET_FB_SHADOW_KEEP). Four pixels of a frame are marked when it is
++ * handed out: still marked at its swap, the GPU did not draw it, and it is not shown (three times: scanout off).
++ */
++#define SWEET_FB_SCANOUT        3
++#define SWEET_FB_SHADOW_KEEP    0xffffffffu     /* sweet_fb_shadow_take: keep the picture shown */
++#define SWEET_FB_SCAN_MARK      0x00fe01fdu
++#define SWEET_FB_SCAN_BUSY      (~(uint64_t)0)
++static struct {
++	uint32_t id;                    /* the frame's surface */
++	uint32_t src;                   /* the surface whose shadow it was handed out for */
++	uint64_t taken;                 /* when handed out (absolute time); 0: not, or named back */
++	uint64_t busy_until;            /* the display may read it until then; SWEET_FB_SCAN_BUSY: shown, or about to be */
++	uint64_t left;                  /* when it was last switched away from (the oldest goes first) */
++	uintptr_t pixels;               /* the kernel's mapping of it */
++} fb_scan[SWEET_FB_SCANOUT];
++static uint32_t fb_scan_count, fb_scan_rb, fb_scan_w, fb_scan_h;
++static int fb_scan_shown = -1;
++static bool fb_scan_off;
++static uint64_t fb_scan_second;
++static uint64_t fb_scan_stat[5];        /* handed out, none free, stale shadows dropped, expired, named back */
++
++static volatile uint32_t *
++fb_scan_pixel(uint32_t i, int k)
++{
++	uint32_t x = (k == 0 || k == 3) ? 0 : (k == 1 ? fb_scan_w - 1 : fb_scan_w / 2);
++	uint32_t y = k < 2 ? 0 : (k == 2 ? fb_scan_h / 2 : fb_scan_h - 1);
++
++	return (volatile uint32_t *)(fb_scan[i].pixels + (uint64_t)y * fb_scan_rb + (uint64_t)x * 4);
++}
++
++/* (lock held) the frame's four marks written, out to memory */
++static void
++fb_scan_mark(uint32_t i)
++{
++	for (int k = 0; k < 4; k++) {
++		volatile uint32_t *p = fb_scan_pixel(i, k);
++
++		*p = SWEET_FB_SCAN_MARK;
++		sweet_mali_to_memory((const void *)(uintptr_t)p, 4);
++	}
++}
++
++/* (lock held) the frame index of surface id, or -1 */
++static int
++fb_scan_index_locked(uint32_t id)
++{
++	for (uint32_t i = 0; id != 0 && id != SWEET_FB_SHADOW_KEEP && i < fb_scan_count; i++) {
++		if (fb_scan[i].id == id) {
++			return (int)i;
++		}
++	}
++	return -1;
++}
++
++/* (lock held) 2: a swapped surface's fresh shadow; 1: only a stale one's; 0: nobody's */
++static int
++fb_scan_ref_locked(uint32_t i, uint64_t now)
++{
++	int ref = 0;
++
++	for (int k = 0; k < SWEET_FB_SHADOWS; k++) {
++		if (fb_shadows[k].dst != fb_scan[i].id) {
++			continue;
++		}
++		if (fb_shadows[k].fresh && now - fb_shadows[k].when < fb_scan_second) {
++			return 2;
++		}
++		ref = 1;
++	}
++	return ref;
++}
++
++/* (lock held) a frame for src's next shadow, or 0 */
++static uint32_t
++fb_scan_take_locked(uint32_t src)
++{
++	uint64_t now = mach_absolute_time();
++	int best = -1, best_ref = 3;
++
++	if (fb_scan_count == 0 || fb_scan_off || src == 0) {
++		return 0;
++	}
++	for (uint32_t i = 0; i < fb_scan_count; i++) {
++		if ((int)i == fb_scan_shown || fb_scan[i].busy_until > now) {
++			continue;
++		}
++		if (fb_scan[i].taken != 0) {
++			if (now - fb_scan[i].taken < fb_scan_second) {
++				continue;
++			}
++			fb_scan[i].taken = 0;
++			fb_scan_stat[3]++;
++		}
++		int ref = fb_scan_ref_locked(i, now);
++		if (ref == 2) {
++			continue;
++		}
++		if (best < 0 || ref < best_ref || (ref == best_ref && fb_scan[i].left < fb_scan[best].left)) {
++			best = (int)i;
++			best_ref = ref;
++		}
++	}
++	if (best < 0) {
++		fb_scan_stat[1]++;
++		return 0;
++	}
++	if (best_ref == 1) {
++		for (int k = 0; k < SWEET_FB_SHADOWS; k++) {
++			if (fb_shadows[k].dst == fb_scan[best].id) {
++				fb_shadows[k].dst = SWEET_FB_SHADOW_KEEP;
++				fb_shadows[k].fresh = false;
++			}
++		}
++		fb_scan_stat[2]++;
++	}
++	fb_scan[best].taken = now;
++	fb_scan[best].src = src;
++	fb_scan_mark((uint32_t)best);
++	fb_scan_stat[0]++;
++	return fb_scan[best].id;
++}
++
++/* SweetFramebuffer.cpp, once at start: the frames (surfaces, kernel mappings), frame `shown` on the panel */
++void
++sweet_fb_scanout_setup(uint32_t n, const uint32_t *ids, const uintptr_t *pixels, uint32_t row_bytes, uint32_t w,
++    uint32_t h, int shown)
++{
++	lck_mtx_lock(&fb_shadow_lock);
++	nanoseconds_to_absolutetime(NSEC_PER_SEC, &fb_scan_second);
++	fb_scan_count = 0;
++	for (uint32_t i = 0; i < n && i < SWEET_FB_SCANOUT; i++) {
++		fb_scan[i].id = ids[i];
++		fb_scan[i].pixels = pixels[i];
++		fb_scan[i].taken = fb_scan[i].busy_until = fb_scan[i].left = 0;
++		fb_scan_count = i + 1;
++	}
++	fb_scan_rb = row_bytes;
++	fb_scan_w = w;
++	fb_scan_h = h;
++	fb_scan_shown = shown;
++	if (shown >= 0 && (uint32_t)shown < fb_scan_count) {
++		fb_scan[shown].busy_until = SWEET_FB_SCAN_BUSY;
++	}
++	lck_mtx_unlock(&fb_shadow_lock);
++}
++
++int
++sweet_fb_scanout_index(uint32_t id)
++{
++	lck_mtx_lock(&fb_shadow_lock);
++	int i = fb_scan_index_locked(id);
++	lck_mtx_unlock(&fb_shadow_lock);
++	return i;
++}
++
++/* at its swap: true when the GPU left the frame's marks (it did not draw the shadow) */
++bool
++sweet_fb_scanout_marked(int i)
++{
++	bool marked = true;
++
++	if (i < 0 || (uint32_t)i >= fb_scan_count) {
++		return false;
++	}
++	for (int k = 0; k < 4 && marked; k++) {
++		volatile uint32_t *p = fb_scan_pixel((uint32_t)i, k);
++
++		sweet_mali_to_memory((const void *)(uintptr_t)p, 4);
++		marked = *p == SWEET_FB_SCAN_MARK;
++	}
++	return marked;
++}
++
++/* frame i is on the panel now: the one before stays busy until sweet_fb_scanout_retire(); returns it (or -1) */
++int
++sweet_fb_scanout_shown(int i)
++{
++	int old;
++
++	lck_mtx_lock(&fb_shadow_lock);
++	old = fb_scan_shown;
++	if (i >= 0 && (uint32_t)i < fb_scan_count) {
++		fb_scan_shown = i;
++		fb_scan[i].busy_until = SWEET_FB_SCAN_BUSY;
++		fb_scan[i].taken = 0;
++	}
++	if (old >= 0 && old != i) {
++		fb_scan[old].left = mach_absolute_time();
++	}
++	lck_mtx_unlock(&fb_shadow_lock);
++	return old;
++}
++
++/* frame i, switched away from, may be handed out again from `when` (absolute time) on */
++void
++sweet_fb_scanout_retire(int i, uint64_t when)
++{
++	lck_mtx_lock(&fb_shadow_lock);
++	if (i >= 0 && (uint32_t)i < fb_scan_count && i != fb_scan_shown) {
++		fb_scan[i].busy_until = when;
++	}
++	lck_mtx_unlock(&fb_shadow_lock);
++}
++
++/* frame i, taken by a swap (sweet_fb_shadow_take) and not shown after all */
++void
++sweet_fb_scanout_release(int i)
++{
++	sweet_fb_scanout_retire(i, mach_absolute_time());
++}
++
++/* the CPU drew another picture into frame i (the one shown): it is no surface's shadow any more */
++void
++sweet_fb_scanout_overwritten(int i)
++{
++	lck_mtx_lock(&fb_shadow_lock);
++	for (int k = 0; i >= 0 && (uint32_t)i < fb_scan_count && k < SWEET_FB_SHADOWS; k++) {
++		if (fb_shadows[k].dst == fb_scan[i].id) {
++			fb_shadows[k].dst = SWEET_FB_SHADOW_KEEP;
++			fb_shadows[k].fresh = false;
++		}
++	}
++	lck_mtx_unlock(&fb_shadow_lock);
++}
++
++/* no more frames handed out (the GPU's shadows do not reach them) */
++void
++sweet_fb_scanout_disable(void)
++{
++	lck_mtx_lock(&fb_shadow_lock);
++	fb_scan_off = true;
++	lck_mtx_unlock(&fb_shadow_lock);
++}
++
++/* the counters since the last call: handed out, none free, stale shadows dropped, expired, named back */
++void
++sweet_fb_scanout_stats(uint64_t out[5])
++{
++	lck_mtx_lock(&fb_shadow_lock);
++	for (int k = 0; k < 5; k++) {
++		out[k] = fb_scan_stat[k];
++		fb_scan_stat[k] = 0;
++	}
++	lck_mtx_unlock(&fb_shadow_lock);
++}
++
+ static bool
+ fb_shadow_enabled(void)
+ {
+@@ -3220,6 +3480,11 @@ sweet_fb_shadow_take(uint32_t src)
+ 	if (!seen) {
+ 		fb_shadow_info[4 + (fb_swapped_at++ & 3)] = src;
+ 	}
++	/* 0204: a scanout frame about to be shown is handed out to nobody (sweet_fb_scanout_shown or _release next) */
++	int scan = fb_scan_index_locked(dst);
++	if (scan >= 0) {
++		fb_scan[scan].busy_until = SWEET_FB_SCAN_BUSY;
++	}
+ 	lck_mtx_unlock(&fb_shadow_lock);
+ 	return dst;
+ }
+@@ -3263,9 +3528,57 @@ sysctl_fbshadow SYSCTL_HANDLER_ARGS
+ 	fb_shadows[slot].src = pair[0];
+ 	fb_shadows[slot].dst = pair[1];
+ 	fb_shadows[slot].fresh = pair[1] != 0;
++	fb_shadows[slot].when = mach_absolute_time();          /* 0204 */
++	int scan = fb_scan_index_locked(pair[1]);
++	if (scan >= 0 && fb_scan[scan].taken != 0) {
++		fb_scan[scan].taken = 0;                        /* 0204: named back, now a fresh shadow */
++		fb_scan_stat[4]++;
++	}
+ 	lck_mtx_unlock(&fb_shadow_lock);
+ 	return 0;
+ }
++
++/*
++ * 0204: sysctl sweetmali.fbscanout. Read: { uint32 frames (0: off), their surfaces[3], the one shown, 0, 0, 0 }.
++ * Written { 1, src } with a read: a frame for src's next shadow in word 6 of the answer (0: none free); written
++ * { 2, surface }: a frame handed out and not drawn, named back.
++ */
++static int
++sysctl_fbscanout SYSCTL_HANDLER_ARGS
++{
++#pragma unused(oidp, arg1, arg2)
++	uint32_t out[8] = { 0 }, in[2] = { 0, 0 };
++	int error;
++
++	if (req->newptr != USER_ADDR_NULL) {
++		if (req->newlen != sizeof(in)) {
++			return EINVAL;
++		}
++		error = SYSCTL_IN(req, in, sizeof(in));
++		if (error != 0) {
++			return error;
++		}
++		if (in[0] != 1 && in[0] != 2) {
++			return EINVAL;
++		}
++	}
++	lck_mtx_lock(&fb_shadow_lock);
++	if (req->newptr != USER_ADDR_NULL && in[0] == 1) {
++		out[6] = fb_scan_take_locked(in[1]);
++	} else if (req->newptr != USER_ADDR_NULL) {
++		int scan = fb_scan_index_locked(in[1]);
++		if (scan >= 0 && fb_scan[scan].taken != 0) {
++			fb_scan[scan].taken = 0;
++		}
++	}
++	out[0] = (fb_scan_off || !fb_shadow_enabled()) ? 0 : fb_scan_count;
++	for (uint32_t i = 0; i < fb_scan_count && i < 3; i++) {
++		out[1 + i] = fb_scan[i].id;
++	}
++	out[4] = (uint32_t)fb_scan_shown;
++	lck_mtx_unlock(&fb_shadow_lock);
++	return SYSCTL_OUT(req, out, sizeof(out));
++}
+ /*
+  * Patch 0179 (metal11, fetchult57): backboardd's drawing thread waited ~9 % of the time inside SUBMIT
+  * (panvk_v7_gpu_queue_submit <- drmIoctl), on SweetMali's chains-ahead limit (0136: boot-arg sweetmaliahead, 32 = the
+@@ -3297,6 +3610,8 @@ SYSCTL_PROC(_sweetmali, OID_AUTO, ahead, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYB
+ 
+ SYSCTL_PROC(_sweetmali, OID_AUTO, fbshadow, CTLTYPE_OPAQUE | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, NULL, 0,
+     sysctl_fbshadow, "S", "panel shadows of presented surfaces (patch 0156)");
++SYSCTL_PROC(_sweetmali, OID_AUTO, fbscanout, CTLTYPE_OPAQUE | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, NULL, 0,
++    sysctl_fbscanout, "S", "panel frames the shadows are drawn into and shown from (patch 0204)");
+ 
+ /*
+  * Patch 0180 (metal14, fetchult62: backboardd cleaned and invalidated ~45 MB of surfaces a frame, 56 GB in one run):
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index 2b3bd5b..eb3be93 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -51,6 +51,18 @@ extern "C" bool sweet_mali_fences_wait(const uint64_t *fences, uint32_t count, b
+ /* bsd/dev/sweet_mali.c: panel-sized shadows of presented surfaces, drawn by the GPU (patch 0156) */
+ extern "C" void sweet_fb_shadow_dims(uint32_t pw, uint32_t ph, uint32_t lw, uint32_t lh);
+ extern "C" uint32_t sweet_fb_shadow_take(uint32_t src);
++/* bsd/dev/sweet_mali.c: the scanout frames the shadows are drawn into and shown from (patch 0204) */
++#define SWEET_FB_SHADOW_KEEP    0xffffffffu     /* sweet_fb_shadow_take: keep the picture shown */
++extern "C" void sweet_fb_scanout_setup(uint32_t n, const uint32_t *ids, const uintptr_t *pixels, uint32_t row_bytes,
++    uint32_t w, uint32_t h, int shown);
++extern "C" int sweet_fb_scanout_index(uint32_t id);
++extern "C" bool sweet_fb_scanout_marked(int i);
++extern "C" int sweet_fb_scanout_shown(int i);
++extern "C" void sweet_fb_scanout_retire(int i, uint64_t when);
++extern "C" void sweet_fb_scanout_release(int i);
++extern "C" void sweet_fb_scanout_overwritten(int i);
++extern "C" void sweet_fb_scanout_disable(void);
++extern "C" void sweet_fb_scanout_stats(uint64_t out[5]);
+ /* bsd/dev/sweet_mali.c: DC CIVAC by address (patch 0180: a source row out of the caches before it is read) */
+ extern "C" void sweet_mali_to_memory(const void *start, uint64_t size);
+ static uint32_t sweet_fb_shadow_used, sweet_fb_shadow_scaled;
+@@ -290,6 +302,9 @@ enum {
+ #define SWEET_FB_LOGICAL_W              1125
+ #define SWEET_FB_LOGICAL_H              2436
+ #define SWEET_FB_FORMAT_BGRA            0x42475241
++#define SWEET_FB_RESV                   0x78200000ULL   /* 0204: live.dts mblock-15-framebuffer */
++#define SWEET_FB_RESV_SIZE              0x1000000ULL
++#define SWEET_FB_SCAN_N                 3
+ 
+ class IOMobileFramebuffer : public IOService {
+ 	OSDeclareDefaultStructors(IOMobileFramebuffer);
+@@ -380,6 +395,21 @@ public:
+ 	bool          bufferReused(uint64_t seq);
+ 	uint64_t      newestDrawn(uint64_t below);
+ 	void          markShown(uint64_t seq, const uint8_t *rec);
++	/* 0204: zero-copy scanout -- the shadows drawn into the reservation's three frames, shown by switching L0 */
++	uint32_t      fScanCount;               /* 0: off */
++	uint64_t      fScanPhys[SWEET_FB_SCAN_N];
++	uintptr_t     fScanPixels[SWEET_FB_SCAN_N];
++	SweetSurface *fScanSurf[SWEET_FB_SCAN_N];
++	IOMemoryMap  *fScanMap[SWEET_FB_SCAN_N];
++	int           fScanShown;               /* the frame OVL0's L0 shows */
++	bool          fScanSof;                 /* sweetfb_flipsof (default 1): the start of frame watched after a switch */
++	bool          fScanFrameDone;           /* the last waitScanout saw the frame done (INTSTA cleared then) */
++	uint32_t      fScanUndrawn, fScanSofMissed;
++	uint64_t      fScanPollAbs;             /* the watch's time in the last present (not counted as copy) */
++	uint64_t      fStatFlips, fStatFlipSame, fStatFlipLate, fStatFlipNoSof, fStatFlipSofUs, fStatFlipSofMax;
++	uint64_t      fStatFlipUndrawn, fStatFlipKept, fStatFlipCopied;
++	void          scanoutStart(void);
++	bool          scanoutShow(int idx);
+ 
+ 	bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
+ 	void addClient(IOMobileFramebufferUserClient *client);
+@@ -660,6 +690,7 @@ AppleCLCD::start(IOService *provider)
+ 	sweet_ovl_layers(fPhys, (uint64_t)fRowBytes * fHeight, fWidth, fHeight, fRowBytes);
+ 	sweet_disp_dump();       /* 0188 */
+ 	tearFreeStart();
++	scanoutStart();          /* 0204 */
+ 	{
+ 		/*
+ 		 * Patch 0171: the vsync CoreAnimation paces its frames by was a 60 Hz timer, while the panel refreshes at 90 Hz
+@@ -735,6 +766,160 @@ AppleCLCD::vsyncArm(void)
+ 	fVsync->wakeAtTime(next);
+ }
+ 
++/*
++ * Patch 0204: zero-copy scanout (bsd/dev/sweet_mali.c has the frames' bookkeeping). Presented scaled, with OVL0 mapped,
++ * its frame done seen (0169) and its L0 on the panel memory: the framebuffer reservation (live.dts mblock-15-framebuffer,
++ * 0x78200000 + 16 MB, below 4 GB as OVL0 needs) holds three panel frames -- the panel memory and two more, made into
++ * surfaces here, each starting as a copy of the panel's picture. Boot-arg sweetfb_flip=0: off (shadows copied as
++ * before); sweetfb_flipsof=0: a frame switched away from is free a refresh after the frame done, without watching the
++ * start of the next frame.
++ */
++void
++AppleCLCD::scanoutStart(void)
++{
++	int on = 1, sof = 1;
++	uint64_t frame = round_page((uint64_t)fRowBytes * fHeight);
++	const char *why = NULL;
++
++	PE_parse_boot_argn("sweetfb_flip", &on, sizeof(on));
++	PE_parse_boot_argn("sweetfb_flipsof", &sof, sizeof(sof));
++	fScanSof = sof != 0;
++	fScanShown = 0;
++	if (!on) {
++		why = "sweetfb_flip=0";
++	} else if (!fScale) {
++		why = "presented one to one";
++	} else if (fOvl == NULL || !fTearFree) {
++		why = "no frame done from the overlay engine";
++	} else if ((fRowBytes & 63) != 0 || fPhys < SWEET_FB_RESV ||
++	    fPhys + SWEET_FB_SCAN_N * frame > SWEET_FB_RESV + SWEET_FB_RESV_SIZE) {
++		why = "three frames do not fit in the framebuffer reservation";
++	} else if (fOvl[0xf40 / 4] != (uint32_t)fPhys) {
++		why = "OVL0's L0 does not show the panel memory";
++	} else if (fSurface == NULL) {
++		why = "no panel surface";
++	}
++	if (why == NULL) {
++		fScanPhys[0] = fPhys;
++		fScanPixels[0] = fPixels;
++		fScanSurf[0] = fSurface;
++		for (uint32_t i = 1; i < SWEET_FB_SCAN_N; i++) {
++			fScanPhys[i] = fPhys + i * frame;
++			fScanSurf[i] = sweet_surface_create_physical(fScanPhys[i], fWidth, fHeight, fRowBytes, SWEET_FB_FORMAT_BGRA);
++			if (fScanSurf[i] != NULL && fScanSurf[i]->memory != NULL) {
++				fScanMap[i] = fScanSurf[i]->memory->map(fCachedMap != NULL ? kIOMapCopybackCache :
++				    kIOMapWriteCombineCache);
++			}
++			fScanPixels[i] = fScanMap[i] != NULL ? (uintptr_t)fScanMap[i]->getVirtualAddress() : 0;
++			if (fScanPixels[i] == 0) {
++				why = "no surface or mapping for a frame";
++				break;
++			}
++			for (uint32_t y = 0; y < fHeight; y++) {
++				memcpy((void *)(fScanPixels[i] + (uint64_t)y * fRowBytes), (const void *)(fPixels + (uint64_t)y * fRowBytes),
++				    (size_t)fWidth * 4);
++			}
++			if (fCachedMap != NULL) {
++				IOFlushProcessorCache(kernel_task, (IOVirtualAddress)fScanPixels[i], (IOByteCount)fRowBytes * fHeight);
++			}
++		}
++	}
++	if (why != NULL) {
++		for (uint32_t i = 1; i < SWEET_FB_SCAN_N; i++) {
++			OSSafeReleaseNULL(fScanMap[i]);
++			OSSafeReleaseNULL(fScanSurf[i]);        /* (stays published: the table holds it too) */
++			fScanPixels[i] = 0;
++		}
++		IOLog("SWEET FB: scanout (0204) off: %s; shadows copied into the panel by the CPU\n", why);
++		return;
++	}
++	uint32_t ids[SWEET_FB_SCAN_N];
++	for (uint32_t i = 0; i < SWEET_FB_SCAN_N; i++) {
++		ids[i] = fScanSurf[i]->id;
++	}
++	sweet_fb_scanout_setup(SWEET_FB_SCAN_N, ids, fScanPixels, fRowBytes, fWidth, fHeight, 0);
++	fScanCount = SWEET_FB_SCAN_N;
++	IOLog("SWEET FB: scanout (0204): frames %#llx %#llx %#llx (surfaces %u %u %u, %llu bytes each): shadows drawn into "
++	    "them shown by switching OVL0's L0 after the frame done, not copied; start of frame %s\n", fScanPhys[0],
++	    fScanPhys[1], fScanPhys[2], ids[0], ids[1], ids[2], frame, fScanSof ? "watched" : "not watched (sweetfb_flipsof=0)");
++}
++
++/*
++ * 0204 (presenter, fPresentLock held, right after waitScanout): frame idx shown by switching OVL0's L0 address. MT6768's
++ * OVL has no shadow registers (Motorola's mtk_disp_ovl.c, mt6768_ovl_driver_data: support_shadow false), and Android's
++ * own driver writes a frame's layer addresses after the end-of-frame event, in the blanking (mtk_drm_crtc.c,
++ * mtk_crtc_wait_frame_done before the config): the same here, right after the frame done. The frame left stays busy
++ * until the engine starts its next frame (INTSTA bit 14, START, cleared at the frame done: seen after the switch, the
++ * new address is the one read), or until a refresh after the frame done if the start came before the switch (late),
++ * was not seen, or the frame done was missed. A frame still carrying the marks of its handing out was not drawn by the
++ * GPU: not shown (three times: no more frames handed out).
++ */
++bool
++AppleCLCD::scanoutShow(int idx)
++{
++	uint64_t period, tw, freeAt, now, ns;
++
++	if (idx == fScanShown) {
++		fStatFlipSame++;
++		return true;
++	}
++	if (sweet_fb_scanout_marked(idx)) {
++		fStatFlipUndrawn++;
++		sweet_fb_scanout_release(idx);
++		if (++fScanUndrawn == 3) {
++			sweet_fb_scanout_disable();
++			IOLog("SWEET FB: scanout (0204): three shadows did not reach their frame (marks left): no more frames handed "
++			    "out, shadows copied as before\n");
++		}
++		return false;
++	}
++	clock_interval_to_absolutetime_interval((uint32_t)(fPanelUs >= 5000 && fPanelUs <= 34000 ? fPanelUs : 16700) + 1000,
++	    kMicrosecondScale, &period);
++	fOvl[0xf40 / 4] = (uint32_t)fScanPhys[idx];
++	__asm__ volatile ("dsb sy" ::: "memory");
++	tw = mach_absolute_time();
++	bool late = (fOvl[0x8 / 4] & (1u << 14)) != 0;
++	int old = sweet_fb_scanout_shown(idx);
++	fScanShown = idx;
++	fPixels = fScanPixels[idx];             /* the CPU's drawing (scaled here, fade out) goes to the frame shown */
++	fStatFlips++;
++	freeAt = fScanFrameDone ? fLastFrameDone + period : tw + 2 * period;
++	if (!fScanFrameDone || late) {
++		fStatFlipLate++;
++	} else if (fScanSof) {
++		for (;;) {
++			now = mach_absolute_time();
++			if ((fOvl[0x8 / 4] & (1u << 14)) != 0) {
++				freeAt = now;
++				absolutetime_to_nanoseconds(now - tw, &ns);
++				fStatFlipSofUs += ns / 1000;
++				if (ns / 1000 > fStatFlipSofMax) {
++					fStatFlipSofMax = ns / 1000;
++				}
++				fScanSofMissed = 0;
++				break;
++			}
++			if (now - tw > period) {
++				fStatFlipNoSof++;
++				if (++fScanSofMissed == 8) {
++					fScanSof = false;
++					IOLog("SWEET FB: scanout (0204): no start of frame seen after 8 switches: frames free a refresh after "
++					    "the frame done from now on\n");
++				}
++				break;
++			}
++			delay_for_interval(50, NSEC_PER_USEC);
++		}
++		fScanPollAbs += mach_absolute_time() - tw;
++	} else {
++		fStatFlipNoSof++;
++	}
++	if (old >= 0 && old != idx) {
++		sweet_fb_scanout_retire(old, freeAt);
++	}
++	return true;
++}
++
+ /*
+  * Patch 0169: tearing. The copy into the panel memory (0156: ~1.3 ms, one to one) ran as soon as a frame's GPU work
+  * was done, at any point of the panel's scan of that same memory: the overlay engine read the top of one frame and the
+@@ -802,10 +987,15 @@ AppleCLCD::waitScanout(void)
+ 	}
+ 	t0 = mach_absolute_time();
+ 	fOvl[0x8 / 4] = 0;
++	fScanFrameDone = false;
+ 	for (;;) {
+ 		if ((fOvl[0x8 / 4] & 2) != 0) {
+ 			fTearMisses = 0;
+ 			fLastFrameDone = mach_absolute_time();  /* (0171: the vsync's phase) */
++			if (fScanCount != 0) {
++				fOvl[0x8 / 4] = 0;              /* 0204: a start-of-frame bit from now on is the next frame's */
++				fScanFrameDone = true;
++			}
+ 			break;
+ 		}
+ 		now = mach_absolute_time();
+@@ -1077,6 +1267,10 @@ AppleCLCD::presenterLoop(void)
+ 
+ 		absolutetime_to_nanoseconds(t1 - t0, &ns);
+ 		fStatWaitUs += ns / 1000;
++		if (fScanPollAbs < t2 - t15) {
++			t2 -= fScanPollAbs;                     /* 0204: the start-of-frame watch is no copy */
++		}
++		fScanPollAbs = 0;
+ 		absolutetime_to_nanoseconds(t2 - t15, &ns);   /* (0169: the copy alone, without the wait for the scan) */
+ 		fStatCopyUs += ns / 1000;
+ 		if (ns / 1000 > fStatCopyMax) {
+@@ -1121,6 +1315,18 @@ AppleCLCD::stats(void)
+ 		    "%llu SwapWait (0190)\n", fStatStaged, fStatStaged ? fStatStageUs / fStatStaged : 0, fStatStageMax,
+ 		    fStatStageDiscard, fStatReusedSkip, fStatFromHist, fStatNeverShown, fStatSwapWaits);
+ 	}
++	if (fScanCount != 0) {
++		uint64_t k[5];
++
++		sweet_fb_scanout_stats(k);
++		IOLog("SWEET FB: scanout (0204): %llu switched (%llu late; next start %llu us avg %llu max, %llu unseen), %llu "
++		    "same, %llu kept, %llu undrawn, %llu CPU copies; handed out %llu, none free %llu, stale dropped %llu, expired "
++		    "%llu, named back %llu\n", fStatFlips, fStatFlipLate, fStatFlips > fStatFlipLate + fStatFlipNoSof ?
++		    fStatFlipSofUs / (fStatFlips - fStatFlipLate - fStatFlipNoSof) : 0, fStatFlipSofMax, fStatFlipNoSof,
++		    fStatFlipSame, fStatFlipKept, fStatFlipUndrawn, fStatFlipCopied, k[0], k[1], k[2], k[3], k[4]);
++		fStatFlips = fStatFlipLate = fStatFlipSofUs = fStatFlipSofMax = fStatFlipNoSof = 0;
++		fStatFlipSame = fStatFlipKept = fStatFlipUndrawn = fStatFlipCopied = 0;
++	}
+ 	fStatStaged = fStatStageUs = fStatStageMax = fStatStageDiscard = fStatReusedSkip = fStatFromHist = 0;
+ 	fStatNeverShown = fStatSwapWaits = 0;
+ 	fStatTearUs = fStatTearMax = fStatTearMissed = 0;
+@@ -1556,8 +1762,31 @@ AppleCLCD::present(const uint8_t *rec, uintptr_t dst, uint32_t dstRowBytes, int3
+ 			 * instead of 13.6 ms of scaling here. Only for a whole-screen layer at the origin.
+ 			 */
+ 			uint32_t shadowID = sweet_fb_shadow_take(id);
+-			SweetSurface *p = shadowID != 0 && sx == 0 && sy == 0 && dx == 0 && dy == 0 &&
+-			    w == (int32_t)fLogicalW && h == (int32_t)fLogicalH ? sweet_surface_copy(shadowID) : NULL;
++			bool whole = sx == 0 && sy == 0 && dx == 0 && dy == 0 && w == (int32_t)fLogicalW && h == (int32_t)fLogicalH;
++			if (shadowID == SWEET_FB_SHADOW_KEEP) {
++				/* 0204: its newest shadow's frame was handed out again for another: the picture shown stays */
++				fStatFlipKept++;
++				s->release();
++				continue;
++			}
++			int scan = fScanCount != 0 ? sweet_fb_scanout_index(shadowID) : -1;
++			if (scan >= 0) {
++				/* 0204: the shadow is one of the panel's frames: shown by switching L0, nothing copied */
++				if (whole && dst == 0 && scanoutShow(scan)) {
++					sweet_fb_shadow_used++;
++					s->release();
++					continue;
++				}
++				if (scan != fScanShown) {
++					sweet_fb_scanout_release(scan);
++				}
++				shadowID = 0;           /* (scaled here, below) */
++			}
++			if (fScanCount != 0) {
++				sweet_fb_scanout_overwritten(fScanShown);      /* 0204: the CPU draws into the frame shown */
++				fStatFlipCopied++;
++			}
++			SweetSurface *p = shadowID != 0 && whole ? sweet_surface_copy(shadowID) : NULL;
+ 			uintptr_t psrc = p != NULL ? p->kernelAddress() : 0;
+ 			if (p != NULL && psrc != 0 && p->width == fWidth && p->height == fHeight && p->elementWidth == 1 &&
+ 			    p->elementHeight == 1 && (p->bytesPerElement == 4 || p->bytesPerElement == 0) && p->memory != NULL &&

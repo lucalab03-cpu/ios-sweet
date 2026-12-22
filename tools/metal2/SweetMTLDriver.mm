@@ -1217,6 +1217,10 @@ static void ab_apply(void)
 			unsetenv("SWEET_FP16");
 		else if (!strcmp(t, "noshadow"))
 			setenv("SWEET_NO_SHADOW", "1", 1);
+		else if (!strcmp(t, "noflip"))
+			setenv("SWEET_NO_FLIP", "1", 1);   /* air5: shadows not drawn into the panel's own frames (kernel 0204) */
+		else if (!strcmp(t, "flip"))
+			unsetenv("SWEET_NO_FLIP");
 		else if (!strncmp(t, "ahead", 5) && t[5] >= '0' && t[5] <= '9') {
 			/* metal11: kernel 0179's chains-ahead limit for this phase (sysctl sweetmali.ahead, 0..128) */
 			int n = atoi(t + 5);
@@ -1497,6 +1501,95 @@ static IOSurfaceRef shadow_surface(uint32_t width, uint32_t height)
 	return IOSurfaceCreate((__bridge CFDictionaryRef)properties);
 }
 
+/*
+ * air5 (2026-12-22, kernel 0204, sysctl sweetmali.fbscanout): the shadow drawn straight into one of the panel's own
+ * frames -- the framebuffer reservation, the only memory the display can read -- and shown by switching the display's
+ * layer address instead of the kernel's CPU copy (round 76: 2.6-2.9 ms a frame, 9 MB moved). The kernel hands out a
+ * frame the display does not read and that is no shadow about to be shown; a texture over each frame's surface is made
+ * once per pixel format and kept. Only frames the air driver draws in place (its texture over the surface's own pages)
+ * are used: its other road, a CPU copy back after completion, would be shown before it is in. None free: the private
+ * shadow and the copy, as before. Off: /var/sweet/noflip, SWEET_NO_FLIP (abtest token "noflip"), a kernel without
+ * 0204 or with it off, or a frame not drawn in place.
+ */
+static int g_scan = -1;                 /* -1: not asked yet; 0: off; 1: on */
+static uint32_t g_scan_id[3];
+static IOSurfaceRef g_scan_surface[3];
+static id<MTLTexture> g_scan_texture[3][2];     /* [frame][0 BGRA8Unorm, 1 BGRA8Unorm_sRGB] */
+static uint64_t g_scan_used, g_scan_none;
+
+/* With g_lock held: a texture over a frame handed out for `srcId`'s shadow (its surface in *frameId), or nil */
+static id<MTLTexture> scan_target_locked(uint32_t srcId, MTLPixelFormat format, uint32_t pw, uint32_t ph, uint32_t *frameId)
+{
+	if (g_scan < 0) {
+		uint32_t info[8] = {};
+		size_t n = sizeof(info);
+		const char *why = NULL;
+		g_scan = 0;
+		if (getenv("SWEET_NO_FLIP") || access("/var/sweet/noflip", F_OK) == 0)
+			why = "noflip";
+		else if (sysctlbyname("sweetmali.fbscanout", info, &n, NULL, 0) != 0 || n < sizeof(info))
+			why = "no sweetmali.fbscanout (a kernel before 0204)";
+		else if (info[0] < 2 || info[0] > 3)
+			why = "the kernel offers no frames (0204 off)";
+		if (!why) {
+			for (uint32_t i = 0; i < info[0]; i++)
+				g_scan_id[i] = info[1 + i];
+			g_scan = 1;
+		}
+		sm2_log("air5: shadows drawn into the panel's own frames: %s%s%s (surfaces %u %u %u)", g_scan ? "on" : "off",
+			why ? " -- " : "", why ? why : "", g_scan_id[0], g_scan_id[1], g_scan_id[2]);
+	}
+	if (g_scan != 1)
+		return nil;
+	const uint32_t ask[2] = { 1, srcId };
+	uint32_t answer[8] = {};
+	size_t n = sizeof(answer);
+	if (sysctlbyname("sweetmali.fbscanout", answer, &n, (void *)ask, sizeof(ask)) != 0 || n < sizeof(answer) || !answer[6]) {
+		const uint64_t none = ++g_scan_none;
+		if ((none & (none - 1)) == 0)
+			sm2_log("air5: %llu times no frame free (the private shadow, copied by the kernel)", (unsigned long long)none);
+		return nil;
+	}
+	const uint32_t frame = answer[6];
+	int i = -1;
+	for (int j = 0; j < 3; j++)
+		if (g_scan_id[j] == frame)
+			i = j;
+	const int f = format == MTLPixelFormatBGRA8Unorm_sRGB ? 1 : 0;
+	id<MTLTexture> t = i >= 0 ? g_scan_texture[i][f] : nil;
+	if (i >= 0 && !t) {
+		if (!g_scan_surface[i])
+			g_scan_surface[i] = IOSurfaceLookup(frame);
+		if (g_scan_surface[i] && IOSurfaceGetWidth(g_scan_surface[i]) == pw && IOSurfaceGetHeight(g_scan_surface[i]) == ph) {
+			MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format width:pw height:ph mipmapped:NO];
+			d.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+			d.storageMode = MTLStorageModeShared;
+			t = [(id<MTLDevice>)g_device newTextureWithDescriptor:d iosurface:g_scan_surface[i] plane:0];
+		}
+		const uint32_t placed = t ? surface_of(t) : 0;
+		sm2_log("air5: frame %u (%ux%u, format %lu): %s", frame, pw, ph, (unsigned long)format,
+			!g_scan_surface[i] ? "NO surface" : !t ? "NO texture" : placed == frame ? "drawn in place" :
+			"NOT drawn in place: frames off");
+		if (t && placed != frame)
+			t = nil;
+		if (t)
+			g_scan_texture[i][f] = t;
+		else
+			g_scan = 0;
+	}
+	if (!t) {
+		const uint32_t back[2] = { 2, frame };
+		(void)sysctlbyname("sweetmali.fbscanout", NULL, NULL, (void *)back, sizeof(back));
+		return nil;
+	}
+	*frameId = frame;
+	const uint64_t used = ++g_scan_used;
+	if ((used & (used - 1)) == 0 || used % 4096 == 0)
+		sm2_log("air5: %llu shadows drawn into the panel's frames, %llu times none free", (unsigned long long)used,
+			(unsigned long long)g_scan_none);
+	return t;
+}
+
 /* one more pass at the end of `cb`: `src` scaled into its next shadow; {src, shadow} added to `pairs` */
 static void draw_shadow(id cb, id<MTLTexture> src, uint32_t srcId, std::vector<uint32_t> &pairs)
 {
@@ -1535,30 +1628,33 @@ static void draw_shadow(id cb, id<MTLTexture> src, uint32_t srcId, std::vector<u
 			entry->src = srcId;
 			entry->next = 0;
 		}
-		const unsigned k = entry->next;
-		entry->next ^= 1;
 		entry->used = now_us();
-		if (!entry->texture[k] || entry->texture[k].pixelFormat != src.pixelFormat) {
-			entry->texture[k] = nil;
-			if (entry->surface[k])
-				CFRelease(entry->surface[k]);
-			entry->surface[k] = shadow_surface(pw, ph);
-			if (entry->surface[k]) {
-				MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:(MTLPixelFormat)src.pixelFormat
-													width:pw height:ph mipmapped:NO];
-				d.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
-				d.storageMode = MTLStorageModeShared;
-				entry->texture[k] = [(id<MTLDevice>)g_device newTextureWithDescriptor:d iosurface:entry->surface[k] plane:0];
-			}
-			if (++g_made <= 8)
-				sm2_log("air2: surface %u (%lux%lu) gets a panel-sized shadow, surface %u (%ux%u)%s", srcId,
-					(unsigned long)src.width, (unsigned long)src.height,
-					entry->surface[k] ? IOSurfaceGetID(entry->surface[k]) : 0, pw, ph,
-					entry->texture[k] ? "" : ": NOT a texture");
-		}
-		target = entry->texture[k];
-		shadowId = entry->surface[k] ? IOSurfaceGetID(entry->surface[k]) : 0;
+		target = scan_target_locked(srcId, (MTLPixelFormat)src.pixelFormat, pw, ph, &shadowId);   /* air5 */
 		pipe = g_pipe[src.pixelFormat == MTLPixelFormatBGRA8Unorm_sRGB ? 1 : 0];
+		if (!target) {
+			const unsigned k = entry->next;
+			entry->next ^= 1;
+			if (!entry->texture[k] || entry->texture[k].pixelFormat != src.pixelFormat) {
+				entry->texture[k] = nil;
+				if (entry->surface[k])
+					CFRelease(entry->surface[k]);
+				entry->surface[k] = shadow_surface(pw, ph);
+				if (entry->surface[k]) {
+					MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:(MTLPixelFormat)src.pixelFormat
+														width:pw height:ph mipmapped:NO];
+					d.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+					d.storageMode = MTLStorageModeShared;
+					entry->texture[k] = [(id<MTLDevice>)g_device newTextureWithDescriptor:d iosurface:entry->surface[k] plane:0];
+				}
+				if (++g_made <= 8)
+					sm2_log("air2: surface %u (%lux%lu) gets a panel-sized shadow, surface %u (%ux%u)%s", srcId,
+						(unsigned long)src.width, (unsigned long)src.height,
+						entry->surface[k] ? IOSurfaceGetID(entry->surface[k]) : 0, pw, ph,
+						entry->texture[k] ? "" : ": NOT a texture");
+			}
+			target = entry->texture[k];
+			shadowId = entry->surface[k] ? IOSurfaceGetID(entry->surface[k]) : 0;
+		}
 	}
 	if (!target || !shadowId || !pipe)
 		return;
@@ -1567,8 +1663,11 @@ static void draw_shadow(id cb, id<MTLTexture> src, uint32_t srcId, std::vector<u
 	pass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
 	pass.colorAttachments[0].storeAction = MTLStoreActionStore;
 	id<MTLRenderCommandEncoder> encoder = ((id (*)(id, SEL, id))g_rce)(cb, @selector(renderCommandEncoderWithDescriptor:), pass);
-	if (!encoder)
+	if (!encoder) {
+		const uint32_t back[2] = { 2, shadowId };   /* air5: a frame handed out and not drawn, named back */
+		(void)sysctlbyname("sweetmali.fbscanout", NULL, NULL, (void *)back, sizeof(back));
 		return;
+	}
 	[encoder setRenderPipelineState:pipe];
 	[encoder setFragmentTexture:src atIndex:0];
 	[encoder setFragmentSamplerState:g_sampler atIndex:0];

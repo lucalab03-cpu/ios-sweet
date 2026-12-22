@@ -5362,3 +5362,38 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
 - air48 not exercised: no 'A008' surface asked this boot (wallpaper gallery not opened?). Asked Luca.
 - air10 replay windows 5-10 % late (commit late and GPU about even), as before.
 - Next: zero-copy scanout (shadow pass straight into the panel reservation).
+
+### 2026-12-22 10:30 — 0204 + air5: zero-copy scanout written (not built yet)
+- Why: round 76's presenter line, "copy 2611-2877 us average" per frame (A75, 4.6 MB read + 4.6 MB written while the
+  GPU wants the same DRAM), and "scan wait 8.7-13.5 ms average" (the copy waits for the frame done, then races the scan).
+- Facts checked for lamu: XNU's RAM starts at 0x140000000 (payload-metal36 header phys_base 0x140000000, mem_size
+  0xffe00000), so no kernel allocation is below 4 GB, and OVL0 addresses 32 bits only (Motorola's
+  kernel-kernel_device_modules-6.6, android-15-release-vvta35, mediatek_v2/mtk_disp_ovl.c mt6768_ovl_driver_data:
+  is_support_34bits false, support_shadow false). The reservation: lamu-info live.dts mblock-15-framebuffer
+  <0x78200000 0x1000000>, dmesg "nomap non-reusable"; three frames of round_page(2880 x 1604) = 0x468000 fit.
+- When to write L0 ADDR: MT6768's OVL has no shadow registers; Android's mtk_drm_crtc.c (same tree) writes a frame's
+  configuration after the output's end-of-frame event (mtk_crtc_wait_frame_done before the config), i.e. in the
+  blanking. Linux upstream did the same for SoCs without shadow registers (mtk_crtc_ddp_irq -> mtk_crtc_ddp_config;
+  LKML "drm/mediatek: add shadow register support", 2016: "so we don't need to write registers in the blanking
+  period"). Here: right after waitScanout sees the frame done. OVL INTSTA bit 14 = START (mtk_disp_ovl.c
+  INTEN_FLD_START_INTEN) tells when the next frame has begun, i.e. when the frame left is no longer read.
+- **0204** (xnu/patches/0204-mt6768-fb-zero-copy-scanout.patch): sweet_mali.c keeps the three frames (surface 1 = the
+  panel memory, two physical surfaces made by SweetFramebuffer at +0x468000 / +0x8d0000), hands one out per shadow
+  (sysctl sweetmali.fbscanout), never one shown, still read, or a fresh shadow; marks 4 pixels at hand-out (still
+  marked at the swap = the GPU did not draw: not shown; 3 times = off). SweetFramebuffer switches OVL0 L0 to the
+  shadow's frame after the frame done, frees the old frame at the next START (or a refresh later); fPixels follows the
+  frame shown so every CPU path still draws where the panel reads. Boot-args: sweetfb_flip=0 off, sweetfb_flipsof=0
+  no START watch. Lines: "SWEET FB: scanout (0204)" at start and every 10 s.
+- **air5** (tools/metal2/SweetMTLDriver.mm, airhook draw_shadow): asks the kernel for a frame for each shadow; the
+  texture over the frame's surface is used only if the air driver draws it in place (rwm_texture_in_place == the
+  frame), else off for good; none free = its own shadow, copied as before. abtest token "noflip" (or
+  /var/sweet/noflip) = off for that phase. Lines "air5:" in sweetmtl2.log.
+- Host check: the sweet_mali.c part compiled with clang (-Wall -Wextra -Wshadow -Wshorten-64-to-32) against stubs and
+  its bookkeeping simulated (rotation over 3 frames with 2 alternating CA surfaces, 2 frames in flight, third refused,
+  swap without a new draw, undrawn marks). The rest is compiled by CI.
+- Risks: the GPU import of the physical surface (IMPORT_HOST over a device mapping; the 0189 notes saw air draw into
+  surface 1 at 720) and EMI protection of the reservation for the GPU; both are caught (not drawn in place -> air5
+  off; marks left -> 0204 off) and the drop A/Bs it with "noflip".
+- Read next round: "SWEET FB: scanout (0204)" (switched vs CPU copies, late, next start us, none free), the 0141 line
+  ("copy" should fall to ~0 in the flip phase, scan wait unchanged), "air5:" lines (drawn in place?), air10 late
+  frames flip phase vs noflip phase, GPU per 256 chains (less memory traffic), faults, Luca's eyes (tearing, flashes).
