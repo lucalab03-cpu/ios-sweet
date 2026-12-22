@@ -5498,7 +5498,7 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   SpringBoard has 30 fps caps of its own.
 - Order: (1) round 79's cadence line, (2) CoreAnimation overlapping always, (3) counters, (4) fewer pixels in motion.
 
-### 2026-12-22 21:40 — round 79 (payload-metal39-750sb + drop-air56): 0208 helps, a new crash found and fixed (air51)
+### 2026-12-22 21:20 — round 79 (payload-metal39-750sb + drop-air56): 0208 helps, a new crash found and fixed (air51)
 - Files air+fetch79 / log-area79. backboardd pids 213 "1-air", 296 "2-air+noearly", 327 (after its crash), 351 "3-air".
 - **0208, scripted replay windows only:** pictures on time 96.9 / 95.7 / 97.5 %, refreshes missed per 10 s ~10 / ~14 / ~10
   (early on / off / on), so about a third fewer. What is left is split between "swap late" and "GPU late". Whole phases (with
@@ -5526,3 +5526,5 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
 - **Round 80 prepared:** air51 (the fix), air52 (by which calls CoreAnimation starts each frame), tools/sweetqc (QuartzCore's
   code out of the phone, to read how it decides to draw a frame ahead). One phase only ("0 air"), so no planned restart:
   any restart of SpringBoard is a real crash. Kernel unchanged (payload-metal39-750sb).
+- Built: air-ios 51160922838 (5d22281), drop-air57 = drop-metal 51163071123 (metal2 51067833106; sha256 c8643d1c...), handed to
+  Luca 21:36 local. Read: "air51:" lines, "air52: road" lines, sweetair-qc-* (rebuild the sections: base64 + zlib a section).
