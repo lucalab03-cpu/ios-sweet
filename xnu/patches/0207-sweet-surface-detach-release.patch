@@ -1,0 +1,292 @@
+Patch 0207 (2026-12-22): IOSurface's two-step release -- the cause found for backboardd's crash of rounds 74, 75 and 77.
+
+The crash: SIGSEGV in libsystem_platform+0xe70 (memmove), called for QuartzCore+0xb365c, reading 0x30 into an unmapped
+hole. Round 77's kernel log: far 0x10b020030, regions around it 0x10b01c000-0x10b020000 and 0x10b024000-0x10b034000 --
+the hole is one 16 KB page. A surface's state page is one 16 KB page, and +0x30 in it are the bulk attachments
+IOSurface.framework copies out for its caller (NOTES 2026-10-17, the lock result). So backboardd read the state page of a
+surface whose view the kernel had unmapped while its IOSurfaceClient still lived.
+
+Why: the framework lets go of a surface in two steps, trap 4 while it holds its own lock (off its list of clients) and
+trap 5 after it. Here both ran trapRelease: trap 4 unmapped the view, trap 5 found none and did nothing -- unless another
+thread had looked the same surface up in between: then trap 5 dropped that thread's new view, in use. It needs a surface
+let go of by one thread while another gets it again (widgets page, app switches), hence rare.
+
+HakiOS's MiniIOSurface.cpp (kernel/overlay/iokit/Kernel, fa0e15f) has the two steps apart: "A client drops a surface in
+two steps: "detach" while it still holds its own lock, and "release" after it. A lookup of the same surface in between
+must make a fresh view." The same here:
+
+iokit/Kernel/arm/SweetSurface.cpp:
+- trap 4 = trapDetach: the view is marked, stays mapped, and no lookup finds it. trap 5 = trapRelease: the marked view
+  goes first; only without one, the view in use (a create or lookup the framework could not use).
+- two threads looking a surface up for the first time at once: one view, the second answer "already yours" (it counted
+  two before, which the two traps of one release took to 0 -- the same crash by another road).
+- a view is held while its answer is written; the undo of a failed answer takes out that view, not any of the same id.
+- Were trap 5 never to come after trap 4 (not expected), views let go of 2 s ago are dropped at the next trap 4.
+- Log: "SWEET SURF: P looked surface N up again between the two steps of letting go of it: the new view stays" (first 16;
+  each one was a crash waiting to happen before), and every 4096 views let go of, the counts.
+diff --git a/iokit/Kernel/arm/SweetSurface.cpp b/iokit/Kernel/arm/SweetSurface.cpp
+index 9ac849f..7a2fda0 100644
+--- a/iokit/Kernel/arm/SweetSurface.cpp
++++ b/iokit/Kernel/arm/SweetSurface.cpp
+@@ -13,7 +13,7 @@
+  *   sel 34  lookup by mach port: scalar [port name], struct out = lock result
+  *   sel 35  create mach port: scalars [id, options], scalar out [port name]
+  *   traps   0/1 use count +/- (id, category), 2 lock / 3 unlock
+- *           (id, options, &seed), 4/5 release (id)
++ *           (id, options, &seed), 4 detach / 5 release (id, 0207)
+  *
+  * The lock result tells the library where the surface lives in the
+  * caller's address space: +0 pixels, +8 shared state page (registry id,
+@@ -39,6 +39,7 @@
+ #include <libkern/c++/OSDictionary.h>
+ #include <libkern/c++/OSNumber.h>
+ #include <libkern/c++/OSUnserialize.h>
++#include <kern/clock.h>
+ #include <sys/proc.h>
+ 
+ enum {
+@@ -54,8 +55,8 @@ enum {
+ 	kSweetSurfaceTrapDecrementUse   = 1,
+ 	kSweetSurfaceTrapLock           = 2,
+ 	kSweetSurfaceTrapUnlock         = 3,
+-	kSweetSurfaceTrapRelease        = 4,
+-	kSweetSurfaceTrapReleaseFailed  = 5,
++	kSweetSurfaceTrapDetach         = 4,    /* 0207 */
++	kSweetSurfaceTrapRelease        = 5,
+ };
+ 
+ #define SWEET_SURFACE_RESULT_SIZE       0xa68
+@@ -397,7 +398,17 @@ sweet_surface_layout(SweetSurface *s, OSDictionary *props)
+ 	return kIOReturnSuccess;
+ }
+ 
+-/* Per-client mapping of one surface. */
++/*
++ * Per-client mapping of one surface ("view").
++ *
++ * 0207 (2026-12-22): IOSurface.framework lets go of a surface in two steps: trap 4 while it still holds its own lock (the
++ * surface leaves its list of clients) and trap 5 after it. Both were one more trapRelease here. A lookup of the same
++ * surface by another thread in between made a new view, and the first thread's trap 5 then dropped that one: its state
++ * page and pixels were unmapped under the client that had just got them -- backboardd's crash of rounds 74, 75 and 77
++ * (memmove from 0x30 into a 16 KB hole, where a view's state page had been; +0x30 = the surface's bulk attachments).
++ * Trap 4 only marks the view now ("detached": no lookup finds it), trap 5 drops a detached one first. The two steps and
++ * what a lookup in between needs are HakiOS's MiniIOSurface (trapDetach/trapRelease), pinned at fa0e15f.
++ */
+ class SweetSurfaceRef : public OSObject {
+ 	OSDeclareDefaultStructors(SweetSurfaceRef);
+ 
+@@ -405,7 +416,7 @@ public:
+ 	SweetSurface *surface;
+ 	IOMemoryMap  *data;
+ 	IOMemoryMap  *state;
+-	uint32_t      count;
++	uint64_t      detached;         /* 0207: when trap 4 let go of it (absolute time); 0: in use */
+ 
+ 	bool init() APPLE_KEXT_OVERRIDE { return OSObject::init(); }
+ 	void free() APPLE_KEXT_OVERRIDE;
+@@ -455,7 +466,7 @@ class IOSurfaceRootUserClient : public IOUserClient {
+ 	IOLock  *fLock;
+ 	OSArray *fRefs;
+ 
+-	SweetSurfaceRef *findRef(uint32_t id, unsigned int *index);
++	SweetSurfaceRef *findRef(uint32_t id, bool detached, unsigned int *index);
+ 	IOReturn addRef(SweetSurface *s, SweetSurfaceRef **refOut, bool *existing);
+ 	IOReturn returnSurface(SweetSurface *s, IOExternalMethodArguments *args);
+ 	IOReturn create(IOExternalMethodArguments *args);
+@@ -473,6 +484,7 @@ public:
+ 	IOReturn trapUseCount(void *id, void *category, void *, void *, void *, void *);
+ 	IOReturn trapLock(void *id, void *options, void *seedOut, void *, void *, void *);
+ 	IOReturn trapUnlock(void *id, void *options, void *seedOut, void *, void *, void *);
++	IOReturn trapDetach(void *id, void *, void *, void *, void *, void *);
+ 	IOReturn trapRelease(void *id, void *, void *, void *, void *, void *);
+ };
+ 
+@@ -574,13 +586,13 @@ IOSurfaceRootUserClient::clientClose(void)
+ 	return kIOReturnSuccess;
+ }
+ 
+-/* Lock held. */
++/* Lock held. detached: one trap 4 let go of, else one in use (0207). */
+ SweetSurfaceRef *
+-IOSurfaceRootUserClient::findRef(uint32_t id, unsigned int *index)
++IOSurfaceRootUserClient::findRef(uint32_t id, bool detached, unsigned int *index)
+ {
+ 	for (unsigned int i = 0; i < fRefs->getCount(); i++) {
+ 		SweetSurfaceRef *ref = (SweetSurfaceRef *)fRefs->getObject(i);
+-		if (ref->surface->id == id) {
++		if (ref->surface->id == id && (ref->detached != 0) == detached) {
+ 			if (index != NULL) {
+ 				*index = i;
+ 			}
+@@ -600,14 +612,18 @@ IOSurfaceRootUserClient::findRef(uint32_t id, unsigned int *index)
+  * made the framework build a second client for the same id; releasing that
+  * one (traps 4 + 5) unmapped the memory under the first (backboardd
+  * snapshot crash in CGDataProviderCreateWithData).
++ *
++ * 0207: *refOut comes with a retain, the caller's to release (another thread's trap 5 may take it out of fRefs before
++ * the answer is written); two first lookups at once end as one view, the second one's answer "already yours".
+  */
+ IOReturn
+ IOSurfaceRootUserClient::addRef(SweetSurface *s, SweetSurfaceRef **refOut, bool *existing)
+ {
+ 	*existing = false;
+ 	IOLockLock(fLock);
+-	SweetSurfaceRef *ref = findRef(s->id, NULL);
++	SweetSurfaceRef *ref = findRef(s->id, false, NULL);
+ 	if (ref != NULL && ref->surface == s) {
++		ref->retain();
+ 		IOLockUnlock(fLock);
+ 		sweet_surface_put(s);
+ 		*refOut = ref;
+@@ -624,7 +640,6 @@ IOSurfaceRootUserClient::addRef(SweetSurface *s, SweetSurfaceRef **refOut, bool
+ 	}
+ 	s->retain();
+ 	ref->surface = s;
+-	ref->count = 1;
+ 	ref->data = s->memory->createMappingInTask(fTask, 0, kIOMapAnywhere | s->mapCache);
+ 	ref->state = s->state->createMappingInTask(fTask, 0, kIOMapAnywhere | kIOMapReadOnly);
+ 	if (ref->data == NULL || ref->state == NULL) {
+@@ -632,18 +647,18 @@ IOSurfaceRootUserClient::addRef(SweetSurface *s, SweetSurfaceRef **refOut, bool
+ 		return kIOReturnVMError;
+ 	}
+ 	IOLockLock(fLock);
+-	SweetSurfaceRef *raced = findRef(s->id, NULL);
++	SweetSurfaceRef *raced = findRef(s->id, false, NULL);
+ 	if (raced != NULL && raced->surface == s) {
+-		/* Another thread mapped it meanwhile: count there, drop ours. */
+-		raced->count++;
++		/* Another thread mapped it meanwhile: that one, drop ours. */
++		raced->retain();
+ 		IOLockUnlock(fLock);
+ 		ref->release();
+ 		*refOut = raced;
++		*existing = true;
+ 		return kIOReturnSuccess;
+ 	}
+-	fRefs->setObject(ref);
++	fRefs->setObject(ref);  /* (its own retain) */
+ 	IOLockUnlock(fLock);
+-	ref->release();         /* fRefs holds it */
+ 	*refOut = ref;
+ 	return kIOReturnSuccess;
+ }
+@@ -739,8 +754,14 @@ IOSurfaceRootUserClient::returnSurface(SweetSurface *s, IOExternalMethodArgument
+ 	}
+ 	if (ret != kIOReturnSuccess && !existing) {
+ 		/* The caller never learns the id: undo this create/lookup. */
+-		trapRelease((void *)(uintptr_t)s->id, NULL, NULL, NULL, NULL, NULL);
++		IOLockLock(fLock);
++		unsigned int index = fRefs->getNextIndexOfObject(ref, 0);
++		if (index != (unsigned int)-1) {
++			fRefs->removeObject(index);
++		}
++		IOLockUnlock(fLock);
+ 	}
++	ref->release();
+ 	return ret;
+ }
+ 
+@@ -1040,17 +1061,89 @@ IOSurfaceRootUserClient::trapUnlock(void *id, void *options, void *seedOut,
+ 	return ret;
+ }
+ 
++/* 0207: the counts, for the log */
++static uint32_t sweet_surf_detaches, sweet_surf_kept, sweet_surf_swept;
++static bool sweet_surf_two_steps;       /* a trap 5 came for a view trap 4 had let go of: it always does */
++
++/*
++ * Trap 4 (0207): the framework took the surface off its list; trap 5 follows. Until then the view stays mapped, and a
++ * lookup of the surface makes a new one. As long as no trap 5 ever came for such a view (not expected: then trap 4 is
++ * all a framework does), views let go of more than 2 s ago are dropped here.
++ */
++IOReturn
++IOSurfaceRootUserClient::trapDetach(void *id, void *, void *, void *, void *, void *)
++{
++	uint64_t now = mach_absolute_time(), age;
++	SweetSurfaceRef *old = NULL;
++
++	nanoseconds_to_absolutetime(2 * NSEC_PER_SEC, &age);
++	IOLockLock(fLock);
++	for (unsigned int i = 0; !sweet_surf_two_steps && i < fRefs->getCount(); i++) {
++		SweetSurfaceRef *ref = (SweetSurfaceRef *)fRefs->getObject(i);
++
++		if (ref->detached != 0 && now - ref->detached > age) {
++			old = ref;
++			old->retain();
++			fRefs->removeObject(i);
++			break;                  /* (one a call is enough: each call adds one) */
++		}
++	}
++	SweetSurfaceRef *ref = findRef((uint32_t)(uintptr_t)id, false, NULL);
++	if (ref != NULL) {
++		ref->detached = now;
++	}
++	IOLockUnlock(fLock);
++	uint32_t n = OSIncrementAtomic((volatile SInt32 *)&sweet_surf_detaches) + 1;
++	if (old != NULL) {
++		uint32_t swept = OSIncrementAtomic((volatile SInt32 *)&sweet_surf_swept) + 1;
++		if (swept <= 8) {
++			IOLog("SWEET SURF: surface %u let go of by trap 4 alone, no trap 5 in 2 s: unmapped now (0207)\n",
++			    old->surface->id);
++		}
++		old->release();
++	}
++	if ((n % 4096) == 0) {
++		IOLog("SWEET SURF: %u views let go of, %u looked up again between the two steps (the new view kept), %u without "
++		    "a trap 5 (0207)\n", n, sweet_surf_kept, sweet_surf_swept);
++	}
++	return ref != NULL ? kIOReturnSuccess : kIOReturnNotFound;
++}
++
++/* Trap 5: the view trap 4 let go of goes (0207), or, after a create or lookup the framework could not use, the one in use. */
+ IOReturn
+ IOSurfaceRootUserClient::trapRelease(void *id, void *, void *, void *, void *, void *)
+ {
++	uint32_t sid = (uint32_t)(uintptr_t)id;
+ 	unsigned int index;
++	bool again = false;
++
+ 	IOLockLock(fLock);
+-	SweetSurfaceRef *ref = findRef((uint32_t)(uintptr_t)id, &index);
+-	if (ref != NULL && --ref->count == 0) {
+-		fRefs->removeObject(index);     /* unmaps and drops the user count */
++	SweetSurfaceRef *ref = findRef(sid, true, &index);
++	if (ref != NULL) {
++		sweet_surf_two_steps = true;
++		again = findRef(sid, false, NULL) != NULL;
++	} else {
++		ref = findRef(sid, false, &index);
++	}
++	if (ref != NULL) {
++		ref->retain();
++		fRefs->removeObject(index);
+ 	}
+ 	IOLockUnlock(fLock);
+-	return ref != NULL ? kIOReturnSuccess : kIOReturnNotFound;
++	if (ref == NULL) {
++		return kIOReturnNotFound;
++	}
++	if (again) {
++		uint32_t kept = OSIncrementAtomic((volatile SInt32 *)&sweet_surf_kept) + 1;
++		if (kept <= 16) {
++			char name[32];
++			proc_selfname(name, sizeof(name));
++			IOLog("SWEET SURF: %s looked surface %u up again between the two steps of letting go of it: the new view "
++			    "stays (before 0207 it was unmapped here, under its user), %u so far\n", name, sid, kept);
++		}
++	}
++	ref->release();         /* unmaps and drops the user count */
++	return kIOReturnSuccess;
+ }
+ 
+ static IOExternalTrap sweet_surface_traps[] = {
+@@ -1058,8 +1151,8 @@ static IOExternalTrap sweet_surface_traps[] = {
+ 	[kSweetSurfaceTrapDecrementUse]  = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapUseCount },
+ 	[kSweetSurfaceTrapLock]          = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapLock },
+ 	[kSweetSurfaceTrapUnlock]        = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapUnlock },
++	[kSweetSurfaceTrapDetach]        = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapDetach },
+ 	[kSweetSurfaceTrapRelease]       = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapRelease },
+-	[kSweetSurfaceTrapReleaseFailed] = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapRelease },
+ };
+ 
+ IOExternalTrap *

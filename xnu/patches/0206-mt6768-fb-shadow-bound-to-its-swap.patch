@@ -1,0 +1,354 @@
+Patch 0206 (2026-12-22, after round 78): each swap shows the shadow drawn for it, not its surface's newest.
+
+Round 78 (payload-metal38-750sb + drop-air55, log-area78): the zero-copy scanout stayed on for the whole boot (67590
+switches), but 41 shadows still had their frame's marks at the switch, 7 of them after a 20 ms GPU wait too, nearly all
+in the scripted app/folder openings, and 24 presents found their frame on the panel already. The chains queued at a swap
+hold everything drawn for it (sweet_mali_submitted), and the presenter waits for them -- so a shadow found undrawn after
+that wait belongs to a later frame. CoreAnimation draws into two surfaces in turn (SwapWait returns at once here), and
+the presenter looked a surface's shadow up at the present: with frame N waiting for the GPU or the scan, frame N+2, drawn
+into the same surface, had named its own by then. N+2 was then shown in N's place (after a wait, or half drawn on the
+copy path), and N+1 after it: a step back on the screen.
+
+bsd/dev/sweet_mali.c:
+- sweet_fb_shadow_bind(src, seq), at the swap: the shadow named since the surface's last swap, bound to swap seq. One of
+  the panel's frames bound to a swap is not handed out until a later swap is about to be shown (sweet_fb_scanout_settle).
+- sweet_fb_shadow_take(src, bound), at the present: the bound shadow, or with none (a swap without a new draw, or a
+  shadow named after its swap) the surface's newest, as before.
+iokit/Kernel/arm/SweetFramebuffer.cpp:
+- swap records are kept with their layers' shadows behind them (SWEET_FB_REC_SIZE); swap() binds, markShown() settles.
+- Every 10 s: "SWEET FB: shadows shown as bound at their swap N, M of them with a later one drawn by then (0206); K swaps
+  with no new shadow". M = the wrong pictures of before.
+diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
+index 3fd53dc..605eb12 100644
+--- a/bsd/dev/sweet_mali.c
++++ b/bsd/dev/sweet_mali.c
+@@ -3192,11 +3192,14 @@ static struct {
+ 	uint64_t taken;                 /* when handed out (absolute time); 0: not, or named back */
+ 	uint64_t busy_until;            /* the display may read it until then; SWEET_FB_SCAN_BUSY: shown, or about to be */
+ 	uint64_t left;                  /* when it was last switched away from (the oldest goes first) */
++	uint64_t bound;                 /* 0206: the swap that shows it: not handed out until a later one is shown */
+ 	uintptr_t pixels;               /* the kernel's mapping of it */
+ } fb_scan[SWEET_FB_SCANOUT];
+ static uint32_t fb_scan_count, fb_scan_rb, fb_scan_w, fb_scan_h;
+ static int fb_scan_shown = -1;
+ static bool fb_scan_off;
++static uint64_t fb_scan_settled;        /* 0206: the last swap shown (or about to be) */
++static uint64_t fb_bind_stat[3];        /* 0206: bound shadows shown, a later one named by then, swaps with none new */
+ static uint64_t fb_scan_second;
+ static uint64_t fb_scan_stat[5];        /* handed out, none free, stale shadows dropped, expired, named back */
+ 
+@@ -3265,6 +3268,9 @@ fb_scan_take_locked(uint32_t src)
+ 		if ((int)i == fb_scan_shown || fb_scan[i].busy_until > now) {
+ 			continue;
+ 		}
++		if (fb_scan[i].bound != 0 && fb_scan[i].bound >= fb_scan_settled) {
++			continue;               /* 0206: a swap not shown yet (or being shown now) shows it */
++		}
+ 		if (fb_scan[i].taken != 0) {
+ 			if (now - fb_scan[i].taken < fb_scan_second) {
+ 				continue;
+@@ -3313,6 +3319,7 @@ sweet_fb_scanout_setup(uint32_t n, const uint32_t *ids, const uintptr_t *pixels,
+ 		fb_scan[i].id = ids[i];
+ 		fb_scan[i].pixels = pixels[i];
+ 		fb_scan[i].taken = fb_scan[i].busy_until = fb_scan[i].left = 0;
++		fb_scan[i].bound = 0;
+ 		fb_scan_count = i + 1;
+ 	}
+ 	fb_scan_rb = row_bytes;
+@@ -3449,21 +3456,90 @@ sweet_fb_shadow_dims(uint32_t pw, uint32_t ph, uint32_t lw, uint32_t lh)
+ }
+ 
+ /*
+- * SweetFramebuffer.cpp, at a swap of surface src: its shadow if one was drawn since the last swap (taken: the next
+- * swap needs a new draw), else 0. The swap is noted either way (the library draws shadows only for surfaces swapped).
++ * 0206: SweetFramebuffer.cpp, at swap number seq of surface src: the shadow drawn for it (named since the surface's last
++ * swap), bound to the swap -- shown with it whatever is drawn into the surface next, and, one of the panel's frames, not
++ * handed out before a later swap is shown. 0: none new; the present looks for the surface's newest then, as before
++ * (a frame swapped without a draw, or a shadow named after its swap).
+  */
+ uint32_t
+-sweet_fb_shadow_take(uint32_t src)
++sweet_fb_shadow_bind(uint32_t src, uint64_t seq)
+ {
+ 	uint32_t dst = 0;
++
++	if (!fb_shadow_enabled() || src == 0) {
++		return 0;
++	}
++	lck_mtx_lock(&fb_shadow_lock);
++	for (int i = 0; i < SWEET_FB_SHADOWS; i++) {
++		if (fb_shadows[i].src != src || fb_shadows[i].dst == 0) {
++			continue;
++		}
++		if (fb_shadows[i].fresh && fb_shadows[i].dst != SWEET_FB_SHADOW_KEEP) {
++			dst = fb_shadows[i].dst;
++			fb_shadows[i].fresh = false;
++		}
++		break;
++	}
++	int scan = fb_scan_index_locked(dst);
++	if (scan >= 0) {
++		fb_scan[scan].bound = seq;
++	}
++	if (dst == 0) {
++		fb_bind_stat[2]++;
++	}
++	lck_mtx_unlock(&fb_shadow_lock);
++	return dst;
++}
++
++/* 0206: SweetFramebuffer.cpp, swap number seq is about to be shown: what was bound to the ones before it is free */
++void
++sweet_fb_scanout_settle(uint64_t seq)
++{
++	lck_mtx_lock(&fb_shadow_lock);
++	if (seq > fb_scan_settled) {
++		fb_scan_settled = seq;
++	}
++	lck_mtx_unlock(&fb_shadow_lock);
++}
++
++/* 0206: since the last call: bound shadows shown, those with a later one named by then, swaps with no new shadow */
++void
++sweet_fb_shadow_bind_stats(uint64_t out[3])
++{
++	lck_mtx_lock(&fb_shadow_lock);
++	for (int k = 0; k < 3; k++) {
++		out[k] = fb_bind_stat[k];
++		fb_bind_stat[k] = 0;
++	}
++	lck_mtx_unlock(&fb_shadow_lock);
++}
++
++/*
++ * SweetFramebuffer.cpp, at the present of a swap of surface src: the shadow bound to the swap (0206), or with none
++ * (bound 0) the surface's newest, else 0. The swap is noted either way (the library draws shadows only for surfaces
++ * swapped).
++ */
++uint32_t
++sweet_fb_shadow_take(uint32_t src, uint32_t bound)
++{
++	uint32_t dst = bound;
+ 	bool seen = false;
+ 
+ 	if (!fb_shadow_enabled() || src == 0) {
+ 		return 0;
+ 	}
+ 	lck_mtx_lock(&fb_shadow_lock);
++	if (bound != 0) {
++		fb_bind_stat[0]++;
++	}
+ 	for (int i = 0; i < SWEET_FB_SHADOWS; i++) {
+ 		if (fb_shadows[i].src == src && fb_shadows[i].dst != 0) {
++			if (bound != 0) {
++				if (fb_shadows[i].dst != bound) {
++					fb_bind_stat[1]++;      /* (before 0206 this later one was shown) */
++				}
++				break;
++			}
+ 			/*
+ 			 * Round ae: 67 of 249 swaps came with no new shadow -- frames CoreAnimation swapped without drawing
+ 			 * into the surface. The shadow drawn last is still that surface's picture then (the library draws it
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index d493929..b56f8a5 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -50,7 +50,10 @@ static uint64_t sweet_fb_rowread_us;       /* 0149: time spent reading source ro
+ extern "C" bool sweet_mali_fences_wait(const uint64_t *fences, uint32_t count, bool all, uint64_t deadline, uint32_t *first);
+ /* bsd/dev/sweet_mali.c: panel-sized shadows of presented surfaces, drawn by the GPU (patch 0156) */
+ extern "C" void sweet_fb_shadow_dims(uint32_t pw, uint32_t ph, uint32_t lw, uint32_t lh);
+-extern "C" uint32_t sweet_fb_shadow_take(uint32_t src);
++extern "C" uint32_t sweet_fb_shadow_take(uint32_t src, uint32_t bound);
++extern "C" uint32_t sweet_fb_shadow_bind(uint32_t src, uint64_t seq);   /* 0206 */
++extern "C" void sweet_fb_shadow_bind_stats(uint64_t out[3]);
++extern "C" void sweet_fb_scanout_settle(uint64_t seq);
+ /* bsd/dev/sweet_mali.c: the scanout frames the shadows are drawn into and shown from (patch 0204) */
+ #define SWEET_FB_SHADOW_KEEP    0xffffffffu     /* sweet_fb_shadow_take: keep the picture shown */
+ extern "C" void sweet_fb_scanout_setup(uint32_t n, const uint32_t *ids, const uintptr_t *pixels, uint32_t row_bytes,
+@@ -286,6 +289,12 @@ enum {
+ 
+ #define SWEET_FB_SWAP_REC_SIZE          0x46c
+ #define SWEET_FB_LAYERS                 4
++/*
++ * 0206: a swap record as kept here: the client's (SWEET_FB_SWAP_REC_SIZE), then each layer's shadow as it was at the
++ * swap (0: none drawn since the surface's swap before). It goes along wherever the record is copied.
++ */
++#define SWEET_FB_REC_SHADOW(layer)      (SWEET_FB_SWAP_REC_SIZE + 4 * (layer))
++#define SWEET_FB_REC_SIZE               SWEET_FB_REC_SHADOW(SWEET_FB_LAYERS)
+ #define SWEET_FB_NOTIFY_TYPES           8
+ #define SWEET_FB_HIST                   8       /* 0190: swaps remembered by the presenter */
+ #define SWEET_FB_NOTIFY_VSYNC           5
+@@ -341,7 +350,7 @@ public:
+ 	OSArray      *fClients;
+ 	uint32_t      fSwapID;
+ 	bool          fConsolePaused;
+-	uint8_t       fPending[SWEET_FB_SWAP_REC_SIZE];     /* latest swap, not yet shown */
++	uint8_t       fPending[SWEET_FB_REC_SIZE];     /* latest swap, not yet shown */
+ 	bool          fDirty;
+ 	uint32_t      fFlushTicks;    /* vsync ticks between panel copies */
+ 	bool          fPowerOff;      /* RequestPowerChange(0) */
+@@ -379,7 +388,7 @@ public:
+ 		uint64_t gpu[2];                        /* fPendingGPU of that swap */
+ 		uint32_t surf[SWEET_FB_LAYERS];         /* surface of each enabled layer, 0 for the others */
+ 		bool     shown;
+-		uint8_t  rec[SWEET_FB_SWAP_REC_SIZE];
++		uint8_t  rec[SWEET_FB_REC_SIZE];
+ 	};
+ 	SwapHist     *fHist;            /* the last SWEET_FB_HIST swaps, at seq % SWEET_FB_HIST (NULL: 0190 off) */
+ 	uint64_t      fSeq;             /* swaps so far (the newest one's seq) */
+@@ -1100,9 +1109,9 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
+ 		fb->fStatSkipped++;
+ 	}
+ 	if (flush) {
+-		rec = (uint8_t *)IOMallocData(SWEET_FB_SWAP_REC_SIZE);
++		rec = (uint8_t *)IOMallocData(SWEET_FB_REC_SIZE);
+ 		if (rec != NULL) {
+-			memcpy(rec, fb->fPending, SWEET_FB_SWAP_REC_SIZE);
++			memcpy(rec, fb->fPending, SWEET_FB_REC_SIZE);
+ 			fb->fDirty = false;
+ 			fb->markShown(fb->fPendingSeq, fb->fPending);      /* 0190 */
+ 		}
+@@ -1112,7 +1121,7 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
+ 		IOLockLock(fb->fPresentLock);
+ 		fb->present(rec);
+ 		IOLockUnlock(fb->fPresentLock);
+-		IOFreeData(rec, SWEET_FB_SWAP_REC_SIZE);
++		IOFreeData(rec, SWEET_FB_REC_SIZE);
+ 	}
+ 	fb->vsyncArm();                 /* 0171 */
+ }
+@@ -1128,8 +1137,8 @@ AppleCLCD::presenterThread(void *arg, wait_result_t wr)
+ void
+ AppleCLCD::presenterLoop(void)
+ {
+-	uint8_t *rec = (uint8_t *)IOMallocData(SWEET_FB_SWAP_REC_SIZE);
+-	uint8_t *waited = (uint8_t *)IOMallocData(SWEET_FB_SWAP_REC_SIZE);      /* 0176 */
++	uint8_t *rec = (uint8_t *)IOMallocData(SWEET_FB_REC_SIZE);
++	uint8_t *waited = (uint8_t *)IOMallocData(SWEET_FB_REC_SIZE);      /* 0176 */
+ 
+ 	if (rec == NULL || waited == NULL) {
+ 		return;
+@@ -1164,7 +1173,7 @@ AppleCLCD::presenterLoop(void)
+ 			IOLockSleep(fLock, &fPendingGPU, THREAD_UNINT);
+ 		}
+ 		uint64_t gpu[2] = { fPendingGPU[0], fPendingGPU[1] };
+-		memcpy(waited, fPending, SWEET_FB_SWAP_REC_SIZE);     /* 0176: the swap this wait is for */
++		memcpy(waited, fPending, SWEET_FB_REC_SIZE);     /* 0176: the swap this wait is for */
+ 		uint64_t waited_seq = fPendingSeq;                    /* 0190 */
+ 		IOLockUnlock(fLock);
+ 
+@@ -1231,9 +1240,9 @@ AppleCLCD::presenterLoop(void)
+ 				if (seq != waited_seq) {
+ 					fStatFromHist++;
+ 				}
+-				memcpy(rec, fHist[seq % SWEET_FB_HIST].rec, SWEET_FB_SWAP_REC_SIZE);
++				memcpy(rec, fHist[seq % SWEET_FB_HIST].rec, SWEET_FB_REC_SIZE);
+ 			} else {
+-				memcpy(rec, waited, SWEET_FB_SWAP_REC_SIZE);
++				memcpy(rec, waited, SWEET_FB_REC_SIZE);
+ 			}
+ 			fStatKept++;    /* fDirty stays: the newer frame comes next */
+ 		} else if (newer && !newer_done) {
+@@ -1245,7 +1254,7 @@ AppleCLCD::presenterLoop(void)
+ 			if (newer) {
+ 				fStatDropped++;          /* the newer one is drawn too: it replaces the older */
+ 			}
+-			memcpy(rec, fPending, SWEET_FB_SWAP_REC_SIZE);
++			memcpy(rec, fPending, SWEET_FB_REC_SIZE);
+ 			seq = fPendingSeq;
+ 			fDirty = false;
+ 		}
+@@ -1358,6 +1367,13 @@ AppleCLCD::stats(void)
+ 		fStatFlipSame = fStatFlipKept = fStatFlipUndrawn = fStatFlipCopied = 0;
+ 		fStatFlipWaited = fStatFlipWaitUs = fStatFlipWaitMax = 0;
+ 	}
++	if (fScale) {
++		uint64_t k[3];
++
++		sweet_fb_shadow_bind_stats(k);
++		IOLog("SWEET FB: shadows shown as bound at their swap %llu, %llu of them with a later one drawn by then (0206); "
++		    "%llu swaps with no new shadow\n", k[0], k[1], k[2]);
++	}
+ 	fStatStaged = fStatStageUs = fStatStageMax = fStatStageDiscard = fStatReusedSkip = fStatFromHist = 0;
+ 	fStatNeverShown = fStatSwapWaits = 0;
+ 	fStatTearUs = fStatTearMax = fStatTearMissed = 0;
+@@ -1374,7 +1390,7 @@ void
+ AppleCLCD::presentNow(void)
+ {
+ 	uint64_t gpu[2], deadline, started = mach_absolute_time(), ns;
+-	uint8_t *rec = (uint8_t *)IOMallocData(SWEET_FB_SWAP_REC_SIZE);
++	uint8_t *rec = (uint8_t *)IOMallocData(SWEET_FB_REC_SIZE);
+ 
+ 	if (rec == NULL) {
+ 		return;
+@@ -1394,7 +1410,7 @@ AppleCLCD::presentNow(void)
+ 	}
+ 	IOLockLock(fPresentLock);
+ 	IOLockLock(fLock);
+-	memcpy(rec, fPending, SWEET_FB_SWAP_REC_SIZE);
++	memcpy(rec, fPending, SWEET_FB_REC_SIZE);
+ 	bool show = fDirty && !fPowerOff;
+ 	if (show) {
+ 		fDirty = false;
+@@ -1406,7 +1422,7 @@ AppleCLCD::presentNow(void)
+ 		fStatSync++;
+ 	}
+ 	IOLockUnlock(fPresentLock);
+-	IOFreeData(rec, SWEET_FB_SWAP_REC_SIZE);
++	IOFreeData(rec, SWEET_FB_REC_SIZE);
+ }
+ 
+ void
+@@ -1458,6 +1474,17 @@ AppleCLCD::swap(const uint8_t *rec)
+ 	fPendingGPU[1] = gpu[1];
+ 	fDirty = true;
+ 	fPendingSeq = ++fSeq;
++	/*
++	 * 0206: the shadows this swap shows, taken now. They were looked up at the present: by then the window server may
++	 * have drawn the surface's next frame, and that one's shadow -- a later frame, maybe not drawn yet -- was shown in
++	 * this one's place, and the frame between them after it (round 78: 41 found undrawn at their switch).
++	 */
++	for (uint32_t layer = 0; layer < SWEET_FB_LAYERS; layer++) {
++		uint32_t id = (get32(rec, 0x104) & (1u << layer)) != 0 ? get32(rec, 0x54 + 4 * layer) : 0;
++		uint32_t shadow = fScale && id != 0 ? sweet_fb_shadow_bind(id, fSeq) : 0;
++
++		memcpy(fPending + SWEET_FB_REC_SHADOW(layer), &shadow, sizeof(shadow));
++	}
+ 	if (fHist != NULL) {            /* 0190 */
+ 		SwapHist *h = &fHist[fSeq % SWEET_FB_HIST];
+ 		uint32_t mask = get32(rec, 0x104);
+@@ -1472,7 +1499,7 @@ AppleCLCD::swap(const uint8_t *rec)
+ 		for (uint32_t layer = 0; layer < SWEET_FB_LAYERS; layer++) {
+ 			h->surf[layer] = (mask & (1u << layer)) ? get32(rec, 0x54 + 4 * layer) : 0;
+ 		}
+-		memcpy(h->rec, rec, SWEET_FB_SWAP_REC_SIZE);
++		memcpy(h->rec, fPending, SWEET_FB_REC_SIZE);
+ 	}
+ 	fStatSwaps++;
+ 	stats();
+@@ -1546,6 +1573,7 @@ AppleCLCD::markShown(uint64_t seq, const uint8_t *rec)
+ 	}
+ 	if (seq > fShownSeq) {
+ 		fShownSeq = seq;
++		sweet_fb_scanout_settle(seq);           /* 0206: the shadows of the swaps before it are not needed any more */
+ 	}
+ 	fShownSwapID = get32(rec, 0x50);
+ }
+@@ -1792,7 +1820,7 @@ AppleCLCD::present(const uint8_t *rec, uintptr_t dst, uint32_t dstRowBytes, int3
+ 			 * Patch 0156: a panel-sized copy of this frame drawn by the GPU (libsweet-gl): copied one to one, ~1 ms
+ 			 * instead of 13.6 ms of scaling here. Only for a whole-screen layer at the origin.
+ 			 */
+-			uint32_t shadowID = sweet_fb_shadow_take(id);
++			uint32_t shadowID = sweet_fb_shadow_take(id, get32(rec, SWEET_FB_REC_SHADOW(layer)));   /* 0206 */
+ 			bool whole = sx == 0 && sy == 0 && dx == 0 && dy == 0 && w == (int32_t)fLogicalW && h == (int32_t)fLogicalH;
+ 			if (shadowID == SWEET_FB_SHADOW_KEEP) {
+ 				/* 0204: its newest shadow's frame was handed out again for another: the picture shown stays */
+@@ -1852,7 +1880,7 @@ AppleCLCD::present(const uint8_t *rec, uintptr_t dst, uint32_t dstRowBytes, int3
+ 		 * Patch 0180: the swap noted, unscaled too -- the kernel's list of the last four surfaces shown (sysctl
+ 		 * sweetmali.fbshadow) is how the driver knows which of its targets the display reads, and cleans itself.
+ 		 */
+-		(void)sweet_fb_shadow_take(id);
++		(void)sweet_fb_shadow_take(id, 0);
+ 		/* Logical (presented) display coordinates -> panel coordinates. */
+ 		dx -= fOffX;
+ 		dy -= fOffY;
