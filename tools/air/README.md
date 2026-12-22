@@ -724,3 +724,17 @@ drawn wrong.
   mask, vertices, scissor, viewport). The first draw whose label has "Bdot" (destination-out, rgb 0/5), and up to 4 a
   process, writes the ring and the 12 draws that follow as "air50:" lines: how QuartzCore builds the charging bolt's
   knock-out (into its second colour target, "A2S1", read back by framebuffer fetch, "M1").
+
+## air51 and air52 (2026-12-22): a crash in the copy-in road, and why CoreAnimation starts frames late
+
+- **air51** (Mesa, pan_resource.c `panfrost_ptr_unmap`): a texture written whole 8 times goes from 16x16 tiles to rows in
+  the memory it already has. Rows are aligned to 64 bytes and tiles to 16 texels, so with 1 or 2 bytes a texel (LA08, and
+  A8 since air48) an unlucky width needs more room in rows. 25.0.7 only asserts that it does not; Mesa 26.3.2 makes a
+  larger buffer there, and so do we now. backboardd died of it in round 79 (a write to the first byte past a mapping).
+  `air51:` lines name each such texture (16 a process) and say whether the rows would have left the buffer's pages.
+- **air52** (worker, log only): the calls that led to each command buffer, taken at `-commandBuffer` on CoreAnimation's own
+  thread. `air52: road N, from the inside out: IMAGE+0xOFF ...` once a road, and every 10 s how many frames in motion each
+  road made before the frame before was done, within 4 ms after it, or later (air39's three times).
+- `tools/sweetqc` (built here, run by drop-metal's `rootcmd`): the phone's own QuartzCore and IOMobileFramebuffer as they are
+  mapped, zlib + base64, in `/var/tmp/sweetair-qc-*`, once. To read when CoreAnimation draws a frame ahead. Its output is
+  Apple's code: it stays on the phone and in the fetch, never in git or in an artifact.

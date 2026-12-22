@@ -5497,3 +5497,32 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
 - Not readable today (fetch limit): QuartzInternal's CADebug.h; Scion-Project/hackios-xnu-kernel PR 170, whose title says
   SpringBoard has 30 fps caps of its own.
 - Order: (1) round 79's cadence line, (2) CoreAnimation overlapping always, (3) counters, (4) fewer pixels in motion.
+
+### 2026-12-22 21:40 — round 79 (payload-metal39-750sb + drop-air56): 0208 helps, a new crash found and fixed (air51)
+- Files air+fetch79 / log-area79. backboardd pids 213 "1-air", 296 "2-air+noearly", 327 (after its crash), 351 "3-air".
+- **0208, scripted replay windows only:** pictures on time 96.9 / 95.7 / 97.5 %, refreshes missed per 10 s ~10 / ~14 / ~10
+  (early on / off / on), so about a third fewer. What is left is split between "swap late" and "GPU late". Whole phases (with
+  the start-up windows, 100-120 "swap late" each): 118 of 1998, 326 of 2014, 349 of 2595.
+- **0206:** 6686 pictures bound at their swap, 55 of them with a later one drawn by then: 55 wrong pictures before. Luca saw no
+  flashes at all this time.
+- **0204/0205:** 69896 switched, 8 late, 2 undrawn, 598 CPU copies, 600 none free. **0207:** the old crash did not come back; no
+  "looked up again" line either, so nothing proves an avoided one. sweetsym names it: _platform_memmove+0xb0 <-
+  IOSurfaceClientGetBulkAttachments+0x44 <- QuartzCore, as 0207 had worked out from the numbers.
+- **New crash:** backboardd 296, ~105 s into phase 2: sig 10 code 2, a WRITE at 0x120f64000, the first byte of a 16 KB
+  read-only region (tag 21, a surface's state page). memmove+0xd0 <- util_copy_rect <- panfrost_ptr_unmap <-
+  u_default_texture_subdata <- rwa_texture_write+0x1d8 <- rwm_texture_write... (copy-in) <- QuartzCore. In panfrost_ptr_unmap it
+  is the branch that turns a texture written whole 8 times (LAYOUT_CONVERT_THRESHOLD) from tiles into rows in the same buffer.
+- **Cause (air51):** rows are aligned to 64 bytes, tiles to 16 texels. With 4 bytes a texel the two need the same; with 1 or 2 the
+  rows can need more (computed for widths 8-750, heights 8-399: tens of thousands of sizes leave even the 16 KB pages we map).
+  Mesa 25.0.7 has only `assert(data_size <= panfrost_bo_size(bo))`, compiled out in a release build. Mesa 26.3.2 (Ubuntu's
+  mesa_26.3.2.orig.tar.xz, src/gallium/drivers/panfrost/pan_resource.c, the same function) makes a new buffer there. Not
+  proven: which surface it was. The two sizes in the log do not leave their pages (BGRA 710x188, LA08 162x126), but the log
+  names only the first surface of each kind. The other explanation, a buffer whose first page was unmapped under it, is not
+  excluded; if the crash comes back with air51 in, look there.
+- **Where CoreAnimation waits:** heavy late frames of round 79 by when they were made, against the frame before's done: a peak at
+  2-5 ms after it (~40 %), a second at 12-16 ms (~25 %, the next refresh), few before. CoreAnimation swaps two surfaces only
+  (4, 5, 4, 5 in the first 16 swaps, the ones logged), and the display driver offers it no swap-complete or frame-info
+  notification: only the refresh. So something tells it "done" and only then it starts the next frame.
+- **Round 80 prepared:** air51 (the fix), air52 (by which calls CoreAnimation starts each frame), tools/sweetqc (QuartzCore's
+  code out of the phone, to read how it decides to draw a frame ahead). One phase only ("0 air"), so no planned restart:
+  any restart of SpringBoard is a real crash. Kernel unchanged (payload-metal39-750sb).

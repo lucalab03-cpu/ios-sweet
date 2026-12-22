@@ -83,6 +83,7 @@
 #include <dirent.h>
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
+#include <execinfo.h>
 #include <pthread.h>
 #include <pthread/qos.h>
 #include <stdint.h>
@@ -105,6 +106,7 @@ extern "C" void rwm_on_big_stack_percall(void (*fn)(void *context), void *contex
 /* called from their cmdbuf.cpp, pipeline.cpp and texture.cpp (patch-air.py) */
 extern "C" void sweet_air_commit(struct rwm_command *c, struct rwm_work *const *works, unsigned count,
 				 const char *(*label)(void *pipeline));
+extern "C" void sweet_air_begin(const struct rwm_command *c);
 extern "C" void sweet_air_ran(struct rwm_command *c, bool sent);
 extern "C" void sweet_air_completed(struct rwm_command *c);
 extern "C" void sweet_air_before_cpu_read(const struct rwm_texture *texture);
@@ -477,7 +479,28 @@ struct record {
 	bool frame;                     /* air10: draws into a surface the display shows */
 	uint64_t ran_ns;                /* air10: its works executed (sweet_air_ran) */
 	uint64_t born_ns;               /* air39: when CoreAnimation made it (their rwm_command_begin), same clock */
+	unsigned road;                  /* air52: by which road it was made (1 + its place in g_roads), 0 not known */
 };
+
+/*
+ * air52 (2026-12-22): by which road CoreAnimation starts a frame. Rounds 78 and 79: most late frames are CoreAnimation's
+ * part and the GPU's in a row, and most of those are made 2-5 ms after the frame before's done -- something tells
+ * CoreAnimation then. The calls that led to each command buffer (backtrace at -commandBuffer, on its own thread) say what:
+ * the refresh (IOMobileFramebuffer's callback), a completed handler (a libdispatch block), a timer. Frames in motion are
+ * counted by road and by air39's three times; a road's calls are written once, as image+offset. With q_lock.
+ */
+struct road {
+	uint64_t key;                   /* of its outermost calls (road_calls of them) */
+	int n;
+	void *pc[48];
+	uint64_t before, soon, later;
+	bool told;
+};
+const int road_calls = 12;
+road g_roads[12];
+unsigned g_nroads;
+struct { const void *c; unsigned road; } g_begun[64];   /* the last command buffers made */
+unsigned g_begun_next;
 
 pthread_mutex_t q_lock = PTHREAD_MUTEX_INITIALIZER;
 std::unordered_map<std::string, int> *q_ids;
@@ -666,6 +689,61 @@ void (*dump_next(void))(const char *)
 	return fn;
 }
 
+/* air52: the roads' counts since the last time, and the calls of those not written yet */
+void
+tell_roads(double secs)
+{
+	static road copy[sizeof(g_roads) / sizeof(g_roads[0])];         /* (one thread at a time: the 10 s lines') */
+	unsigned n;
+	std::string counts;
+	char text[200];
+
+	pthread_mutex_lock(&q_lock);
+	n = g_nroads;
+	memcpy(copy, g_roads, sizeof(copy));
+	for (unsigned i = 0; i < n; i++) {
+		g_roads[i].before = g_roads[i].soon = g_roads[i].later = 0;
+		g_roads[i].told |= copy[i].before + copy[i].soon + copy[i].later != 0;
+	}
+	pthread_mutex_unlock(&q_lock);
+	for (unsigned i = 0; i < n; i++) {
+		const road &w = copy[i];
+
+		if (w.before + w.soon + w.later == 0) {
+			continue;
+		}
+		snprintf(text, sizeof(text), "%s road %u: %llu before, %llu within 4 ms, %llu later", counts.empty() ? "" : ";", i + 1,
+			 (unsigned long long)w.before, (unsigned long long)w.soon, (unsigned long long)w.later);
+		counts += text;
+		if (w.told) {
+			continue;
+		}
+
+		std::string calls;
+
+		for (int k = 0; k < w.n; k++) {
+			Dl_info at = {};
+			const char *image = "?";
+
+			if (dladdr(w.pc[k], &at) != 0 && at.dli_fname != nullptr) {
+				const char *slash = strrchr(at.dli_fname, '/');
+
+				image = slash != nullptr ? slash + 1 : at.dli_fname;
+			}
+			snprintf(text, sizeof(text), " %s+%#llx", image,
+				 (unsigned long long)((uintptr_t)w.pc[k] - (uintptr_t)at.dli_fbase));
+			calls += text;
+			if (calls.size() > 700 || k + 1 == w.n) {
+				rwm_print("air52: road %u, from the inside out:%s\n", i + 1, calls.c_str());
+				calls.clear();
+			}
+		}
+	}
+	if (!counts.empty()) {
+		rwm_print("air52 %.0fs: frames in motion made, against the frame before's done:%s\n", secs, counts.c_str());
+	}
+}
+
 /* air6/air9: earlier boots' hang files go, once a process (at its first 10 s line: a fetch shows this boot's only) */
 void
 forget_old_hangs(void)
@@ -835,6 +913,8 @@ report_maybe(void)
 		}
 	}
 
+	tell_roads(secs);       /* air52 */
+
 	static bool forgot;
 
 	if (!forgot) {
@@ -976,6 +1056,44 @@ rwm_on_big_stack(void (*fn)(void *context), void *context)
 	call_ns += now_ns() - from;
 }
 
+/* air52: a command buffer made, on the thread that asked for it (their rwm_command_begin) */
+extern "C" void
+sweet_air_begin(const struct rwm_command *cmd)
+{
+	void *pc[64];
+	const int n = backtrace(pc, 64);
+	uint64_t key = 14695981039346656037ull;         /* FNV-1a */
+	unsigned at;
+
+	for (int k = n > road_calls ? n - road_calls : 0; k < n; k++) {
+		key = (key ^ (uint64_t)(uintptr_t)pc[k]) * 1099511628211ull;
+	}
+	pthread_mutex_lock(&q_lock);
+	for (at = 0; at < g_nroads && g_roads[at].key != key; at++) {
+	}
+	if (at == g_nroads && at < sizeof(g_roads) / sizeof(g_roads[0])) {
+		road &w = g_roads[at];
+
+		w.key = key;
+		w.n = std::min(n, (int)(sizeof(w.pc) / sizeof(w.pc[0])));
+		memcpy(w.pc, pc + (n - w.n), sizeof(pc[0]) * (size_t)w.n);
+		g_nroads++;
+	}
+
+	unsigned slot = 0;
+
+	/* (an address used again: its entry is this buffer's now) */
+	while (slot < sizeof(g_begun) / sizeof(g_begun[0]) && g_begun[slot].c != cmd) {
+		slot++;
+	}
+	if (slot == sizeof(g_begun) / sizeof(g_begun[0])) {
+		slot = g_begun_next++ % (sizeof(g_begun) / sizeof(g_begun[0]));
+	}
+	g_begun[slot].c = cmd;
+	g_begun[slot].road = at < g_nroads ? at + 1 : 0;
+	pthread_mutex_unlock(&q_lock);
+}
+
 extern "C" void
 sweet_air_commit(struct rwm_command *cmd, struct rwm_work *const *works, unsigned count, const char *(*label)(void *pipeline))
 {
@@ -1091,6 +1209,11 @@ sweet_air_commit(struct rwm_command *cmd, struct rwm_work *const *works, unsigne
 	r->c = cmd;
 	r->committed_ns = from;
 	r->born_ns = cmd->born;         /* air39 */
+	for (const auto &b : g_begun) {
+		if (b.c == cmd) {
+			r->road = b.road;       /* air52 */
+		}
+	}
 	r->frame = frame;
 	r->ndrawn = self_coherent() ? ndrawn : 0;
 	memcpy(r->drawn, drawn, sizeof(uint32_t) * r->ndrawn);
@@ -1267,6 +1390,11 @@ frame_done_locked(const record &r, std::string &text)
 			g_made_soon++;
 		} else {
 			g_made_later++;
+		}
+		if (r.road != 0) {      /* air52 */
+			road &w = g_roads[r.road - 1];
+
+			(made_ms < 0.0 ? w.before : made_ms < 4.0 ? w.soon : w.later)++;
 		}
 	}
 	if (gap > 20000000ull && gap < 250000000ull) {

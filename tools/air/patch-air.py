@@ -2476,6 +2476,86 @@ def air48_plugin(out):
     print("patch-air plugin: air48 in (A8 surfaces copied in)")
 
 
+def air51_mesa(tree):
+    """air51 (2026-12-22): backboardd's crash of round 79 (write to the first byte past a mapping, memmove <- util_copy_rect
+    <- panfrost_ptr_unmap <- rwa_texture_write, a surface being copied into its texture). A texture written whole 8 times
+    (LAYOUT_CONVERT_THRESHOLD) goes from 16x16 tiles to rows, in the memory it has. Rows are aligned to 64 bytes, tiles to
+    16 texels: with 1 or 2 bytes a texel (A8 since air48, LA08) and an unlucky width the rows need more than the tiles had.
+    25.0.7 has only an assert there ("shouldn't increase memory usage..."), compiled out. Newer Mesa (26.3.2,
+    pan_resource.c, the same place) makes a buffer of the right size; the same here, and where that fails the texture stays
+    in tiles. "air51:" lines: each such texture (16 a process), and whether its rows would have left the buffer's pages
+    (16 KB here) -- that is, crashed or written over a neighbour."""
+    pr = os.path.join(tree, 'src', 'gallium', 'drivers', 'panfrost', 'pan_resource.c')
+    sub_once(pr, """static void
+panfrost_ptr_unmap(struct pipe_context *pctx, struct pipe_transfer *transfer)
+{
+""", r"""/* ios-sweet air51: a texture written whole again and again, from tiles to rows (patch-air.py air51_mesa). True: its
+ * layout is rows now and its buffer holds them; false: left in tiles, no memory for the rows. */
+#include <stdio.h>
+static bool
+sweet_air51_to_rows(struct panfrost_context *ctx, struct panfrost_resource *rsrc)
+{
+   extern void sweet_air_line(const char *text, size_t len);
+   struct pipe_screen *screen = ctx->base.screen;
+   struct panfrost_bo *bo = rsrc->bo;
+   const uint64_t tiles = rsrc->image.layout.data_size;
+   const size_t had = panfrost_bo_size(bo);
+
+   panfrost_resource_setup(screen, rsrc, DRM_FORMAT_MOD_LINEAR, rsrc->image.layout.format);
+
+   const uint64_t rows = rsrc->image.layout.data_size;
+   if (rows <= had)
+      return true;
+
+   struct panfrost_bo *newbo =
+      panfrost_bo_create(pan_device(screen), rows, bo->flags & ~PAN_BO_DELAY_MMAP, bo->label);
+   static unsigned told;
+   if (p_atomic_inc_return(&told) <= 16) {
+      char line[240];
+      int len = snprintf(line, sizeof(line),
+                         "air51: a %ux%u %s texture goes from tiles to rows: %llu bytes in tiles, %llu in rows, its buffer "
+                         "holds %llu: %s; the rows would have %s its 16 KB pages",
+                         rsrc->base.width0, rsrc->base.height0, util_format_short_name(rsrc->base.format),
+                         (unsigned long long)tiles, (unsigned long long)rows, (unsigned long long)had,
+                         newbo ? "a larger one made" : "no larger one, left in tiles",
+                         rows > ALIGN_POT((uint64_t)had, 16384) ? "LEFT" : "stayed in");
+      if (len > 0)
+         sweet_air_line(line, MIN2((size_t)len, sizeof(line) - 1));
+   }
+   if (!newbo) {
+      panfrost_resource_setup(screen, rsrc, DRM_FORMAT_MOD_ARM_16X16_BLOCK_U_INTERLEAVED, rsrc->image.layout.format);
+      return false;
+   }
+   /* the batches that use the old one hold it themselves */
+   panfrost_bo_unreference(bo);
+   rsrc->bo = newbo;
+   rsrc->image.data.base = newbo->ptr.gpu;
+   panfrost_dirty_state_all(ctx);
+   return true;
+}
+
+static void
+panfrost_ptr_unmap(struct pipe_context *pctx, struct pipe_transfer *transfer)
+{
+""")
+    sub_once(pr, """            if (panfrost_should_linear_convert(ctx, prsrc, transfer)) {
+               panfrost_resource_setup(screen, prsrc, DRM_FORMAT_MOD_LINEAR,
+                                       prsrc->image.layout.format);
+
+               /* converting the resource from tiled to linear and back
+                * shouldn't increase memory usage...
+                */
+               assert(prsrc->image.layout.data_size <= panfrost_bo_size(bo));
+
+               util_copy_rect(
+""", """            if (panfrost_should_linear_convert(ctx, prsrc, transfer) &&
+                sweet_air51_to_rows(ctx, prsrc)) {   /* ios-sweet air51 */
+               bo = prsrc->bo;
+               util_copy_rect(
+""")
+    print("patch-air mesa: air51 in (a texture going from tiles to rows gets the memory its rows need)")
+
+
 def air50_mesa(tree):
     """air50 (2026-12-20): the draws around a destination-out draw, for the battery's double bolt (Luca 19/12: a second,
     bigger all-white bolt right of the battery; still in round 75's shots). The charging bolt's knock-out is drawn with
@@ -4237,6 +4317,7 @@ panfrost_emit_frag_shader_meta(struct panfrost_batch *batch)
     air46_mesa(tree)
     air47_mesa(tree)
     air50_mesa(tree)
+    air51_mesa(tree)
     print("patch-air mesa: ok")
 
 
@@ -4607,9 +4688,13 @@ def plugin(hk, out, air):
     cb = os.path.join(metal, 'cmdbuf.cpp')
     hooks = ('extern "C" void sweet_air_commit(struct rwm_command *c, struct rwm_work *const *works, unsigned count,\n'
              '\t\t\t\t const char *(*label)(void *pipeline));\n'
+             'extern "C" void sweet_air_begin(const struct rwm_command *c);\n'
              'extern "C" void sweet_air_ran(struct rwm_command *c, bool sent);\n'
              'extern "C" void sweet_air_completed(struct rwm_command *c);\n')
     sub_once(cb, '#include "rwm.h"\n', '#include "rwm.h"\n\n' + hooks)
+    sub_once(cb, "\tc->status = RWM_CB_ENQUEUED;    /* nothing is pending yet */\n",
+             "\tc->status = RWM_CB_ENQUEUED;    /* nothing is pending yet */\n"
+             "\tsweet_air_begin(c);     /* ios-sweet air52: by which road CoreAnimation came here */\n")
     sub_once(cb, "\tif (inuse_wanted()) {\n\t\trwm_works_sampled(works, count, &c->sampled);\n\t}\n",
              "\tif (inuse_wanted()) {\n\t\trwm_works_sampled(works, count, &c->sampled);\n\t}\n"
              "\tsweet_air_commit(c, works, count, label);   /* ios-sweet: what it reads and draws in place, before the GPU does */\n")
