@@ -27,8 +27,21 @@ jobs:
       - uses: actions/checkout@v4
       - name: Tools
         run: |
-          brew install llvm
-          rustup toolchain install "$RUST" --profile minimal --target aarch64-apple-ios
+          set -e
+          # Homebrew builds no bottles for Intel macOS any more (Tier 3 since 2026-09, see air-ios.yml): on macos-15-intel
+          # "brew install llvm" compiled LLVM from source (2026-12-22, run 51028564068: 35 min in this step, cancelled).
+          # There llvm-as comes from rustup's llvm-tools component, which ships it (rust bootstrap dist.rs LLVM_TOOLS).
+          # It only assembles the self-test fixtures (selftest in NativeMetalBridge.rs, mtltest), not CoreAnimation's code.
+          if [ "$(uname -m)" = x86_64 ]; then
+            rustup toolchain install "$RUST" --profile minimal --component llvm-tools --target aarch64-apple-ios
+            LLVM_AS=$(rustup run "$RUST" rustc --print sysroot)/lib/rustlib/x86_64-apple-darwin/bin/llvm-as
+          else
+            brew install llvm
+            rustup toolchain install "$RUST" --profile minimal --target aarch64-apple-ios
+            LLVM_AS=$(brew --prefix)/opt/llvm/bin/llvm-as
+          fi
+          "$LLVM_AS" --version
+          echo "LLVM_AS=$LLVM_AS" >> "$GITHUB_ENV"
           rustup run "$RUST" rustc --version
       - name: metal2vulkan at the pin, with the bridge's patches
         run: |
@@ -46,7 +59,6 @@ jobs:
           sudo xcode-select -s /Applications/Xcode_16.app
           OUT=$PWD/m2v-bridge
           mkdir -p "$OUT"
-          LLVM_AS=$(brew --prefix)/opt/llvm/bin/llvm-as
           "$LLVM_AS" -o "$OUT/runtime_examples.air" m2v/crates/metal2vulkan-validation/fixtures/public/examples/runtime_examples.ll
           "$LLVM_AS" -o "$OUT/function_constant.air" m2v/crates/metal2vulkan-validation/fixtures/public/kernel_function_constant_gate_fold.ll
           cat > "$OUT/Cargo.toml" <<EOF
