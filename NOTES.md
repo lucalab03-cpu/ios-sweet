@@ -5786,6 +5786,12 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   READ: `grep -a sweetexc:` in the log area. Off: boot-arg sweetexc=0.
 - 21:20: kern_exec.c compiled with Swift's clang differs from the Mac's object only in switch tables and in Apple's look at the stack
   (`___chkstk_darwin`) before two arrays of variable size: accepted by tools/xnu-linux/build.py from now on.
+- 22:20: **round 86 = payload-metal46-750sb** (7d4078c9...; kernel c355aade..., 0221 added, boot-args as metal45) **+ drop-air66** =
+  drop-metal 51440950986 (zip 5b293854..., 12,780,948 bytes): air-linux run 51440513159 (2d624f6; library f0f23a99..., byte for byte
+  the one built here first), sbar 51440513106 with sweetexc.dylib (88e31e17...), metal2 51067833106, abtest and svcoff as drop-air61,
+  symin contextstored's crash of fetch86. Never booted. Back: payload-metal45 + drop-air61. To read: "air64:", "air65" lines of sweetair.log,
+  the times of the 750x1670 passes, "sweetexc:" and "SWEET VOLATTR" in the log area. For the next driver: `keep`'s two -1 put its 2.7 MB of
+  zeroes into the file (__data); set them when it starts instead.
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
 - 11:15: **CPU time of a frame** (round 80, 1980 samples of the two threads that make it): QuartzCore half; ours 44 %, of which
