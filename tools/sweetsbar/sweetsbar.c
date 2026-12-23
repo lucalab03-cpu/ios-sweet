@@ -32,6 +32,15 @@
  *     with the ones they replaced; at 20 s MobileGestalt's ArtworkDeviceSubType, main-screen-* and a few more;
  *   - 20, 60 and 180 s: the calls of each wrapped method.
  * Only methods that take and give pointers and integers are wrapped; doubles and structs are listed and left alone.
+ *
+ * SpringBoard's own frame rate requests (air58, 2026-12-23; idea and which methods: Scion-Project/scion-kernel,
+ * userland/src/inject_sb.c's sb_fps for iOS 16.5 and tools/ios27/metal/sbfps.m for iOS 27; written anew here). SpringBoard
+ * asks CoreAnimation for 20 to 30 frames a second in some of its animations (the page dots and search pill that follow
+ * every slide of the home screen: 20..30), which saves power on an iPhone and is a visible stutter on this 60 Hz panel.
+ * A CAFrameRateRange whose most is under 60 gets 60 as its most and preferred rate, one that prefers less than 60 prefers
+ * 60, setPreferredFramesPerSecond: under 60 becomes 60; in SpringBoard only. A method whose types are not the expected ones
+ * is left alone and logged. Off: the line "fps=0" in sbar.args. Log lines "fps:": what was replaced, each distinct request
+ * with the first caller, the counts at 20, 60 and 180 s; also in /var/tmp/sweetair-fps.log.
  */
 #include <CoreFoundation/CoreFoundation.h>
 #include <dispatch/dispatch.h>
@@ -42,6 +51,7 @@
 #include <mach-o/loader.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
+#include <os/lock.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdbool.h>
@@ -59,6 +69,11 @@
 #ifndef ARGS_PATH
 #define ARGS_PATH       "/var/sweet/sbar.args"
 #endif
+/* the "fps:" lines once more: this name comes early in the outbox, which ends at 32 MB */
+#ifndef FPS_LOG_PATH
+#define FPS_LOG_PATH    "/var/tmp/sweetair-fps.log"
+#endif
+#define FPS_LOG_LIMIT   (512u << 10)    /* bytes; a longer one starts anew */
 #ifndef STATE_PATH
 #define STATE_PATH      "/var/tmp/sweetsbar.state"
 #endif
@@ -116,6 +131,8 @@ static unsigned next_provider;
 static id (*store_weak)(id *, id);      /* objc_storeWeakOrNil: nil for an object being deallocated */
 static __thread int t_depth;            /* wrapped calls under way on this thread (indent) */
 static __thread int t_busy;             /* > 0 while this library reads objects itself: nothing logged */
+static int fps_fd = -1;
+static int fps_on = 1;                  /* SpringBoard's frame rate requests under 60 raised to 60 (sbar.args "fps=0": no) */
 
 static double
 since_start(void)
@@ -166,6 +183,9 @@ say(const char *format, ...)
 	line[used++] = '\n';
 	if (__atomic_add_fetch(&log_bytes, used, __ATOMIC_RELAXED) <= log_limit) {
 		(void)write(log_fd, line, used);
+	}
+	if (fps_fd >= 0 && strncmp(format, "fps:", 4) == 0) {
+		(void)write(fps_fd, line, used);
 	}
 }
 
@@ -686,7 +706,7 @@ read_args(void)
 	ssize_t got;
 
 	if (fd < 0) {
-		say("args: no %s: looking only", ARGS_PATH);
+		say("args: no %s: nothing forced or set", ARGS_PATH);
 		return;
 	}
 	got = read(fd, text, sizeof(text) - 1);
@@ -733,6 +753,9 @@ read_args(void)
 			}
 			say("args: %s", line);
 			nsettings++;
+		} else if (strcmp(line, "fps=0") == 0 || strcmp(line, "fps=1") == 0) {
+			fps_on = line[4] == '1';
+			say("args: %s: SpringBoard's frame rate requests %s", line, fps_on ? "raised to 60" : "left as they are");
 		} else {
 			say("args: \"%s\" not understood", line);
 		}
@@ -781,8 +804,11 @@ check_safe(void)
 	unsigned fails;
 	uint32_t hash;
 
-	if (forced == Nil && nsettings == 0) {
+	if (forced == Nil && nsettings == 0 && !fps_on) {
 		return;
+	}
+	if (fps_on) {
+		args_hash = (args_hash ^ 0x66707331u) * 16777619u | 1;  /* another library than v2's: its count starts anew */
 	}
 	read_state(&fails, &hash);
 	if (hash != args_hash) {
@@ -794,6 +820,7 @@ check_safe(void)
 		    "sbar.args changes (%s)", fails, YOUNG, STATE_PATH);
 		forced = Nil;
 		nsettings = 0;
+		fps_on = 0;
 		return;
 	}
 	say("state: %u SpringBoards in a row died young with this sbar.args (safe mode at %d)", fails, SAFE_AFTER);
@@ -893,6 +920,176 @@ apply_settings(void)
 		say("set: %c[%s %s] (%s) gives %s from now on (%s)", s->kind, s->cls, s->sel, type, s->text,
 		    own ? "its own method, replaced" : "inherited, added to the class");
 		free(type);
+	}
+}
+
+/* ---- SpringBoard's own frame rate requests raised to the panel's 60 a second (the comment at the top) ---- */
+
+#define FPS_PANEL       60.0f
+#define FPS_ASKED_MAX   24              /* distinct requests remembered */
+
+struct rate_range { float minimum, maximum, preferred; };       /* CAFrameRateRange: s0-s2 */
+
+static struct asked {
+	const char *who;                /* the method, by a short name */
+	struct rate_range range;
+	uint32_t calls;
+} asked[FPS_ASKED_MAX];
+static unsigned nasked, asked_seen, asked_raised;
+static os_unfair_lock asked_lock = OS_UNFAIR_LOCK_INIT;
+
+/* counted; the first of each kind logged with the class it was sent to and who asked */
+static void
+fps_asked(const char *who, id self, struct rate_range r, int raised, void *caller)
+{
+	unsigned i;
+	int first = 0;
+
+	os_unfair_lock_lock(&asked_lock);
+	asked_seen++;
+	asked_raised += raised != 0;
+	for (i = 0; i < nasked && (asked[i].who != who || memcmp(&asked[i].range, &r, sizeof(r)) != 0); i++) {
+	}
+	if (i == nasked && nasked < FPS_ASKED_MAX) {
+		asked[nasked].who = who;
+		asked[nasked].range = r;
+		nasked++;
+		first = 1;
+	}
+	if (i < nasked) {
+		asked[i].calls++;
+	}
+	os_unfair_lock_unlock(&asked_lock);
+	if (first) {
+		Dl_info where;
+		int known = dladdr(caller, &where) != 0 && where.dli_fname != NULL;
+		const char *image = known ? strrchr(where.dli_fname, '/') : NULL;
+
+		say("fps: %s of a %s: %.0f..%.0f preferring %.0f%s, asked from %s+0x%lx", who, object_getClassName(self),
+		    (double)r.minimum, (double)r.maximum, (double)r.preferred, raised ? ", raised to 60" : "",
+		    image != NULL ? image + 1 : "?", known ? (unsigned long)((uintptr_t)caller - (uintptr_t)where.dli_fbase) : 0ul);
+	}
+}
+
+static struct rate_range
+fps_raise(const char *who, id self, struct rate_range r, void *caller)
+{
+	struct rate_range was = r;
+	int raised = 0;
+
+	if (r.maximum > 0.0f && r.maximum < FPS_PANEL) {
+		r.maximum = r.preferred = FPS_PANEL;
+		raised = 1;
+	}
+	if (r.preferred > 0.0f && r.preferred < FPS_PANEL) {
+		r.preferred = FPS_PANEL;
+		raised = 1;
+	}
+	fps_asked(who, self, was, raised, caller);
+	return r;
+}
+
+typedef void (*range_imp)(id, SEL, struct rate_range);
+typedef void (*range_why_imp)(id, SEL, struct rate_range, unsigned);
+static range_imp link_range_was, animation_range_was;
+static range_why_imp fluid_range_was, settings_range_was;
+static void (*link_fps_was)(id, SEL, long);
+
+static void
+link_range(id self, SEL sel, struct rate_range r)
+{
+	link_range_was(self, sel, fps_raise("display link range", self, r, __builtin_return_address(0)));
+}
+
+static void
+animation_range(id self, SEL sel, struct rate_range r)
+{
+	animation_range_was(self, sel, fps_raise("animation range", self, r, __builtin_return_address(0)));
+}
+
+static void
+fluid_range(id self, SEL sel, struct rate_range r, unsigned why)
+{
+	fluid_range_was(self, sel, fps_raise("fluid settings range", self, r, __builtin_return_address(0)), why);
+}
+
+static void
+settings_range(id self, SEL sel, struct rate_range r, unsigned why)
+{
+	settings_range_was(self, sel, fps_raise("animation settings range", self, r, __builtin_return_address(0)), why);
+}
+
+static void
+link_fps(id self, SEL sel, long fps)
+{
+	struct rate_range r = { 0.0f, 0.0f, (float)fps };
+
+	r = fps_raise("display link fps", self, r, __builtin_return_address(0));
+	link_fps_was(self, sel, fps > 0 && fps < (long)FPS_PANEL ? (long)r.preferred : fps);
+}
+
+static void
+fps_hooks(void)
+{
+	static const struct {
+		const char *cls, *sel, *types;
+		IMP imp;
+		IMP *was;
+	} hooks[] = {
+		{ "CADisplayLink", "setPreferredFrameRateRange:", "v28@0:8{CAFrameRateRange=fff}16",
+		  (IMP)link_range, (IMP *)&link_range_was },
+		{ "CADisplayLink", "setPreferredFramesPerSecond:", "v24@0:8q16", (IMP)link_fps, (IMP *)&link_fps_was },
+		{ "CAAnimation", "setPreferredFrameRateRange:", "v28@0:8{CAFrameRateRange=fff}16",
+		  (IMP)animation_range, (IMP *)&animation_range_was },
+		{ "SBFFluidBehaviorSettings", "setFrameRateRange:highFrameRateReason:",
+		  "v32@0:8{CAFrameRateRange=fff}16I28", (IMP)fluid_range, (IMP *)&fluid_range_was },
+		{ "SBFAnimationSettings", "setFrameRateRange:highFrameRateReason:",
+		  "v32@0:8{CAFrameRateRange=fff}16I28", (IMP)settings_range, (IMP *)&settings_range_was },
+	};
+
+	if (!fps_on) {
+		say("fps: SpringBoard's frame rate requests left as they are");
+		return;
+	}
+	for (unsigned i = 0; i < sizeof(hooks) / sizeof(hooks[0]); i++) {
+		Class cls = (Class)objc_getClass(hooks[i].cls);
+		SEL sel = sel_registerName(hooks[i].sel);
+		Method method = cls != Nil ? class_getInstanceMethod(cls, sel) : NULL;
+		const char *types = method != NULL ? method_getTypeEncoding(method) : NULL;
+
+		if (types == NULL || strcmp(types, hooks[i].types) != 0) {
+			say("fps: -[%s %s] left alone: %s", hooks[i].cls, hooks[i].sel,
+			    cls == Nil ? "no such class" : types == NULL ? "no such method" : types);
+			continue;
+		}
+		if (own_method(cls, method)) {
+			/* "was" is written first: another thread may already be in the method when it changes */
+			*hooks[i].was = method_getImplementation(method);
+			(void)method_setImplementation(method, hooks[i].imp);
+		} else {
+			*hooks[i].was = method_getImplementation(method);
+			class_addMethod(cls, sel, hooks[i].imp, types);
+		}
+		say("fps: -[%s %s]: requests under 60 raised to 60", hooks[i].cls, hooks[i].sel);
+	}
+}
+
+static void
+fps_dump(void)
+{
+	struct asked copy[FPS_ASKED_MAX];
+	unsigned n, seen, raised;
+
+	os_unfair_lock_lock(&asked_lock);
+	n = nasked;
+	seen = asked_seen;
+	raised = asked_raised;
+	memcpy(copy, asked, sizeof(copy));
+	os_unfair_lock_unlock(&asked_lock);
+	say("fps: %u frame rate requests so far, %u raised to 60", seen, raised);
+	for (unsigned i = 0; i < n; i++) {
+		say("fps:   %7u x %s %.0f..%.0f preferring %.0f", copy[i].calls, copy[i].who, (double)copy[i].range.minimum,
+		    (double)copy[i].range.maximum, (double)copy[i].range.preferred);
 	}
 }
 
@@ -1036,7 +1233,7 @@ main_dump(void *context)
 {
 	screen_dump(context);
 	provider_dump(context);
-	if ((intptr_t)context >= YOUNG && !safe && (forced != Nil || nsettings > 0)) {
+	if ((intptr_t)context >= YOUNG && !safe && (forced != Nil || nsettings > 0 || fps_on)) {
 		write_state(0);
 		say("state: alive after %d s with this sbar.args, count back to 0", YOUNG);
 	}
@@ -1089,6 +1286,7 @@ count_dump(void *context)
 		}
 	}
 	say("----- %u of %u wrapped methods called", shown, nwraps);
+	fps_dump();
 }
 
 static void
@@ -1149,9 +1347,18 @@ sweet_sbar(void)
 		say("sweetsbar: cannot open %s (errno %d): console, %u KB at most", LOG_PATH, file_errno,
 		    CONSOLE_LIMIT >> 10);
 	}
+	fps_fd = open(FPS_LOG_PATH, O_RDWR | O_CREAT | O_APPEND | O_CLOEXEC, 0666);
+	if (fps_fd >= 0) {
+		(void)fchmod(fps_fd, 0666);
+		if (lseek(fps_fd, 0, SEEK_END) > (off_t)FPS_LOG_LIMIT) {
+			(void)ftruncate(fps_fd, 0);
+		}
+	}
+	say("fps: ===== SpringBoard[%d], %s", getpid(), when);
 	store_weak = (id (*)(id *, id))dlsym(RTLD_DEFAULT, "objc_storeWeakOrNil");
 	read_args();
 	check_safe();
+	fps_hooks();                    /* before main(): its settings objects are made with the replaced methods */
 	scan();
 	apply_settings();
 	later(20, dispatch_get_main_queue(), main_dump);

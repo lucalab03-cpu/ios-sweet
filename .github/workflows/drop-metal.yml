@@ -48,6 +48,10 @@ on:
         description: "sweetsym input lines, ';'-separated (LABEL SLIDE ADDR...): shipped as /var/sweet/sym.in, named into /var/tmp/sweetair-sym.txt at boot"
         required: false
         default: ''
+      sbar_run:
+        description: "sbar run whose drop holds sweetsbar.dylib (air58: SpringBoard's frame rate requests; empty = none; the phone's sbar.args stays)"
+        required: false
+        default: ''
 jobs:
   drop:
     runs-on: ubuntu-latest
@@ -77,8 +81,15 @@ jobs:
           run-id: ${{ inputs.air_run }}
           github-token: ${{ github.token }}
           path: art/air
+      - uses: actions/download-artifact@v4
+        if: inputs.sbar_run != ''
+        with:
+          run-id: ${{ inputs.sbar_run }}
+          github-token: ${{ github.token }}
+          path: art/sbar
       - name: Assemble
         env:
+          SBAR_RUN: ${{ inputs.sbar_run }}
           AIR_RUN: ${{ inputs.air_run }}
           AIR_TESTS: ${{ inputs.air_tests }}
           NAME: ${{ inputs.name }}
@@ -149,6 +160,14 @@ jobs:
             # round 60: what fills the iOS volume (tools/sweetdu, read only; /var/tmp/sweetdu.log). Round 67: no longer at
             # every boot (each walk costs ~50-70 % of a CPU for a minute); ask for it with rootcmd "run /usr/local/bin/sweetdu"
             echo "air.allow:"; cat "$D/var/sweet/air.allow"
+          fi
+          # air58: SpringBoard's library (tools/sweetsbar), alone: its sbar.args on the phone stays as it is
+          if [ -n "$SBAR_RUN" ]; then
+            mkdir -p "$D/usr/local/lib"
+            L=$(find art/sbar -name sweetsbar.dylib)
+            test "$(echo "$L" | wc -l)" = 1 && test -f "$L"
+            cp "$L" "$D/usr/local/lib/sweetsbar.dylib"
+            check "$D/usr/local/lib/sweetsbar.dylib" "===== sweetsbar v2: |requests under 60 raised to 60"
           fi
           # round 62: extra lines asked for by hand (e.g. "run /usr/local/bin/sweetgrow --grow", Luca's OK 20/12 10:15)
           if [ -n "$ROOTCMD" ]; then
