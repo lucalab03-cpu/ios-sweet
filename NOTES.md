@@ -5629,6 +5629,17 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   kernel.development.sweet c6e0bdde89ce..., only the 11 usual patch-skip "error:" lines), device tree and boot-args as in metal40 but
   sweetfb_fidelay=100 (595 characters); drop-air59 = drop-metal 51340048487 (zip 7fbbaf3e8d2a...), against drop-air58 only the driver,
   abtest and root.cmd differ. Back: drop-air58 + payload-metal40-750sb.
+- 14:40: **Round 82's result.** Luca: the finger is "tutto ok"; still lag in animations, app switcher and transitions; home to the
+  widgets page starts 0.5-1 s late. The Linux-built driver works. 0214: 35 real gestures, longest hole 25 ms (541 before), one
+  finger lifted by the fix, none wrongly. Pictures one refresh after the last: 95-97 %, 0210's times change nothing visible.
+  First minute after the home screen: all cores 70-90 % busy: SpringBoard, PosterBoard and its posters, ReportCrash (86 % of a core:
+  assetsd dies 3 times, contextstored once), nanotimekitcompaniond started again every ~10 s.
+- 14:40: **The interface runs on the slow cores.** One cluster of eight equals; choose_processor() takes the last CPU if idle, else the
+  lowest idle one: always an A55. CPU 7 (A75) 2-12 % busy with the script running; in round 81's widget swipe 397 ms without a
+  picture with the GPU idle. **0215**: threads of base priority 46-63 go to CPU 7 when idle or doing something lesser, then to
+  CPU 6 when idle, into that core's own queue (the shared one is looked at first by the core the interrupt woke, CPU 0). Sources:
+  Linux v6.6 Documentation/scheduler/sched-capacity.rst 5.1.2 and fair.c select_idle_capacity(); XNU's Edge scheduler. The script
+  now alternates sweetfast 0/1/2 round by round ("SWEET REPLAY: fastcore N"). Not proven yet that this is the whole delay.
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
 - 11:15: **CPU time of a frame** (round 80, 1980 samples of the two threads that make it): QuartzCore half; ours 44 %, of which

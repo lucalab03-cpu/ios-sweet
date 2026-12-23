@@ -1,0 +1,558 @@
+Patch 0215 (2026-12-23): the interface runs on the two fast cores instead of the slow ones.
+
+Round 82, Luca: animations, the app switcher and transitions still lag; home to the widgets page starts 0.5-1 s late. The logs of
+rounds 81 and 82: the GPU is idle in those pauses, CPUs 0-1 (Cortex-A55) are the busiest, CPU 7 (Cortex-A75) is 2-12 % busy.
+The kernel schedules the eight cores as one cluster of equals (0194: two clusters were worse), and choose_processor() gives a
+woken thread its last CPU if idle, else the idle one with the lowest number, which is always an A55. So SpringBoard's and the
+apps' main threads do their 10-400 ms bursts on the slow cores, next to an idle fast one. Not proven that this is the whole
+delay: the measurements below are there to tell.
+
+- osfmk/kern/sched_prim.c, choose_processor(): threads with a base priority of 46-63 (user-interactive QoS, which daemons are not
+  given) go to CPU 7 when that is idle or runs something of a lower class and priority, else to CPU 6 when idle, else to an A55;
+  user-initiated work (37-45) to CPU 7 only when idle; the rest to an idle A55 first. CPU 6 stays the display thread's (0170).
+- osfmk/kern/sched_clutch.c: such a thread is queued in the chosen core's own queue (the one for bound threads). The shared queue
+  is looked at first by the core that the interrupt woke, usually CPU 0, which would take it before CPU 7 has had its signal.
+- sched_edge_thread_avoid_processor(): an interface thread on an A55 is moved when CPU 7 has room for it.
+- bsd/dev/sweet_touch.c: the scripted gestures alternate the settings 0, 1, 2 round by round and say per gesture and in sum:
+  first picture after the finger, longest time the picture stood still, refreshes missed ("SWEET REPLAY: fastcore N").
+- iokit/Kernel/arm/SweetFramebuffer.cpp: for real gestures "first picture N ms after the finger came down" (150 ms and more) and
+  "the picture stood still for N ms" (100 ms and more). "SWEET FAST" every 10 s: CPU time of each class on each kind of core.
+
+After: Linux's capacity-aware placement (Documentation/scheduler/sched-capacity.rst, select_idle_capacity()), which Android uses
+on this chip, and XNU's own Edge scheduler (sched_clutch.c), which does it between clusters with hints from CLPC, absent here.
+Boot-arg sweetfast (default 2; 1 the interface only; 0 as before); sysctl sweettouch.fastcore.
+diff --git a/bsd/dev/sweet_touch.c b/bsd/dev/sweet_touch.c
+index d045171..9de3a9c 100644
+--- a/bsd/dev/sweet_touch.c
++++ b/bsd/dev/sweet_touch.c
+@@ -37,6 +37,7 @@ extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
+ extern kern_return_t thread_terminate(thread_t);
+ extern void sweet_hid_touch(int finger, int down, int x, int y);
+ extern void sweet_hid_touch_at(int finger, int down, int x, int y, uint64_t when);
++extern volatile uint64_t sweet_fb_finger;        /* 0215, SweetFramebuffer.cpp: when a finger last came down */
+ void sweet_touch_init(void);
+ 
+ #define SPI_PA          0x11012000u
+@@ -171,6 +172,7 @@ touch_gesture(bool down, int x, int y)
+ 		if (!st.g_on) {
+ 			st.g_on = true;
+ 			st.g_start = st.g_last = now;
++			sweet_fb_finger = now;                  /* 0215 */
+ 			st.g_maxgap = 0;
+ 			st.g_reports = 0;
+ 			st.g_idle = 0;
+@@ -229,17 +231,82 @@ replay_swipe(int x0, int y0, int x1, int y1, unsigned ms, unsigned rest_ms)
+ 	touch_wait(rest_ms);
+ }
+ 
++/*
++ * 0215: each round with another setting of the scheduler (sched_prim.c, sweet_fast_mode: 0 as before, 1 the interface on the
++ * A75s, 2 user-initiated work too), so one boot compares them with the same gestures, one after the other. For each gesture
++ * the display's own count (SweetFramebuffer.cpp): the first new picture after the finger, the longest time the picture stood
++ * still, the refreshes missed; the sums at the end.
++ */
++extern int sweet_fast_mode;
++extern struct sweet_fb_tally {
++	uint64_t shown, swap, gpu, other;
++	uint64_t first, still;
++} sweet_fb_tally;
++
++SYSCTL_INT(_sweettouch, OID_AUTO, fastcore, CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, &sweet_fast_mode, 0,
++    "0215: 0 cores as before, 1 the interface on the A75s, 2 user-initiated work too");
++
++static struct {
++	uint64_t gestures, shown, swap, gpu, other, first, still, longest;
++} replay_sum[3];
++
++static void
++replay_measured(int round, const char *name, int x0, int y0, int x1, int y1, unsigned ms, unsigned rest_ms)
++{
++	struct sweet_fb_tally a = sweet_fb_tally, b;
++	int mode = sweet_fast_mode;
++
++	sweet_fb_finger = mach_absolute_time();
++	replay_swipe(x0, y0, x1, y1, ms, rest_ms);
++	b = sweet_fb_tally;
++	if (b.shown == a.shown) {
++		b.first = b.still = 0;
++	}
++	printf("SWEET REPLAY: round %d %s, fastcore %d: first picture after %llu ms, %llu pictures, still for %llu ms at the most, "
++	    "missed: swap late %llu, GPU late %llu, other %llu (0215)\n", round, name, mode, touch_ms(b.first), b.shown - a.shown,
++	    touch_ms(b.still), b.swap - a.swap, b.gpu - a.gpu, b.other - a.other);
++	if (mode >= 0 && mode < 3) {
++		replay_sum[mode].gestures++;
++		replay_sum[mode].shown += b.shown - a.shown;
++		replay_sum[mode].swap += b.swap - a.swap;
++		replay_sum[mode].gpu += b.gpu - a.gpu;
++		replay_sum[mode].other += b.other - a.other;
++		replay_sum[mode].first += b.first;
++		replay_sum[mode].still += b.still;
++		if (b.still > replay_sum[mode].longest) {
++			replay_sum[mode].longest = b.still;
++		}
++	}
++}
++
+ static void
+ touch_replay(int rounds)
+ {
+ 	uint64_t t0 = touch_us_now();
++	int mode = sweet_fast_mode;
++
+ 	printf("SWEET TOUCH: replay start, %d rounds, at %llu us\n", rounds, t0);
++	bzero(replay_sum, sizeof(replay_sum));
+ 	replay_swipe(360, 1598, 360, 700, 200, 2500);          /* lock screen -> home (no passcode) */
+ 	for (int r = 0; r < rounds; r++) {
+-		replay_swipe(620, 820, 100, 820, 250, 1500);   /* next home page */
+-		replay_swipe(100, 820, 620, 820, 250, 1500);   /* back */
+-		replay_swipe(200, 2, 200, 1000, 300, 1800);    /* notification centre */
+-		replay_swipe(360, 1598, 360, 700, 200, 1800);  /* away again */
++		if (mode != 0) {
++			sweet_fast_mode = r % 3;                /* 0215 */
++		}
++		replay_measured(r, "next page", 620, 820, 100, 820, 250, 1500);
++		replay_measured(r, "page back", 100, 820, 620, 820, 250, 1500);
++		replay_measured(r, "notifications", 200, 2, 200, 1000, 300, 1800);
++		replay_measured(r, "away again", 360, 1598, 360, 700, 200, 1800);
++	}
++	sweet_fast_mode = mode;
++	for (int m = 0; m < 3; m++) {
++		uint64_t n = replay_sum[m].gestures;
++
++		if (n != 0) {
++			printf("SWEET REPLAY: fastcore %d: %llu gestures, first picture after %llu ms, %llu pictures, still for %llu ms "
++			    "(longest %llu), missed: swap late %llu, GPU late %llu, other %llu (0215)\n", m, n,
++			    touch_ms(replay_sum[m].first / n), replay_sum[m].shown, touch_ms(replay_sum[m].still / n),
++			    touch_ms(replay_sum[m].longest), replay_sum[m].swap, replay_sum[m].gpu, replay_sum[m].other);
++		}
+ 	}
+ 	uint64_t t1 = touch_us_now();
+ 	printf("SWEET TOUCH: replay end, %d rounds, from %llu to %llu us (%llu ms)\n", rounds, t0, t1, (t1 - t0) / 1000);
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index bbda7b0..fda4561 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -1136,6 +1136,55 @@ AppleCLCD::scanoutResync(void)
+ 	}
+ }
+ 
++/*
++ * 0215: what the finger sees, counted for the scripted gestures (sweet_touch.c reads and compares it) and said for the real
++ * ones: how long after the finger came down the first new picture was on the panel, and how long the picture stood still in
++ * the second after it. Round 81: a swipe from the home screen to the widgets, 0.4 s without a picture and the GPU idle.
++ */
++extern "C" {
++volatile uint64_t sweet_fb_finger;      /* sweet_touch.c: when a finger last came down (absolute time) */
++struct sweet_fb_tally {
++	uint64_t shown, swap, gpu, other;       /* pictures; refreshes missed (0208's three causes) */
++	uint64_t first, still;                  /* since sweet_fb_finger, absolute time */
++} sweet_fb_tally;
++}
++
++static void
++sweet_fb_finger_note(uint64_t before, uint64_t shown)
++{
++	static uint64_t finger;
++	static uint32_t said;
++	uint64_t f = sweet_fb_finger, ms, after;
++
++	if (f == 0 || shown <= f) {
++		return;
++	}
++	absolutetime_to_nanoseconds(shown - f, &after);
++	after /= NSEC_PER_MSEC;
++	if (f != finger) {
++		finger = f;
++		sweet_fb_tally.first = shown - f;
++		sweet_fb_tally.still = 0;
++		if (after >= 150 && after < 1500 && said < 100) {
++			said++;
++			IOLog("SWEET FB: first picture %llu ms after the finger came down (0215)\n", after);
++		}
++		return;
++	}
++	if (before <= f || after > 2000) {
++		return;
++	}
++	absolutetime_to_nanoseconds(shown - before, &ms);
++	ms /= NSEC_PER_MSEC;
++	if (ms < 1000 && shown - before > sweet_fb_tally.still) {
++		sweet_fb_tally.still = shown - before;
++	}
++	if (ms >= 100 && ms < 1000 && said < 100) {
++		said++;
++		IOLog("SWEET FB: the picture stood still for %llu ms, until %llu ms after the finger came down (0215)\n", ms, after);
++	}
++}
++
+ /*
+  * 0208 (presenter thread, a frame was shown): the refreshes since the frame before it. More than one within 6 of each
+  * other is a picture that stood still in a movement; whose fault: the swap came after the refresh missed, or the GPU ended
+@@ -1150,6 +1199,8 @@ AppleCLCD::cadence(uint64_t arrived, uint64_t drawn)
+ 	if (fPanelAbs == 0 || before == 0 || fDoneAt <= before) {
+ 		return;
+ 	}
++	sweet_fb_tally.shown++;                 /* 0215 */
++	sweet_fb_finger_note(before, fDoneAt);  /* 0215 */
+ 	k = (fDoneAt - before + fPanelAbs / 2) / fPanelAbs;
+ 	if (k == 0 || k > 6) {
+ 		return;
+@@ -1160,10 +1211,13 @@ AppleCLCD::cadence(uint64_t arrived, uint64_t drawn)
+ 
+ 		if (arrived > missed) {
+ 			fStatMissSwap += k - 1;
++			sweet_fb_tally.swap += k - 1;   /* 0215 */
+ 		} else if (drawn > missed) {
+ 			fStatMissGPU += k - 1;
++			sweet_fb_tally.gpu += k - 1;
+ 		} else {
+ 			fStatMissOther += k - 1;
++			sweet_fb_tally.other += k - 1;
+ 		}
+ 	}
+ }
+diff --git a/osfmk/kern/processor.c b/osfmk/kern/processor.c
+index aad9f3b..6355400 100644
+--- a/osfmk/kern/processor.c
++++ b/osfmk/kern/processor.c
+@@ -443,9 +443,32 @@ processor_state_update_idle(processor_t processor)
+ 	sched_update_pset_load_average(processor->processor_set, 0);
+ }
+ 
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++/*
++ * ios-sweet 0215: by the base priority, not the scheduled one: a main thread's scheduled priority sinks while it works
++ * (timeshare), and that is when it needs the fast core. 46-47 is user-interactive QoS, which daemons are not given (they are
++ * clamped to 37); 48-63 the window server's fixed priorities; 37 user-initiated.
++ */
++uint8_t sweet_core_class[MAX_SCHED_CPUS];
++
++uint8_t
++sweet_thread_class(thread_t thread)
++{
++	int pri = thread->base_pri;
++
++	if (pri > MAXPRI_USER) {
++		return SWEET_CLASS_KERNEL;
++	}
++	return pri >= BASEPRI_FOREGROUND - 1 ? SWEET_CLASS_UI : pri >= BASEPRI_USER_INITIATED ? SWEET_CLASS_WORK : SWEET_CLASS_REST;
++}
++#endif /* ARM64_BOARD_CONFIG_SWEET */
++
+ void
+ processor_state_update_from_thread(processor_t processor, thread_t thread, boolean_t pset_lock_held)
+ {
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	sweet_core_class[processor->cpu_id] = sweet_thread_class(thread);       /* 0215 */
++#endif /* ARM64_BOARD_CONFIG_SWEET */
+ 	processor->current_pri = thread->sched_pri;
+ 	processor->current_sfi_class = thread->sfi_class;
+ 	processor->current_recommended_pset_type = recommended_pset_type(thread);
+diff --git a/osfmk/kern/processor.h b/osfmk/kern/processor.h
+index c36449f..65853ef 100644
+--- a/osfmk/kern/processor.h
++++ b/osfmk/kern/processor.h
+@@ -414,6 +414,17 @@ decl_simple_lock_data(extern, processor_list_lock);
+  */
+ #define MAX_SCHED_CPUS          64
+ extern processor_t     __single processor_array[MAX_SCHED_CPUS];    /* array indexed by cpuid */
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++/* ios-sweet 0215: which threads are given the Cortex-A75s (osfmk/kern/sched_prim.c) */
++#define SWEET_CLASS_REST        0       /* below user-initiated: daemons, background work */
++#define SWEET_CLASS_WORK        1       /* user-initiated work */
++#define SWEET_CLASS_UI          2       /* the interface: main threads of what is on the screen, the window server's */
++#define SWEET_CLASS_KERNEL      3       /* kernel threads and real time: placed as before */
++extern int              sweet_fast_mode;        /* 0 as before, 1 the interface on the A75s, 2 work too on an idle one */
++extern uint8_t          sweet_core_class[MAX_SCHED_CPUS];       /* of the thread each CPU runs */
++extern uint8_t          sweet_thread_class(struct thread *thread);
++extern bool             sweet_fast_core_free(processor_t processor, struct thread *thread);
++#endif /* ARM64_BOARD_CONFIG_SWEET */
+ extern processor_set_t __single pset_array[MAX_PSETS];           /* array indexed by pset_id */
+ 
+ extern uint32_t                 processor_avail_count;
+diff --git a/osfmk/kern/sched_clutch.c b/osfmk/kern/sched_clutch.c
+index 3657d83..659564d 100644
+--- a/osfmk/kern/sched_clutch.c
++++ b/osfmk/kern/sched_clutch.c
+@@ -2944,7 +2944,10 @@ sched_clutch_processor_enqueue(
+ 	boolean_t       result;
+ 
+ 	thread->runq = processor;
+-	if (SCHED_CLUTCH_THREAD_ELIGIBLE(thread)) {
++	if ((thread->sched_flags & TH_SFLAG_SWEET_KEPT) != 0) {
++		/* ios-sweet 0215: chosen for this CPU because it is a fast one: into its own queue, which no other CPU looks at */
++		result = run_queue_enqueue(sched_clutch_bound_runq(processor), thread, options);
++	} else if (SCHED_CLUTCH_THREAD_ELIGIBLE(thread)) {
+ 		sched_clutch_root_t pset_clutch_root = sched_clutch_processor_root_clutch(processor);
+ 		result = sched_clutch_thread_insert(pset_clutch_root, thread, options);
+ 	} else {
+@@ -3083,7 +3086,9 @@ sched_clutch_processor_queue_remove(
+ 		 * Thread is on a run queue and we have a lock on
+ 		 * that run queue.
+ 		 */
+-		if (SCHED_CLUTCH_THREAD_ELIGIBLE(thread)) {
++		if ((thread->sched_flags & TH_SFLAG_SWEET_KEPT) != 0) {
++			run_queue_remove(sched_clutch_bound_runq(processor), thread);   /* ios-sweet 0215 */
++		} else if (SCHED_CLUTCH_THREAD_ELIGIBLE(thread)) {
+ 			sched_clutch_root_t pset_clutch_root = sched_clutch_processor_root_clutch(processor);
+ 			sched_clutch_thread_remove(pset_clutch_root, thread, mach_absolute_time(), SCHED_CLUTCH_BUCKET_OPTIONS_NONE);
+ 		} else {
+@@ -4087,6 +4092,13 @@ sched_edge_shared_rsrc_migrate_possible(thread_t thread, processor_set_t preferr
+ static bool
+ sched_edge_thread_avoid_processor(processor_t processor, thread_t thread)
+ {
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	extern bool sweet_fast_avoid(processor_t processor, thread_t thread);
++
++	if (sweet_fast_avoid(processor, thread)) {      /* 0215 */
++		return true;
++	}
++#endif /* ARM64_BOARD_CONFIG_SWEET */
+ 	processor_set_t preferred_pset = pset_array[sched_edge_thread_preferred_cluster(thread)];
+ 	if (thread_shared_rsrc_policy_get(thread, CLUSTER_SHARED_RSRC_TYPE_RR)) {
+ 		return sched_edge_shared_rsrc_migrate_possible(thread, preferred_pset, processor->processor_set);
+diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
+index 1d300ff..72eb0a4 100644
+--- a/osfmk/kern/sched_prim.c
++++ b/osfmk/kern/sched_prim.c
+@@ -457,6 +457,9 @@ sched_init(void)
+ 	strlcpy(sched_string, SCHED(sched_name), sizeof(sched_string));
+ 
+ 	cpu_quiescent_counter_init();
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	(void)PE_parse_boot_argn("sweetfast", &sweet_fast_mode, sizeof(sweet_fast_mode));       /* 0215 */
++#endif /* ARM64_BOARD_CONFIG_SWEET */
+ 
+ 	SCHED(init)();
+ 	SCHED(rt_init)(&pset0);
+@@ -3354,6 +3357,154 @@ thread_csw_callout(
+ 
+ 
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
++/*
++ * ios-sweet 0215: the interface on the fast cores. The MT6768 has six Cortex-A55s (CPUs 0-5) and two Cortex-A75s (6-7), and
++ * this kernel schedules them as one cluster of equals (0194: two clusters piled all the default work on the A75s, where the
++ * window server's display thread is bound, and that was worse). choose_processor() then gives a woken thread its last CPU if
++ * that is idle, else the idle CPU with the lowest number, which is always an A55. Rounds 81 and 82: with the scripted
++ * gestures running, CPUs 0 and 1 are the busiest, CPU 7 is 2-12 % busy, and SpringBoard's and the apps' main threads do their
++ * 10-400 ms bursts on cores two to three times slower than the idle one.
++ *
++ * Android's scheduler on this chip places by capacity (select_task_rq_fair, "energy aware"), Apple's Edge scheduler by the
++ * thread group's preferred cluster, set by CLPC, which is not here. This is the least that does it on one cluster:
++ * - a thread of the interface (SWEET_CLASS_UI, processor.c) goes to CPU 7 when that is idle or runs something of a lower
++ *   class and priority, else to CPU 6 when idle, else to an A55;
++ * - user-initiated work goes to CPU 7 only when that is idle (sweetfast=2);
++ * - the rest goes to an idle A55 even if it ran on an A75 last, and to an A75 only when no A55 is idle;
++ * - an interface thread that runs on an A55 while CPU 7 has room for it is moved at its next check (the quantum's end at the
++ *   latest, 10 ms): SCHED(thread_avoid_processor), as Edge does between its clusters.
++ * CPU 6 stays the display thread's (0170); bound threads, kernel threads and real time are placed as before.
++ *
++ * Choosing is not enough. The cores of a cluster share one run queue, and a core whose idle loop was woken by the interrupt
++ * that made the thread runnable looks there first (processor_idle(), processor_queue_empty) and takes it, long before the
++ * chosen core has had its signal; interrupts land on CPU 0. So a thread that goes to a fast core that can take it now is put
++ * in that core's own queue, the one for bound threads (TH_SFLAG_SWEET_KEPT, for this one time: written each time the thread
++ * is queued, under its lock), with a signal that is not deferred.
++ * Boot-arg sweetfast (default 2; 1 the interface only; 0 as before) and sysctl sweettouch.fastcore. "SWEET FAST" every 10 s:
++ * the CPU time of each class on each kind of core.
++ */
++#define SWEET_FAST_MAP          ((cpumap_t)0xc0)        /* CPUs 6 and 7 */
++#define SWEET_FAST_CPU          7
++#define SWEET_DISPLAY_CPU       6
++
++int sweet_fast_mode = 2;
++static _Atomic uint64_t sweet_fast_ran[SWEET_CLASS_KERNEL + 1][3];      /* class; on the A55s, on CPU 6, on CPU 7 */
++static _Atomic uint64_t sweet_fast_moved;
++
++/* pset locked: may CPU 7 run this interface thread now, instead of nothing or of something that matters less? */
++bool
++sweet_fast_core_free(processor_t processor, thread_t thread)
++{
++	processor_set_t pset = processor->processor_set;
++	processor_t fast = processor_array[SWEET_FAST_CPU];
++
++	if (fast == PROCESSOR_NULL || fast->processor_set != pset || !bit_test(pset->recommended_bitmask, SWEET_FAST_CPU)) {
++		return false;
++	}
++	if (fast->state == PROCESSOR_IDLE) {
++		return true;
++	}
++	return fast->state == PROCESSOR_RUNNING && !fast->current_is_bound &&
++	       !bit_test(pset->pending_AST_URGENT_cpu_mask | pset->pending_AST_PREEMPT_cpu_mask, SWEET_FAST_CPU) &&
++	       sweet_core_class[SWEET_FAST_CPU] < SWEET_CLASS_UI && fast->current_pri < thread->sched_pri;
++}
++
++/* processor_setrun(), thread and pset locked: is this thread kept for this CPU? Only for one that can run it at once. */
++static bool
++sweet_fast_kept(processor_t processor, thread_t thread)
++{
++	if (sweet_fast_mode == 0 || processor->cpu_id < SWEET_DISPLAY_CPU || thread->bound_processor != PROCESSOR_NULL) {
++		return false;
++	}
++	if (sweet_thread_class(thread) != SWEET_CLASS_UI) {
++		return false;   /* work of the lower class would have to wait here behind the interface: any core may take it */
++	}
++	return processor->state == PROCESSOR_IDLE ||
++	       (processor->cpu_id == SWEET_FAST_CPU && sweet_fast_core_free(processor, thread));
++}
++
++/* choose_processor(), pset locked: the CPU for this thread, or PROCESSOR_NULL for the usual choice */
++static processor_t
++sweet_fast_choose(processor_set_t pset, processor_t hint, thread_t thread)
++{
++	uint8_t class = sweet_thread_class(thread);
++	cpumap_t idle = pset->cpu_state_map[PROCESSOR_IDLE] & pset->primary_map & pset->recommended_bitmask;
++	cpumap_t slow = idle & ~SWEET_FAST_MAP;
++	processor_t fast = processor_array[SWEET_FAST_CPU];
++
++	if (class == SWEET_CLASS_KERNEL || thread->sched_pri >= BASEPRI_RTQUEUES || fast == PROCESSOR_NULL ||
++	    fast->processor_set != pset) {
++		return PROCESSOR_NULL;
++	}
++	if (class == SWEET_CLASS_UI) {
++		if (sweet_fast_core_free(fast, thread)) {
++			if (thread->reason & AST_REBALANCE) {
++				os_atomic_inc(&sweet_fast_moved, relaxed);      /* sweet_fast_avoid() took it off an A55 */
++			}
++			return fast;
++		}
++		if (bit_test(idle, SWEET_DISPLAY_CPU)) {
++			return processor_array[SWEET_DISPLAY_CPU];
++		}
++	} else if (class == SWEET_CLASS_WORK && sweet_fast_mode >= 2 && bit_test(idle, SWEET_FAST_CPU)) {
++		return fast;
++	}
++	if (slow == 0) {
++		return PROCESSOR_NULL;
++	}
++	if (hint != PROCESSOR_NULL && hint->processor_set == pset && bit_test(slow, hint->cpu_id)) {
++		return hint;
++	}
++	return processor_array[lsb_first(slow)];
++}
++
++/* thread_dispatch(): a thread leaves a CPU it had for "ran" */
++static inline void
++sweet_fast_note(int cpu, thread_t thread, int64_t ran)
++{
++	if (ran > 0) {
++		os_atomic_add(&sweet_fast_ran[sweet_thread_class(thread)][cpu < SWEET_DISPLAY_CPU ? 0 : cpu - SWEET_DISPLAY_CPU + 1],
++		    (uint64_t)ran, relaxed);
++	}
++}
++
++static uint64_t
++sweet_fast_ms(int class, int where)
++{
++	uint64_t ns;
++
++	absolutetime_to_nanoseconds(os_atomic_xchg(&sweet_fast_ran[class][where], 0, relaxed), &ns);
++	return ns / NSEC_PER_MSEC;
++}
++
++static void
++sweet_fast_say(void)
++{
++	uint64_t t[SWEET_CLASS_KERNEL + 1][3];
++
++	for (int c = 0; c <= SWEET_CLASS_KERNEL; c++) {
++		for (int w = 0; w < 3; w++) {
++			t[c][w] = sweet_fast_ms(c, w);
++		}
++	}
++	printf("SWEET FAST: ms on A55s/CPU 6/CPU 7: interface %llu/%llu/%llu, work %llu/%llu/%llu, rest %llu/%llu/%llu, kernel "
++	    "%llu/%llu/%llu; %llu moved to CPU 7 (sweetfast=%d, 0215)\n", t[2][0], t[2][1], t[2][2], t[1][0], t[1][1], t[1][2],
++	    t[0][0], t[0][1], t[0][2], t[3][0], t[3][1], t[3][2], os_atomic_xchg(&sweet_fast_moved, 0, relaxed), sweet_fast_mode);
++}
++
++/* sched_clutch.c, SCHED(thread_avoid_processor), pset locked: an interface thread on an A55 with room for it on CPU 7 */
++bool sweet_fast_avoid(processor_t processor, thread_t thread);
++
++bool
++sweet_fast_avoid(processor_t processor, thread_t thread)
++{
++	if (sweet_fast_mode == 0 || processor->cpu_id >= SWEET_DISPLAY_CPU || thread->bound_processor != PROCESSOR_NULL ||
++	    thread->sched_pri >= BASEPRI_RTQUEUES || sweet_thread_class(thread) != SWEET_CLASS_UI) {
++		return false;
++	}
++	return sweet_fast_core_free(processor, thread);
++}
++
+ /*
+  * ios-sweet 0194: how long the threads that 0170 binds to a CPU wait for it once they are runnable. 0170 binds the
+  * window server's display thread ("com.apple.coreanimation.display.primary") to CPU 6, and air3's kept big-stack thread
+@@ -3473,6 +3624,7 @@ sweet_wait_say(thread_call_param_t p0 __unused, thread_call_param_t p1 __unused)
+ 		    st.longest_pid, st.longest_tid, st.longest_pri, st.over1ms, st.over4ms, st.from_idle,
+ 		    sweet_wait_us(st.from_idle_waited));
+ 	}
++	sweet_fast_say();       /* 0215 */
+ 	sweet_wait_arm();
+ }
+ 
+@@ -3645,6 +3797,9 @@ thread_dispatch(
+ 			}
+ 
+ 			consumed = thread->quantum_remaining - remainder;
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++			sweet_fast_note(processor->cpu_id, thread, consumed);   /* 0215 */
++#endif /* ARM64_BOARD_CONFIG_SWEET */
+ 
+ 			if ((thread->reason & AST_LEDGER) == 0) {
+ 				/*
+@@ -5116,6 +5271,17 @@ processor_setrun(
+ 		 */
+ 		preempt |= AST_PREEMPT;
+ 	}
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	/* 0215: kept for this CPU, which is idle or runs something that matters less: it has to be told in every case */
++	bool sweet_kept = sweet_fast_kept(processor, thread);
++
++	if (sweet_kept) {
++		thread->sched_flags |= TH_SFLAG_SWEET_KEPT;
++		preempt |= AST_PREEMPT;
++	} else {
++		thread->sched_flags &= ~TH_SFLAG_SWEET_KEPT;
++	}
++#endif /* ARM64_BOARD_CONFIG_SWEET */
+ 
+ 	SCHED(processor_enqueue)(processor, thread, options);
+ 	sched_update_pset_load_average(pset, 0);
+@@ -5178,6 +5344,11 @@ processor_setrun(
+ 			}
+ 		} else {
+ 			sched_ipi_event_t event = (options & SCHED_REBALANCE) ? SCHED_IPI_EVENT_REBALANCE : SCHED_IPI_EVENT_PREEMPT;
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++			if (sweet_kept) {
++				event = SCHED_IPI_EVENT_BOUND_THR;      /* 0215: at once */
++			}
++#endif /* ARM64_BOARD_CONFIG_SWEET */
+ 			ipi_type = sched_ipi_action(processor, thread, event);
+ 		}
+ 	}
+@@ -5251,6 +5422,15 @@ choose_processor(
+ 		processor = processor->processor_primary;
+ 	}
+ 
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	if (sweet_fast_mode != 0 && pset->online_processor_count) {     /* 0215 */
++		processor_t sweet_processor = sweet_fast_choose(pset, processor, thread);
++		if (sweet_processor != PROCESSOR_NULL) {
++			return sweet_processor;
++		}
++	}
++#endif /* ARM64_BOARD_CONFIG_SWEET */
++
+ 	/*
+ 	 * Only consult platform layer if pset is active, which
+ 	 * it may not be in some cases when a multi-set system
+diff --git a/osfmk/kern/thread.h b/osfmk/kern/thread.h
+index 242233a..c65b182 100644
+--- a/osfmk/kern/thread.h
++++ b/osfmk/kern/thread.h
+@@ -471,6 +471,7 @@ struct thread {
+ #define TH_SFLAG_PROMOTE_REASON_MASK    (TH_SFLAG_RW_PROMOTED | TH_SFLAG_WAITQ_PROMOTED | TH_SFLAG_EXEC_PROMOTED | TH_SFLAG_FLOOR_PROMOTED)
+ 
+ #define TH_SFLAG_RT_DISALLOWED         0x100000         /* thread wants RT but may not have joined a work interval that allows it */
++#define TH_SFLAG_SWEET_KEPT            0x40000000       /* ios-sweet 0215: queued for one CPU only (its bound queue), this once */
+ #define TH_SFLAG_DEMOTED_MASK      (TH_SFLAG_THROTTLED | TH_SFLAG_FAILSAFE | TH_SFLAG_RT_DISALLOWED)     /* saved_mode contains previous sched_mode */
+ 
+ 	int16_t                 sched_pri;              /* scheduled (current) priority */
