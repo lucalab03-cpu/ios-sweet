@@ -48,6 +48,14 @@ on:
         description: "sweetsym input lines, ';'-separated (LABEL SLIDE ADDR...): shipped as /var/sweet/sym.in, named into /var/tmp/sweetair-sym.txt at boot"
         required: false
         default: ''
+      svcoff:
+        description: "round 83: /var/sweet/svc-disable, program names (comma-separated) whose launchd jobs sweetsvc turns off from the next boot; what is off already stays off"
+        required: false
+        default: ''
+      agentoff:
+        description: "round 83: labels (comma-separated) of the user's jobs (domain user/501) to turn off: launchd's disabled.501.plist, only if the phone has none"
+        required: false
+        default: ''
       sbar_run:
         description: "sbar run whose drop holds sweetsbar.dylib (air58: SpringBoard's frame rate requests; empty = none; the phone's sbar.args stays)"
         required: false
@@ -100,6 +108,8 @@ jobs:
           ALLOW: ${{ inputs.allow }}
           ROOTCMD: ${{ inputs.rootcmd }}
           SYMIN: ${{ inputs.symin }}
+          SVCOFF: ${{ inputs.svcoff }}
+          AGENTOFF: ${{ inputs.agentoff }}
         run: |
           set -e
           D=out/$NAME
@@ -172,6 +182,18 @@ jobs:
           # round 62: extra lines asked for by hand (e.g. "run /usr/local/bin/sweetgrow --grow", Luca's OK 20/12 10:15)
           if [ -n "$ROOTCMD" ]; then
             echo "$ROOTCMD" | tr ';' '\n' | sed 's/^ *//; s/ *$//' | grep -v '^$' >> "$D/var/sweet/root.cmd"
+          fi
+          # round 83: a lighter first minute. svc-disable is read by sweetsvc at every boot (tools/sweetsvc); the user's jobs
+          # are not in its reach: launchd keeps theirs in disabled.UID.plist beside disabled.plist (launchctl disable user/501/X)
+          if [ -n "$SVCOFF" ]; then
+            echo "$SVCOFF" | tr ',' '\n' | sed 's/^ *//; s/ *$//' | grep -v '^$' > "$D/var/sweet/svc-disable"
+            echo "svc-disable:"; cat "$D/var/sweet/svc-disable"
+          fi
+          if [ -n "$AGENTOFF" ]; then
+            echo "$AGENTOFF" | tr ',' '\n' | sed 's/^ *//; s/ *$//' | grep -v '^$' | python3 -c 'import plistlib, sys; plistlib.dump({l.strip(): True for l in sys.stdin}, sys.stdout.buffer)' > "$D/var/sweet/agents-off.plist"
+            cat "$D/var/sweet/agents-off.plist"
+            L=/private/var/db/com.apple.xpc.launchd
+            printf 'cp -n /var/sweet/agents-off.plist %s/disabled.501.plist\nls %s\n' "$L" "$L" >> "$D/var/sweet/root.cmd"
           fi
           # round 79: crash addresses named on the phone; a file of its own (round 78: root.cmd's "write" left it empty), and
           # an output name before "sweetshot-*" in the fetch
