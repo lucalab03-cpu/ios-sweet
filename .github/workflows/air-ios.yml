@@ -220,6 +220,15 @@ jobs:
           printf 'libsweet-air.dylib and libsweet-air-metal.dylib contain code of github.com/oosexgang/xnu-kernel-mtk-helio\nat %s (MIT, LICENSE-hakios-MIT.txt), edited by ios-sweet tools/air/patch-air.py.\n' "$HK_PIN" \
             > out/usr/local/share/sweet/air/NOTICE.txt
           find out -type f -exec ls -l {} \;
+      - name: Function names, for reading the phone's CPU samples (metal19's offsets)
+        run: |
+          # address and name of every function of the unstripped libraries, xz + base64, in this log: tools/air/names.py
+          for f in symbols/*.dylib; do
+            nm -n "$f" | awk '$2 ~ /^[tT]$/ { print $1, $3 }' > obj/names.txt
+            echo "NAMES-BEGIN $(basename "$f") $(wc -l < obj/names.txt)"
+            python3 -c 'import base64,lzma,sys; sys.stdout.write(base64.encodebytes(lzma.compress(open("obj/names.txt","rb").read(), preset=9)).decode())'
+            echo "NAMES-END"
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: air-ios

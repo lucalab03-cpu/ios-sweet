@@ -738,3 +738,17 @@ drawn wrong.
 - `tools/sweetqc` (built here, run by drop-metal's `rootcmd`): the phone's own QuartzCore and IOMobileFramebuffer as they are
   mapped, zlib + base64, in `/var/tmp/sweetair-qc-*`, once. To read when CoreAnimation draws a frame ahead. Its output is
   Apple's code: it stays on the phone and in the fetch, never in git or in an artifact.
+
+## air53 (2026-12-23): less CPU for a frame, in the shim
+
+Round 80's samples (display thread + sweet-air-display, 1980 while running): 11 % in kernel calls of the GPU client, 6 % in
+`drmIoctl` itself. Both in tools/panvk-ios/sweet-drm:
+
+- **WAIT_BO answered here** (with kernel 0212): ~26 a frame, 16 us each, all of them Mesa's buffer cache asking whether a
+  kept buffer is still the GPU's. The kernel's replies now carry each SUBMIT's chain number and the newest chain ended on
+  each slot, so the shim compares by itself. "air53: N more from the chains the kernel says are over" in
+  sweetdrm-time.log. With an older kernel everything is asked as before; `bo_idle=0` in the environment turns it off.
+- **The chain log written 64 KB at a time**: every SUBMIT's line was flushed, 24 write()s a frame. A hang's report asks for
+  the lines still in memory first (`sweet_drm_chain_flush`).
+- The build prints the libraries' function names into its log (xz + base64); `tools/air/names.py` puts them on metal19's
+  offsets, so the next fetch says which functions of Mesa and of the driver a frame's CPU time goes to.

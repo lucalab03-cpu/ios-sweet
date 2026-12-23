@@ -1,0 +1,72 @@
+Patch 0212 (2026-12-23): which job chains are over, told in the replies of SUBMIT and WAIT_BO.
+
+Round 80's samples of CoreAnimation's display thread and the thread that encodes for it: 11 % of a frame's CPU time in calls
+to the GPU client; sweetdrm-time.log: per frame ~24 SUBMITs (16.5 us each) and ~26 WAIT_BOs (16 us each). Those WAIT_BOs are
+Mesa's buffer cache asking whether a buffer it kept is still the GPU's, with no time to wait. Since 0157 the answer is a
+comparison: the newest chain that named the buffer, on each slot, against the newest that ended there (a slot runs its
+chains in order; queue_done sets `finished` to the chain's number, also after a reset).
+
+iokit/Kernel/arm/SweetMali.cpp: a program that asks (SUBMIT: bit 31 of `requirements`; WAIT_BO: a word in `pad`) and that
+keeps its own pages coherent (0151, mode 3: WAIT_BO has nothing else to do for it) gets its chain's fence and the newest
+ended chain of both slots with every SUBMIT, and those two with a WAIT_BO that found its buffer idle. The shim (sweet-drm,
+air53) then answers most WAIT_BOs without a kernel call. Nothing changes for a program that does not ask, and an older
+kernel leaves the words as they came, which the shim takes for "not told".
+
+diff --git a/iokit/Kernel/arm/SweetMali.cpp b/iokit/Kernel/arm/SweetMali.cpp
+index c6b2cd8..6c718be 100644
+--- a/iokit/Kernel/arm/SweetMali.cpp
++++ b/iokit/Kernel/arm/SweetMali.cpp
+@@ -98,6 +98,19 @@ struct sweet_panfrost_wait_bo {
+ 	uint32_t handle, pad;
+ 	int64_t timeout_ns;
+ };
++/*
++ * Patch 0212: which chains are over, told in the replies. A frame of the window server asks WAIT_BO ~26 times, 16 us each,
++ * whether a cached buffer is still the GPU's, and the answer is a comparison: the newest chain that named the buffer against
++ * the newest one that ended, on each slot (a slot runs its chains in order). A program that asks (this bit in SUBMIT's
++ * requirements, this word in WAIT_BO's pad) and keeps its own pages coherent (0151: nothing else to be done here) gets
++ *   SUBMIT:  requirements = SWEET_TOLD, jc = its chain's fence, in_syncs and bo_handles = the last ended on slots 0 and 1;
++ *   WAIT_BO: when the buffer is idle, pad = SWEET_TOLD, timeout_ns = those two, 32 bits each (slot 0 the low ones);
++ * and compares by itself. An older kernel leaves the words as they came, which says so.
++ */
++#define SWEET_TELL_SUBMIT       (1u << 31)
++#define SWEET_TELL_WAIT         0x54454c4cu
++#define SWEET_TOLD              0x544f4c44u
++#define SWEET_FENCE_SEQ         ((1ull << 62) - 1)      /* sweet_mali.c's FENCE_SEQ_MASK: above it, the slot */
+ struct sweet_panfrost_create_bo {
+ 	uint32_t size, flags, handle, pad;
+ 	uint64_t offset;
+@@ -1095,6 +1108,15 @@ SweetMaliUserClient::submit(struct sweet_panfrost_submit * request)
+ 			out->signalled = 0;
+ 			IOLockWakeup(gSweetMaliLock, &gSyncChanged, false);
+ 		}
++		if ((request->requirements & SWEET_TELL_SUBMIT) != 0 && fSelfCoherent && !fUnnamed) {   /* 0212 */
++			uint64_t over[2];
++
++			sweet_mali_finished(over);
++			request->jc = fence;
++			request->in_syncs = over[0] & SWEET_FENCE_SEQ;
++			request->bo_handles = over[1] & SWEET_FENCE_SEQ;
++			request->requirements = SWEET_TOLD;
++		}
+ 		return kIOReturnSuccess;
+ 	}
+ 	/* a client that did not ask for queued mode: its chain ends before the call returns, as it always did */
+@@ -1279,6 +1301,17 @@ SweetMaliUserClient::waitBO(struct sweet_panfrost_wait_bo * request)
+ 		}
+ 	}
+ 	invalidateImported();
++	if (request->pad == SWEET_TELL_WAIT && fSelfCoherent && !fUnnamed) {    /* 0212 */
++		uint64_t over[2];
++
++		sweet_mali_finished(over);
++		over[0] &= SWEET_FENCE_SEQ;
++		over[1] &= SWEET_FENCE_SEQ;
++		if ((over[0] | over[1]) < UINT32_MAX) {
++			request->timeout_ns = (int64_t)(over[0] | over[1] << 32);
++			request->pad = SWEET_TOLD;
++		}
++	}
+ 	return kIOReturnSuccess;
+ }
+ 

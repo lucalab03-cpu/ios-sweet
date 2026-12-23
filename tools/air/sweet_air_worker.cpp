@@ -791,6 +791,11 @@ write_hang(const std::string &text)
 	}
 	fputs(text.c_str(), out);
 
+	/* air53: the shim writes its lines 64 KB at a time: the ones it still has first */
+	if (void (*flush)(void) = (void (*)(void))dlsym(rwm_air()->handle, "sweet_drm_chain_flush"); flush != nullptr) {
+		flush();
+	}
+
 	FILE *in = fopen(chains_log, "r");
 
 	if (in != nullptr) {

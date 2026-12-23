@@ -67,6 +67,37 @@ static int chain_watch;
 static unsigned long chain_draws, chain_draws_logged;
 
 /*
+ * air53: a line a SUBMIT, but written to the file 64 KB at a time. Until now every line was flushed: 24 write()s a frame on
+ * the thread that builds it, 6 % of the frame's CPU time in round 80's samples. A hang's report asks for the lines still
+ * here first (sweet_drm_chain_flush); a program that dies takes its last second of them along.
+ */
+#define CHAIN_BUFFER            (64u << 10)
+static FILE *chain_file;
+static pthread_mutex_t chain_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static FILE *
+chain_open(const char *name, const char *mode)
+{
+	FILE *f = fopen(name, mode);
+
+	if (f != NULL) {
+		(void)setvbuf(f, NULL, _IOFBF, CHAIN_BUFFER);
+	}
+	return f;
+}
+
+__attribute__((visibility("default"))) void sweet_drm_chain_flush(void);
+__attribute__((visibility("default"))) void
+sweet_drm_chain_flush(void)
+{
+	pthread_mutex_lock(&chain_lock);
+	if (chain_file != NULL) {
+		fflush(chain_file);
+	}
+	pthread_mutex_unlock(&chain_lock);
+}
+
+/*
  * fix34: the jc lines on the kernel's clock (mach_absolute_time in us: 0174 writes its slow chains on it, and libsweet-gl's
  * tl lines use it too; fix33's time_us() is CLOCK_MONOTONIC, which runs on while the phone sleeps: 100338 s apart), and
  * in CHAIN_PARTS files of CHAIN_PART_BYTES each, because the fetch keeps the last 1 MB of a file and fix33's single
@@ -639,10 +670,97 @@ bo_cache(void)
 	return bo_cache_on;
 }
 
+/*
+ * air53 (2026-12-23, kernel 0212): "is this buffer still the GPU's?" answered here. fix44 answers it for buffers that were
+ * never sent to the GPU; Mesa 25's cache does not ask about those, so on air fix44 answered none: 26 WAIT_BOs a frame, 16
+ * us each (round 80). The kernel's own answer is a comparison -- the newest chain on each slot that named the buffer
+ * against the newest that ended there, a slot runs its chains in order -- and 0212 puts both numbers into the replies:
+ * every SUBMIT's, and a WAIT_BO's that found its buffer idle. SUBMITs go to the kernel one at a time, so that a buffer's
+ * newest chain here is the kernel's. Only buffers made here and named by their SUBMITs; anything not known (an older
+ * kernel, a failed SUBMIT, an imported buffer) is asked as before. bo_idle=0 in the environment turns this off too.
+ */
+#define TELL_SUBMIT     (1u << 31)              /* in SUBMIT's requirements: 0212's SWEET_TELL_SUBMIT */
+#define TELL_WAIT       0x54454c4cu             /* in WAIT_BO's pad */
+#define TOLD            0x544f4c44u             /* the kernel's answer, in the same places */
+#define CHAIN_SEQ       ((1ull << 62) - 1)      /* of a fence: the chain's number on its slot */
+#define CHAIN_UNKNOWN   UINT32_MAX
+static pthread_mutex_t submit_lock = PTHREAD_MUTEX_INITIALIZER;
+static _Atomic uint32_t bo_chain[2][BO_TABLE];  /* by slot, the newest chain that names it; 0 none */
+static _Atomic uint32_t chains_over[2];         /* by slot, the newest chain known to have ended */
+static _Atomic bool bo_unnamed;                 /* a SUBMIT listed nothing: any chain may use any buffer */
+static _Atomic unsigned long bo_told;           /* answered from the kernel's numbers */
+
+static void
+chain_over(unsigned slot, uint64_t seq)
+{
+	uint32_t known = atomic_load(&chains_over[slot]);
+
+	while (seq < CHAIN_UNKNOWN && seq > known &&
+	    !atomic_compare_exchange_weak(&chains_over[slot], &known, (uint32_t)seq)) {
+	}
+}
+
+static bool
+bo_over(uint32_t handle)
+{
+	return handle < BO_TABLE && atomic_load(&bo_own[handle]) && !atomic_load(&bo_unnamed) &&
+	    atomic_load(&bo_chain[0][handle]) <= atomic_load(&chains_over[0]) &&
+	    atomic_load(&bo_chain[1][handle]) <= atomic_load(&chains_over[1]);
+}
+
+static int call_raw(unsigned number, void *data, size_t size);
+
+/* PANFROST_SUBMIT to the kernel; nothing of the reply goes back to Mesa (Linux writes nothing back either) */
+static int
+submit_told(const void *data, size_t size)
+{
+	struct {
+		uint64_t jc, in_syncs;
+		uint32_t in_sync_count, out_sync;
+		uint64_t bo_handles;
+		uint32_t bo_handle_count, requirements;
+		uint32_t jm_ctx_handle, pad;
+	} k = { 0 };
+	int error;
+
+	if (size < 40 || size > sizeof(k)) {
+		return EINVAL;                          /* not the struct this file knows */
+	}
+	memcpy(&k, data, size);
+
+	const uint32_t *list = (const uint32_t *)(uintptr_t)k.bo_handles, count = list != NULL ? k.bo_handle_count : 0;
+	const unsigned slot = (k.requirements & 1) != 0 ? 0 : 1;        /* PANFROST_JD_REQ_FS: the fragment slot */
+
+	if (count == 0) {
+		atomic_store(&bo_unnamed, true);
+	}
+	k.requirements |= TELL_SUBMIT;
+	pthread_mutex_lock(&submit_lock);
+	for (uint32_t i = 0; i < count; i++) {
+		if (list[i] < BO_TABLE) {
+			atomic_store(&bo_chain[slot][list[i]], CHAIN_UNKNOWN);
+		}
+	}
+	error = call_raw(PANFROST_SUBMIT_NR, &k, size);
+	if (error == 0 && k.requirements == TOLD && (k.jc & CHAIN_SEQ) < CHAIN_UNKNOWN) {
+		for (uint32_t i = 0; i < count; i++) {
+			if (list[i] < BO_TABLE) {
+				atomic_store(&bo_chain[slot][list[i]], (uint32_t)(k.jc & CHAIN_SEQ));
+			}
+		}
+		chain_over(0, k.in_syncs);
+		chain_over(1, k.bo_handles);
+	}
+	pthread_mutex_unlock(&submit_lock);
+	return error;
+}
+
 static void
 bo_made(uint32_t handle, bool own)
 {
 	if (handle < BO_TABLE) {
+		atomic_store(&bo_chain[0][handle], 0);
+		atomic_store(&bo_chain[1][handle], 0);
 		atomic_store(&bo_last_submit[handle], 0);
 		atomic_store(&bo_idle_upto[handle], 0);
 		atomic_store(&bo_own[handle], own);
@@ -685,8 +803,8 @@ time_report(uint64_t now)
 		return;
 	}
 	fprintf(f, "=== kernel calls in %llu ms (pid %d)\n", (unsigned long long)(now - time_last_us) / 1000, getpid());
-	fprintf(f, "fix44: WAIT_BO answered here %lu, asked of the kernel %lu (since the start)\n",
-	    atomic_load(&bo_answered), atomic_load(&bo_asked));
+	fprintf(f, "fix44: WAIT_BO answered here %lu, asked of the kernel %lu (since the start); air53: %lu more from the "
+	    "chains the kernel says are over\n", atomic_load(&bo_answered), atomic_load(&bo_asked), atomic_load(&bo_told));
 	if (atomic_load(&close_later_n) != 0 || atomic_load(&close_now_n) != 0) {
 		fprintf(f, "air28: GEM_CLOSE on the closer's thread %lu (kernel %llu us, longest %llu us, at most %lu queued), "
 		    "on the caller's %lu (since the start)\n", atomic_load(&close_later_n), atomic_load(&close_us),
@@ -744,7 +862,7 @@ call(unsigned number, void *data, size_t size)
 	if (number == 0x09 && bo_cache() && size >= 4) {
 		bo_made(*(const uint32_t *)data, false);
 	}
-	error = call_raw(number, data, size);
+	error = number == PANFROST_SUBMIT_NR && bo_cache() ? submit_told(data, size) : call_raw(number, data, size);
 	if (number == PANFROST_SUBMIT_NR && bo_cache()) {
 		atomic_fetch_sub(&bo_submits_in_flight, 1);
 	}
@@ -1572,7 +1690,6 @@ drmIoctl(int fd, unsigned long request, void *arg)
 	}
 	if (number == PANFROST_SUBMIT_NR && chain_tag[0] != 0) {
 		/* fix26: while libsweet-gl traces, which framebuffer each chain draws into (kernel 0172 names the slow ones) */
-		static FILE *chains;
 		static unsigned part;
 		static int full;
 		uint64_t jc;
@@ -1581,22 +1698,23 @@ drmIoctl(int fd, unsigned long request, void *arg)
 
 		memcpy(&jc, arg, sizeof(jc));
 		memcpy(&req, (const uint8_t *)arg + 36, sizeof(req));
-		if (chains == NULL && !full) {
-			chains = fopen("/var/tmp/sweetdrm-chains.log", "a");
+		pthread_mutex_lock(&chain_lock);
+		if (chain_file == NULL && !full) {
+			chain_file = chain_open("/var/tmp/sweetdrm-chains.log", "a");
 		}
-		if (chains != NULL && chain_watch && ftell(chains) >= (long)CHAIN_PART_BYTES) {
+		if (chain_file != NULL && chain_watch && ftell(chain_file) >= (long)CHAIN_PART_BYTES) {
 			char name[64];
 
-			fclose(chains);
-			chains = NULL;
+			fclose(chain_file);
+			chain_file = NULL;
 			if (part + 1 < CHAIN_PARTS) {
 				part++;
 				chain_part_name(name, sizeof(name), part);
-				chains = fopen(name, "w");
+				chain_file = chain_open(name, "w");
 			}
-			full = chains == NULL;
+			full = chain_file == NULL;
 		}
-		if (chains != NULL) {
+		if (chain_file != NULL) {
 			if (chain_watch) {
 				/* fix46: and the GL call that sent it (libsweet-gl's sweet_gl_call_name, when it has one) */
 				static const char *(*call_name)(void);
@@ -1607,15 +1725,15 @@ drmIoctl(int fd, unsigned long request, void *arg)
 					call_name = (const char *(*)(void))dlsym(RTLD_DEFAULT, "sweet_gl_call_name");
 				}
 				first = chain_draws >= chain_draws_logged ? chain_draws_logged + 1 : chain_draws;
-				fprintf(chains, "jc %#llx %llu us %s draws %lu..%lu %s by %s\n", (unsigned long long)jc,
+				fprintf(chain_file, "jc %#llx %llu us %s draws %lu..%lu %s by %s\n", (unsigned long long)jc,
 				    (unsigned long long)chain_us(), (req & 1) ? "fragment" : "vertex/tiler", first, chain_draws,
 				    chain_tag, call_name != NULL ? call_name() : "-");
 			} else {
-				fprintf(chains, "jc %#llx %s %s\n", (unsigned long long)jc,
+				fprintf(chain_file, "jc %#llx %s %s\n", (unsigned long long)jc,
 				    (req & 1) ? "fragment" : "vertex/tiler", chain_tag);
 			}
-			fflush(chains);
 		}
+		pthread_mutex_unlock(&chain_lock);
 		chain_draws_logged = chain_draws;
 	}
 	if (gl_self_coherent && number == PANFROST_SUBMIT_NR) {
@@ -1645,6 +1763,10 @@ drmIoctl(int fd, unsigned long request, void *arg)
 				atomic_fetch_add_explicit(&bo_answered, 1, memory_order_relaxed);
 				return 0;       /* fix44 */
 			}
+			if (bo_over(w->handle)) {
+				atomic_fetch_add_explicit(&bo_told, 1, memory_order_relaxed);
+				return 0;       /* air53 */
+			}
 			atomic_fetch_add_explicit(&bo_asked, 1, memory_order_relaxed);
 			in_flight_before = atomic_load(&bo_submits_in_flight);
 			seq_before = atomic_load(&bo_submit_seq);
@@ -1652,7 +1774,12 @@ drmIoctl(int fd, unsigned long request, void *arg)
 		for (;;) {
 			k = *w;
 			k.timeout_ns = time_left(deadline);
+			k.pad = bo_cache() ? TELL_WAIT : 0;
 			error = call(number, &k, sizeof(k));
+			if (error == 0 && k.pad == TOLD) {      /* air53 */
+				chain_over(0, (uint32_t)k.timeout_ns);
+				chain_over(1, (uint64_t)k.timeout_ns >> 32);
+			}
 			if (error != ETIMEDOUT || deadline == INT64_MAX || now_ns() >= (uint64_t)(deadline > 0 ? deadline : 0)) {
 				break;
 			}
