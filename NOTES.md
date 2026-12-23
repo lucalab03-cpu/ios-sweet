@@ -5810,6 +5810,10 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   alone it says what the signature holds, what TCC answers and which of TCC's questions the program itself asks; its question about its own Photos
   permission is answered yes. If it asks through another library the answer has no effect in this round, and the log tells which.
   Tried off the phone with a made-up TCC and program. READ: `grep -a sweetexc:`.
+- 23:20: **round 87 = payload-metal46-750sb unchanged + drop-air67** = drop-metal 51451197441 (zip 37645e89..., 12,787,581 bytes): air-linux
+  run 51450683053 (dbcda91; library 9f42879e..., 15,311,936 bytes, the one built here first; `keep`'s zeroes are out of the file), sbar
+  51450682980 with sweetexc v2 (c85a05e9..., as here), metal2 51067833106, abtest, svcoff and symin as drop-air66. Never booted. Back:
+  drop-air66. To read: "air67" and "air65" lines of sweetair.log, "sweetexc:" in the log area; 760x1680 passes in sweetdrm-chains.log.
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
 - 11:15: **CPU time of a frame** (round 80, 1980 samples of the two threads that make it): QuartzCore half; ours 44 %, of which
