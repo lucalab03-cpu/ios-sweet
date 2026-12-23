@@ -17,9 +17,7 @@ on:
         default: macos-15
   push:
     paths:
-      - 'tools/air/**'
-      - '!tools/air/linux/**'
-      - '!tools/air/names.py'
+      # tools/air/**: air-linux.yml builds the library; when it says that the Metal side changed, this one is asked for by hand
       - 'tools/sweetdu/**'
       - 'tools/sweetgrow/**'
       - 'tools/sweetrecent/**'

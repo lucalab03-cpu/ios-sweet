@@ -5608,6 +5608,17 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   (moving) or 250 ms (still) of "nothing new", dated just after its last report; hid-multitouch.c does the same after 100 ms
   (MT_QUIRK_STICKY_FINGERS). Read: "lift never came" (how often), "it had not lifted" (the times are too short), "nothing
   new, in a gesture" (if the body still says where the finger is, its absence = lifted, and the wait can go).
+- 14:10: **Round 81's numbers** (payload-metal40-750sb + drop-air58; scripted gestures, against round 80's): missed refreshes per 1000
+  pictures 67 -> 33 for iOS late (0209, 0212 + air53), 44 -> 37 for the GPU late; on time 92.3 -> 94.9 %. Widgets page: the big pass
+  17-22 -> 6.7 ms (air54), the frame's GPU time ~5 ms, but its encoding 12-20 ms: sweet_air24_lines_as_quads is the first of our
+  functions in exactly those windows (tools/air/names.py) = the ring's lines, air55, not on the phone yet. A75s at 1990 MHz all the
+  boot (0213 not needed). 0210's frame info never got its times: the boot ended before 227 s + a phase; still unjudged.
+- What is left in the scripted gestures: the frame of 16 passes and ~105 draws, 16.3-17.2 ms of GPU, just over a refresh (16.7), in
+  every round of the script. By pass: the home screen 6.5-7, two to four re-entries of 1.3-1.9 each, the scaling to the panel 1.3.
+  **air56**: that scaling pass read back the picture it covers (4.6 MB, DontCare taken as Load). Round 82 also tries air44 again
+  (`fbafbc`): round 73 measured -6 % GPU time and no fewer late frames, but then iOS's own delays hid it; 6 % of 16.8 is 1 ms.
+- **No Mac for the driver any more**: air-linux.yml / tools/air/linux (README "Built on Linux"): 2 min 20 s, same exports and same
+  imports as the Mac's library. Every air-ios run asked for since noon was dropped in GitHub's queue. The kernel still needs one.
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
 - 11:15: **CPU time of a frame** (round 80, 1980 samples of the two threads that make it): QuartzCore half; ours 44 %, of which

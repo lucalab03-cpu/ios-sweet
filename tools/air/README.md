@@ -780,6 +780,13 @@ second copy into the upload buffer. Spans as CoreAnimation makes them (no indice
 matrix without rotation, level lines) are now written straight into the upload buffer, with the half pixel worked out once:
 the same six vertices in the same order. Anything else takes the old road.
 
+## air56 (2026-12-23): the scaling pass no longer loads the old picture
+
+Every frame ends with one triangle that scales CoreAnimation's 750x1670 to the panel's 720x1604 (SweetMTLDriver's airhook). It asks
+MTLLoadActionDontCare, but air18 takes DontCare as a clear only for attachments after the first, so the target's old picture,
+4.6 MB of linear memory, was read back into the tiles and drawn over: round 81's tag is "rtLpw", 1.2-1.5 ms. Now the pass begins
+with a clear ("rtLcw"). "air56:" says so once; air.args `air_noload=0`: as before. To read: the time of the "720x1604" chains.
+
 ## Built on Linux (2026-12-23)
 
 `tools/air/linux/build.sh` compiles libsweet-air.dylib with clang and lld 18, no Mac and nothing of Apple's SDK: libc, libc++ headers

@@ -2703,6 +2703,63 @@ panfrost_batch_init(struct panfrost_context *ctx,
     print("patch-air mesa: air54 in (triangles sorted into bins of 32 and 2048 pixels, as Mesa 25.2 for two levels)")
 
 
+def air56_mesa(tree):
+    """air56 (2026-12-23): the pass that scales the frame for the panel no longer loads the picture it is about to cover. Round 81's
+    chain tags: that pass, one triangle over the whole 720x1604 target, every frame, is "rtLpw": p = the target's old picture read
+    back into the tiles, 4.6 MB from linear memory, 1.2-1.5 ms in all. SweetMTLDriver asks MTLLoadActionDontCare; air18 takes DontCare
+    as a clear for attachments after the first only (CoreAnimation's), so the first was loaded. Here a pass that is certainly that
+    one -- one colour target of the panel's size, no depth, three vertices, the presented-size frame sampled -- begins with a clear,
+    which costs nothing on a tiler and is wholly drawn over. Tag "rtLcw" then. air.args "air_noload=0": as before."""
+    am = os.path.join(tree, 'src/compiler/air/air_metal.c')
+    sub_once(am, """/* rwa_render_draw, before its framebuffer: the shadow pass names the frames to move; a draw into one moves it */
+""", """/* ios-sweet air56: the pass that scales the presented frame into a target of the panel's size (SweetMTLDriver's airhook): it draws
+ * all of its target, so what that held is not wanted */
+static bool
+sweet_air56_scaling(const struct rwa_draw *draw)
+{
+   static int on = -1;
+   static uint32_t dims[4];   /* panel w, h, presented w, h */
+
+   if (draw->color_count != 1 || draw->color[0] == NULL || draw->depth != NULL || draw->clear_color != NULL ||
+       draw->sweet_clear_mask != 0 || draw->vertex_count != 3 || draw->index_buffer != NULL || draw->fragment.texture_count == 0 ||
+       draw->fragment.textures[0] == NULL)
+      return false;
+   if (on < 0) {
+      char text[1024] = "";
+      uint32_t v[8] = { 0 };
+      size_t n = sizeof(v);
+      FILE *f = fopen("/var/sweet/air.args", "r");
+
+      if (f != NULL) {
+         text[fread(text, 1, sizeof(text) - 1, f)] = '\0';
+         fclose(f);
+      }
+      const int v_on = sysctlbyname("sweetmali.fbshadow", v, &n, NULL, 0) == 0 && n >= sizeof(v) && v[0] != 0 && v[2] != 0 &&
+                       (v[0] != v[2] || v[1] != v[3]) && strstr(text, "air_noload=0") == NULL;
+      memcpy(dims, v, sizeof(dims));
+      sweet_air44_say("air56: the pass that scales %ux%u to %ux%u %s", v[2], v[3], v[0], v[1],
+                      v_on ? "begins without loading the old picture" : "loads the old picture, as before");
+      __atomic_store_n(&on, v_on, __ATOMIC_RELEASE);
+   }
+   const struct pipe_resource *to = draw->color[0]->res, *from = draw->fragment.textures[0]->res;
+
+   return on && sweet_air44_big_bgra(to) && to->width0 == dims[0] && to->height0 == dims[1] && from != NULL &&
+          from->width0 == dims[2] && from->height0 == dims[3];
+}
+
+/* rwa_render_draw, before its framebuffer: the shadow pass names the frames to move; a draw into one moves it */
+""")
+    sub_once(am, """      /* An aspect is cleared only if the attachment has it: clearing the stencil of a
+""", """      if (sweet_air56_scaling(draw)) {   /* ios-sweet air56 */
+         static const union pipe_color_union none;
+
+         pipe->clear(pipe, PIPE_CLEAR_COLOR0, NULL, &none, 0.0, 0);
+      }
+      /* An aspect is cleared only if the attachment has it: clearing the stencil of a
+""")
+    print("patch-air mesa: air56 in (the pass that scales the frame for the panel does not load the old picture)")
+
+
 def air50_mesa(tree):
     """air50 (2026-12-20): the draws around a destination-out draw, for the battery's double bolt (Luca 19/12: a second,
     bigger all-white bolt right of the battery; still in round 75's shots). The charging bolt's knock-out is drawn with
@@ -4466,6 +4523,7 @@ panfrost_emit_frag_shader_meta(struct panfrost_batch *batch)
     air50_mesa(tree)
     air51_mesa(tree)
     air54_mesa(tree)
+    air56_mesa(tree)
     print("patch-air mesa: ok")
 
 
