@@ -5566,6 +5566,10 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   clock firmware, which Android leaves running on the SSPM: its steps, voltages, limits and its log of changes in the memory it
   shares with cpufreq (0x00110c00). It set 849 MHz when Android let go and knows nothing of 0193; a new entry in its log near a
   drop would name it. Source: MediaTek's cpufreq_v2 for the MT6768 (plat_k68) in github.com/Badmaneers/kernel_realme_even-6.6.
+- 11:25: **0213**, on top of 0211: when the A75s are found slow, the keys thread runs 0193's steps again (same checks: PLL at /2
+  and 700-1300 MHz, sane voltages, each read back; at most 8 times a boot, 2 s apart) and says the voltages of that moment. If it
+  is the PLL that went back to 849, the slow seconds end within half a second of the first touch, in this same round; if it is
+  anything else, nothing is touched and the line says what it found. sweetbigagain=0: only 0211's lines.
 - Boot-args: at most 607 characters, 593 used. sweetfb_fidelay=227 fits with sweetnull=AegirPoster (CollectionsPoster left out:
   its copies of stderr were for the wallpaper crashes of November and are read no more): 595.
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
@@ -5579,5 +5583,6 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   check before a Mac is free.
 - 11:20: GitHub has had no Mac free since 9:20 (queued jobs are dropped after ~15 minutes). `sweetsbar.dylib` no longer needs
   one: `tools/sweetsbar/linux/build.sh`, clang + ld64.lld 18, the headers above, CoreFoundation's few calls declared by hand,
-  the linker's stubs written from the object's own undefined symbols. arm64, minos 16.0, chained fixups, ad-hoc signature, the
-  same four load commands for libraries as Apple's build. sbar.yml runs on ubuntu-24.04 by default. Not booted yet.
+  the linker's stubs written from the object's own undefined symbols. arm64, minos 16.0, chained fixups, ad-hoc signature,
+  linked to CoreFoundation, libobjc and libSystem. sbar.yml runs on ubuntu-24.04 by default: run 51307545731 gives byte for byte
+  the library built here (64e8b6d3...). Not booted yet.
