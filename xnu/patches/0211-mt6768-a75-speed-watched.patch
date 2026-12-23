@@ -1,0 +1,208 @@
+Patch 0211 (2026-12-23): the A75s' real speed while the UI moves, and what a load past their caches costs. Says, changes
+nothing.
+
+Round 80, Luca's hands on the phone after two still minutes: for ~12 s every draw cost CoreAnimation's display thread
+(bound to CPU 6, 0170) 2.35 times its usual CPU time -- 39 + 38 us in the driver's two big parts against 16 + 16 -- and
+frames of 167 draws took 36-41 ms to encode. The thread hardly waited for its CPU (0194's lines), the GPU ran as fast as
+ever, the scenes were the usual ones, and then all was as before. 1999 MHz (0193) over the 849 Android leaves the A75s at
+is 2.355. Their PLL's register is read at start and after a minute only (0192).
+
+bsd/dev/sweet_mali.c, sweet_core_speed(), called at the start of the GPU client's calls (iokit/Kernel/arm/SweetMali.cpp) on
+CPUs 6 and 7, at most five times a second: 32000 dependent additions timed (one a cycle: the clock), then 128 dependent
+loads in 1 MB (cache and memory). ~30 us with interrupts off in two parts.
+- every 10 s: "SWEET CORE: A75s min/mean/max MHz ..., a load min/mean/max ns (0211)";
+- when the clock falls under 85 % of the best seen, and when it is back (at most 40 lines): "SWEET CORE: CPU 6 slow: at N
+  MHz ..., ARMPLL_L CON1 ..., CCIPLL CON1 ...": the PLL changed, or the core is held back past it.
+Boot-arg sweetcore=0: off.
+diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
+index 19f912b..ec7b331 100644
+--- a/bsd/dev/sweet_mali.c
++++ b/bsd/dev/sweet_mali.c
+@@ -39,6 +39,8 @@
+ #include <vm/vm_kern.h>
+ #include <arm/caches_internal.h>
+ #include <kern/locks.h>
++#include <kern/kalloc.h>
++#include <kern/cpu_number.h>
+ 
+ extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
+ extern kern_return_t thread_terminate(thread_t);
+@@ -3725,4 +3727,158 @@ static unsigned int sweet_fb_caps = 1;
+ SYSCTL_UINT(_sweetmali, OID_AUTO, fbcaps, CTLFLAG_RD | CTLFLAG_LOCKED, &sweet_fb_caps, 0,
+     "the display's own cache maintenance of what it shows (patch 0180)");
+ 
++/*
++ * Patch 0211: the A75s' speed as it is while the UI moves. Round 80 (Luca's hands on the phone after two still minutes):
++ * for ~12 s every draw cost the display thread (bound to CPU 6) 2.35 times its usual time, then all was as before; 2.35
++ * is 1999 MHz (0193) over 849, the clock Android leaves. The PLL is read at start and after a minute only. Called at the
++ * start of every GPU client call, before any lock; on CPUs 6 and 7 at most five times a second:
++ * - a chain of additions, one a cycle on this core, timed: the clock;
++ * - 128 loads, each naming the next one's line in 1 MB: what a load past the core's own caches costs.
++ * Interrupts are off for each (~16 and ~13 us). Every 10 s "SWEET CORE: ..." with the least, mean and most of both, and at
++ * once when the clock falls under 85 % of the best seen, or is back, with the PLLs' registers. Boot-arg sweetcore=0: off.
++ */
++#define CORE_ADDS               32000u          /* 16 us at 2 GHz */
++#define CORE_LINES              16384u          /* of 64 bytes */
++#define CORE_LOADS              128u
++#define CORE_APMIXED_PA         0x1000c000u
++
++static struct {
++	uint32_t *lines;                        /* word 0 of each line: the next line */
++	vm_offset_t apmixed;
++	uint32_t at, busy, n, said;
++	uint32_t mhz_min, mhz_max, ns_min, ns_max, best;
++	uint64_t mhz_sum, ns_sum, next, since, step, tens;
++	int on;                                 /* 0: not started, 1 on, -1 off */
++	bool slow;
++} core;
++
++static uint64_t
++core_adds_ns(void)
++{
++	uint64_t x = 0, n = CORE_ADDS / 16u, t0, t1, ns;
++	boolean_t intr = ml_set_interrupts_enabled(FALSE);
++
++	t0 = mach_absolute_time();
++	__asm__ volatile(
++	    "isb\n"
++	    "1:\n"
++	    ".rept 16\n"
++	    "add %0, %0, #1\n"
++	    ".endr\n"
++	    "subs %1, %1, #1\n"
++	    "b.ne 1b\n"
++	    "isb\n" : "+r"(x), "+r"(n) : : "cc");
++	t1 = mach_absolute_time();
++	(void)ml_set_interrupts_enabled(intr);
++	absolutetime_to_nanoseconds(t1 - t0, &ns);
++	return ns;
++}
++
++static uint64_t
++core_loads_ns(void)
++{
++	uint32_t at = core.at;
++	uint64_t t0, t1, ns;
++	boolean_t intr = ml_set_interrupts_enabled(FALSE);
++
++	t0 = mach_absolute_time();
++	for (unsigned i = 0; i < CORE_LOADS; i++) {
++		at = *(volatile uint32_t *)&core.lines[at * 16u];
++	}
++	core.at = at;
++	t1 = mach_absolute_time();
++	(void)ml_set_interrupts_enabled(intr);
++	absolutetime_to_nanoseconds(t1 - t0, &ns);
++	return ns;
++}
++
++static unsigned
++core_pll_mhz(uint32_t con1)
++{
++	return (unsigned)((((26ull * (con1 & 0x3fffffu)) >> 14)) >> ((con1 >> 24) & 7u));
++}
++
++void
++sweet_core_speed(void)
++{
++	int cpu = cpu_number();
++	uint64_t now, ns, per;
++	uint32_t mhz;
++
++	if (cpu < 6 || core.on < 0) {
++		return;
++	}
++	now = mach_absolute_time();
++	if (now < core.next || !__sync_bool_compare_and_swap(&core.busy, 0, 1)) {
++		return;
++	}
++	if (core.on == 0) {
++		int on = 1;
++
++		(void)PE_parse_boot_argn("sweetcore", &on, sizeof(on));
++		core.lines = on ? (uint32_t *)kalloc_data(CORE_LINES * 64u, Z_WAITOK | Z_ZERO) : NULL;
++		core.apmixed = on ? ml_io_map(CORE_APMIXED_PA, 0x1000) : 0;
++		if (core.lines == NULL || core.apmixed == 0) {
++			printf("SWEET CORE: the A75s' speed not watched (0211)\n");
++			core.on = -1;
++			return;
++		}
++		for (uint32_t i = 0; i < CORE_LINES; i++) {
++			core.lines[i * 16u] = (6365u * i + 4051u) % CORE_LINES;  /* one ring through all of them */
++		}
++		clock_interval_to_absolutetime_interval(200, NSEC_PER_MSEC, &core.step);
++		clock_interval_to_absolutetime_interval(10, NSEC_PER_SEC, &core.tens);
++		core.since = now;
++		core.on = 1;
++	}
++	ns = core_adds_ns();
++	per = core_loads_ns() / CORE_LOADS;
++	if (ns != 0 && cpu_number() == cpu) {
++		mhz = (uint32_t)(CORE_ADDS * 1000ull / ns);
++		if (core.n == 0 || mhz < core.mhz_min) {
++			core.mhz_min = mhz;
++		}
++		if (core.n == 0 || mhz > core.mhz_max) {
++			core.mhz_max = mhz;
++		}
++		if (core.n == 0 || per < core.ns_min) {
++			core.ns_min = (uint32_t)per;
++		}
++		if (core.n == 0 || per > core.ns_max) {
++			core.ns_max = (uint32_t)per;
++		}
++		core.mhz_sum += mhz;
++		core.ns_sum += per;
++		core.n++;
++		if (mhz > core.best) {
++			core.best = mhz;
++		}
++		bool slow = mhz < core.best / 100u * 85u;
++		if (slow != core.slow) {
++			core.slow = slow;
++			if (core.said < 40) {
++				uint32_t big = *(volatile uint32_t *)(core.apmixed + 0x20c);
++				uint32_t bus = *(volatile uint32_t *)(core.apmixed + 0x22c);
++				uint64_t us;
++
++				core.said++;
++				absolutetime_to_nanoseconds(now, &us);
++				printf("SWEET CORE: CPU %d %s at %u MHz (best %u), %llu ns a load, at %llu us; ARMPLL_L CON1 %#x (%u "
++				    "MHz), CCIPLL CON1 %#x (%u MHz) (0211)\n", cpu, slow ? "slow:" : "back", mhz, core.best, per,
++				    us / 1000u, big, core_pll_mhz(big), bus, core_pll_mhz(bus));
++			}
++		}
++	}
++	if (now - core.since > core.tens && core.n != 0) {
++		printf("SWEET CORE: A75s %u/%llu/%u MHz (least/mean/most of %u), a load %u/%llu/%u ns (0211)\n", core.mhz_min,
++		    core.mhz_sum / core.n, core.mhz_max, core.n, core.ns_min, core.ns_sum / core.n, core.ns_max);
++		core.n = 0;
++		core.mhz_sum = core.ns_sum = 0;
++		core.since = now;
++	}
++	core.next = now + core.step;
++	__sync_synchronize();
++	core.busy = 0;
++}
++
+ #endif /* ARM64_BOARD_CONFIG_SWEET */
+diff --git a/iokit/Kernel/arm/SweetMali.cpp b/iokit/Kernel/arm/SweetMali.cpp
+index dabc41f..c6b2cd8 100644
+--- a/iokit/Kernel/arm/SweetMali.cpp
++++ b/iokit/Kernel/arm/SweetMali.cpp
+@@ -54,6 +54,7 @@ extern int sweet_mali_ahead_override;  /* patch 0179: sysctl sweetmali.ahead, -1
+ uint32_t sweet_mali_fence_status(uint64_t fence);
+ bool sweet_mali_fences_wait(const uint64_t * fences, uint32_t count, bool all, uint64_t deadline, uint32_t * first);
+ void sweet_mali_finished(uint64_t out[2]);
++void sweet_core_speed(void);            /* patch 0211 */
+ void SweetMaliStart(void);
+ void SweetAccelStart(void);
+ }
+@@ -1399,6 +1400,7 @@ SweetMaliUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments
+ 	if (!sweet_mali_ready()) {
+ 		return kIOReturnNotReady;
+ 	}
++	sweet_core_speed();             /* 0211 */
+ 	bzero(&r, sizeof(r));
+ 	memcpy(&r, args->structureInput, size);
+ 

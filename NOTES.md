@@ -5551,7 +5551,12 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   Scion-Project scion sb_fps; `fps=0` in /var/sweet/sbar.args = off; log /var/tmp/sweetair-fps.log).
 - Sources: Scion-Project/hackios-xnu-kernel PR 163 (frame info on the Galaxy S9, iOS 27: phase locked, 1.7 fps lost there) and
   PR 170 (SpringBoard's caps); apple-oss-distributions/xnu xnu-8796 (default locking).
-- **Round 81:** kernel with 0209 + 0210 (payload-metal40-750sb, sweetfb_fidelay so that the first half of the replay runs
+- **The slow first seconds after a still minute** (10-40 ms of encoding): not new pipelines or textures. For ~12 s from Luca's first
+  touch after two still minutes, each draw cost the display thread 2.35 times its usual CPU (state 39 / draw_vbo 38 us against
+  16 / 16; 24759 draws), with hardly any waiting for CPU 6, a normal GPU and 28-31 C; then normal again. 1999 / 849 MHz is 2.355:
+  the A75s seem to lose 0193's clock for a while. **0211** measures the core's real clock and load time in the GPU client's calls
+  and says the PLLs' registers when it drops. (The first windows after a start are slow too, but there the pipelines are made.)
+- **Round 81:** kernel with 0209 + 0210 + 0211 (payload-metal40-750sb, sweetfb_fidelay so that the first half of the replay runs
   without times and the second with them) + drop-air58 (sweetsbar's 60 fps). Read: "a wait for the GPU no longer holds up"
   (0209), air10/air52 (frames made before the one before was done: should rise), the mapping wait gone from the sampler, the
-  0208 cadence before and after "times sent from now on" (0210), sweetair-fps.log.
+  0208 cadence before and after "times sent from now on" (0210), sweetair-fps.log. "SWEET CORE" lines (0211).
