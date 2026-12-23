@@ -1,0 +1,89 @@
+name: xnu-linux
+# The kernel with patches newer than the last Mac build, compiled and linked on Linux (tools/xnu-linux/build.py), for when
+# GitHub has no Mac free. The source, the generated headers and all the other object files come from that Mac build
+# (tools/xnu-linux/base.env). The artifact is named xnu-kernel and holds kernel.development.sweet, as xnu.yml's.
+on:
+  push:
+    # (a workflow that is not on the default branch cannot be asked for by hand)
+    paths:
+      - 'tools/xnu-linux/**'
+      - '.github/workflows/xnu-linux.yml'
+permissions:
+  actions: read
+  contents: read
+concurrency:
+  group: xnu-linux-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: The Mac build, the compiler, the linker
+        run: |
+          set -e
+          grep -v '^#' tools/xnu-linux/base.env >> "$GITHUB_ENV"
+          set -a; . tools/xnu-linux/base.env; set +a
+          (
+            set -e
+            gh run download "$BASE_RUN" -n xnu-kernel -D base
+            gh run download "$BASE_RUN" -n xnu-buildtree -D tree
+            JOB=$(gh api "repos/$GH_REPO/actions/runs/$BASE_RUN/jobs" --jq '.jobs[0].id')
+            gh api "repos/$GH_REPO/actions/jobs/$JOB/logs" > base.log
+            wc -l base.log
+          ) > get1.log 2>&1 & A=$!
+          (
+            set -e
+            curl -fsSL "$SWIFT_URL" -o swift.tar.gz
+            curl -fsSL "$SWIFT_URL.sig" -o swift.tar.gz.sig
+            curl -fsSL https://swift.org/keys/all-keys.asc | gpg --import
+            gpg --verify swift.tar.gz.sig swift.tar.gz
+            mkdir -p swift
+            tar xzf swift.tar.gz -C swift --strip-components=1 --wildcards '*/usr/bin/clang*' '*/usr/lib/clang*'
+            swift/usr/bin/clang --version
+          ) > get2.log 2>&1 & B=$!
+          (
+            set -e
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq libblocksruntime-dev libssl-dev uuid-dev > /dev/null
+            git init -q cctools-port
+            git -C cctools-port fetch -q --depth 1 "$CCTOOLS_REPO" "$CCTOOLS_SHA"
+            git -C cctools-port checkout -q FETCH_HEAD
+            mkdir ld
+            cd ld
+            ../cctools-port/cctools/configure --target=aarch64-apple-darwin CC=clang CXX=clang++ > conf.log 2>&1 || { tail -20 conf.log; exit 1; }
+            make -j4 -C ld64 > make.log 2>&1 || { grep -n error make.log | head; exit 1; }
+            ./ld64/src/ld/ld -v 2>&1 | head -2
+          ) > get3.log 2>&1 & C=$!
+          ok=0; wait $A || ok=1; wait $B || ok=1; wait $C || ok=1
+          tail -n 15 get1.log get2.log get3.log
+          exit $ok
+      - name: Same paths as on the Mac
+        run: |
+          set -e
+          W=/Users/runner/work/ios-sweet/ios-sweet/dxb
+          sudo mkdir -p "$W" && sudo chown -R "$USER" /Users
+          tar xzf tree/buildtree.tgz -C "$W"
+          ls "$W" "$W/build/xnu.obj/DEVELOPMENT_ARM64_SWEET" | head -60
+          P=/Applications/Xcode_16.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX15.0.sdk/System/Library/Frameworks/Kernel.framework/Versions/A/PrivateHeaders
+          sudo mkdir -p "$P" && sudo ln -s "$W/sdk-kernel-platform/platform" "$P/platform" && ls "$P/platform" | head
+          sha256sum base/kernel.development.sweet
+          sha256sum base/kernel.development.sweet | grep -q "^$BASE_KERNEL_SHA256"
+          TAG=$(curl -fsSL "$LIBDISPATCH_RELEASE" | jq -r '.projects[] | select(.project=="libdispatch") | .tag')
+          git clone -q --depth 1 --branch "$TAG" https://github.com/apple-oss-distributions/libdispatch.git && echo "$TAG"
+      - name: Build
+        run: |
+          set -e
+          python3 -I tools/xnu-linux/build.py "$PWD/base" /Users/runner/work/ios-sweet/ios-sweet/dxb "$PWD/base.log" "$PWD/xnu/patches" \
+            "$BASE_LAST_PATCH" "$PWD/swift/usr/bin" "$PWD/ld/ld64/src/ld/ld" "$PWD/libdispatch" "$PWD/out" $(grep -v '^#' tools/xnu-linux/extra-files)
+          rm -rf out/work
+          (cd out && sha256sum kernel.* > SHA256SUMS && ls -la)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xnu-kernel
+          path: out/
+          if-no-files-found: error

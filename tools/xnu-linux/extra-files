@@ -1,0 +1,3 @@
+# files to compile besides the .c/.cpp a new patch changes, one a line; "headers-ok": the headers it changes matter to no others
+# 0215: processor.h and thread.h only gain a flag, four constants and declarations; no structure changes
+headers-ok
