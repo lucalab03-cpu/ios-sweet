@@ -1,0 +1,261 @@
+Patch 0217 (2026-12-23): where the GPU's time goes, by what is drawn into; and a log half as long.
+
+Round 83 (log-area84): the GPU works all the time for 45 s of the half hour, in stretches of 0.3 to 4 s, and there the frames are
+late whatever the processor does. The driver's submissions of the last minutes, laid on the GPU's own time line, show one of them:
+when the screen lights up a frame is 19 passes and 23 ms, 10.4 of them in a single chain. Which pass that is could not be told:
+"SWEET MALI: chain" lines ended after 6000, 10 minutes into 18, and the driver's own list keeps the last two minutes.
+
+- bsd/dev/sweet_mali.c: the size of a fragment chain's target, read from its job when it is queued (Mesa's genxml/v7.xml,
+  "Fragment Job Payload"), at the end of the "SWEET MALI: chain" lines, and up to 12000 of those a boot.
+- "SWEET MALI: drawn into (0217)": the six sizes that took the most of the GPU, chains, time and the longest.
+- "changes of the GPU's mappings": the driver making or dropping a buffer waits until the running chains end, and no new one
+  starts meanwhile; how often, and how long it waited.
+- The four lines after every 256 chains (half of a boot's log, up to ten times a second) once a second at the most; the DDR's
+  level only when it is another one, the temperature every 10 s.
+Nothing that is drawn, and nothing in how the GPU is used, changes. Payload: sweetmalislow=4000 (was 1000).
+diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
+index 48d9ccb..b5edbcc 100644
+--- a/bsd/dev/sweet_mali.c
++++ b/bsd/dev/sweet_mali.c
+@@ -41,6 +41,7 @@
+ #include <kern/locks.h>
+ #include <kern/kalloc.h>
+ #include <kern/cpu_number.h>
++#include <machine/atomic.h>
+ 
+ extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
+ extern kern_return_t thread_terminate(thread_t);
+@@ -1017,11 +1018,19 @@ as0_flush_all(void)
+  * After entries were added: the MMU forgets what it remembered. The address space is set up again from the top, with
+  * no job running (with the job queue: new jobs wait meanwhile, the running ones are let finish).
+  */
++static _Atomic uint64_t map_changes, map_waited, map_longest;       /* 0217 */
++
+ void
+ sweet_mali_mapped(void)
+ {
+ 	if (queue_on()) {
++		uint64_t waited = mach_absolute_time();
++
+ 		queue_hold_idle();
++		waited = mach_absolute_time() - waited;
++		os_atomic_inc(&map_changes, relaxed);
++		os_atomic_add(&map_waited, waited, relaxed);
++		os_atomic_max(&map_longest, waited, relaxed);
+ 		lck_mtx_lock(&mali_lock);
+ 		as0_flush_all();                /* 0183 */
+ 		as0_update(pt_top_phys, TRANSCFG_AARCH64_4K);
+@@ -1296,6 +1305,7 @@ struct queued_job {
+ 	uint64_t chain, seq, queued, started;
+ 	uint64_t deps[QUEUE_DEPS];
+ 	uint32_t ndeps;
++	uint32_t size;                         /* 0217: a fragment chain's target, width | height << 16 in pixels; 0: not known */
+ };
+ 
+ static struct queue_slot {
+@@ -1322,6 +1332,15 @@ static struct {
+ 	uint64_t idle[4], one[3], stamp;        /* 0178: see queue_account() */
+ 	uint32_t ddr_level[16], ddr_none;       /* 0197: DVFSRC's current level when each chain ended */
+ } qstats;
++/*
++ * 0217: the GPU's time by the size of what was drawn into. Round 83: when the screen lights up a frame takes 23 ms of the GPU,
++ * 10.4 of them in one chain, and nothing said which.
++ */
++#define QSIZES              24
++static struct {
++	uint32_t size, chains;
++	uint64_t busy, longest;
++} qsizes[QSIZES + 1];                           /* the last one: all the others */
+ static vm_offset_t dvfsrc;                      /* 0197 */
+ #define DVFSRC_LEVEL_REG    0x0dcu              /* MediaTek mtk-dvfsrc.c mt6768_regs */
+ 
+@@ -1411,6 +1430,39 @@ queue_on(void)
+ 	return queue_mode == 1;
+ }
+ 
++/*
++ * 0217: the target of a fragment chain, from its job (Mesa's genxml/v7.xml "Fragment Job Payload", 32 bytes into the job: the
++ * first and the last tile, column in bits 0-11 and row in 16-27, tiles of 16 pixels). The program writes its jobs past the
++ * caches, so this line of the kernel's own view is dropped first.
++ */
++static uint32_t
++chain_size(uint64_t chain)
++{
++	uint64_t entry;
++	vm_offset_t job;
++	uint32_t last;
++
++	if (pt_top == NULL || (chain & 63) != 0) {
++		return 0;
++	}
++	entry = pt_top[(chain >> 30) & 31];
++	if (!(entry & 1)) {
++		return 0;
++	}
++	entry = ((uint64_t *)phystokv(entry & PTE_ADDRESS))[(chain >> 21) & 511];
++	if (!(entry & 1)) {
++		return 0;
++	}
++	entry = ((uint64_t *)phystokv(entry & PTE_ADDRESS))[(chain >> 12) & 511];
++	if (!(entry & 1)) {
++		return 0;
++	}
++	job = (vm_offset_t)phystokv(entry & PTE_ADDRESS) + (vm_offset_t)(chain & 4095);
++	FlushPoC_DcacheRegion(job, 64);
++	last = *(volatile uint32_t *)(job + 36);
++	return (((last & 0xfff) + 1) << 4) | ((((last >> 16) & 0xfff) + 1) << 20);
++}
++
+ static inline uint64_t
+ fence_of(uint32_t slot, uint64_t seq)
+ {
+@@ -1446,6 +1498,49 @@ abs_to_us(uint64_t abs)
+ 	return ns / 1000;
+ }
+ 
++/* 0217, with queue_lock held: a fragment chain of this size took so long; and the line, which starts over */
++static void
++size_took(uint32_t size, uint64_t took)
++{
++	unsigned i;
++
++	for (i = 0; i < QSIZES && qsizes[i].chains != 0 && qsizes[i].size != size; i++) {
++	}
++	qsizes[i].size = size;
++	qsizes[i].chains++;
++	qsizes[i].busy += took;
++	qsizes[i].longest = MAX(qsizes[i].longest, took);
++}
++
++static void
++size_line(void)
++{
++	char text[200];
++	size_t at = 0;
++
++	text[0] = 0;
++	for (unsigned n = 0; n < 6; n++) {
++		unsigned best = 0;
++
++		for (unsigned i = 1; i <= QSIZES; i++) {
++			if (qsizes[i].busy > qsizes[best].busy) {
++				best = i;
++			}
++		}
++		if (abs_to_us(qsizes[best].busy) < 1000 || at >= sizeof(text)) {
++			break;
++		}
++		at += (size_t)snprintf(text + at, sizeof(text) - at, "%s%ux%u%s %ux %llu ms max %llu", n != 0 ? ", " : "",
++		    qsizes[best].size & 0xffff, qsizes[best].size >> 16, best == QSIZES ? " and others" : "", qsizes[best].chains,
++		    abs_to_us(qsizes[best].busy) / 1000, abs_to_us(qsizes[best].longest) / 1000);
++		qsizes[best].busy = 0;
++	}
++	bzero(qsizes, sizeof(qsizes));
++	if (at != 0) {
++		printf("SWEET MALI: drawn into (0217): %s\n", text);
++	}
++}
++
+ /*
+  * Patch 0178 (metal7, fetchult53): with fp16 the GPU worked only ~50 % of each 256-chain window although chains waited
+  * ~14 ms each in the queue: ~0.6 ms of idle GPU a chain, and the two slots never at once. Where that time goes, by the
+@@ -1539,6 +1634,7 @@ finish_job(uint32_t s, uint32_t status, uint64_t now)
+ 	 * since fix34), so the two join by time and not only by an address that is reused. fix33 showed why: the first 200
+ 	 * were all in the first minutes, the shim's log kept the last ones, and nothing joined. Threshold: boot-arg
+ 	 * sweetmalislow=US (default 12000); at most 20 lines a second and 6000 a boot, so the log ring keeps the rest.
++	 * 0217: 12000 a boot (round 83's ended after 10 minutes of 18), with the target's size.
+ 	 */
+ 	{
+ 		static uint32_t told, this_second;
+@@ -1551,7 +1647,7 @@ finish_job(uint32_t s, uint32_t status, uint64_t now)
+ 			(void)PE_parse_boot_argn("sweetmalislow", &arg, sizeof(arg));
+ 			slow_us = arg != 0 ? arg : 12000;
+ 		}
+-		if (took_us >= slow_us && told < 6000) {
++		if (took_us >= slow_us && told < 12000) {
+ 			if (abs_to_us(now - second_began) >= 1000000) {
+ 				second_began = now;
+ 				this_second = 0;
+@@ -1559,8 +1655,8 @@ finish_job(uint32_t s, uint32_t status, uint64_t now)
+ 			if (this_second < 20) {
+ 				this_second++;
+ 				told++;
+-				printf("SWEET MALI: chain %#llx on slot %u took %llu us, from %llu to %llu us\n", job->chain, s,
+-				    took_us, abs_to_us(job->started), abs_to_us(now));
++				printf("SWEET MALI: chain %#llx on slot %u took %llu us, from %llu to %llu us, %ux%u\n", job->chain, s,
++				    took_us, abs_to_us(job->started), abs_to_us(now), job->size & 0xffff, job->size >> 16);
+ 			}
+ 		}
+ 	}
+@@ -1585,14 +1681,24 @@ finish_job(uint32_t s, uint32_t status, uint64_t now)
+ 		}
+ 	}
+ 	qstats.busy[s] += took;
++	if (s == 0) {
++		size_took(job->size, took);     /* 0217 */
++	}
+ 	qstats.longest = MAX(qstats.longest, took);
+ 	qstats.last = now;
+ 	if (status != 0) {
+ 		qstats.faults++;
+ 	}
+-	if (qstats.chains == 256) {
+-		printf("SWEET MALI: 256 chains in %llu ms: GPU %llu ms (slot 0 %llu, slot 1 %llu), both slots at once %llu ms, "
+-		    "longest %llu ms, waiting in the queue %llu ms, %llu faults, %llu resets, %u MHz\n",
++	/* 0217: once a second at the most, not up to ten times (half of round 83's log); the DDR's level when it is another one,
++	 * the temperature every 10 s */
++	if (qstats.chains >= 256 && abs_to_us(now - qstats.first) >= 1000000) {
++		static uint32_t ddr_told;
++		static uint64_t therm_told;
++		uint64_t changes = os_atomic_xchg(&map_changes, 0, relaxed), waited = os_atomic_xchg(&map_waited, 0, relaxed),
++		    longest = os_atomic_xchg(&map_longest, 0, relaxed);
++
++		printf("SWEET MALI: %llu chains in %llu ms: GPU %llu ms (slot 0 %llu, slot 1 %llu), both slots at once %llu ms, "
++		    "longest %llu ms, waiting in the queue %llu ms, %llu faults, %llu resets, %u MHz\n", qstats.chains,
+ 		    abs_to_us(qstats.last - qstats.first) / 1000, abs_to_us(qstats.busy[0] + qstats.busy[1]) / 1000,
+ 		    abs_to_us(qstats.busy[0]) / 1000, abs_to_us(qstats.busy[1]) / 1000, abs_to_us(qstats.both) / 1000,
+ 		    abs_to_us(qstats.longest) / 1000, abs_to_us(qstats.waitQueue) / 1000, qstats.faults, qstats.resets,
+@@ -1600,6 +1706,7 @@ finish_job(uint32_t s, uint32_t status, uint64_t now)
+ 		if (dvfsrc != 0) {
+ 			char lv[160];
+ 			size_t at = 0;
++			uint32_t levels = qstats.ddr_none != 0 ? 1u << 16 : 0;
+ 
+ 			lv[0] = 0;
+ 			for (unsigned l = 0; l < 16 && at < sizeof(lv); l++) {
+@@ -1607,12 +1714,24 @@ finish_job(uint32_t s, uint32_t status, uint64_t now)
+ 					int n = snprintf(lv + at, sizeof(lv) - at, " L%u (dram opp %u):%u", l, ddr_dram_opp(l),
+ 					    qstats.ddr_level[l]);
+ 					at += n > 0 ? (size_t)n : 0;
++					levels |= 1u << l;
+ 				}
+ 			}
+-			printf("SWEET DDR: DVFSRC level as those chains ended:%s%s; none %u (0197)\n", lv,
+-			    at >= sizeof(lv) ? "..." : "", qstats.ddr_none);
++			if (levels != ddr_told) {
++				ddr_told = levels;
++				printf("SWEET DDR: DVFSRC level as those chains ended:%s%s; none %u (0197)\n", lv,
++				    at >= sizeof(lv) ? "..." : "", qstats.ddr_none);
++			}
++		}
++		if (therm_told == 0 || abs_to_us(now - therm_told) >= 10000000) {
++			therm_told = now;
++			therm_line();           /* 0202 */
++		}
++		size_line();
++		if (changes != 0) {
++			printf("SWEET MALI: %llu changes of the GPU's mappings meanwhile, each after the chains that ran: %llu ms of "
++			    "waiting, longest %llu us (0217)\n", changes, abs_to_us(waited) / 1000, abs_to_us(longest));
+ 		}
+-		therm_line();                   /* 0202 */
+ 		printf("SWEET MALI: idle in those chains (0178): nothing runs %llu ms (nothing queued %llu, ready %llu, held %llu, "
+ 		    "waiting %llu); one slot runs %llu ms (other empty %llu, other waits for it %llu, other ready or held %llu)\n",
+ 		    abs_to_us(qstats.idle[0] + qstats.idle[1] + qstats.idle[2] + qstats.idle[3]) / 1000,
+@@ -1844,6 +1963,7 @@ queue_submit(uint64_t chain, bool fragment, const uint64_t *deps, uint32_t ndeps
+ 	job->chain = chain;
+ 	job->seq = ++q->submitted;
+ 	job->queued = mach_absolute_time();
++	job->size = fragment ? chain_size(chain) : 0;   /* 0217 */
+ 	for (uint32_t i = 0; i < ndeps; i++) {
+ 		if (!fence_finished(deps[i])) {
+ 			if (job->ndeps == QUEUE_DEPS) {

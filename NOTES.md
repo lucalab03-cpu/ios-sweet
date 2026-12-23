@@ -5668,6 +5668,39 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   against round 82's: every segment at the same address and size, names only 0215's added, only the profiling runtime and __CTF
   gone, 82165 pointers, none outside the kernel. **payload-metal42-750sb** (085b3338...) = metal41 + this kernel +
   sweetprof=SpringBoard. Never booted yet. Goes with drop-air60; judge on the second boot. Back: metal41 + drop-air59.
+- 19:05: **Round 83's result** (payload-metal42-750sb + drop-air60, half an hour by hand). Luca: stutters still there, "ma ci siamo
+  quasi"; some apps crash; the wallpaper gallery shows no previews, the wallpapers themselves are fine except Pride (minor fixes,
+  for later). No crash of the kernel, SpringBoard or backboardd: the first kernel linked without a Mac is good.
+  - Scripted gestures, 20 a mode (sweetfast 0/1/2): swap late 38/9/14, GPU late 5/11/8, longest standstill 568/150/167 ms. The two
+    page gestures drew nothing: Settings was open when the script began.
+  - By hand: 20696 pictures, 92.5 % on time (script part 96.5 %); refreshes missed: swap late 1837, GPU late 765.
+  - Processor side, four causes: (1) `delay_for_interval(100 us)` sleeps, so the presenter woke CPU 7 ~100 times a frame above
+    everything else; (2) CoreAnimation's and air3's display threads, both bound to CPU 6, waited for each other 457 times for more
+    than 4 ms; (3) 69 % of the interface's time outside CPU 6 was on the A55s, CPU 7 11-19 % busy; (4) the refresh was told to
+    CoreAnimation by a coalesced timer, up to 1 ms late and with the wrong time.
+  - Graphics side: the GPU is busy without a break for 45 s in all, in stretches of 0.3-4.3 s; there frames are late whatever the
+    processor does. Clearest: the screen lighting up (side button): 14-19 passes, 20-23 ms a frame, 10.4 ms of it in one chain on a
+    full-screen target. "Our encoding" is 16-19 ms there because the driver, needing new buffers, waits three times a frame for the
+    running chain to end (sweet_mali_mapped()). In ordinary frames that is rare.
+  - Crashes: assetsd 15 times (an uncaught exception ~0.5 s after its start) and what needs the photo library: MobileSlideShow 9,
+    fileproviderd 6, PhotosFileProvider 6, PhotosPosterProvider 4; Preferences 3 (SIGTRAP, the same address each time),
+    mediaserverd 2 (null pointer), MBPrebuddyFollowUpExtension 2, BatteriesWidgetIntentsExtension 1. None in the driver.
+    `agentoff` does nothing (nanotimekitcompaniond started 94 times); ReportCrash off works.
+- 19:05: **0216: the interface stays on the A75s** (its header has the parts). Looked up: XNU's doc/sched_clutch_edge.md (Edge
+  scheduler rebalance), docs.kernel.org scheduler/sched-capacity.html (misfit tasks), source.android.com jank_jitter. Tried off the
+  phone, the kernel's own functions in a program that plays 8 cores and a made-up load (144 runs, half with priorities changing):
+  time of the interface on an A55 with an A75 idle 61.0 -> 1.0 % (light load), an app's main-thread frame 12.3 -> 5.2 ms, 24.9 ->
+  10.7 ms at 2.2 times the load; a thread kept for a fast core never waits 2 ms. It found three mistakes: two threads taking one core
+  from each other without end; a kept thread left behind for 7 ms; a fast core taking the other's kept thread before its own. The
+  figures are of the made-up load: the phone has to say. The presenter's sleep tried against a made-up panel (240,000 waits, up to
+  one wake-up in five late by 0.3-3.3 ms): no refresh missed, 4-8 looks instead of 20-70, the frame done seen 43 us after instead
+  of 76.
+- 19:05: **0217: measures only.** The GPU's time by size of target (Mesa 25.0.7 genxml/v7.xml, "Fragment Job Payload"), the waits
+  for a change of mappings, a log half as long.
+- 19:05: **Round 84 = payload-metal43-750sb** (7f0cda26...; kernel c46a65ed..., built in the container; sweetmalislow=4000) with
+  drop-air60 as it is, so the first boot counts already. Never booted yet. Back: payload-metal42-750sb.
+  Next: name the 10 ms pass and make it cheaper; the driver's passes of a late frame in the log; names for the crashes of
+  Preferences, mediaserverd and PhotosPosterProvider; assetsd's exception text.
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
 - 11:15: **CPU time of a frame** (round 80, 1980 samples of the two threads that make it): QuartzCore half; ours 44 %, of which
