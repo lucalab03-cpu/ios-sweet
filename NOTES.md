@@ -5592,6 +5592,10 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   one bit of `requirements`, WAIT_BO never at `pad`). sweetsbar from Linux: every function it imports is in iOS 16, signature
   pages right, layout as the Mac-built libraries'; first time on the phone. If SpringBoard does not start: giro81/
   payload-metal39-750-salvataggio.bin (no sweetenv).
+- 13:35: the kernel is built after all (xnu 51318410596, ede4681, macos-15-intel; no errors but the usual patches skipped;
+  zip 16e98549...), and Luca had not booted drop-air58 yet: rounds 81 and 82 are one again. **Round 81 =
+  payload-metal40-750sb (a9d3c57f..., kernel cb5b91a6...; boot-args as metal39's but sweetnull=AegirPoster and
+  sweetfb_fidelay=227) + drop-air58** (air53, air54, sweetsbar 60 fps; without air55 and `bins`, no Mac for the driver).
 - Boot-args: at most 607 characters, 593 used. sweetfb_fidelay=227 fits with sweetnull=AegirPoster (CollectionsPoster left out:
   its copies of stderr were for the wallpaper crashes of November and are read no more): 595.
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
