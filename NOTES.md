@@ -5625,6 +5625,10 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   45 12"). The kernel waits for a Mac (xnu 51338259351). To read: "0214" lines; time of the "720x1604" chains and their tag (rtLcw);
   "rtApw" on 750x1670 and GPU ms of the 16-pass frames against 16.3-17.2; encoding on the widgets page against 12-20 ms; cadence
   before and after "times sent from now on". If the screen stays black: drop-air58 back, the Linux library first of all suspects.
+- 14:25: Round 82 handed over: payload-metal41-750sb.bin sha256 604edcabae79..., kernel from xnu run 51340428644 (c6c0270, macos-15;
+  kernel.development.sweet c6e0bdde89ce..., only the 11 usual patch-skip "error:" lines), device tree and boot-args as in metal40 but
+  sweetfb_fidelay=100 (595 characters); drop-air59 = drop-metal 51340048487 (zip 7fbbaf3e8d2a...), against drop-air58 only the driver,
+  abtest and root.cmd differ. Back: drop-air58 + payload-metal40-750sb.
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
 - 11:15: **CPU time of a frame** (round 80, 1980 samples of the two threads that make it): QuartzCore half; ours 44 %, of which
