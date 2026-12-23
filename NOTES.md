@@ -5744,8 +5744,13 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   buffer of a frame before instead of asking the kernel for 3-5 MB (freedreno and iris do so with four steps). **air63**: the list
   of passes has CoreAnimation's names of each large pass's first and last draw. air50 is out: 300 characters written for every
   draw, some 0.2-0.8 ms of processor time a frame.
-- 20:30: drop-air61's other changes: `svcoff` with nanotimekitcompaniond beside ReportCrash (31 starts in round 84's 5 minutes); `symin`
-  with round 83's crashes (Preferences, mediaserverd, PhotosPosterProvider, Photos, the photo file provider, fileproviderd).
+- 20:30: drop-air61's other changes: `svcoff` with nanotimekitcompaniond beside ReportCrash (31 starts in round 84's 5 minutes; a try:
+  sweetsvc knows only launchd's own list and LaunchDaemons, and this one may be a job of the user's domain); `symin` with round 83's
+  crashes (Preferences, mediaserverd, PhotosPosterProvider, Photos, the photo file provider, fileproviderd).
+- 20:30: **drop-air61** = drop-metal 51418808756 (zip 882c7e53..., 12,753,941 bytes): air-linux run 51417960749 (140254a; library
+  1404520e..., 15,262,368 bytes), metal2 51067833106, sbar 51307545731, abtest "0 air+fbafbc+noprof;replay 45 15" as before; metal.allow
+  left as the phone has it. To read after it: "air61:" lines in sweetair.log, the names at the end of the lines of
+  sweetdrm-chains.log, /var/tmp/sweetair-sym.txt, "SWEET REPLAY: maplive 1/0", "|assetsd|". Back: payload-metal43 + drop-air60.
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
 - 11:15: **CPU time of a frame** (round 80, 1980 samples of the two threads that make it): QuartzCore half; ours 44 %, of which
