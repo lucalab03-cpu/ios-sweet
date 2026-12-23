@@ -5658,6 +5658,16 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   here reads). `tools/xnu-linux/` + workflow xnu-linux.yml (starts on a push there; Luca's OK 15:13): the clang of Swift 6.0 (the
   source branch of Xcode 16.0's), first the changed files unpatched against the Mac's objects, then the patches after
   BASE_LAST_PATCH. xnu.yml also keeps an artifact xnu-objects from now on.
+- 15:35: **Round 83's kernel, compiled and linked in the container** (the two Mac jobs of 15:13 dropped as well). Swift 6.0.0's clang
+  from its official Docker image (library/swift:6.0.0-noble, swiftlang/swift-docker), ld64-609, the tree and log of run
+  51340428644. Unpatched against the Mac's objects: sweet_touch.c, processor.c, sched_clutch.c the same bytes; sched_prim.c and
+  SweetFramebuffer.cpp the same symbols and all but .text/.const the same (jump tables kept with the constants instead of next to
+  the code, a few compares in another order; 6.0.3's clang does the same). Xcode's `__builtin_xnu_type_signature/_type_summary/
+  _types_compatible` are not in Swift's clang: build.py fills them in, the signatures read from the Mac's own object. Libdispatch's
+  firehose_buffer.c compiled from source (OS_ATOMIC_CONFIG_STARVATION_FREE_ONLY=0 as in its xcconfig). The kernel (77dd7cb4...)
+  against round 82's: every segment at the same address and size, names only 0215's added, only the profiling runtime and __CTF
+  gone, 82165 pointers, none outside the kernel. **payload-metal42-750sb** (085b3338...) = metal41 + this kernel +
+  sweetprof=SpringBoard. Never booted yet. Goes with drop-air60; judge on the second boot. Back: metal41 + drop-air59.
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
 - 11:15: **CPU time of a frame** (round 80, 1980 samples of the two threads that make it): QuartzCore half; ours 44 %, of which
