@@ -5767,6 +5767,25 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   thirds of a CPU in the first 10 s after the start, 1.5-4.5 % in use. In fetch85's hand-driven part "encoding" was 57-267 us a
   draw against ~35 in the script: the driver's thread was waiting in the kernel for changes of the GPU's mappings (0218) and for new
   large buffers (air62), so both are in this round already.
+- 21:00: **round 85's result** (metal45 + drop-air61, two boots: fetch86 + log-area86, fetch87 + log-area87): no panic, no driver crash.
+  0218 and 0219 work (no wait for the GPU at a change of its mappings any more). `svcoff` works from the second boot. HFS+'s "cluster_write
+  failed" lines are gone. assetsd still ends three times in the first 10 s, the fourth stays; 0220's 24 lines went to /dev.
+- 21:00: **the notification centre's 4-5 late pictures** (2 before) are not ours: its list is taller now (1225-1237 pixels at the end,
+  1131-1146 before), one notification more, and CoreAnimation draws the group twice.
+- 21:00: **the grain is not over** (Luca's photo, IMG_0825): air61 never came on. The last 25 frames have a blur of three samples ("sb3"),
+  not none. **air64** goes by the function CoreAnimation picks (thresholds read in QuartzCore's gaussian_blur): tools/air/README.md.
+- 21:00: **the dearest thing the GPU does** is the home screen's own pass, 6.3-6.5 of 16.7 ms in every frame, whether something of it
+  changed or not. **air65** keeps the picture of the draws that are the same as in the frame before, **air66** does not load what will be
+  covered. On the way: HakiOS's `rwm_xm_blend_apply` gives CoreAnimation's "Xm" copy pipelines source-over, so a full-screen opaque layer
+  blends and hides nothing from the GPU (forward pixel kill): a later lever.
+- 21:20: **the storage checks itself for 2.6 of the first 10 seconds** after SpringBoard's start: 512 reads and 1024 writes read again by
+  the CPU at 9 MB/s. **0221**: 16 and 16, no difference ever found. Also seen: one request at a time under one lock, a CPU spinning
+  on it, ~120-130 MB/s in pieces of 128 KiB. A queue with an own thread is the next step there, after a bench off the phone.
+- 21:20: **what the exceptions say**: tools/sweetexc (a library of 200 lines; objc_setExceptionPreprocessor sees each exception as
+  it is thrown, with its callers) goes with 0221 into assetsd, Photos, its poster and file provider, fileproviderd, contextstored.
+  READ: `grep -a sweetexc:` in the log area. Off: boot-arg sweetexc=0.
+- 21:20: kern_exec.c compiled with Swift's clang differs from the Mac's object only in switch tables and in Apple's look at the stack
+  (`___chkstk_darwin`) before two arrays of variable size: accepted by tools/xnu-linux/build.py from now on.
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
 - 11:15: **CPU time of a frame** (round 80, 1980 samples of the two threads that make it): QuartzCore half; ours 44 %, of which

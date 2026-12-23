@@ -20,6 +20,7 @@ on:
   push:
     paths:
       - 'tools/sweetsbar/**'
+      - 'tools/sweetexc/**'
       - '.github/workflows/sbar.yml'
 jobs:
   build:
@@ -38,6 +39,10 @@ jobs:
           tools/sweetsbar/linux/build.sh "$PWD/zig/ziglang/lib/libc/include/any-macos-any" "$PWD/sweetsbar.dylib"
           llvm-objdump-18 --macho --dylibs-used sweetsbar.dylib
           grep -a -c -F "===== sweetsbar v2: " sweetsbar.dylib
+          # round 86: what exceptions say (tools/sweetexc), for the programs kernel 0221 puts it into
+          tools/sweetsbar/linux/build.sh "$PWD/zig/ziglang/lib/libc/include/any-macos-any" "$PWD/sweetexc.dylib" tools/sweetexc/sweetexc.c
+          python3 tools/air/linux/signed.py sweetexc.dylib
+          grep -a -c -F "sweetexc: " sweetexc.dylib
         env:
           ZIG_SHA256: 3ce0c9f16547e5d61b32e0d226926e9a2552ef4b91fccf7ab5ea1a623a77824b
       - name: Build
@@ -62,6 +67,7 @@ jobs:
           set -e
           mkdir -p "out/$NAME/usr/local/lib"
           cp sweetsbar.dylib "out/$NAME/usr/local/lib/"
+          if [ -f sweetexc.dylib ]; then cp sweetexc.dylib "out/$NAME/usr/local/lib/"; fi
           if [ "$ARGS" != "-" ]; then
             mkdir -p "out/$NAME/var/sweet"
             printf '%s\n' "$ARGS" | tr ';' '\n' > "out/$NAME/var/sweet/sbar.args"

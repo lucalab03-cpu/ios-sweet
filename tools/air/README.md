@@ -816,6 +816,40 @@ The tag of each pass of 40,000 pixels and more ends with CoreAnimation's names f
 "PBGRA": " nXm_Tn11A2Xhf_Isrc~Xm_TimgA2Xhf_Isrc". air50 (a 300-character line made for every draw, for the battery's double bolt) is
 no longer applied: what it had to say is in fetch84's log, and it cost some 0.2-0.8 ms of processor time a frame.
 
+## air64 (2026-12-23): the grain again, by how wide the blur is
+
+air61 turned itself off on the phone. The end of App Library -> home is not a copy without a blur, as fetch85's sizes suggested, but 25
+frames with a blur of three samples ("sb3", air63's names in fetch86 and fetch87), and air61 took any blur for a blur. CoreAnimation picks the
+function by the blur's sigma in pixels of the copy (gaussian_blur in QuartzCore): under 0.045 none, to 0.775 sb3, 1.25 nb7, 1.94 n11,
+2.64 n15, 3.37 n19, 4.1 n23; beyond that it halves the copy first. So the function says how sharp a copy has to be. The number goes 0 -> 2
+(half size) at nb7 or less after a wider blur, 2 -> 1 (full size) after three frames of sb3 there or at once without a blur, back when
+the blur widens, to 0 when the backdrop is gone. Dearest frame: 2.7 million pixels more than before (some 1.5 ms), at the end of the
+movement. Only a backdrop whose own copy is a quarter counts: the notification centre's and the app switcher's (a half) are left alone.
+
+- "air64:" lines in sweetair.log: how many frames were copied sharper, how many at full size, what ended it. Off as air61.
+- Tried off the phone as air61 was, the made-up CoreAnimation now choosing its functions by those numbers: App Library -> home 0 grainy
+  frames of 82 (20 before), gestures that go back and forth, a finger that stands still or trembles, 5 % a frame, contexts that go away.
+
+## air65, air66 (2026-12-23): what has not changed is not drawn again
+
+The home screen's own pass (wallpaper, icons, labels; 750x1670, 37-46 draws) takes 6.3-6.5 ms of the GPU in every frame, while a gesture
+moves something above it that is drawn later. `sweet_air_keep.h`: in the window server each draw of a pass of the screen's size is held
+back until the pass is over, with everything it depends on by content (uniforms and vertices byte by byte, textures by the number of
+their last writing, pipeline, blend, scissor). If the first draws are the ones of the frame before, the picture they leave is copied out
+once and from then on drawn in their place as one quad without blending; the rest is drawn as before (air65). The pass's old contents are
+not loaded when the first draw covers all of it (air66). The same idea as Android's cached layers and Chrome's damage tracking, below
+CoreAnimation, which here draws every layer again for each frame.
+
+- It checks itself, four times a boot at most and 30 s apart: the draws are made as well, strips of both pictures are read back, and
+  with one pixel off it is off for the rest of the boot ("air65: check").
+- What it cannot follow ends the comparison there: a draw that samples a surface of another program, reads back, compute, a second
+  screen-size attachment, a pipeline that blends into what is under it from the first draw.
+- "air65 10s:" lines: passes seen, begun with the kept picture, draws and pixels saved; "air65: as before up to draw N ... the next
+  differs in X" says what stops it. air.args `air_keep=0` or the abtest token `nokeep`: as before; `air_keepcheck=0`: no checks.
+- Tried off the phone with HakiOS's software renderer (tools/mesa/host-air.sh), the same made-up scenes drawn with it and without:
+  22,000 frames, every pixel of both attachments the same; 21 of 23 mistakes put in on purpose found (of the other two one changes
+  nothing, and indices that change alone are too rare in those scenes to show).
+
 ## Built on Linux (2026-12-23)
 
 `tools/air/linux/build.sh` compiles libsweet-air.dylib with clang and lld 18, no Mac and nothing of Apple's SDK: libc, libc++ headers

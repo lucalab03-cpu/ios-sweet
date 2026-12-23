@@ -1,5 +1,5 @@
 /*
- * What sweetsbar.c takes from CoreFoundation and CoreGraphics' geometry, declared here so that it can be built on Linux
+ * What sweetsbar.c and sweetexc.c take from CoreFoundation and CoreGraphics' geometry, declared here so that it can be built on Linux
  * without an iOS SDK (build.sh). Public calls, written from their documentation.
  */
 #pragma once
@@ -9,7 +9,10 @@
 typedef const void *CFTypeRef;
 typedef const struct __CFAllocator *CFAllocatorRef;
 typedef const struct __CFString *CFStringRef;
+typedef const struct __CFDictionary *CFDictionaryRef;
 typedef uint32_t CFStringEncoding;
+typedef unsigned long CFTypeID;
+typedef long CFIndex;
 typedef double CGFloat;
 struct CGPoint { CGFloat x, y; };
 struct CGSize { CGFloat width, height; };
@@ -22,3 +25,7 @@ typedef struct CGRect CGRect;
 extern const CFAllocatorRef kCFAllocatorDefault;
 CFStringRef CFStringCreateWithCString(CFAllocatorRef allocator, const char *text, CFStringEncoding encoding);
 void CFRelease(CFTypeRef object);
+CFTypeID CFGetTypeID(CFTypeRef object);
+CFTypeID CFDictionaryGetTypeID(void);
+CFIndex CFDictionaryGetCount(CFDictionaryRef dictionary);
+void CFDictionaryGetKeysAndValues(CFDictionaryRef dictionary, const void **keys, const void **values);

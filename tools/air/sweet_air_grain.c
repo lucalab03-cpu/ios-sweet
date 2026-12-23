@@ -1,27 +1,36 @@
 /*
- * air61 (ios-sweet, 2026-12-23): the grain that stays on text for half a second when the App Library gives way to the home screen
+ * air61, air64 (ios-sweet, 2026-12-23): the grain that stays on text for half a second when the App Library gives way to the home screen
  * (Luca: "lo sfondo sfocato che rimane per un secondo").
  *
  * What it is. The blur behind the library is a backdrop layer: CoreAnimation copies the screen at a quarter of its size, blurs the
- * copy and draws it back over the screen. When the gesture ends the blur's radius comes to zero, and CoreAnimation then leaves out
- * the blur's passes but not the copy, which is still made at the layer's scale of 1/4: for 11 to 25 frames (0.2-0.7 s) the whole
- * screen, text and all, is a quarter-size picture magnified four times. In the kernel's list of passes (fetch84, fetch85):
+ * copy and draws it back over the screen. As the gesture ends the blur's radius comes down to nothing, and the copy is still made at
+ * the layer's scale of 1/4: for some 25 frames (0.4 s) the whole screen, text and all, is a quarter-size picture magnified four
+ * times. In the kernel's list of passes with the names of their pipelines (air63, fetch86 and fetch87):
  *
- *    750x1670 | 190x420 | 100x215 | 194x424 | 190x420 | 750x1670 ...      copy, two passes of blur, colours, back
- *    750x1670 | 190x420 | 194x424 | 190x420 | 750x1670 ...                its last 80 ms: one pass of blur
- *    750x1670 | 190x420 | 190x420 | 750x1670 ...                          copy, colours, back: the grain
+ *    750x1670 | 190x420 ds4 | 100x215 | 194x424 n23 | 190x420 n23 | 750x1670 ...      copy, half of it, two passes of blur, back
+ *    750x1670 | 190x420 ds4 | 194x424 n11 | 190x420 n11 | 750x1670 ...                a narrow blur, in one step less
+ *    750x1670 | 190x420 ds4 | 190x420 sb3 | 750x1670 ...                              one of almost nothing (3 samples): the grain
  *
- * What is done. CoreAnimation's Metal context has an override of that scale: a number which every copy of a backdrop reads, 0 for
- * the layer's own scale, n for 1/n. Nothing in QuartzCore sets it (it stays 0). Here it becomes 1 while the screen is copied
- * without a blur: the copy is then full size and what is drawn back is the screen itself. It goes back to 0 as soon as a blur
- * begins again (which wants the small copy: it is what makes it cheap) or the backdrop is gone. About 2 ms more of the GPU's time
- * in those frames only, which have 8 to spare.
+ * air61 (of the same day) took any blur for a blur, "sb3" too, and so never saw the frames it was made for.
  *
- * How it is told, from the draws alone: a pass a third of the screen's size or less, of its shape, that samples what the screen
- * was drawn into (the copy); from there the passes that sample it, one after the other, to the one that draws into a picture of
- * the screen's size again. A blur on that way shows by its pipelines' names (their function: n11, sb3 ...) and by targets of other
- * sizes than the copy's. After a blur it counts at the first frame; where no blur was (a gesture just beginning: the blur is about
- * to come, and its first frame would be drawn from a full-size copy, some 5 ms dearer) only after 6.
+ * What is done (air64). CoreAnimation's Metal context has an override of that scale: a number which every copy of a backdrop reads,
+ * 0 for the layer's own scale, n for 1/n. Nothing in QuartzCore sets it (it stays 0). How sharp a copy has to be follows from how
+ * much it is blurred, and CoreAnimation says that by the function it picks (gaussian_blur in QuartzCore; sigma in pixels of the
+ * copy): none, sb3 to 0.775, nb7 to 1.25, n11 to 1.94, n15 to 2.64, n19 to 3.37, n23 to 4.1, beyond that it halves the copy first.
+ * So the number goes
+ *
+ *    from 0 (1/4)  to 2 when the blur is nb7 or less
+ *    from 2 (1/2)  to 1 when it is sb3 or none there for three frames in a row; back to 0 when it is n19 or more
+ *    from 1        to 2 when it is n11 or more there (and the next time not before nine, 27 ...); to 0 when the copy is halved
+ *
+ * and to 0 when the backdrop is gone. A blur is never wider than it was, and never drawn from a copy finer than it can show: the
+ * full size costs some 3 ms of the GPU, in the last frames of the movement only, whose blur is a single pass by then.
+ *
+ * How it is told, from the draws alone: a pass of the screen's shape, smaller or not, that samples what the screen was drawn into
+ * (the copy); from there the passes that sample it, one after the other, to the one that draws into that same picture of the
+ * screen again. After a wider blur the first frame counts; where there was none (a gesture just beginning: the blur is about to
+ * come) only the sixth. A backdrop whose own copy is half the screen's size (the notification centre's, the app switcher's) is no
+ * reason to change the number.
  *
  * Where the context is. CoreAnimation asks for its textures itself, from a method of that very context, so the context's address
  * is in the callers' saved registers on the stack when rwa_texture_create runs. It is known by its first word, the class's table
@@ -29,7 +38,8 @@
  * instructions that read the number), and any other is left alone. What is found is checked again at every use: a live block of the
  * heap, large enough, with that first word.
  *
- * Only in the window server. Off with "air_grain=0" in /var/sweet/air.args or the abtest token "nograin". It says "air61:" lines.
+ * Only in the window server. Off with "air_grain=0" in /var/sweet/air.args or the abtest token "nograin". It says "air61:" and
+ * "air64:" lines.
  */
 #include <dlfcn.h>
 #include <pthread.h>
@@ -63,18 +73,21 @@ void sweet_air_line(const char *text, size_t len);
 #define SCREEN 300000     /* ... and of the smallest screen */
 
 #define MS UINT64_C(1000000)
-#define SOON (250 * MS)   /* a copy without a blur this long after one with it is its end */
-#define FRAMES_ALONE 6    /* ... else after so many */
+#define SOON (250 * MS)   /* a narrow blur this long after a wider one is its end */
+#define FRAMES_ALONE 6    /* ... else after so many frames */
 #define HOLD (3000 * MS)
+#define WAIT 3            /* frames of a blur of almost nothing at half the size before the full size */
+#define WAIT_MOST 60      /* ... after it was left again for a wider one */
 
-enum { BLURS = 1, SHRINKS = 2 };                    /* what a pass's pipelines do, by their names */
-enum { NO_BACKDROP, BLURRED, PLAIN };               /* the whole screen's backdrop in a command buffer */
+/* how wide a blur is, by the function CoreAnimation draws it with */
+enum { NONE, SB3, NB7, N11, N15, N19, N23, N27, WIDE };
+static const char *const widths[] = { "no blur", "sb3", "nb7", "n11", "n15", "n19", "n23", "n27", "a wide blur" };
 
 struct grain_pass {
    const void *target;
    uint64_t reads;        /* the passes before it whose targets it samples, a bit each */
    uint32_t w, h;
-   uint32_t does;
+   uint32_t blur;         /* the widest of its pipelines' */
 };
 
 /* a command buffer is encoded by one thread, from its first draw to its end */
@@ -95,11 +108,14 @@ static struct {
    unsigned contexts, looks;
 
    /* the rest under the library's own lock (rwa_render_draw's and rwa_flush_seq's) */
-   bool on;                             /* the number is 1 */
+   uint32_t divisor;                    /* the number, as set by us: 0, 2 or 1 */
    uint32_t w, h;                       /* the screen's picture then */
    uint64_t since, blurred_at, off_at, hold_until;
-   unsigned plain;                      /* frames in a row whose copy had no blur, with the number 0 */
-   unsigned frames, base, need, most, missing, quick;
+   unsigned narrow;                     /* frames in a row whose copy was at the layer's scale with a narrow blur or none */
+   unsigned here;                       /* frames since the number last changed */
+   unsigned frames, sharp;              /* since it left 0: all, and those with 1 */
+   unsigned calm, wait;                 /* frames in a row of sb3 or none with 2, and how many are waited for */
+   unsigned missing, quick;
    unsigned times, all_frames, idle;
 } grain = { .lock = PTHREAD_MUTEX_INITIALIZER };
 
@@ -179,7 +195,7 @@ grain_know(void)
    const char *why = grain_quartzcore();
 
    grain_say("air61: the whole screen's backdrop %s%s", why ? "copied at its layer's scale, as before: " :
-             "copied at full size once its blur has gone", why ? why : "");
+             "copied as sharp as its blur lets it show", why ? why : "");
    __atomic_store_n(&grain.known, why ? -1 : 1, __ATOMIC_RELEASE);
 }
 
@@ -285,7 +301,9 @@ grain_set(uint32_t divisor)
       grain.context[count++] = at;
 
       uint32_t *number = (uint32_t *)(at + CONTEXT_DIVISOR);
-      if (__atomic_load_n(number, __ATOMIC_RELAXED) > 1)
+      const uint32_t was = __atomic_load_n(number, __ATOMIC_RELAXED);
+
+      if (was != 0 && was != grain.divisor)
          continue;               /* somebody else's: not ours to change */
       __atomic_store_n(number, divisor, __ATOMIC_RELEASE);
       set++;
@@ -298,20 +316,27 @@ grain_set(uint32_t divisor)
 /* ---- the frames ---- */
 
 /* CoreAnimation names its pipelines by what they are made of: "PBGRAXm_Tn11A2Xhf_Isrc" samples through its function n11 */
-static unsigned
-grain_does(const char *label)
+static uint32_t
+grain_blur(const char *label)
 {
-   unsigned does = 0;
+   uint32_t widest = NONE;
 
    for (const char *t = label ? strstr(label, "_T") : NULL; t != NULL; t = strstr(t, "_T")) {
+      uint32_t blur = NONE;
+
       t += 2;
-      if (strncmp(t, "nb7", 3) == 0 || (t[0] == 'n' && t[1] >= '0' && t[1] <= '9') || strncmp(t, "sb3", 3) == 0 ||
-          strncmp(t, "db2", 3) == 0 || strncmp(t, "db4", 3) == 0 || strncmp(t, "vrd", 3) == 0 || strncmp(t, "vrb", 3) == 0)
-         does |= BLURS;
-      else if (strncmp(t, "ds4", 3) == 0 || strncmp(t, "ds6", 3) == 0 || strncmp(t, "ds8", 3) == 0)
-         does |= SHRINKS;
+      if (strncmp(t, "sb3", 3) == 0)
+         blur = SB3;
+      else if (strncmp(t, "nb7", 3) == 0)
+         blur = NB7;
+      else if (t[0] == 'n' && t[1] >= '0' && t[1] <= '9')
+         blur = atoi(t + 1) <= 11 ? N11 : atoi(t + 1) <= 15 ? N15 : atoi(t + 1) <= 19 ? N19 : atoi(t + 1) <= 23 ? N23 : N27;
+      else if (strncmp(t, "db2", 3) == 0 || strncmp(t, "db4", 3) == 0 || strncmp(t, "vrd", 3) == 0 || strncmp(t, "vrb", 3) == 0)
+         blur = WIDE;
+      if (blur > widest)
+         widest = blur;
    }
-   return does;
+   return widest;
 }
 
 void
@@ -330,7 +355,9 @@ sweet_air61_draw(const void *target, unsigned width, unsigned height, const void
       p = &buffer.pass[buffer.n++];
       *p = (struct grain_pass){ .target = target, .w = width, .h = height };
    }
-   p->does |= grain_does(label);
+   const uint32_t blur = grain_blur(label);
+   if (blur > p->blur)
+      p->blur = blur;
    for (unsigned i = 0; i < count; i++) {
       for (unsigned k = 0; sampled[i] != NULL && k + 1 < buffer.n; k++) {
          if (buffer.pass[k].target == sampled[i])
@@ -346,128 +373,156 @@ grain_as_big(const struct grain_pass *p, uint32_t w, uint32_t h)
    return p->w + 8 >= w && p->w <= w + 8 && p->h + 8 >= h && p->h <= h + 8;
 }
 
-/* the screen's shape, `tenths` / 10 times smaller or more */
-static bool
-grain_small(const struct grain_pass *p, uint32_t w, uint32_t h, unsigned tenths)
+/* how many times smaller than the screen a picture of its shape is: 1, 2, 4 (three times and more), or 0: not of its shape */
+static unsigned
+grain_scale(const struct grain_pass *p, uint32_t w, uint32_t h)
 {
    const uint64_t across = (uint64_t)w * p->h, down = (uint64_t)h * p->w;   /* equal for the same shape */
 
-   return p->w * p->h >= SMALL && p->w * tenths <= w * 10 && p->h * tenths <= h * 10 && across * 100 <= down * 103 &&
-          down * 100 <= across * 103;
+   if (grain_as_big(p, w, h))
+      return 1;
+   if ((uint64_t)p->w * p->h < SMALL || across * 100 > down * 103 || down * 100 > across * 103)
+      return 0;
+   return p->w * 29 <= w * 10 && p->h * 29 <= h * 10 ? 4 : p->w * 19 <= w * 10 && p->h * 19 <= h * 10 ? 2 : 0;
 }
 
-/* what becomes of the small copies of the screen in this command buffer */
-static int
-grain_backdrop(const struct grain_pass *pass, unsigned n, uint64_t big, uint32_t w, uint32_t h)
+struct grain_seen {
+   unsigned scale;        /* of the screen's copy that goes back on it: 1, 2 or 4; 0: there is none */
+   uint32_t blur;         /* the widest on its way */
+};
+
+/* what becomes of the copies of the screen in this command buffer: of those at the smallest scale, the one blurred most */
+static struct grain_seen
+grain_backdrop(const struct grain_pass *pass, unsigned n, uint32_t w, uint32_t h)
 {
-   int seen = NO_BACKDROP;
+   struct grain_seen seen = { 0, NONE };
 
    for (unsigned i = 1; i < n; i++) {
-      if ((pass[i].reads & big) == 0 || !grain_small(&pass[i], w, h, 29))
+      const unsigned scale = grain_scale(&pass[i], w, h);
+      const void *screen = NULL;
+
+      /* (the smallest scale of ours: a backdrop that is half the size by itself says nothing while the number is 0) */
+      if (scale == 0 || (grain.divisor == 0 && scale != 4))
+         continue;
+      for (unsigned j = 0; j < i && screen == NULL; j++) {
+         if ((pass[i].reads >> j & 1) && pass[j].target != pass[i].target && grain_as_big(&pass[j], w, h))
+            screen = pass[j].target;
+      }
+      if (screen == NULL)
          continue;
 
       uint64_t way = UINT64_C(1) << i;
-      bool blurred = (pass[i].does & BLURS) != 0;
+      uint32_t blur = pass[i].blur;
       for (unsigned k = i + 1; k < n; k++) {
          if ((pass[k].reads & way) == 0)
             continue;
-         if (big >> k & 1) {
-            /* back on the screen */
-            if (blurred)
-               return BLURRED;
-            seen = PLAIN;
+         if (pass[k].target == screen) {
+            if (scale > seen.scale || (scale == seen.scale && blur > seen.blur))
+               seen = (struct grain_seen){ scale, blur };
             break;
          }
          way |= UINT64_C(1) << k;
-         blurred |= (pass[k].does & BLURS) != 0 || pass[k].w != pass[i].w || pass[k].h != pass[i].h;
+         if (pass[k].blur > blur)
+            blur = pass[k].blur;
+         /* a wide one is drawn from a picture half the copy's size (some of those pipelines have a name without a function) */
+         if (pass[k].w * 10 <= pass[i].w * 7)
+            blur = WIDE;
       }
    }
    return seen;
 }
 
+/* back to the layer's scale */
 static void
 grain_off(uint64_t now, const char *why)
 {
    (void)grain_set(0);
-   grain.on = false;
+   grain.divisor = 0;
    grain.off_at = now;
-   grain.plain = 0;
+   grain.narrow = 0;
    grain.all_frames += grain.frames;
    if (++grain.times <= 40 || grain.times % 32 == 0)
-      grain_say("air61: %u: the screen copied at full size for %u frames, %.0f ms, until %s (%u frames in all)", grain.times,
-                grain.frames, (double)(now - grain.since) / 1e6, why, grain.all_frames);
+      grain_say("air64: %u: the screen copied sharper for %u frames, %u of them at full size, %.0f ms, until %s (%u frames in all)",
+                grain.times, grain.frames, grain.sharp, (double)(now - grain.since) / 1e6, why, grain.all_frames);
 }
 
-/* the backdrop was at the layer's scale in this one: is it to be full size from the next on? */
+/* the backdrop was at the layer's scale in this one: is it to be sharper from the next on? */
 static void
-grain_while_off(uint64_t now, int seen, unsigned bigs, uint32_t w, uint32_t h)
+grain_while_off(uint64_t now, struct grain_seen seen, uint32_t w, uint32_t h)
 {
-   if (seen == BLURRED)
-      grain.blurred_at = now;
-   if (seen != PLAIN) {
-      grain.plain = 0;
+   if (seen.scale != 4 || seen.blur > NB7) {
+      if (seen.scale == 4)
+         grain.blurred_at = now;
+      grain.narrow = 0;
       return;
    }
-   grain.plain++;
+   grain.narrow++;
    if (now < grain.hold_until)
       return;
-   if (now - grain.blurred_at > SOON && now - grain.off_at > SOON && grain.plain < FRAMES_ALONE)
+   if (now - grain.blurred_at > SOON && now - grain.off_at > SOON && grain.narrow < FRAMES_ALONE)
       return;
-   if (grain_set(1) == 0) {
+
+   const uint32_t to = seen.blur == NONE ? 1 : 2;
+
+   if (grain_set(to) == 0) {
       if (grain.idle++ == 0)
-         grain_say("air61: the screen is copied small and not blurred, and no context of CoreAnimation's is known yet");
+         grain_say("air64: the screen is copied small and hardly blurred, and no context of CoreAnimation's is known yet");
       return;
    }
-   grain.on = true;
+   grain.divisor = to;
    grain.w = w;
    grain.h = h;
    grain.since = now;
-   grain.frames = grain.missing = grain.most = 0;
-   grain.base = bigs;
-   grain.need = bigs + 1;       /* the copy is one of the big pictures now */
+   grain.here = grain.frames = grain.sharp = grain.missing = grain.calm = 0;
+   grain.wait = WAIT;
 }
 
 static void
-grain_while_on(uint64_t now, const struct grain_pass *pass, unsigned n, uint64_t big, unsigned bigs, int seen)
+grain_while_on(uint64_t now, struct grain_seen seen)
 {
-   bool blur = false, small = false;
+   const unsigned mine = grain.divisor;
 
    grain.frames++;
-   for (unsigned i = 1; i < n; i++) {
-      if ((pass[i].reads & big) == 0)
-         continue;
-      blur |= pass[i].does != 0;                             /* a blur, or the shrinking it begins with, of a full-size copy */
-      small |= grain_small(&pass[i], grain.w, grain.h, 19);
+   grain.here++;
+   grain.sharp += seen.scale == 1;
+   if (seen.scale == 0) {
+      if (++grain.missing >= 2)
+         grain_off(now, "the backdrop was gone");
+      return;
    }
-   /* (the frame that was being drawn when the number changed still has the small copy, whose pipeline may be a shrinking one) */
-   if (blur && !(small && seen == PLAIN)) {
+   grain.missing = 0;
+   if (seen.scale != mine) {
+      /* the frame that was being drawn when the number changed; if they stay so the number has no effect: another context's
+       * copies, or none of CoreAnimation's */
+      if (grain.here > 3) {
+         grain.hold_until = now + HOLD;
+         grain_off(now, "it was seen to have no effect");
+      }
+      return;
+   }
+
+   uint32_t to = mine;
+
+   if (mine == 2) {
+      grain.calm = seen.blur <= SB3 ? grain.calm + 1 : 0;
+      to = seen.blur >= N19 ? 0 : seen.blur == NONE || grain.calm >= grain.wait ? 1 : 2;
+   } else {
+      to = seen.blur >= N27 ? 0 : seen.blur >= N11 ? 2 : 1;
+   }
+   if (to == 0) {
+      /* (a blur that comes and goes: not again for a while) */
       grain.quick = grain.frames < 8 ? grain.quick + 1 : 0;
       if (grain.quick >= 3) {
          grain.quick = 0;
          grain.hold_until = now + HOLD;
       }
       grain.blurred_at = now;
-      grain_off(now, "a blur began");
-      return;
-   }
-   if (small && grain.frames > 3) {
-      /* it has no effect: some other context's copies, or none of CoreAnimation's */
-      grain.hold_until = now + HOLD;
-      grain_off(now, "it was seen to have no effect");
-      return;
-   }
-   if (grain.frames <= 3) {
-      if (bigs > grain.most)
-         grain.most = bigs;
-      if (grain.frames == 3 && grain.most < grain.need)
-         grain.need = grain.base;
-      if (grain.frames < 3 || grain.most >= grain.need)
-         return;
-   }
-   if (bigs >= grain.need) {
-      grain.missing = 0;
-   } else if (++grain.missing >= 2) {
-      grain_off(now, "the backdrop was gone");
+      grain_off(now, widths[seen.blur]);
+   } else if (to != mine && grain_set(to) != 0) {
+      if (to == 2)
+         grain.wait = grain.wait * 3 < WAIT_MOST ? grain.wait * 3 : WAIT_MOST;
+      grain.divisor = to;
+      grain.here = grain.calm = 0;
    }
 }
 
@@ -492,7 +547,7 @@ sweet_air61_sent(void)
    }
    if ((uint64_t)w * h < SCREEN)
       return;
-   if (grain.on) {
+   if (grain.divisor != 0) {
       const struct grain_pass screen = { .w = w, .h = h };
       if (!grain_as_big(&screen, grain.w, grain.h))
          return;      /* not the screen's */
@@ -500,19 +555,10 @@ sweet_air61_sent(void)
       h = grain.h;
    }
 
-   uint64_t big = 0;
-   unsigned bigs = 0;
-   for (unsigned i = 0; i < n; i++) {
-      if (grain_as_big(&pass[i], w, h)) {
-         big |= UINT64_C(1) << i;
-         bigs++;
-      }
-   }
-
    const uint64_t now = grain_now();
-   const int seen = grain_backdrop(pass, n, big, w, h);
-   if (grain.on)
-      grain_while_on(now, pass, n, big, bigs, seen);
+   const struct grain_seen seen = grain_backdrop(pass, n, w, h);
+   if (grain.divisor != 0)
+      grain_while_on(now, seen);
    else
-      grain_while_off(now, seen, bigs, w, h);
+      grain_while_off(now, seen, w, h);
 }

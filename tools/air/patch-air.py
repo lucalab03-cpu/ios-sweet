@@ -2885,6 +2885,166 @@ def air63_mesa(tree):
     print("patch-air mesa: air63 in (each pass's name in the kernel's list of the GPU's work)")
 
 
+def air65_mesa(tree):
+    """air65, air66 (2026-12-23): what has not changed on the screen is kept and not drawn again (sweet_air_keep.h, which says how
+    and why it is right). Here only its hooks in air_metal.c: numbers that say when a texture was last written, what each stage
+    loads, every call that uses the context or lets go of something told first, and rwa_render_draw behind it. air61's look at
+    each draw moves out of the drawing function with it: it must see the draws as CoreAnimation made them."""
+    a = os.path.join(tree, 'src', 'compiler', 'air', 'air_metal.c')
+
+    # what it keeps on the library's objects
+    sub_once(a, "   struct rwa_argbuf_encoding *encodings;\n   struct rwa_buffer *next_encoded;\n   bool listed;\n};\n",
+             "   struct rwa_argbuf_encoding *encodings;\n   struct rwa_buffer *next_encoded;\n   bool listed;\n\n"
+             "   bool sweet_gpu_writes;   /* ios-sweet air65: the GPU may have written into it: what the processor reads may be old */\n};\n")
+    sub_once(a, "   uint32_t sweet_air44_id;\n   int sweet_air44_state;\n};\n",
+             "   uint32_t sweet_air44_id;\n   int sweet_air44_state;\n\n"
+             "   /* ios-sweet air65: its number, never given twice, and that of the last write into it */\n"
+             "   uint64_t sweet_number, sweet_written;\n};\n")
+    sub_once(a, "   void *cso_compare;   /* the same state with the comparison switched on */\n};\n",
+             "   void *cso_compare;   /* the same state with the comparison switched on */\n"
+             "   uint64_t sweet_number;   /* ios-sweet air65 */\n};\n\n"
+             "/* ios-sweet air65: what has not changed on the screen is kept, its first part */\n"
+             "#define SWEET_KEEP_PART 1\n#include \"sweet_air_keep.h\"\n#undef SWEET_KEEP_PART\n")
+    sub_once(a, "   char sweet_label[80];              /* ios-sweet air19: CoreAnimation's label, without its prefix */\n};\n",
+             "   char sweet_label[80];              /* ios-sweet air19: CoreAnimation's label, without its prefix */\n"
+             "   uint64_t sweet_number;             /* ios-sweet air65: never given twice */\n"
+             "   struct sweet_keep_stage sweet_loads[2];   /* ... and what its fragment and its vertex stage load */\n};\n")
+
+    # numbers
+    sub_once(a, "   texture->shader_read = read;\n   texture->shader_write = write;\n",
+             "   texture->shader_read = read;\n   texture->shader_write = write;\n"
+             "   texture->sweet_number = texture->sweet_written = sweet_keep_next();   /* ios-sweet air65 */\n")
+    sub_once(a, "   sampler->device = device;\n   sampler->cso = ",
+             "   sampler->device = device;\n   sampler->sweet_number = sweet_keep_next();   /* ios-sweet air65 */\n   sampler->cso = ")
+    sub_once(a, "   render->device = device;\n",
+             "   render->device = device;\n   render->sweet_number = sweet_keep_next();   /* ios-sweet air65 */\n")
+    sub_once(a, "   if (info)\n      note_constant_reads(clone, info);\n",
+             "   if (info)\n      note_constant_reads(clone, info);\n   sweet_keep_look(clone);   /* ios-sweet air65 */\n")
+    sub_once(a, "   if (!render->fs_cso)\n      goto fail;\n",
+             "   if (!render->fs_cso)\n      goto fail;\n   render->sweet_loads[0] = sweet_keep_last;   /* ios-sweet air65 */\n")
+    sub_once(a, "   if (render->generated_vertex || nocompact)\n      for (unsigned i = 0; i < 16; i++)\n",
+             "   render->sweet_loads[1] = sweet_keep_last;   /* ios-sweet air65 */\n"
+             "   if (render->generated_vertex || nocompact)\n      for (unsigned i = 0; i < 16; i++)\n")
+
+    # what writes a texture or a buffer, and what lets go of something a held draw may use
+    sub_once(a, "   if (!t)\n      return -1;\n   for (unsigned i = 0; i < 4; i++)\n      if (channels[i] > 5)\n         return -1;\n",
+             "   if (!t)\n      return -1;\n   for (unsigned i = 0; i < 4; i++)\n      if (channels[i] > 5)\n         return -1;\n"
+             "   sweet_keep_touches(t);   /* ios-sweet air65 */\n   t->sweet_written = sweet_keep_next();\n")
+    sub_once(a, "   sweet_air44_forget(texture);   /* ios-sweet air44 */\n",
+             "   sweet_keep_touches(texture);   /* ios-sweet air65 */\n   sweet_air44_forget(texture);   /* ios-sweet air44 */\n")
+    sub_once(a, "   if (!bytes) {\n      say(why, why_size, \"no bytes to write into a texture\");\n      return -1;\n   }\n",
+             "   if (!bytes) {\n      say(why, why_size, \"no bytes to write into a texture\");\n      return -1;\n   }\n"
+             "   sweet_keep_touches(texture);   /* ios-sweet air65 */\n   texture->sweet_written = sweet_keep_next();\n")
+    sub_once(a, "      say(why, why_size, \"a texture copy without two textures\");\n      return -1;\n   }\n",
+             "      say(why, why_size, \"a texture copy without two textures\");\n      return -1;\n   }\n"
+             "   sweet_keep_ends();   /* ios-sweet air65 */\n   dst->sweet_written = sweet_keep_next();\n")
+    sub_once(a, "   unsigned mask = 0;\n   union pipe_color_union clear = { 0 };\n\n   for (unsigned i = 0; i < color_count && i < PIPE_MAX_COLOR_BUFS; i++) {\n"
+                "      struct rwa_texture *t = color[i];\n\n      if (!t || !t->res)\n         continue;\n",
+             "   unsigned mask = 0;\n   union pipe_color_union clear = { 0 };\n\n   sweet_keep_ends();   /* ios-sweet air65 */\n"
+             "   for (unsigned i = 0; i < color_count && i < PIPE_MAX_COLOR_BUFS; i++) {\n"
+             "      struct rwa_texture *t = color[i];\n\n      if (!t || !t->res)\n         continue;\n"
+             "      t->sweet_written = sweet_keep_next();\n")
+    sub_once(a, "   if (depth && depth->res) {\n      if (!depth->rt)\n",
+             "   if (depth && depth->res) {\n      depth->sweet_written = sweet_keep_next();\n      if (!depth->rt)\n")
+    sub_once(a, "      say(why, why_size, \"a buffer copy of %zu bytes outside its buffers\", size);\n      return -1;\n   }\n",
+             "      say(why, why_size, \"a buffer copy of %zu bytes outside its buffers\", size);\n      return -1;\n   }\n"
+             "   sweet_keep_ends();   /* ios-sweet air65 */\n   dst->sweet_gpu_writes = true;\n")
+    sub_once(a, "      say(why, why_size, \"a fill of %zu bytes outside its buffer\", size);\n      return -1;\n   }\n",
+             "      say(why, why_size, \"a fill of %zu bytes outside its buffer\", size);\n      return -1;\n   }\n"
+             "   sweet_keep_ends();   /* ios-sweet air65 */\n   buffer->sweet_gpu_writes = true;\n")
+    sub_once(a, "      say(why, why_size, \"mipmaps for no texture\");\n      return -1;\n   }\n",
+             "      say(why, why_size, \"mipmaps for no texture\");\n      return -1;\n   }\n"
+             "   sweet_keep_ends();   /* ios-sweet air65 */\n   texture->sweet_written = sweet_keep_next();\n")
+    sub_once(a, "      say(why, why_size, \"nowhere to read a texture into\");\n      return -1;\n   }\n",
+             "      say(why, why_size, \"nowhere to read a texture into\");\n      return -1;\n   }\n"
+             "   sweet_keep_ends();   /* ios-sweet air65 */\n")
+    sub_once(a, "      say(why, why_size, \"a depth read that asks for neither aspect\");\n      return -1;\n   }\n",
+             "      say(why, why_size, \"a depth read that asks for neither aspect\");\n      return -1;\n   }\n"
+             "   sweet_keep_ends();   /* ios-sweet air65 */\n")
+    sub_once(a, "   if (!buffer)\n      return;\n   /* Out of every argument-buffer record that named it,",
+             "   if (!buffer)\n      return;\n   sweet_keep_touches(buffer);   /* ios-sweet air65 */\n"
+             "   /* Out of every argument-buffer record that named it,")
+    sub_once(a, "   argbuf_scrub(sampler->device, NULL, NULL, sampler);\n",
+             "   sweet_keep_touches(sampler);   /* ios-sweet air65 */\n   argbuf_scrub(sampler->device, NULL, NULL, sampler);\n")
+    sub_once(a, "   if (!render)\n      return;\n   struct pipe_context *pipe = render->device->pipe;\n",
+             "   if (!render)\n      return;\n   sweet_keep_touches(render);   /* ios-sweet air65 */\n"
+             "   struct pipe_context *pipe = render->device->pipe;\n")
+    sub_once(a, "         if (r->write)\n            writable |= 1u << r->index;\n         break;\n",
+             "         if (r->write) {\n            writable |= 1u << r->index;\n"
+             "            b->sweet_gpu_writes = true;   /* ios-sweet air65 */\n         }\n         break;\n")
+    sub_once(a, "      case AIR_RESOURCE_IMAGE:\n         images[r->index] = (struct pipe_image_view){\n",
+             "      case AIR_RESOURCE_IMAGE:\n         if (r->write)\n"
+             "            t->sweet_written = sweet_keep_next();   /* ios-sweet air65 */\n"
+             "         images[r->index] = (struct pipe_image_view){\n")
+
+    # what uses the context: what is held goes first
+    sub_once(a, "   RWA_GUARD();\n   struct rwa_device *device = compute->device;\n",
+             "   RWA_GUARD();\n   sweet_keep_ends();   /* ios-sweet air65 */\n   struct rwa_device *device = compute->device;\n")
+    sub_once(a, "rwa_flush_seq(struct rwa_device *device)\n{\n   RWA_GUARD();\n",
+             "rwa_flush_seq(struct rwa_device *device)\n{\n   RWA_GUARD();\n   sweet_keep_ends();   /* ios-sweet air65 */\n")
+    sub_once(a, "rwa_finish(struct rwa_device *device, char *why, size_t why_size)\n{\n   RWA_GUARD();\n",
+             "rwa_finish(struct rwa_device *device, char *why, size_t why_size)\n{\n   RWA_GUARD();\n"
+             "   sweet_keep_ends();   /* ios-sweet air65 */\n")
+    sub_once(a, "   if (!device)\n      return;\n   if (device->default_sampler)\n",
+             "   if (!device)\n      return;\n   sweet_keep_forgets(device);   /* ios-sweet air65 */\n   if (device->default_sampler)\n")
+
+    # the drawing function: its own name for the pass before, known to keep_paint too; the targets written; air61 out of it
+    sub_once(a, "int\nrwa_render_draw(struct rwa_render *render, const struct rwa_draw *draw,\n                char *why, size_t why_size)\n{\n   RWA_GUARD();\n",
+             "static struct pipe_surface *sweet_pass_cbuf, *sweet_pass_zs;   /* ios-sweet air65: (rwa_render_draw's own before) */\n\n"
+             "static int\nrwa_render_draw_now(struct rwa_render *render, const struct rwa_draw *draw,\n"
+             "                    char *why, size_t why_size)\n{\n   RWA_GUARD();\n")
+    sub_once(a, "      static struct pipe_surface *last_cbuf, *last_zs;\n"
+                "      if ((fb.nr_cbufs ? fb.cbufs[0] : NULL) != last_cbuf || fb.zsbuf != last_zs) {\n"
+                "         if (last_cbuf || last_zs) {\n",
+             "      if ((fb.nr_cbufs ? fb.cbufs[0] : NULL) != sweet_pass_cbuf || fb.zsbuf != sweet_pass_zs) {\n"
+             "         if (sweet_pass_cbuf || sweet_pass_zs) {\n")
+    sub_once(a, "         last_cbuf = fb.nr_cbufs ? fb.cbufs[0] : NULL;\n         last_zs = fb.zsbuf;\n",
+             "         sweet_pass_cbuf = fb.nr_cbufs ? fb.cbufs[0] : NULL;\n         sweet_pass_zs = fb.zsbuf;\n")
+    sub_once(a, """      if (draw->color_count != 0) {   /* ios-sweet air61 */
+         const void *sampled[8];
+         unsigned count = 0;
+
+         for (unsigned i = 0; i < draw->fragment.texture_count && count < ARRAY_SIZE(sampled); i++) {
+            if (draw->fragment.textures[i] != NULL)
+               sampled[count++] = sweet_air61_picture(draw->fragment.textures[i]);
+         }
+         sweet_air61_draw(sweet_air61_picture(draw->color[0]), fb.width, fb.height, sampled, count, render->sweet_label);
+      }
+""", """      for (unsigned i = 0; i < draw->color_count; i++)   /* ios-sweet air65 */
+         draw->color[i]->sweet_written = sweet_keep_next();
+      if (draw->depth != NULL)
+         draw->depth->sweet_written = sweet_keep_next();
+""")
+    s = rd(a)
+    s += r"""
+/* ios-sweet air65: what has not changed on the screen is kept, its second part */
+#define SWEET_KEEP_PART 2
+#include "sweet_air_keep.h"
+#undef SWEET_KEEP_PART
+
+int
+rwa_render_draw(struct rwa_render *render, const struct rwa_draw *draw, char *why, size_t why_size)
+{
+   RWA_GUARD();
+   if (draw != NULL && draw->color != NULL && draw->color_count != 0 && draw->color[0] != NULL) {   /* ios-sweet air61 */
+      const unsigned level = draw->color_level != NULL ? draw->color_level[0] : 0;
+      const void *sampled[8];
+      unsigned count = 0;
+
+      for (unsigned i = 0; i < draw->fragment.texture_count && count < ARRAY_SIZE(sampled); i++) {
+         if (draw->fragment.textures[i] != NULL)
+            sampled[count++] = sweet_air61_picture(draw->fragment.textures[i]);
+      }
+      sweet_air61_draw(sweet_air61_picture(draw->color[0]), u_minify(draw->color[0]->res->width0, level),
+                       u_minify(draw->color[0]->res->height0, level), sampled, count, render->sweet_label);
+   }
+   return sweet_keep_draw(render, draw, why, why_size);
+}
+"""
+    wr(a, s)
+    print("patch-air mesa: air65, air66 in (what has not changed on the screen is kept and not drawn again)")
+
+
 def air50_mesa(tree):
     """air50 (2026-12-20): the draws around a destination-out draw, for the battery's double bolt (Luca 19/12: a second,
     bigger all-white bolt right of the battery; still in round 75's shots). The charging bolt's knock-out is drawn with
@@ -4093,7 +4253,7 @@ def mesa(tree, hk, air):
     shutil.rmtree(dst, ignore_errors=True)
     shutil.copytree(os.path.join(hk_mesa, 'air'), dst)
     for f in ('sweet_air_glue.h', 'sweet_air_say.c', 'sweet_air_mesa.c', 'sweet_air_cache.c', 'sweet_air_cache.h',
-              'sweet_air_grain.c', 'sweet_air_grain.h'):
+              'sweet_air_grain.c', 'sweet_air_grain.h', 'sweet_air_keep.h'):
         shutil.copy(os.path.join(air, f), os.path.join(dst, f))
     run_patch(tree, rd(os.path.join(hk_mesa, 'air-frontend.patch')), 'air-frontend.patch')
 
@@ -4656,6 +4816,7 @@ panfrost_emit_frag_shader_meta(struct panfrost_batch *batch)
     air61_mesa(tree)
     air62_mesa(tree)
     air63_mesa(tree)
+    air65_mesa(tree)
     print("patch-air mesa: ok")
 
 

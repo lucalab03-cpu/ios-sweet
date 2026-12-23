@@ -1,7 +1,8 @@
 #!/bin/sh
-# sweetsbar.dylib built on Linux, for when GitHub has no Mac free (2026-12-23: none for hours).
+# sweetsbar.dylib built on Linux, for when GitHub has no Mac free (2026-12-23: none for hours). Another small library of
+# ours too (tools/sweetexc), when its source is named.
 #
-#   build.sh DARWIN-HEADERS OUT.dylib
+#   build.sh DARWIN-HEADERS OUT.dylib [SOURCE.c]
 #
 # DARWIN-HEADERS: lib/libc/include/any-macos-any of the Zig compiler (PyPI: ziglang 0.13.0), Apple's open-source libc,
 # dispatch and objc headers. CoreFoundation's few calls are declared beside this script. Needs clang and lld 18 (CLANG,
@@ -10,14 +11,16 @@
 set -eu
 HEADERS=$1 OUT=$2
 HERE=$(cd "$(dirname "$0")" && pwd)
+SOURCE=${3:-$HERE/../sweetsbar.c}
+NAME=$(basename "$SOURCE" .c)
 CLANG=${CLANG:-clang-18} LD64=${LD64:-ld64.lld-18} NM=${NM:-llvm-nm-18}
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
 "$CLANG" -target arm64-apple-ios16.0 -isystem "$HEADERS" -I"$HERE" -O1 -Wall -Werror -Wno-missing-sysroot -fblocks \
-	-c "$HERE/../sweetsbar.c" -o "$TMP/sweetsbar.o"
+	-c "$SOURCE" -o "$TMP/$NAME.o"
 
-"$NM" -u "$TMP/sweetsbar.o" | awk '{ print $NF }' | sort -u > "$TMP/wanted"
+"$NM" -u "$TMP/$NAME.o" | awk '{ print $NF }' | sort -u > "$TMP/wanted"
 grep -E '^_k?CF' "$TMP/wanted" > "$TMP/CoreFoundation" || true
 grep -E '^__?(objc_|class_|method_|object_|sel_|imp_)' "$TMP/wanted" > "$TMP/objc" || true
 grep -vxF -f "$TMP/CoreFoundation" -f "$TMP/objc" "$TMP/wanted" > "$TMP/System" || true
@@ -45,5 +48,5 @@ stub objc /usr/lib/libobjc.A.dylib
 stub System /usr/lib/libSystem.B.dylib
 
 # chained fixups, as Apple's linker makes for iOS 16 (the older form needs dyld_stub_binder)
-"$LD64" -arch arm64 -platform_version ios 16.0 16.0 -dylib -fixup_chains -adhoc_codesign -install_name /usr/local/lib/sweetsbar.dylib \
-	-o "$OUT" "$TMP/sweetsbar.o" "$TMP/CoreFoundation.tbd" "$TMP/objc.tbd" "$TMP/System.tbd"
+"$LD64" -arch arm64 -platform_version ios 16.0 16.0 -dylib -fixup_chains -adhoc_codesign -install_name "/usr/local/lib/$NAME.dylib" \
+	-o "$OUT" "$TMP/$NAME.o" "$TMP/CoreFoundation.tbd" "$TMP/objc.tbd" "$TMP/System.tbd"

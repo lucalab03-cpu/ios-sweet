@@ -1,0 +1,159 @@
+Patch 0221 (2026-12-23): the storage reads everything once from the start, and exceptions say what they are.
+
+- bsd/dev/sweet_ufs.c: the first 512 reads and 1024 writes with DMA were read again by the CPU and compared, at 9 MB/s. Those checks
+  took 2.6 of the first 10 seconds after SpringBoard's start (fetch86, fetch87), when everything starts at once, and never found a
+  difference in 32 logs. Now 16 and 16; boot-args ufsdmaverify, ufsdmawverify as before.
+- bsd/kern/kern_exec.c, bsd/dev/mem.c: assetsd, Photos and four services that die with it get /usr/local/lib/sweetexc.dylib
+  (tools/sweetexc), if it is on the disk: an exception's name, reason and callers, as it is thrown. What it writes to /dev/null
+  goes to the kernel's log, whoever writes it, by its first word. Off: sweetexc=0.
+- bsd/vfs/vfs_attrlist.c: 0220's 24 lines no longer go to questions about /dev. In round 85 they were all used up by them.
+
+Not on the phone yet.
+diff --git a/bsd/dev/mem.c b/bsd/dev/mem.c
+index 291a546..da8c240 100644
+--- a/bsd/dev/mem.c
++++ b/bsd/dev/mem.c
+@@ -189,6 +189,17 @@ sweet_null_tee(char *name, size_t len)
+ 	}
+ 	return false;
+ }
++
++/* Patch 0221: or a line that begins with "sweetexc: ", whoever writes it (tools/sweetexc: what an exception says) */
++static bool
++sweet_null_tagged(struct uio *uio)
++{
++	static const char tag[] = "sweetexc: ";
++	char head[sizeof(tag) - 1];
++
++	return uio_isuserspace(uio) && uio_curriovlen(uio) > sizeof(head) && uio_curriovlen(uio) <= 256 &&
++	       copyin(uio_curriovbase(uio), head, sizeof(head)) == 0 && memcmp(head, tag, sizeof(head)) == 0;
++}
+ #endif
+ 
+ int
+@@ -257,7 +268,7 @@ mmrw(dev_t dev, struct uio *uio, enum uio_rw rw)
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
+ 			{
+ 				char name[32];
+-				if (sweet_null_tee(name, sizeof(name))) {
++				if (sweet_null_tee(name, sizeof(name)) || sweet_null_tagged(uio)) {
+ 					char buf[256];
+ 					c = MIN(uio_curriovlen(uio), sizeof(buf));
+ 					error = uiomove(buf, (int)c, uio);
+diff --git a/bsd/dev/sweet_ufs.c b/bsd/dev/sweet_ufs.c
+index 0f57458..fff9c09 100644
+--- a/bsd/dev/sweet_ufs.c
++++ b/bsd/dev/sweet_ufs.c
+@@ -1024,7 +1024,11 @@ sweet_dma_selftest(void)
+ 		return;
+ 	}
+ 	su.use_dma = true;
+-	su.dma_verify = 512;
++	/*
++	 * 0221: 16 and 16; they were 512 and 1024. Reading everything twice, the second time with the CPU at 9 MB/s, took 2.6 of
++	 * the first 10 seconds after SpringBoard's start, and no boot so far (32 logs) found one difference.
++	 */
++	su.dma_verify = 16;
+ 	su.dma_write = false;
+ 	uint32_t v = 0;
+ 	if (PE_parse_boot_argn("ufsdmaverify", &v, sizeof(v))) {
+@@ -1033,7 +1037,7 @@ sweet_dma_selftest(void)
+ 	if (PE_parse_boot_argn("ufsdmaw", &v, sizeof(v))) {
+ 		su.dma_write = (v == 1);
+ 	}
+-	su.dma_wverify = 1024;
++	su.dma_wverify = 16;
+ 	if (PE_parse_boot_argn("ufsdmawverify", &v, sizeof(v))) {
+ 		su.dma_wverify = v;
+ 	}
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+index b287a64..428645e 100644
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -5747,8 +5747,15 @@ exec_extract_strings(struct image_params *imgp)
+ 	 * VAR=VAL to the environment of every program whose file name is a NAME, after the caller's own variables. launchd
+ 	 * hands its jobs no DYLD_ variables and, here, no OS_ACTIVITY_DT_MODE either (round aq: given in launchd.plist,
+ 	 * PosterBoard wrote nothing). The same as sailfish/pixel3-ios's sweetenv (pixel3-ios 0990, several entries).
++	 *
++	 * 0221: the programs that end in exceptions get tools/sweetexc's library, which tells the kernel's log what an exception
++	 * says and who throws it; only when the file is there (dyld ends a program whose library is missing). Off: sweetexc=0.
+ 	 */
+ 	{
++		static const char exc_file[] = "/usr/local/lib/sweetexc.dylib";
++		static const char exc_spec[] = "assetsd|MobileSlideShow|PhotosPosterProvider|PhotosFileProvider|fileproviderd|contextstored"
++		    ":DYLD_INSERT_LIBRARIES=/usr/local/lib/sweetexc.dylib";
++		static int exc_on = -1;
+ 		static char sweet_env_spec[512];
+ 		static int sweet_env_state;     /* 0 not parsed, 1 none, 2 set */
+ 		const char *base = imgp->ip_strings;
+@@ -5757,12 +5764,19 @@ exec_extract_strings(struct image_params *imgp)
+ 			sweet_env_state = PE_parse_boot_argn("sweetenv", sweet_env_spec, sizeof(sweet_env_spec)) &&
+ 			    sweet_env_spec[0] ? 2 : 1;
+ 		}
+-		for (const char *c = imgp->ip_strings; sweet_env_state == 2 && *c; c++) {
++		if (exc_on < 0) {
++			int on = 1;
++
++			(void)PE_parse_boot_argn("sweetexc", &on, sizeof(on));
++			exc_on = on != 0;
++		}
++		for (const char *c = imgp->ip_strings; *c; c++) {
+ 			if (*c == '/') {
+ 				base = c + 1;
+ 			}
+ 		}
+-		for (const char *e = sweet_env_spec; sweet_env_state == 2 && *e;) {
++		for (int spec = 0; spec < 2; spec++) {
++		for (const char *e = spec ? exc_spec : sweet_env_spec; (spec ? exc_on : sweet_env_state == 2) && *e;) {
+ 			size_t n = 0, end = 0;
+ 			bool match = false;
+ 
+@@ -5777,6 +5791,14 @@ exec_extract_strings(struct image_params *imgp)
+ 				}
+ 				match = strlen(base) == z - a && strncmp(base, e + a, z - a) == 0;
+ 			}
++			if (match && spec) {
++				vnode_t file = NULLVP;
++
++				match = vnode_lookup(exc_file, 0, &file, vfs_context_kernel()) == 0;
++				if (match) {
++					vnode_put(file);
++				}
++			}
+ 			if (n < end && match) {
+ 				const char *p = e + n + 1, *stop = e + end;
+ 
+@@ -5813,6 +5835,7 @@ exec_extract_strings(struct image_params *imgp)
+ 				e++;
+ 			}
+ 		}
++		}
+ 	}
+ #endif
+ 
+diff --git a/bsd/vfs/vfs_attrlist.c b/bsd/vfs/vfs_attrlist.c
+index b227749..57bb369 100644
+--- a/bsd/vfs/vfs_attrlist.c
++++ b/bsd/vfs/vfs_attrlist.c
+@@ -947,16 +947,18 @@ sweet_volattr_log(vfs_context_t ctx, mount_t mnt, const struct attrlist *alp, at
+ {
+ 	static _Atomic uint32_t lines;
+ 
+-	if (os_atomic_inc_orig(&lines, relaxed) >= 24) {
++	/* (0221: /dev, asked by everything that starts, had taken all 24) */
++	if (mnt == NULL || strncmp(mnt->mnt_vfsstat.f_fstypename, "devfs", sizeof(mnt->mnt_vfsstat.f_fstypename)) == 0 ||
++	    os_atomic_inc_orig(&lines, relaxed) >= 24) {
+ 		return;
+ 	}
+ 	if (error != 0) {
+ 		printf("SWEET VOLATTR: %s asks %s for common 0x%x, volume 0x%x: error %d (no answer to 0x%llx)\n",
+-		    proc_best_name(vfs_context_proc(ctx)), mnt != NULL ? mnt->mnt_vfsstat.f_mntonname : "?", alp->commonattr,
++		    proc_best_name(vfs_context_proc(ctx)), mnt->mnt_vfsstat.f_mntonname, alp->commonattr,
+ 		    alp->volattr, error, missing);
+ 	} else {
+ 		printf("SWEET VOLATTR: %s asks %s for common 0x%x, volume 0x%x: answered, 0 for 0x%x (an error before 0220)\n",
+-		    proc_best_name(vfs_context_proc(ctx)), mnt != NULL ? mnt->mnt_vfsstat.f_mntonname : "?", alp->commonattr,
++		    proc_best_name(vfs_context_proc(ctx)), mnt->mnt_vfsstat.f_mntonname, alp->commonattr,
+ 		    alp->volattr, defaults);
+ 	}
+ }

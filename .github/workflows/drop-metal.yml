@@ -178,6 +178,12 @@ jobs:
             test "$(echo "$L" | wc -l)" = 1 && test -f "$L"
             cp "$L" "$D/usr/local/lib/sweetsbar.dylib"
             check "$D/usr/local/lib/sweetsbar.dylib" "===== sweetsbar v2: |requests under 60 raised to 60"
+            # round 86: what exceptions say (tools/sweetexc; kernel 0221 puts it into the programs that end in one)
+            L=$(find art/sbar -name sweetexc.dylib)
+            if [ -n "$L" ]; then
+              cp "$L" "$D/usr/local/lib/sweetexc.dylib"
+              check "$D/usr/local/lib/sweetexc.dylib" "sweetexc: |ENDS with an exception nobody catches"
+            fi
           fi
           # round 62: extra lines asked for by hand (e.g. "run /usr/local/bin/sweetgrow --grow", Luca's OK 20/12 10:15)
           if [ -n "$ROOTCMD" ]; then
