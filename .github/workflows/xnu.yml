@@ -110,6 +110,33 @@ jobs:
           path: buildtree.tgz
           retention-days: 7
 
+      # 2026-12-23: GitHub's Macs are hard to get. With one Mac build's objects, a later change to a few files can be compiled
+      # and linked again on Linux. Only what xnu's and libdispatch's published sources make: Xcode's libcc_kext.a and the KDK's
+      # libraries stay out (Apple's files; public repository).
+      - name: Package objects for linking on Linux
+        if: always()
+        run: |
+          K=dxb/build/xnu.obj/DEVELOPMENT_ARM64_SWEET
+          (cd "$K" && ls -la link.filelist version.o lastkerneldataconst.o lastkernelconstructor.o nonlto.o all-alias.exp symbolsets.plist)
+          mkdir -p objects/firehose
+          cat "$K"/link.filelist | sed "s#^$PWD/##" > objects/link.filelist
+          lipo -thin arm64 dxb/fakeroot/usr/local/lib/kernel/liblibfirehose_kernel.a -output objects/firehose/libfirehose_kernel.a || \
+            lipo -thin arm64 dxb/fakeroot/usr/local/lib/kernel/libfirehose_kernel.a -output objects/firehose/libfirehose_kernel.a
+          echo "$PWD" > objects/build-root
+          (cd "$K" && printf '%s\n' version.o lastkerneldataconst.o lastkernelconstructor.o nonlto.o version.c all-alias.exp all-kpi.exp symbolsets.plist) | sed "s#^#$K/#" > objects/extra
+          cat objects/link.filelist objects/extra > objects/files
+          wc -l objects/files
+          tar czf xnu-objects.tgz objects -T objects/files
+          ls -la xnu-objects.tgz
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: xnu-objects
+          path: xnu-objects.tgz
+          compression-level: 0
+          retention-days: 60
+
       - name: Inspect closed KDK support libs
         if: always()
         run: |
