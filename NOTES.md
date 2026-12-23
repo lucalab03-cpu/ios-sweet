@@ -5598,6 +5598,16 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   sweetfb_fidelay=227) + drop-air58** (air53, air54, sweetsbar 60 fps; without air55 and `bins`, no Mac for the driver).
 - Boot-args: at most 607 characters, 593 used. sweetfb_fidelay=227 fits with sweetnull=AegirPoster (CollectionsPoster left out:
   its copies of stderr were for the wallpaper crashes of November and are read no more): 595.
+- 13:50: **Round 81 booted: "molto meglio, piu fluido"; stutters left, and gestures that stop halfway** (home to App Library
+  waits for another tap). **Patch 0214, the touch**, both causes ours, from the gesture lines of 59 boots (889 gestures):
+  (1) the IC tells a lift once; read while the IC writes it, it comes out torn and then only "nothing new" (ff) follows, so the
+  finger stayed down until the next touch: 11 times for 0.3-2.7 s, 2 of the 40 of round 81; (2) a transfer without its finish
+  flag was waited for with 20000 delay(1), and delay() blocks the thread here (xnu osfmk/arm64/machine_routines.c,
+  ml_delay_should_spin): 250-650 ms without touch, 18 times. Now: 3 ms by the clock, controller reset as Linux's
+  spi-mt65xx.c does after each message (v6.6, mtk_spi_reset), reads made again at once, and a finger lifted after 120 ms
+  (moving) or 250 ms (still) of "nothing new", dated just after its last report; hid-multitouch.c does the same after 100 ms
+  (MT_QUIRK_STICKY_FINGERS). Read: "lift never came" (how often), "it had not lifted" (the times are too short), "nothing
+  new, in a gesture" (if the body still says where the finger is, its absence = lifted, and the wait can go).
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
 - 11:15: **CPU time of a frame** (round 80, 1980 samples of the two threads that make it): QuartzCore half; ours 44 %, of which

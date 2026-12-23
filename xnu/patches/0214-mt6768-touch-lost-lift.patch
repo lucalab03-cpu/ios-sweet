@@ -1,0 +1,452 @@
+Patch 0214 (2026-12-23): a finger whose lift got lost no longer stays down.
+
+Round 81, Luca: home to App Library stops halfway until the next touch; the same a little for gestures in general. The logs of
+59 boots (889 gestures) have two causes, both in our driver:
+
+- The lift is one packet, told once. A read that meets the IC while it writes that packet comes out torn (bad checksum, or 00/0a
+  for the packet's number) and from then on the IC answers "nothing new" (ff), which left the finger where it was: 11 gestures
+  hung for 0.3-2.7 s, until the next touch. Two of 40 in round 81 (541 and 349 ms).
+- A transfer whose finish flag never comes was waited for with 20000 delay(1), meant as 20 ms; this kernel's delay() blocks the
+  thread, so it took 250-650 ms, and nothing was read meanwhile. 18 gestures.
+
+- bsd/dev/sweet_touch.c: a transfer is given up after 3 ms of the clock, the controller is reset (Linux spi-mt65xx does it after
+  every message) and its settings written again; a read that failed is made again after 1 ms, up to 3 times; a packet with a wrong
+  number but a good checksum is used to move or lift a finger, never to put one down.
+- After 120 ms of "nothing new" with a finger that was moving, 250 ms with a still one, the finger is lifted (Linux's
+  hid-multitouch does so after 100 ms, "sticky fingers"). A finger on the glass is reported every ~8 ms also when still; the
+  longest real silences in the logs are 124 and ~150 ms.
+- iokit/Kernel/arm/hid/SweetHID.cpp: sweet_hid_touch_at(), an event with a time of its own: such a lift is dated just after the
+  last report, so iOS reckons the swipe's speed as it was.
+- Log: "finger N's lift never came: lifted at ..." and "back at ... after its made-up lift: it had not lifted" (= the times above
+  are too short); torn and unfinished reads per gesture, 160 gestures instead of 80; the first "nothing new" answers in a gesture.
+Boot-arg sweettouchquiet=0: a finger waits for its lift for ever, as before.
+diff --git a/bsd/dev/sweet_touch.c b/bsd/dev/sweet_touch.c
+index 77e514d..d045171 100644
+--- a/bsd/dev/sweet_touch.c
++++ b/bsd/dev/sweet_touch.c
+@@ -36,6 +36,7 @@
+ extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
+ extern kern_return_t thread_terminate(thread_t);
+ extern void sweet_hid_touch(int finger, int down, int x, int y);
++extern void sweet_hid_touch_at(int finger, int down, int x, int y, uint64_t when);
+ void sweet_touch_init(void);
+ 
+ #define SPI_PA          0x11012000u
+@@ -53,6 +54,7 @@ void sweet_touch_init(void);
+ #define SPI_RX_DST_64   0x30u
+ 
+ #define CMD_ACT         (1u << 0)
++#define CMD_RST         (1u << 2)
+ #define CMD_PAUSE_EN    (1u << 4)
+ #define CMD_DEASSERT    (1u << 5)
+ #define CMD_CPHA        (1u << 8)
+@@ -101,6 +103,20 @@ static struct {
+ 	unsigned g_count, g_reports, g_idle;
+ 	uint64_t g_start, g_last, g_maxgap;
+ 	int g_x0, g_y0, g_x1, g_y1;
++	/*
++	 * 0214 (2026-12-23), fingers that stayed down (round 81: a page left halfway until the next touch). The IC tells a lift
++	 * once; the read of that packet can fail, and from then on it answers "nothing new", which left the finger where it was.
++	 */
++	uint32_t cfg0, cfg1, cfg2, pad;         /* the controller as Android left it, for after a reset */
++	int lx[ILI_FINGERS], ly[ILI_FINGERS];   /* each finger's last place */
++	unsigned moving;                        /* how fast the last reports moved: pixels a report, a decaying sum */
++	unsigned quiet;                         /* "nothing new" answers since the last report */
++	uint64_t last_report;
++	unsigned timeouts, whole, torn, mended, lifted, idle_dumped;    /* counted, said now and then */
++	unsigned g_torn, g_timeouts;            /* in finger 0's gesture */
++	unsigned silence;                       /* boot-arg sweettouchquiet (1): 0 = a finger waits for its lift for ever */
++	uint64_t lifted_at;                     /* when the last lift was made up; back at the same place soon = it was wrong */
++	unsigned wrong;
+ } st;
+ 
+ static uint8_t touch_tx[128] __attribute__((aligned(128)));
+@@ -158,6 +174,7 @@ touch_gesture(bool down, int x, int y)
+ 			st.g_maxgap = 0;
+ 			st.g_reports = 0;
+ 			st.g_idle = 0;
++			st.g_torn = st.g_timeouts = 0;
+ 			st.g_x0 = x;
+ 			st.g_y0 = y;
+ 		} else if (now - st.g_last > st.g_maxgap) {
+@@ -169,10 +186,10 @@ touch_gesture(bool down, int x, int y)
+ 		st.g_y1 = y;
+ 	} else if (st.g_on) {
+ 		st.g_on = false;
+-		if (st.g_count++ < 80) {
+-			printf("SWEET TOUCH: gesture %u: %u reports (%u idle polls) in %llu ms, longest gap %llu ms, %d,%d -> %d,%d\n",
+-			    st.g_count, st.g_reports, st.g_idle, touch_ms(st.g_last - st.g_start), touch_ms(st.g_maxgap),
+-			    st.g_x0, st.g_y0, st.g_x1, st.g_y1);
++		if (st.g_count++ < 160) {
++			printf("SWEET TOUCH: gesture %u: %u reports (%u idle polls, %u torn, %u without an end) in %llu ms, longest gap %llu ms, "
++			    "%d,%d -> %d,%d\n", st.g_count, st.g_reports, st.g_idle, st.g_torn, st.g_timeouts,
++			    touch_ms(st.g_last - st.g_start), touch_ms(st.g_maxgap), st.g_x0, st.g_y0, st.g_x1, st.g_y1);
+ 		}
+ 	}
+ }
+@@ -228,7 +245,30 @@ touch_replay(int rounds)
+ 	printf("SWEET TOUCH: replay end, %d rounds, from %llu to %llu us (%llu ms)\n", rounds, t0, t1, (t1 - t0) / 1000);
+ }
+ 
+-/* One full-duplex DMA transfer of len bytes (touch_tx -> IC, IC -> touch_rx). */
++/*
++ * 0214: the controller back to idle, as Linux's spi-mt65xx does after every message (mtk_spi_reset), its settings written
++ * again as spi-mt65xx does before each transfer.
++ */
++static void
++touch_spi_reset(void)
++{
++	uint32_t cmd = spi_rd(SPI_CMD) & ~(CMD_ACT | CMD_PAUSE_EN | CMD_TX_DMA | CMD_RX_DMA);
++
++	spi_wr(SPI_CMD, cmd | CMD_RST);
++	spi_wr(SPI_CMD, cmd);
++	spi_wr(SPI_CFG0, st.cfg0);
++	spi_wr(SPI_CFG1, st.cfg1);
++	spi_wr(SPI_CFG2, st.cfg2);
++	spi_wr(SPI_PAD_SEL, st.pad);
++	(void)spi_rd(SPI_STATUS0);
++}
++
++/*
++ * One full-duplex DMA transfer of len bytes (touch_tx -> IC, IC -> touch_rx). It takes ~70 us. 0214: given up after 3 ms of
++ * the clock. The 20000 rounds of delay(1) before were meant as 20 ms, but this kernel's delay() blocks the thread (no idle
++ * latency known, ml_delay_should_spin), ~25 us at the least: one lost transfer blinded the touch screen for half a second,
++ * 18 of 889 gestures in the logs of 59 boots.
++ */
+ static int
+ touch_xfer(unsigned len)
+ {
+@@ -260,15 +300,23 @@ touch_xfer(unsigned len)
+ 	spi_wr(SPI_CMD, cmd | CMD_ACT);
+ 
+ 	int done = 0;
+-	for (unsigned i = 0; i < 20000; ++i) {
++	uint64_t deadline;
++	clock_interval_to_deadline(3, NSEC_PER_MSEC, &deadline);
++	for (;;) {
+ 		if (spi_rd(SPI_STATUS0) & 1u) {
+ 			done = 1;
+ 			break;
+ 		}
+-		delay(1);
++		if (mach_absolute_time() > deadline) {
++			break;
++		}
++		delay(10);
+ 	}
+ 	cmd &= ~(CMD_TX_DMA | CMD_RX_DMA);
+ 	spi_wr(SPI_CMD, cmd);
++	if (!done) {
++		touch_spi_reset();
++	}
+ 	flush_dcache64(rxpa, 128, 1);
+ 	return done ? 0 : ETIMEDOUT;
+ }
+@@ -349,6 +397,72 @@ touch_finger(const uint8_t *pkt, unsigned id, bool high, int *x, int *y)
+ 	return true;
+ }
+ 
++/*
++ * 0214: a lift that never came. While a finger is down the IC reports every ~8 ms, also when the finger is still, so silence
++ * says that its last packet, the lift, was lost: 11 of 889 gestures hung for 0.3-2.7 s that way, until the next touch. Linux's
++ * hid-multitouch does the same for such panels ("sticky fingers", 100 ms). The real holes in those logs: 120 ms at most in a
++ * finger on the move, 150 ms in a still one. The lift is told at the time it must have had, just after the last report, so
++ * that iOS reckons a swipe's speed as it was.
++ */
++#define QUIET_MOVING_MS 120
++#define QUIET_STILL_MS  250
++
++static void
++touch_silence(void)
++{
++	bool any = false;
++	uint64_t ms, when;
++
++	for (unsigned i = 0; i < ILI_FINGERS; i++) {
++		any = any || st.fingers[i];
++	}
++	if (!any || st.quiet < 8 || !st.silence) {
++		return;
++	}
++	ms = touch_ms(mach_absolute_time() - st.last_report);
++	if (ms < (st.moving >= 4 ? QUIET_MOVING_MS : QUIET_STILL_MS)) {
++		return;
++	}
++	clock_interval_to_absolutetime_interval(8, NSEC_PER_MSEC, &when);
++	when += st.last_report;
++	st.lifted_at = mach_absolute_time();
++	for (unsigned i = 0; i < ILI_FINGERS; i++) {
++		if (st.fingers[i]) {
++			st.fingers[i] = false;
++			sweet_hid_touch_at((int)i, 0, 0, 0, when);
++			if (st.lifted++ < 60) {
++				printf("SWEET TOUCH: finger %u's lift never came: lifted at %d,%d after %llu ms of silence, %u quiet answers, "
++				    "speed %u (0214)\n", i, st.lx[i], st.ly[i], ms, st.quiet, st.moving);
++			}
++		}
++	}
++	touch_gesture(false, 0, 0);
++}
++
++/* A report's body with any finger in it. */
++static bool
++touch_any(const uint8_t *pkt, bool high)
++{
++	for (unsigned i = 0; i < ILI_FINGERS; i++) {
++		int x, y;
++		if (touch_finger(pkt, i, high, &x, &y)) {
++			return true;
++		}
++	}
++	return false;
++}
++
++/* 0214: a packet read while the IC was writing it. */
++static int
++touch_torn(void)
++{
++	st.torn++;
++	if (st.g_on) {
++		st.g_torn++;
++	}
++	return EINVAL;
++}
++
+ static int
+ touch_poll(void)
+ {
+@@ -356,66 +470,111 @@ touch_poll(void)
+ 	memset(touch_rx, 0, sizeof(touch_rx));
+ 	touch_tx[0] = ILI_SPI_READ;
+ 	int err = touch_xfer(XFER_LEN);
++	uint8_t *pkt = touch_rx + 3;
++	bool mended = false;
+ 	if (err) {
+-		return err;
++		st.timeouts++;
++		if (st.g_on) {
++			st.g_timeouts++;
++		}
++		/* all of it here, only the controller's word was missing? (the checksum answers) */
++		if (touch_rx[1] != ILI_SPI_ACK || pkt[0] != ILI_ID_DEMO_HR ||
++		    touch_sum(pkt, ILI_LEN_HIGH - 1) != pkt[ILI_LEN_HIGH - 1]) {
++			return err;
++		}
++		st.whole++;
+ 	}
+ 	st.reads++;
+ 	if (st.reads <= 6 || (st.reads % 2000) == 0) {
+ 		touch_dump("raw read", touch_rx, 24);
+ 	}
++	if (st.reads % 20000 == 0) {
++		printf("SWEET TOUCH: %u reads: %u without an end (%u of them whole), %u torn (%u mended), %u without ACK, %u lifts made up"
++		    " (%u wrong) (0214)\n", st.reads, st.timeouts, st.whole, st.torn, st.mended, st.bad_ack, st.lifted, st.wrong);
++	}
+ 	if (touch_rx[1] != ILI_SPI_ACK) {
+ 		if ((st.bad_ack++ % 500) == 0) {
+ 			printf("SWEET TOUCH: no ACK (rx[1]=%02x), %u so far\n", touch_rx[1], st.bad_ack);
+ 		}
+ 		return EIO;
+ 	}
+-	const uint8_t *pkt = touch_rx + 3;
+ 	unsigned pid = pkt[0];
+ 	bool high;
+ 	unsigned len;
++	if (pid != ILI_ID_DEMO && pid != ILI_ID_DEMO_HR && pid != ILI_ID_IDLE) {
++		/*
++		 * 0214: a read that met the IC at work on its packet leaves another number in the first byte (00 and 0a were seen)
++		 * with the rest whole: the checksum says so. It may be a report already told, so it moves or lifts fingers that
++		 * are down and puts none down.
++		 */
++		if ((st.unk_pid++ % 500) == 0) {
++			touch_dump("unknown packet id", pkt, 16);
++		}
++		pkt[0] = ILI_ID_DEMO_HR;
++		if (touch_sum(pkt, ILI_LEN_HIGH - 1) != pkt[ILI_LEN_HIGH - 1]) {
++			return touch_torn();
++		}
++		mended = true;
++		st.mended++;
++		pid = ILI_ID_DEMO_HR;
++	}
+ 	if (pid == ILI_ID_DEMO) {
+ 		high = false;
+ 		len = ILI_LEN_LOW;
+ 	} else if (pid == ILI_ID_DEMO_HR) {
+ 		high = true;
+ 		len = ILI_LEN_HIGH;
+-	} else if (pid == ILI_ID_IDLE) {
++	} else {
++		st.quiet++;
+ 		if (st.g_on) {
+ 			st.g_idle++;
++			if (st.idle_dumped < 12) {      /* does such an answer still say where the finger is? */
++				st.idle_dumped++;
++				touch_dump("nothing new, in a gesture", pkt, 16);
++			}
+ 		}
++		touch_silence();
+ 		return EAGAIN;  /* nothing new: the fingers stay as they are */
+-	} else {
+-		if ((st.unk_pid++ % 500) == 0) {
+-			touch_dump("unknown packet id", pkt, 16);
+-		}
+-		return EINVAL;
+ 	}
+ 	if (touch_sum(pkt, len - 1) != pkt[len - 1]) {
+ 		if ((st.bad_sum++ % 500) == 0) {
+ 			touch_dump("bad checksum", pkt, 16);
+ 		}
+-		return EINVAL;
++		return touch_torn();
+ 	}
+ 
+-	if (st.dumped < 12) {
+-		bool any = false;
+-		for (unsigned i = 0; i < ILI_FINGERS; i++) {
+-			int tx = 0, ty = 0;
+-			any = any || touch_finger(pkt, i, high, &tx, &ty);
+-		}
+-		if (any) {
+-			st.dumped++;
+-			touch_dump("touch packet", pkt, 32);
+-		}
++	if (st.dumped < 12 && touch_any(pkt, high)) {
++		st.dumped++;
++		touch_dump("touch packet", pkt, 32);
+ 	}
++	unsigned step = 0;
++	st.quiet = 0;
++	st.last_report = mach_absolute_time();
+ 	for (unsigned i = 0; i < ILI_FINGERS; i++) {
+ 		int x = 0, y = 0;
+ 		bool down = touch_finger(pkt, i, high, &x, &y);
+ 		if (down) {
+-			if (!st.fingers[i] && st.touches++ < 20) {
+-				printf("SWEET TOUCH: finger %u down at %d,%d (pid %02x)\n", i, x, y, pid);
++			if (!st.fingers[i]) {
++				if (mended) {
++					continue;
++				}
++				if (st.lifted_at != 0 && touch_ms(st.last_report - st.lifted_at) < 400 &&
++				    x - st.lx[i] < 40 && st.lx[i] - x < 40 && y - st.ly[i] < 40 && st.ly[i] - y < 40 &&
++				    st.wrong++ < 40) {
++					printf("SWEET TOUCH: finger %u back at %d,%d %llu ms after its made-up lift: it had not lifted (0214)\n",
++					    i, x, y, touch_ms(st.last_report - st.lifted_at));
++				}
++				if (st.touches++ < 20) {
++					printf("SWEET TOUCH: finger %u down at %d,%d (pid %02x)\n", i, x, y, pid);
++				}
++			} else {
++				unsigned d = (unsigned)((x > st.lx[i] ? x - st.lx[i] : st.lx[i] - x) +
++				    (y > st.ly[i] ? y - st.ly[i] : st.ly[i] - y));
++				step = d > step ? d : step;
+ 			}
+ 			st.fingers[i] = true;
++			st.lx[i] = x;
++			st.ly[i] = y;
+ 			sweet_hid_touch((int)i, 1, x, y);
+ 			if (i == 0) {
+ 				touch_gesture(true, x, y);
+@@ -428,6 +587,7 @@ touch_poll(void)
+ 			}
+ 		}
+ 	}
++	st.moving = st.moving / 2 + step;
+ 	return 0;
+ }
+ 
+@@ -449,6 +609,8 @@ touch_thread(void *arg, wait_result_t result)
+ 	(void)PE_parse_boot_argn("sweettouchhy", &st.hy, sizeof(st.hy));
+ 	(void)PE_parse_boot_argn("sweettouchlr", &st.lr, sizeof(st.lr));
+ 	(void)PE_parse_boot_argn("sweettouchflip", &st.flip, sizeof(st.flip));
++	st.silence = 1;
++	(void)PE_parse_boot_argn("sweettouchquiet", &st.silence, sizeof(st.silence));
+ 	if (st.hx <= 0 || st.hy <= 0 || st.lr <= 0) {
+ 		st.hx = HIGH_X;
+ 		st.hy = HIGH_Y;
+@@ -463,7 +625,11 @@ touch_thread(void *arg, wait_result_t result)
+ 	printf("SWEET TOUCH: SPI2 cfg0=%#x cfg1=%#x cfg2=%#x cmd=%#x pad=%#x st0=%#x\n",
+ 	    spi_rd(SPI_CFG0), spi_rd(SPI_CFG1), spi_rd(SPI_CFG2), spi_rd(SPI_CMD),
+ 	    spi_rd(SPI_PAD_SEL), spi_rd(SPI_STATUS0));
+-	unsigned errors = 0;
++	st.cfg0 = spi_rd(SPI_CFG0);
++	st.cfg1 = spi_rd(SPI_CFG1);
++	st.cfg2 = spi_rd(SPI_CFG2);
++	st.pad = spi_rd(SPI_PAD_SEL);
++	unsigned errors = 0, again = 0;
+ 	for (;;) {
+ 		int rounds = replay_req;
+ 		if (rounds > 0) {
+@@ -471,15 +637,23 @@ touch_thread(void *arg, wait_result_t result)
+ 			touch_replay(rounds > 50 ? 50 : rounds);
+ 		}
+ 		int err = touch_poll();
+-		if (err == ETIMEDOUT) {
+-			if ((errors++ % 200) == 0) {
+-				printf("SWEET TOUCH: SPI transfer timeout, st0=%#x cmd=%#x\n",
+-				    spi_rd(SPI_STATUS0), spi_rd(SPI_CMD));
+-			}
+-			touch_wait(50);
++		if (err == ETIMEDOUT && (errors++ % 200) == 0) {
++			printf("SWEET TOUCH: SPI transfer timeout, st0=%#x cmd=%#x\n",
++			    spi_rd(SPI_STATUS0), spi_rd(SPI_CMD));
++		}
++		/*
++		 * 0214: a read that failed is made again at once, up to 3 times (it may hold the lift); after them the usual wait, or a
++		 * longer one while the bus gives nothing at all.
++		 */
++		if (err != 0 && err != EAGAIN && again < 3) {
++			again++;
++			touch_wait(1);
+ 			continue;
+ 		}
+-		touch_wait(8);
++		touch_wait(err == ETIMEDOUT ? 50 : 8);
++		if (err == 0 || err == EAGAIN) {
++			again = 0;
++		}
+ 	}
+ out:
+ 	(void)thread_terminate(current_thread());
+diff --git a/iokit/Kernel/arm/hid/SweetHID.cpp b/iokit/Kernel/arm/hid/SweetHID.cpp
+index 81ca955..47a9782 100644
+--- a/iokit/Kernel/arm/hid/SweetHID.cpp
++++ b/iokit/Kernel/arm/hid/SweetHID.cpp
+@@ -362,7 +362,7 @@ class SweetHIDTouch : public IOHIDEventService {
+ 	OSDeclareDefaultStructors(SweetHIDTouch);
+ public:
+ 	virtual bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
+-	void touch(int finger, bool down, int x, int y);
++	void touch(int finger, bool down, int x, int y, uint64_t when);
+ protected:
+ 	virtual UInt32 getPrimaryUsagePage() APPLE_KEXT_OVERRIDE { return kHIDPage_Digitizer; }
+ 	virtual UInt32 getPrimaryUsage() APPLE_KEXT_OVERRIDE { return kHIDUsage_Dig_TouchScreen; }
+@@ -477,9 +477,9 @@ SweetHIDTouch::start(IOService *provider)
+ }
+ 
+ void
+-SweetHIDTouch::touch(int finger, bool down, int x, int y)
++SweetHIDTouch::touch(int finger, bool down, int x, int y, uint64_t when)
+ {
+-	uint64_t now = mach_absolute_time();
++	uint64_t now = when != 0 ? when : mach_absolute_time();         /* when: 0214, a lift told late with its own time */
+ 	IOHIDEvent *collection;
+ 	bool any = false;
+ 
+@@ -584,6 +584,14 @@ extern "C" void
+ sweet_hid_touch(int finger, int down, int x, int y)
+ {
+ 	if (gSweetTouch) {
+-		gSweetTouch->touch(finger, down != 0, x, y);
++		gSweetTouch->touch(finger, down != 0, x, y, 0);
++	}
++}
++
++extern "C" void
++sweet_hid_touch_at(int finger, int down, int x, int y, uint64_t when)
++{
++	if (gSweetTouch) {
++		gSweetTouch->touch(finger, down != 0, x, y, when);
+ 	}
+ }
