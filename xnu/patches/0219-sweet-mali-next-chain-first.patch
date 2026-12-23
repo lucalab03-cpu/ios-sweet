@@ -1,0 +1,181 @@
+Patch 0219 (2026-12-23): less time between two chains of the GPU.
+
+A frame of the window server is up to ~40 chains, one after the other: each waits for the one before. Round 84 (log-area85), in a
+second with 2364 of them: 37 ms, 15.6 us each, from the end of a chain, once seen, to the start of the next; and a fragment chain of
+64x64 pixels is counted as 31 us, much of it the time until its end is seen: the queue's thread looks every delay(2), which on this
+board sleeps (0214), 10-20 us at the least. About 1 ms of a heavy frame's 16.7.
+
+- bsd/dev/sweet_mali.c: the next chain is started first; waking whoever waits for the one that ended, and the log's lines, come
+  after it (queue_tell). The register is watched without sleeping for the first 40 us of a chain, which is all of a short one.
+- The defaults of two boot-args are now what every payload has asked for: sweetmaliahead=64 (iokit/Kernel/arm/SweetMali.cpp) and
+  sweetmalislow=4000. The boot-args have 607 characters in all, and the room is needed.
+Back: boot-arg sweetmalitight=0, or sysctl sweetmali.tight=0. Read: "ready" in the "idle in those chains (0178)" lines, and the
+average of the 64x64 chains in "drawn into (0217)". Tested off the phone with 0218. Not on the phone yet.
+diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
+index 768ade8..6ecaed5 100644
+--- a/bsd/dev/sweet_mali.c
++++ b/bsd/dev/sweet_mali.c
+@@ -1587,6 +1587,26 @@ static uint32_t queue_holds;                /* sweet_mali_mapped() is waiting fo
+ static bool queue_reset_wanted;
+ static uint64_t queue_timeout;              /* JOB_TIMEOUT_MS in mach_absolute_time units */
+ static uint32_t queue_spin_us = 2000;       /* sweetmalispin (0142) */
++/*
++ * Patch 0219: less time between two chains. A frame of the window server is up to ~40 chains, each waiting for the one before,
++ * two thirds of them shorter than 40 us (drawn into 64x64, 128x64, or only the tiler's). Round 84 (log-area85):
++ *  - 15.6 us from the end of a chain, once seen, to the start of the next ("ready 37 ms" in a second with 2364 chains). Most of
++ *    it was waking whoever waits for the finished one, and now and then writing the log lines. Now the next chain starts first.
++ *  - The end is seen late: delay(2) puts this thread to sleep (0214), 10-20 us at the least. Now the register is watched without
++ *    sleeping for the first queue_tight us of a chain, which is all of a short one; the long ones go on as before.
++ * Sysctl sweetmali.tight, boot-arg sweetmalitight: those microseconds (default 40; 0: as before 0219, the order too).
++ */
++static uint32_t queue_tight = 40;
++static uint64_t queue_started;              /* when the newest chain started */
++static bool queue_over;                     /* a chain has ended, and who waits for it has not been woken yet */
++static struct {
++	uint64_t chain, took_us, started, ended;
++	uint32_t slot, size;
++} queue_slow[2];                            /* 0172's lines of the chains that ended, one a slot, still to be written */
++static uint32_t queue_slows;
++
++SYSCTL_UINT(_sweetmali, OID_AUTO, tight, CTLFLAG_RW | CTLFLAG_LOCKED, &queue_tight, 0,
++    "0219: us from its start in which a chain's end is watched for without sleeping (0: as before)");
+ 
+ /* what the queue did, logged every 256 chains (with the GPU time of each slot, and how long the two overlapped) */
+ static struct {
+@@ -1873,6 +1893,7 @@ start_job(uint32_t s)
+ 	wr(mali, js + JS_COMMAND_NEXT, 1);
+ 	q->running = true;
+ 	job->started = now;
++	queue_started = now;                    /* 0219 */
+ 	qstats.waitQueue += now - job->queued;
+ 	if (slots[s ^ 1].running) {
+ 		qstats.bothSince = now;
+@@ -1882,6 +1903,8 @@ start_job(uint32_t s)
+ 	}
+ }
+ 
++static void queue_tell(void);
++
+ /* With queue_lock held: the running chain of `slot` ended with `status` (0 = done). */
+ static void
+ finish_job(uint32_t s, uint32_t status, uint64_t now)
+@@ -1896,7 +1919,7 @@ finish_job(uint32_t s, uint32_t status, uint64_t now)
+ 	 * since fix34), so the two join by time and not only by an address that is reused. fix33 showed why: the first 200
+ 	 * were all in the first minutes, the shim's log kept the last ones, and nothing joined. Threshold: boot-arg
+ 	 * sweetmalislow=US (default 12000); at most 20 lines a second and 6000 a boot, so the log ring keeps the rest.
+-	 * 0217: 12000 a boot (round 83's ended after 10 minutes of 18), with the target's size.
++	 * 0217: 12000 a boot (round 83's ended after 10 minutes of 18), with the target's size. 0219: 4000 us unless the boot-arg says.
+ 	 */
+ 	{
+ 		static uint32_t told, this_second;
+@@ -1904,21 +1927,25 @@ finish_job(uint32_t s, uint32_t status, uint64_t now)
+ 		uint64_t took_us = abs_to_us(took);
+ 
+ 		if (slow_us == 0) {
+-			uint32_t arg = 12000;
++			uint32_t arg = 4000;
+ 
+ 			(void)PE_parse_boot_argn("sweetmalislow", &arg, sizeof(arg));
+-			slow_us = arg != 0 ? arg : 12000;
++			slow_us = arg != 0 ? arg : 4000;
+ 		}
+ 		if (took_us >= slow_us && told < 12000) {
+ 			if (abs_to_us(now - second_began) >= 1000000) {
+ 				second_began = now;
+ 				this_second = 0;
+ 			}
+-			if (this_second < 20) {
++			if (this_second < 20 && queue_slows < 2) {
+ 				this_second++;
+ 				told++;
+-				printf("SWEET MALI: chain %#llx on slot %u took %llu us, from %llu to %llu us, %ux%u\n", job->chain, s,
+-				    took_us, abs_to_us(job->started), abs_to_us(now), job->size & 0xffff, job->size >> 16);
++				queue_slow[queue_slows].chain = job->chain;
++				queue_slow[queue_slows].took_us = took_us;
++				queue_slow[queue_slows].started = job->started;
++				queue_slow[queue_slows].ended = now;
++				queue_slow[queue_slows].slot = s;
++				queue_slow[queue_slows++].size = job->size;
+ 			}
+ 		}
+ 	}
+@@ -1951,6 +1978,28 @@ finish_job(uint32_t s, uint32_t status, uint64_t now)
+ 	if (status != 0) {
+ 		qstats.faults++;
+ 	}
++	queue_over = true;
++	if (queue_tight == 0) {
++		queue_tell();
++	}
++}
++
++/* With queue_lock held, after a chain ended and (0219) the next one started: the lines, and whoever waits for its end. */
++static void
++queue_tell(void)
++{
++	const uint64_t now = qstats.last;
++
++	if (!queue_over) {
++		return;
++	}
++	queue_over = false;
++	for (uint32_t i = 0; i < queue_slows; i++) {
++		printf("SWEET MALI: chain %#llx on slot %u took %llu us, from %llu to %llu us, %ux%u\n", queue_slow[i].chain,
++		    queue_slow[i].slot, queue_slow[i].took_us, abs_to_us(queue_slow[i].started), abs_to_us(queue_slow[i].ended),
++		    queue_slow[i].size & 0xffff, queue_slow[i].size >> 16);
++	}
++	queue_slows = 0;
+ 	/* 0217: once a second at the most, not up to ten times (half of round 83's log); the DDR's level when it is another one,
+ 	 * the temperature every 10 s */
+ 	if (qstats.chains >= 256 && abs_to_us(now - qstats.first) >= 1000000) {
+@@ -2168,6 +2217,7 @@ queue_thread(void *arg, wait_result_t result)
+ 			(void)poll_running();
+ 		}
+ 		start_ready();
++		queue_tell();                   /* 0219: only now */
+ 		report_stuck();
+ 		if (slots[0].running || slots[1].running) {
+ 			/*
+@@ -2184,7 +2234,12 @@ queue_thread(void *arg, wait_result_t result)
+ 					mask |= (1u << s) | (1u << (s + 16));
+ 				}
+ 			}
++			nanoseconds_to_absolutetime((uint64_t)queue_tight * NSEC_PER_USEC, &deadline);
++			deadline += queue_started;
+ 			lck_mtx_unlock(&queue_lock);
++			while (mach_absolute_time() < deadline && (rd(mali, JOB_INT_RAWSTAT) & mask) == 0) {
++				/* 0219: a short chain ends in here */
++			}
+ 			for (uint32_t us = 0; us < queue_spin_us; us += 2) {
+ 				if (rd(mali, JOB_INT_RAWSTAT) & mask) {
+ 					break;
+@@ -2354,6 +2409,7 @@ queue_start(void)
+ 
+ 	(void)PE_parse_boot_argn("sweetmaliasync", &on, sizeof(on));
+ 	(void)PE_parse_boot_argn("sweetmalispin", &queue_spin_us, sizeof(queue_spin_us));
++	(void)PE_parse_boot_argn("sweetmalitight", &queue_tight, sizeof(queue_tight));
+ 	nanoseconds_to_absolutetime((uint64_t)JOB_TIMEOUT_MS * NSEC_PER_MSEC, &queue_timeout);
+ 	slots[0].js = JS0;
+ 	slots[1].js = JS1;
+diff --git a/iokit/Kernel/arm/SweetMali.cpp b/iokit/Kernel/arm/SweetMali.cpp
+index 0ee61cb..3a238b2 100644
+--- a/iokit/Kernel/arm/SweetMali.cpp
++++ b/iokit/Kernel/arm/SweetMali.cpp
+@@ -964,7 +964,7 @@ sweet_mali_store_each(void)
+ 	return each != 0 ? 1 : 0;
+ }
+ 
+-/* How many chains a queued client may have in front of the GPU (patch 0136): boot-arg sweetmaliahead, default 8. */
++/* How many chains a queued client may have in front of the GPU (patch 0136): boot-arg sweetmaliahead, default 64 (0219; was 8). */
+ static uint32_t
+ sweet_mali_ahead(void)
+ {
+@@ -975,7 +975,7 @@ sweet_mali_ahead(void)
+ 		return (uint32_t) set;     /* patch 0179 */
+ 	}
+ 	if (ahead < 0 && !PE_parse_boot_argn("sweetmaliahead", &ahead, sizeof(ahead))) {
+-		ahead = 8;
++		ahead = 64;
+ 	}
+ 	return ahead > 0 ? (uint32_t) ahead : 0;
+ }

@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """A new kernel into a payload that already boots: its device tree (ADT) and boot-args stay as they are.
 
-  repayload.py OLD_PAYLOAD KERNEL OUT [--set NAME=VALUE ...] [--expect TEXT ...]
+  repayload.py OLD_PAYLOAD KERNEL OUT [--set NAME=VALUE ...] [--unset NAME ...] [--expect TEXT ...]
 
 KERNEL is the Mach-O from the xnu workflow's xnu-kernel artifact. --set adds a boot-arg or changes its value
-(e.g. --set sweetmaliasync=0); --expect TEXT checks that the kernel contains TEXT (a log line of the patch it
-must have), so a kernel from the wrong build is noticed before the phone boots it. Needs mkpayload.py and adt.py
-next to this file (tools/ in the repo).
+(e.g. --set sweetmaliasync=0), --unset takes one away (they have 607 characters in all); --expect TEXT checks that the
+kernel contains TEXT (a log line of the patch it must have), so a kernel from the wrong build is noticed before the phone
+boots it. Needs mkpayload.py and adt.py next to this file (tools/ in the repo).
 """
 import argparse, hashlib, os, struct, sys, tempfile
 
@@ -39,6 +39,7 @@ def main():
     ap.add_argument('kernel')
     ap.add_argument('out')
     ap.add_argument('--set', action='append', default=[], metavar='NAME=VALUE')
+    ap.add_argument('--unset', action='append', default=[], metavar='NAME')
     ap.add_argument('--expect', action='append', default=[], metavar='TEXT')
     a = ap.parse_args()
 
@@ -49,6 +50,10 @@ def main():
     for text in a.expect:
         if text.encode() not in kernel:
             sys.exit(f'{a.kernel}: does not contain "{text}" -- not the kernel with that patch')
+    for name in a.unset:
+        if name not in [x.split('=', 1)[0] for x in cmdline.split()]:
+            sys.exit(f'{a.old}: no boot-arg "{name}" to take away')
+        cmdline = ' '.join(x for x in cmdline.split() if x.split('=', 1)[0] != name)
     cmdline = set_args(cmdline, a.set)
 
     with tempfile.NamedTemporaryFile(suffix='.adt', delete=False) as f:

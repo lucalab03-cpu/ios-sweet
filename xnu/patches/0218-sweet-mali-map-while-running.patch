@@ -1,0 +1,870 @@
+Patch 0218 (2026-12-23): the GPU goes on while its mappings change.
+
+Round 84 (log-area85, air+fetch85): 98.8 % of the pictures on time in the script, and 29 of its 33 "GPU late" refreshes at the
+opening of the notification centre, two each time. The frames there take 20 ms, and by hand the first ones after a pause 22-24 ms,
+with a hole of 5-7 ms between two passes. In all of them the cause is ours: every buffer made or dropped changes the GPU's page
+tables, and sweet_mali_mapped() waited until the running chain had ended, let no other one start, and set the whole address space
+up again -- with the service's one lock held, so every SUBMIT and CREATE_BO of every program waited too. 0217 counted it: ~60
+changes and 41-61 ms of waiting in the 12 frames of an opening; 1120 changes and 379 ms by hand, one of them 9.3 ms.
+
+The two drivers of this GPU change its tables while it works: Linux's panfrost (drivers/gpu/drm/panfrost/panfrost_mmu.c, v6.12:
+lock_region, mmu_hw_do_operation_locked, panfrost_mmu_flush_range) and Arm's kbase (r49p1, mmu/mali_kbase_mmu.c and
+mmu/mali_kbase_mmu_hw_direct.c): lock the smallest aligned power of two around what changed (32 KB at the least), then flush it,
+AS_COMMAND FLUSH_PT after entries were added, FLUSH_MEM after they were taken out. No issue of the G52 r1p0 is about it (their
+lists of hardware issues).
+
+- bsd/dev/sweet_mali.c: as0_flush_range() does that, without preemption and without sleeping; mapping_changed() uses it instead of
+  the wait. Tried at bring-up before it is trusted: tlb_test() with a moved mapping and no update after the flush, and live_test()
+  while a chain of 1024 jobs runs. If either fails, or the MMU does not answer three times, the old way. map_pages() and
+  sweet_mali_unmap() clean the entries by cache line, not one by one.
+- iokit/Kernel/arm/SweetMali.cpp: a buffer is made (pages, tables, cleaning) and given back without the service's lock.
+- bsd/dev/sweet_touch.c: the script's rounds alternate between the new way and the old one ("maplive 1", "maplive 0").
+
+Lines: "SWEET MALI: ... flushes while a chain of 1024 jobs ran", "TLB test (0184), LOCK 2^15 ...", "changes of the GPU's mappings
+meanwhile ... which went on". Back: boot-arg sweetmalimap=0, or sysctl sweetmali.maplive=0.
+Tested off the phone: the flush against a model of the MMU with stale TLB, walk cache and L2 lines (24000 changes, 730000
+accesses meanwhile), and with the queue's own code under threads (300000 chains, faults and resets too). Not on the phone yet.
+diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
+index b5edbcc..768ade8 100644
+--- a/bsd/dev/sweet_mali.c
++++ b/bsd/dev/sweet_mali.c
+@@ -41,6 +41,7 @@
+ #include <kern/locks.h>
+ #include <kern/kalloc.h>
+ #include <kern/cpu_number.h>
++#include <kern/cpu_data.h>
+ #include <machine/atomic.h>
+ 
+ extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
+@@ -111,6 +112,8 @@ extern void SweetMaliStart(void);
+ #define AS_TRANSTAB_HI      0x04u
+ #define AS_MEMATTR_LO       0x08u
+ #define AS_MEMATTR_HI       0x0cu
++#define AS_LOCKADDR_LO      0x10u
++#define AS_LOCKADDR_HI      0x14u
+ #define AS_COMMAND          0x18u
+ #define AS_FAULTSTATUS      0x1cu
+ #define AS_STATUS           0x28u
+@@ -291,9 +294,13 @@ pt_below(uint64_t *entry)
+ 	return (uint64_t *)table;
+ }
+ 
+-/* One 4 KB page of physical memory at GPU address gpu. */
++/*
++ * `size` bytes of physical memory in a row at GPU address gpu, in pages of 4 KB. 0218: the entries of one table are written
++ * together and then cleaned to memory, eight to a cache line, not one by one with a barrier after each (0.3 us an entry:
++ * 0.3-0.5 ms for a texture the size of the screen).
++ */
+ static bool
+-map_page(uint64_t gpu, uint64_t phys)
++map_pages(uint64_t gpu, uint64_t phys, uint64_t size)
+ {
+ 	uint64_t *middle, *bottom, *entry;
+ 
+@@ -303,16 +310,30 @@ map_page(uint64_t gpu, uint64_t phys)
+ 			return false;
+ 		}
+ 	}
+-	if ((middle = pt_below(&pt_top[(gpu >> 30) & 31])) == NULL ||
+-	    (bottom = pt_below(&middle[(gpu >> 21) & 511])) == NULL) {
+-		return false;
++	for (uint64_t pages = (size + 4095) >> 12, count; pages != 0; pages -= count) {
++		if ((middle = pt_below(&pt_top[(gpu >> 30) & 31])) == NULL ||
++		    (bottom = pt_below(&middle[(gpu >> 21) & 511])) == NULL) {
++			return false;
++		}
++		entry = &bottom[(gpu >> 12) & 511];
++		count = MIN(pages, 512 - ((gpu >> 12) & 511));
++		for (uint64_t i = 0; i < count; i++) {
++			entry[i] = ((phys + (i << 12)) & PTE_ADDRESS) | PTE_AF | PTE_SH_INNER | PTE_AP_RW | PTE_PAGE;
++		}
++		FlushPoC_DcacheRegion((vm_offset_t)entry, (unsigned)(count * sizeof(*entry)));
++		gpu += count << 12;
++		phys += count << 12;
+ 	}
+-	entry = &bottom[(gpu >> 12) & 511];
+-	*entry = (phys & PTE_ADDRESS) | PTE_AF | PTE_SH_INNER | PTE_AP_RW | PTE_PAGE;
+-	FlushPoC_DcacheRegion((vm_offset_t)entry, sizeof(*entry));
+ 	return true;
+ }
+ 
++/* One 4 KB page of physical memory at GPU address gpu. */
++static bool
++map_page(uint64_t gpu, uint64_t phys)
++{
++	return map_pages(gpu, phys, 4096);
++}
++
+ /* Step 5, then step 6. Returns how many worked. */
+ static unsigned
+ first_jobs(void)
+@@ -936,15 +957,10 @@ sweet_mali_map(uint64_t gpu, uint64_t phys)
+ bool
+ sweet_mali_map_run(uint64_t gpu, uint64_t phys, uint64_t size)
+ {
+-	bool done = true;
++	bool done;
+ 
+ 	lck_mtx_lock(&mali_lock);
+-	for (uint64_t at = 0; at < size; at += 4096) {
+-		if (!map_page(gpu + at, phys + at)) {
+-			done = false;
+-			break;
+-		}
+-	}
++	done = map_pages(gpu, phys, size);
+ 	lck_mtx_unlock(&mali_lock);
+ 	return done;
+ }
+@@ -1015,22 +1031,148 @@ as0_flush_all(void)
+ }
+ 
+ /*
+- * After entries were added: the MMU forgets what it remembered. The address space is set up again from the top, with
+- * no job running (with the job queue: new jobs wait meanwhile, the running ones are let finish).
++ * Patch 0218 (log-area85): the GPU goes on while its mappings change. Until now every buffer made or dropped waited until
++ * the running chain had ended -- a whole pass, up to 9 ms -- while no new one could start, and then the whole address space
++ * was flushed and set up again. When the notifications come down CoreAnimation makes ~60 textures in 12 frames: 41-61 ms of
++ * such waiting, 4-6 ms a frame, two refreshes missed each time; by hand 379 ms in 1120 changes.
++ *
++ * Neither driver of this GPU does that. Linux (drivers/gpu/drm/panfrost/panfrost_mmu.c: lock_region, panfrost_mmu_flush_range)
++ * and Arm's own kbase (mali_kbase_mmu.c, mali_kbase_mmu_hw_direct.c) lock only the range that changed -- the smallest
++ * naturally aligned power of two around it, 32 KB at the least, its log2 minus 1 in the low bits of AS_LOCKADDR -- and flush
++ * it: AS_COMMAND FLUSH_PT after entries were added, FLUSH_MEM (which also waits for the accesses on their way) after they
++ * were taken out. The flush ends the lock; the chains run on, only what touches the locked range waits meanwhile. A buffer's
++ * own chains have ended before its entries go (freeBuffer).
++ *
++ * The register is watched in a tight loop, a delay() would put the thread to sleep here (0214), and without preemption, for
++ * the lock must not stay on while this thread waits for a CPU; after 1 ms with preemption, up to 100 ms (Linux's limit).
++ * Then the GPU is reset, and after three of those the old way is taken again.
++ *
++ * tlb_test() tries both flushes first, without anything after them: only if they make the GPU forget a moved mapping are
++ * they used. Boot-arg sweetmalimap=0, or sysctl sweetmali.maplive=0: the old way.
+  */
+-static _Atomic uint64_t map_changes, map_waited, map_longest;       /* 0217 */
++#define AS_COMMAND_LOCK         2u
++#define AS_COMMAND_FLUSH_PT     4u
++#define AS_COMMAND_FLUSH_MEM    5u
++#define LOCK_REGION_MIN         15              /* log2: 32 KB */
++int sweet_mali_map_live;                        /* 1: the chains run on; 0: the old way (also sweet_touch.c's script) */
++static uint64_t as0_patience;                   /* 1 ms in mach_absolute_time units */
++static struct {
++	_Atomic uint64_t changes, running, time, longest;
++} map_stats[2];                                 /* 0217, by sweet_mali_map_live: what the changes cost */
++uint32_t sweet_mali_map_stuck;                  /* how often the MMU did not answer */
+ 
+-void
+-sweet_mali_mapped(void)
++SYSCTL_INT(_sweetmali, OID_AUTO, maplive, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_mali_map_live, 0,
++    "0218: 1 the GPU goes on while its mappings change, 0 it is let finish first");
++
++/* AS_LOCKADDR for the smallest region the MMU can lock that holds gpu..gpu+size */
++static uint64_t
++lock_region(uint64_t gpu, uint64_t size)
++{
++	const uint64_t differ = gpu ^ (gpu + size - 1);
++	const uint32_t bits = MAX(differ != 0 ? 64 - (uint32_t)__builtin_clzll(differ) : 0, LOCK_REGION_MIN);
++
++	return (gpu & ~((1ull << bits) - 1)) | (bits - 1);
++}
++
++static bool
++as0_ready(void)
+ {
++	const uint64_t began = mach_absolute_time();
++
++	while ((rd(mali, AS0 + AS_STATUS) & 1) != 0) {
++		if (mach_absolute_time() - began > as0_patience) {
++			return (rd(mali, AS0 + AS_STATUS) & 1) == 0;
++		}
++	}
++	return true;
++}
++
++/* With mali_lock held: the MMU forgets what it knew of gpu..gpu+size. False: it did not answer. */
++static bool
++as0_flush_range(uint64_t gpu, uint64_t size, uint32_t command)
++{
++	const uint64_t region = lock_region(gpu, size);
++
++	for (int tries = 0; tries < 2; tries++) {
++		bool flushed = false, ready = false;
++
++		disable_preemption();
++		if (as0_ready()) {
++			wr(mali, AS0 + AS_LOCKADDR_LO, (uint32_t)region);
++			wr(mali, AS0 + AS_LOCKADDR_HI, (uint32_t)(region >> 32));
++			wr(mali, AS0 + AS_COMMAND, AS_COMMAND_LOCK);
++			if (as0_ready()) {
++				wr(mali, AS0 + AS_COMMAND, command);
++				flushed = true;
++				ready = as0_ready();
++			}
++		}
++		enable_preemption();
++		if (ready) {
++			return true;
++		}
++		/* more than 1 ms: the rest with preemption; and all of it again if it was not the flush that took so long */
++		if (!wait_for(mali, AS0 + AS_STATUS, 1, 0, 100)) {
++			return false;
++		}
++		if (flushed) {
++			return true;
++		}
++	}
++	return false;
++}
++
++static void
++map_took(int live, uint64_t began, bool running)
++{
++	const uint64_t took = mach_absolute_time() - began;
++
++	os_atomic_inc(&map_stats[live].changes, relaxed);
++	if (running) {
++		os_atomic_inc(&map_stats[live].running, relaxed);
++	}
++	os_atomic_add(&map_stats[live].time, took, relaxed);
++	os_atomic_max(&map_stats[live].longest, took, relaxed);
++}
++
++static bool queue_running(void);
++static void queue_wants_reset(void);
++static void gpu_reset_and_restore(void);
++
++/*
++ * After entries were added at gpu..gpu+size: the MMU forgets what it remembered of them. The old way: of everything, the
++ * address space set up again from the top with no job running (new jobs wait meanwhile, the running ones are let finish).
++ */
++static void
++mapping_changed(uint64_t gpu, uint64_t size, uint32_t command)
++{
++	if (queue_on() && sweet_mali_map_live != 0) {
++		const uint64_t began = mach_absolute_time();
++		const bool running = queue_running();
++		bool done;
++
++		lck_mtx_lock(&mali_lock);
++		done = as0_flush_range(gpu, size, command);
++		lck_mtx_unlock(&mali_lock);
++		map_took(1, began, running);
++		if (done) {
++			return;
++		}
++		if (++sweet_mali_map_stuck >= 3) {
++			sweet_mali_map_live = 0;
++		}
++		printf("SWEET MALI: the MMU did not finish a flush of %#llx-%#llx (AS0 status %#x, fault %#x): a reset%s (0218)\n",
++		    gpu, gpu + size, rd(mali, AS0 + AS_STATUS), rd(mali, AS0 + AS_FAULTSTATUS),
++		    sweet_mali_map_live == 0 ? ", and from now on the GPU is let finish first" : "");
++		queue_wants_reset();
++		return;
++	}
+ 	if (queue_on()) {
+-		uint64_t waited = mach_absolute_time();
++		const uint64_t began = mach_absolute_time();
++		const bool running = queue_running();
+ 
+ 		queue_hold_idle();
+-		waited = mach_absolute_time() - waited;
+-		os_atomic_inc(&map_changes, relaxed);
+-		os_atomic_add(&map_waited, waited, relaxed);
+-		os_atomic_max(&map_longest, waited, relaxed);
++		map_took(0, began, running);
+ 		lck_mtx_lock(&mali_lock);
+ 		as0_flush_all();                /* 0183 */
+ 		as0_update(pt_top_phys, TRANSCFG_AARCH64_4K);
+@@ -1046,13 +1188,21 @@ sweet_mali_mapped(void)
+ 	lck_mtx_unlock(&mali_job_lock);
+ }
+ 
++void
++sweet_mali_mapped(uint64_t gpu, uint64_t size)
++{
++	mapping_changed(gpu, size, AS_COMMAND_FLUSH_PT);
++}
++
+ void
+ sweet_mali_unmap(uint64_t gpu, uint64_t size)
+ {
+ 	lck_mtx_lock(&mali_lock);
+-	for (uint64_t at = gpu; at < gpu + size; at += 4096) {
+-		uint64_t *entry = &pt_top[(at >> 30) & 31];
++	/* 0218: a table at a time, as map_pages */
++	for (uint64_t at = gpu, next; at < gpu + size; at = next) {
++		uint64_t *entry = &pt_top[(at >> 30) & 31], count;
+ 
++		next = (at | ((1ull << 21) - 1)) + 1;                   /* what the next lowest table covers */
+ 		if (!(*entry & 1)) {
+ 			continue;
+ 		}
+@@ -1061,11 +1211,14 @@ sweet_mali_unmap(uint64_t gpu, uint64_t size)
+ 			continue;
+ 		}
+ 		entry = &((uint64_t *)phystokv(*entry & PTE_ADDRESS))[(at >> 12) & 511];
+-		*entry = 0;
+-		FlushPoC_DcacheRegion((vm_offset_t)entry, sizeof(*entry));
++		count = (MIN(next, gpu + size) - at + 4095) >> 12;
++		for (uint64_t i = 0; i < count; i++) {
++			entry[i] = 0;
++		}
++		FlushPoC_DcacheRegion((vm_offset_t)entry, (unsigned)(count * sizeof(*entry)));
+ 	}
+ 	lck_mtx_unlock(&mali_lock);
+-	sweet_mali_mapped();                    /* an entry taken out: the TLB may hold it */
++	mapping_changed(gpu, size, AS_COMMAND_FLUSH_MEM);       /* entries taken out: the TLB may hold them */
+ 	lck_mtx_lock(&mali_lock);
+ 	/* 0187: below 4 GB its granules free for the walk; else (0186's layout, 0187's fallback) 0183's list */
+ 	if (va_low && gpu < VA_END) {
+@@ -1076,27 +1229,124 @@ sweet_mali_unmap(uint64_t gpu, uint64_t size)
+ 	lck_mtx_unlock(&mali_lock);
+ }
+ 
++/*
++ * 0218, at bring-up: the flushes while a chain runs. 1024 jobs in a row write a word each; until they end, an address nobody
++ * uses is moved between two pages again and again and flushed, by turns with FLUSH_PT and FLUSH_MEM, every fourth time with a
++ * region that holds the chain's own jobs and words too. The chain must end without a fault with every word written, and a job at
++ * the moved address must reach the page it was moved to last. Otherwise the old way.
++ */
++#define LIVE_PAGES          4
++#define LIVE_JOBS           (LIVE_PAGES * PAGE_SIZE / 64)
++#define LIVE_GPU            0x00300000ull       /* the jobs; 1 MB for all of this test */
++#define LIVE_WORDS_GPU      0x00340000ull
++#define LIVE_SPARE_GPU      0x00380000ull
++
++static bool
++live_test(void)
++{
++	vm_offset_t jobs[LIVE_PAGES], words, spare[2];
++	uint64_t phys, words_phys, spare_phys[2], began, took, longest = 0, limit;
++	uint32_t flushes = 0, wrong = 0, raw = 0;
++	bool answered = true, there, good;
++
++	for (uint32_t i = 0; i < LIVE_PAGES; i++) {
++		if ((jobs[i] = phys_page(&phys)) == 0 || !map_pages(LIVE_GPU + i * PAGE_SIZE, phys, PAGE_SIZE)) {
++			return false;
++		}
++	}
++	if ((words = phys_page(&words_phys)) == 0 || (spare[0] = phys_page(&spare_phys[0])) == 0 ||
++	    (spare[1] = phys_page(&spare_phys[1])) == 0 || !map_pages(LIVE_WORDS_GPU, words_phys, PAGE_SIZE) ||
++	    !map_pages(LIVE_SPARE_GPU, spare_phys[0], 4096)) {
++		return false;
++	}
++	as0_update(pt_top_phys, TRANSCFG_AARCH64_4K);
++	for (uint32_t n = 0; n < LIVE_JOBS; n++) {
++		volatile uint32_t *job = (volatile uint32_t *)(jobs[n / (PAGE_SIZE / 64)] + n % (PAGE_SIZE / 64) * 64);
++
++		job[4] = (2u << 1) | 1u | ((n + 1) << 16);      /* as run_write_job's, numbered from 1 */
++		job[5] = n;                                     /* after the one before */
++		job[6] = n + 1 < LIVE_JOBS ? (uint32_t)LIVE_GPU + (n + 1) * 64 : 0;
++		job[8] = (uint32_t)LIVE_WORDS_GPU + n * 4;
++		job[10] = 6;
++		job[12] = 0xc0de0000u | n;
++	}
++	for (uint32_t i = 0; i < LIVE_PAGES; i++) {
++		FlushPoC_DcacheRegion(jobs[i], PAGE_SIZE);
++	}
++	wr(mali, JOB_INT_MASK, 0);
++	wr(mali, JOB_INT_CLEAR, 0xffffffffu);
++	wr(mali, MMU_INT_CLEAR, 0xffffffffu);
++	wr(mali, JS1 + JS_HEAD_NEXT_LO, (uint32_t)LIVE_GPU);
++	wr(mali, JS1 + JS_HEAD_NEXT_HI, 0);
++	wr(mali, JS1 + JS_AFFINITY_NEXT_LO, shader_mask);
++	wr(mali, JS1 + JS_AFFINITY_NEXT_HI, 0);
++	wr(mali, JS1 + JS_CONFIG_NEXT, JS_CONFIG);
++	wr(mali, JS1 + JS_COMMAND_NEXT, 1);
++	began = mach_absolute_time();
++	nanoseconds_to_absolutetime(100 * NSEC_PER_MSEC, &limit);
++	while (((raw = rd(mali, JOB_INT_RAWSTAT)) & ((1u << 1) | (1u << 17))) == 0 && mach_absolute_time() - began < limit && answered) {
++		const uint64_t from = mach_absolute_time();
++		const bool wide = flushes % 4 == 3;
++
++		(void)map_page(LIVE_SPARE_GPU, spare_phys[++flushes & 1]);
++		answered = as0_flush_range(wide ? LIVE_GPU : LIVE_SPARE_GPU, wide ? 0x100000 : 4096,
++		    (flushes & 1) != 0 ? AS_COMMAND_FLUSH_PT : AS_COMMAND_FLUSH_MEM);
++		longest = MAX(longest, mach_absolute_time() - from);
++	}
++	took = mach_absolute_time() - began;
++	raw = rd(mali, JOB_INT_RAWSTAT);
++	FlushPoC_DcacheRegion(words, PAGE_SIZE);
++	for (uint32_t n = 0; n < LIVE_JOBS; n++) {
++		if (((volatile uint32_t *)words)[n] != (0xc0de0000u | n)) {
++			wrong++;
++		}
++	}
++	good = answered && wrong == 0 && (raw & ((1u << 1) | (1u << 17))) == 1u << 1 && rd(mali, MMU_INT_RAWSTAT) == 0;
++	wr(mali, JOB_INT_CLEAR, 0xffffffffu);
++	/* the address as the last flush left it, without any more */
++	there = good && run_write_job(spare[flushes & 1], LIVE_SPARE_GPU, "0218: a job at the address moved while the chain ran");
++	{
++		uint64_t ns[2];
++
++		absolutetime_to_nanoseconds(took, &ns[0]);
++		absolutetime_to_nanoseconds(longest, &ns[1]);
++		printf("SWEET MALI: %u flushes while a chain of %u jobs ran, %llu us, the longest %llu.%llu us (0218): job irq %#x, "
++		    "MMU irq %#x, fault %#x, %u words missing%s -- %s\n", flushes, (uint32_t)LIVE_JOBS, ns[0] / 1000,
++		    ns[1] / 1000, ns[1] % 1000 / 100, raw, rd(mali, MMU_INT_RAWSTAT), rd(mali, AS0 + AS_FAULTSTATUS), wrong,
++		    !answered ? ", the MMU did not answer" : good && !there ? ", the moved address still at the old page" : "",
++		    good && there ? "the GPU goes on while its mappings change" : "it is let finish first, as before");
++	}
++	if (!good) {
++		gpu_reset_and_restore();
++	}
++	sweet_mali_unmap(LIVE_GPU, 0x100000);
++	return good && there;
++}
++
+ /* 0184: at bring-up, which way makes the GPU forget a mapping that was moved (see as0_invalidate) */
+ #define TLB_TEST_GPU        0x00200000ull
+ 
+ static void
+ tlb_test(void)
+ {
+-	static const char *const names[TLB_WAYS] = {
++	/* 0218: and three without an update after them: nothing at all, to compare with, and the flushes of the range alone */
++	static const char *const names[TLB_WAYS + 3] = {
+ 		"UPDATE alone", "LOCK 2^64 + FLUSH_MEM (0183)", "LOCK 2^35 + FLUSH_MEM", "LOCK 2^35 + FLUSH_PT",
+-		"LOCK 2^35 + UNLOCK",
++		"LOCK 2^35 + UNLOCK", "nothing at all", "LOCK 2^15 + FLUSH_PT and no update", "LOCK 2^15 + FLUSH_MEM and no update",
+ 	};
+ 	uint64_t phys_a = 0, phys_b = 0;
+ 	vm_offset_t page_a = phys_page(&phys_a), page_b = phys_page(&phys_b);
+-	int result[TLB_WAYS];                   /* 1 the new page, 0 the old one, -1 neither or not tried */
+-	int flush = 1, reuse = 1;
++	int result[TLB_WAYS + 3];               /* 1 the new page, 0 the old one, -1 neither or not tried */
++	int flush = 1, reuse = 1, live = 1;
+ 
+ 	(void)PE_parse_boot_argn("sweetmaliflush", &flush, sizeof(flush));
+ 	(void)PE_parse_boot_argn("sweetmalivareuse", &reuse, sizeof(reuse));
+-	for (int w = 0; w < TLB_WAYS; w++) {
++	(void)PE_parse_boot_argn("sweetmalimap", &live, sizeof(live));
++	nanoseconds_to_absolutetime(NSEC_PER_MSEC, &as0_patience);
++	for (int w = 0; w < TLB_WAYS + 3; w++) {
+ 		result[w] = -1;
+ 	}
+-	for (int w = 0; w < TLB_WAYS && page_a != 0 && page_b != 0; w++) {
++	for (int w = 0; w < TLB_WAYS + (live != 0 ? 3 : 0) && page_a != 0 && page_b != 0; w++) {
+ 		const uint64_t at = TLB_TEST_GPU + (uint64_t)w * 0x10000;
+ 		volatile uint32_t *target_a = (volatile uint32_t *)(page_a + 0x800);
+ 		bool reached_b, reached_a;
+@@ -1112,8 +1362,12 @@ tlb_test(void)
+ 		/* the entry moved to page B, the way run; on page A the same job again, fresh, its word cleared (what a stale
+ 		 * TLB entry would run) */
+ 		(void)map_page(at, phys_b);
+-		as0_invalidate(w);
+-		as0_update(pt_top_phys, TRANSCFG_AARCH64_4K);
++		if (w < TLB_WAYS) {
++			as0_invalidate(w);
++			as0_update(pt_top_phys, TRANSCFG_AARCH64_4K);
++		} else if (w > TLB_WAYS) {
++			(void)as0_flush_range(at, 4096, w == TLB_WAYS + 1 ? AS_COMMAND_FLUSH_PT : AS_COMMAND_FLUSH_MEM);
++		}
+ 		{
+ 			volatile uint32_t *job = (volatile uint32_t *)page_a;
+ 
+@@ -1159,6 +1413,14 @@ tlb_test(void)
+ 	}
+ 	as0_invalidate(tlb_mode);
+ 	as0_update(pt_top_phys, TRANSCFG_AARCH64_4K);
++	if (live == 0) {
++		printf("SWEET MALI: the GPU is let finish before its mappings change (sweetmalimap=0)\n");
++	} else if (result[TLB_WAYS + 1] != 1 || result[TLB_WAYS + 2] != 1) {
++		printf("SWEET MALI: a flush of the range alone did not make the GPU forget a moved mapping: it is let finish before "
++		    "its mappings change, as before 0218\n");
++	} else {
++		sweet_mali_map_live = live_test() ? 1 : 0;
++	}
+ }
+ 
+ /* What a program wrote to memory the GPU reads: out of the processor's caches. */
+@@ -1200,6 +1462,7 @@ wait_job(uint32_t mask, uint32_t want, uint32_t ms)
+ static void
+ gpu_reset_and_restore(void)
+ {
++	lck_mtx_lock(&mali_lock);               /* 0218: no flush of a range (as0_flush_range) in the middle of it */
+ 	wr(mali, GPU_INT_CLEAR, 0xffffffffu);
+ 	wr(mali, GPU_CMD, CMD_SOFT_RESET);
+ 	(void)wait_for(mali, GPU_INT_RAWSTAT, IRQ_RESET_COMPLETED, IRQ_RESET_COMPLETED, 100);
+@@ -1207,7 +1470,6 @@ gpu_reset_and_restore(void)
+ 	wr(mali, TILER_PWRON, rd(mali, TILER_PRESENT));
+ 	wr(mali, SHADER_PWRON, shader_mask);
+ 	(void)wait_for(mali, SHADER_READY, shader_mask, shader_mask, 50);
+-	lck_mtx_lock(&mali_lock);
+ 	as0_update(pt_top_phys, TRANSCFG_AARCH64_4K);
+ 	lck_mtx_unlock(&mali_lock);
+ 	wr(mali, MMU_INT_CLEAR, 0xffffffffu);
+@@ -1694,8 +1956,6 @@ finish_job(uint32_t s, uint32_t status, uint64_t now)
+ 	if (qstats.chains >= 256 && abs_to_us(now - qstats.first) >= 1000000) {
+ 		static uint32_t ddr_told;
+ 		static uint64_t therm_told;
+-		uint64_t changes = os_atomic_xchg(&map_changes, 0, relaxed), waited = os_atomic_xchg(&map_waited, 0, relaxed),
+-		    longest = os_atomic_xchg(&map_longest, 0, relaxed);
+ 
+ 		printf("SWEET MALI: %llu chains in %llu ms: GPU %llu ms (slot 0 %llu, slot 1 %llu), both slots at once %llu ms, "
+ 		    "longest %llu ms, waiting in the queue %llu ms, %llu faults, %llu resets, %u MHz\n", qstats.chains,
+@@ -1728,9 +1988,17 @@ finish_job(uint32_t s, uint32_t status, uint64_t now)
+ 			therm_line();           /* 0202 */
+ 		}
+ 		size_line();
+-		if (changes != 0) {
+-			printf("SWEET MALI: %llu changes of the GPU's mappings meanwhile, each after the chains that ran: %llu ms of "
+-			    "waiting, longest %llu us (0217)\n", changes, abs_to_us(waited) / 1000, abs_to_us(longest));
++		for (int live = 0; live < 2; live++) {
++			const uint64_t changes = os_atomic_xchg(&map_stats[live].changes, 0, relaxed);
++			const uint64_t running = os_atomic_xchg(&map_stats[live].running, 0, relaxed);
++			const uint64_t spent = os_atomic_xchg(&map_stats[live].time, 0, relaxed);
++			const uint64_t longest = os_atomic_xchg(&map_stats[live].longest, 0, relaxed);
++
++			if (changes != 0) {
++				printf("SWEET MALI: %llu changes of the GPU's mappings meanwhile, %llu with a chain running, %s: %llu us in "
++				    "all, longest %llu us (0218)\n", changes, running, live != 0 ? "which went on" :
++				    "which was let finish first", abs_to_us(spent), abs_to_us(longest));
++			}
+ 		}
+ 		printf("SWEET MALI: idle in those chains (0178): nothing runs %llu ms (nothing queued %llu, ready %llu, held %llu, "
+ 		    "waiting %llu); one slot runs %llu ms (other empty %llu, other waits for it %llu, other ready or held %llu)\n",
+@@ -2035,6 +2303,25 @@ queue_status(uint64_t fence)
+ 	return status;
+ }
+ 
++/* 0218: whether a chain runs, for the log only (without the lock) */
++static bool
++queue_running(void)
++{
++	return slots[0].running || slots[1].running;
++}
++
++/* 0218: the MMU does not answer: the GPU is reset once its chains have ended, or hang */
++static void
++queue_wants_reset(void)
++{
++	lck_mtx_lock(&queue_lock);
++	queue_account();
++	queue_reset_wanted = true;
++	start_ready();
++	thread_wakeup((event_t)&queue_thread_chan);
++	lck_mtx_unlock(&queue_lock);
++}
++
+ /* No new chain starts and none runs when this returns: the address space may be rewritten. */
+ static void
+ queue_hold_idle(void)
+diff --git a/bsd/dev/sweet_touch.c b/bsd/dev/sweet_touch.c
+index 2c58e8f..aef2396 100644
+--- a/bsd/dev/sweet_touch.c
++++ b/bsd/dev/sweet_touch.c
+@@ -238,8 +238,12 @@ replay_swipe(int x0, int y0, int x1, int y1, unsigned ms, unsigned rest_ms)
+  * still, the refreshes missed; the sums at the end.
+  * 0216: rounds of 3 and 2 in turn, and a gesture that drew nothing (round 83: 29 of 60, Settings was open instead of the home
+  * screen) is counted apart, not as 0 ms.
++ * 0218: 3 and 2 did the same in round 84. The rounds now differ in how the GPU's mappings change (sweet_mali.c): 1 the GPU goes
++ * on meanwhile, 0 it is let finish first, as before.
+  */
+ extern int sweet_fast_mode;
++extern int sweet_mali_map_live;
++extern uint32_t sweet_mali_map_stuck;
+ extern struct sweet_fb_tally {
+ 	uint64_t shown, swap, gpu, other;
+ 	uint64_t first, still;
+@@ -248,7 +252,7 @@ extern struct sweet_fb_tally {
+ SYSCTL_INT(_sweettouch, OID_AUTO, fastcore, CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, &sweet_fast_mode, 0,
+     "0215: 0 cores as before, 1 the interface on the A75s, 2 user-initiated work too; 3 0216: by class, called back from the A55s");
+ 
+-#define REPLAY_MODES    4
++#define REPLAY_MODES    2
+ 
+ static struct {
+ 	uint64_t gestures, nothing, shown, swap, gpu, other, first, still, longest;
+@@ -258,7 +262,7 @@ static void
+ replay_measured(int round, const char *name, int x0, int y0, int x1, int y1, unsigned ms, unsigned rest_ms)
+ {
+ 	struct sweet_fb_tally a = sweet_fb_tally, b;
+-	int mode = sweet_fast_mode;
++	int mode = sweet_mali_map_live != 0 ? 1 : 0;
+ 
+ 	sweet_fb_finger = mach_absolute_time();
+ 	replay_swipe(x0, y0, x1, y1, ms, rest_ms);
+@@ -266,24 +270,22 @@ replay_measured(int round, const char *name, int x0, int y0, int x1, int y1, uns
+ 	if (b.shown == a.shown) {
+ 		b.first = b.still = 0;
+ 	}
+-	printf("SWEET REPLAY: round %d %s, fastcore %d: first picture after %llu ms, %llu pictures, still for %llu ms at the most, "
++	printf("SWEET REPLAY: round %d %s, maplive %d: first picture after %llu ms, %llu pictures, still for %llu ms at the most, "
+ 	    "missed: swap late %llu, GPU late %llu, other %llu (0215)\n", round, name, mode, touch_ms(b.first), b.shown - a.shown,
+ 	    touch_ms(b.still), b.swap - a.swap, b.gpu - a.gpu, b.other - a.other);
+-	if (mode >= 0 && mode < REPLAY_MODES) {
+-		if (b.shown == a.shown) {
+-			replay_sum[mode].nothing++;     /* 0216: not in the averages */
+-			return;
+-		}
+-		replay_sum[mode].gestures++;
+-		replay_sum[mode].shown += b.shown - a.shown;
+-		replay_sum[mode].swap += b.swap - a.swap;
+-		replay_sum[mode].gpu += b.gpu - a.gpu;
+-		replay_sum[mode].other += b.other - a.other;
+-		replay_sum[mode].first += b.first;
+-		replay_sum[mode].still += b.still;
+-		if (b.still > replay_sum[mode].longest) {
+-			replay_sum[mode].longest = b.still;
+-		}
++	if (b.shown == a.shown) {
++		replay_sum[mode].nothing++;             /* 0216: not in the averages */
++		return;
++	}
++	replay_sum[mode].gestures++;
++	replay_sum[mode].shown += b.shown - a.shown;
++	replay_sum[mode].swap += b.swap - a.swap;
++	replay_sum[mode].gpu += b.gpu - a.gpu;
++	replay_sum[mode].other += b.other - a.other;
++	replay_sum[mode].first += b.first;
++	replay_sum[mode].still += b.still;
++	if (b.still > replay_sum[mode].longest) {
++		replay_sum[mode].longest = b.still;
+ 	}
+ }
+ 
+@@ -291,27 +293,29 @@ static void
+ touch_replay(int rounds)
+ {
+ 	uint64_t t0 = touch_us_now();
+-	int mode = sweet_fast_mode;
++	const int live = sweet_mali_map_live;
+ 
+ 	printf("SWEET TOUCH: replay start, %d rounds, at %llu us\n", rounds, t0);
+ 	bzero(replay_sum, sizeof(replay_sum));
+ 	replay_swipe(360, 1598, 360, 700, 200, 2500);          /* lock screen -> home (no passcode) */
+ 	replay_swipe(360, 1598, 360, 700, 200, 2500);          /* 0216: or the app that was open (round 83: Settings) -> home */
+ 	for (int r = 0; r < rounds; r++) {
+-		if (mode >= 3) {
+-			sweet_fast_mode = r % 2 == 0 ? 3 : 2;   /* 0216: against 0215 (round 83 compared 0, 1 and 2) */
++		if (live != 0 && sweet_mali_map_stuck < 3) {
++			sweet_mali_map_live = r % 2 == 0 ? 1 : 0;
+ 		}
+ 		replay_measured(r, "next page", 620, 820, 100, 820, 250, 1500);
+ 		replay_measured(r, "page back", 100, 820, 620, 820, 250, 1500);
+ 		replay_measured(r, "notifications", 200, 2, 200, 1000, 300, 1800);
+ 		replay_measured(r, "away again", 360, 1598, 360, 700, 200, 1800);
+ 	}
+-	sweet_fast_mode = mode;
++	if (live != 0 && sweet_mali_map_stuck < 3) {
++		sweet_mali_map_live = 1;
++	}
+ 	for (int m = 0; m < REPLAY_MODES; m++) {
+ 		uint64_t n = replay_sum[m].gestures;
+ 
+ 		if (n != 0) {
+-			printf("SWEET REPLAY: fastcore %d: %llu gestures, first picture after %llu ms, %llu pictures, still for %llu ms "
++			printf("SWEET REPLAY: maplive %d: %llu gestures, first picture after %llu ms, %llu pictures, still for %llu ms "
+ 			    "(longest %llu), missed: swap late %llu, GPU late %llu, other %llu; %llu more drew nothing (0216)\n", m, n,
+ 			    touch_ms(replay_sum[m].first / n), replay_sum[m].shown, touch_ms(replay_sum[m].still / n),
+ 			    touch_ms(replay_sum[m].longest), replay_sum[m].swap, replay_sum[m].gpu, replay_sum[m].other,
+diff --git a/iokit/Kernel/arm/SweetMali.cpp b/iokit/Kernel/arm/SweetMali.cpp
+index 6c718be..0ee61cb 100644
+--- a/iokit/Kernel/arm/SweetMali.cpp
++++ b/iokit/Kernel/arm/SweetMali.cpp
+@@ -42,7 +42,7 @@ uint64_t sweet_mali_address(uint64_t size, bool exec);  /* 0185: exec = made wit
+ int sweet_mali_exec_keep(void);         /* 0186: kept buffers -- 0 by size, 1 by kind, 2 none for an executable one */
+ bool sweet_mali_map(uint64_t gpu, uint64_t phys);
+ bool sweet_mali_map_run(uint64_t gpu, uint64_t phys, uint64_t size);   /* 0173: a whole run, one lock */
+-void sweet_mali_mapped(void);
++void sweet_mali_mapped(uint64_t gpu, uint64_t size);
+ void sweet_mali_unmap(uint64_t gpu, uint64_t size);
+ void sweet_mali_to_memory(const void * start, uint64_t size);
+ uint32_t sweet_mali_submit(uint64_t chain, bool fragment);
+@@ -189,6 +189,7 @@ struct sweet_mali_buffer {
+ 	uint64_t address, size;
+ 	bool readOnly;                          /* imported pages the caller may only read */
+ 	bool freeing;                           /* GEM_CLOSE waits for the chains that may use it (job queue) */
++	bool making;                            /* 0218: its handle is taken, its memory is still being made without the lock */
+ 	bool heap;                              /* 0180: made with PANFROST_BO_HEAP (Mesa's "allocate on fault") */
+ 	bool exec;                              /* 0185: made without PANFROST_BO_NOEXEC: an address in the executable 4 GB */
+ 	uint64_t backing;                       /* 0181: the bytes of memory behind it (a heap buffer: maybe less than size) */
+@@ -264,6 +265,7 @@ class SweetMaliUserClient : public IOUserClient
+ 	bool                       fAsync;      /* SUBMIT only queues; syncobjs are real (kSweetMode) */
+ 	bool                       fSelfCoherent;       /* the program cleans and invalidates its imported pages (0151) */
+ 	bool                       fUnnamed;    /* a SUBMIT named no buffers: any chain may use any buffer */
++	bool                       fClosed;     /* 0218: clientClose has been here: a buffer still being made goes at once */
+ 	uint64_t                   fLast[2];    /* the fence of this client's newest chain on each slot */
+ 	uint64_t                   fInvalidated[2];     /* what had finished when its imported pages were last invalidated */
+ 	uint64_t                   fAhead[SWEET_AHEAD_MAX];     /* its newest chains' fences, a ring (patch 0136) */
+@@ -428,8 +430,13 @@ SweetMaliUserClient::freeBuffer(struct sweet_mali_buffer * b)
+ 			IOLog("SweetMali: the chains using a buffer did not finish in 2 s; it goes anyway\n");
+ 		}
+ 	}
++	/*
++	 * 0218: the entries out of the GPU's tables and the pages back to the system without the lock, which every SUBMIT of
++	 * every program needs. Nobody finds the buffer meanwhile, nor takes its handle (freeing).
++	 */
++	b->freeing = true;
+ 	if (b->imported != NULL) {
+-		sweet_mali_unmap(b->address, b->size);
++		IOMemoryDescriptor * imported = b->imported;
+ 		uint16_t index = (uint16_t)(b - fBuffers);
+ 
+ 		for (uint32_t k = 0; fImported != NULL && k < fImportedCount; k++) {
+@@ -438,8 +445,12 @@ SweetMaliUserClient::freeBuffer(struct sweet_mali_buffer * b)
+ 				break;
+ 			}
+ 		}
+-		b->imported->complete();
+-		b->imported->release();
++		b->imported = NULL;
++		IOLockUnlock(gSweetMaliLock);
++		sweet_mali_unmap(b->address, b->size);
++		imported->complete();
++		imported->release();
++		IOLockLock(gSweetMaliLock);
+ 	} else if (b->memory != NULL) {
+ 		if (b->heap) {
+ 			sweet_mali_heap_scan(b, fName);         /* 0180 */
+@@ -468,8 +479,13 @@ SweetMaliUserClient::freeBuffer(struct sweet_mali_buffer * b)
+ 			}
+ 		}
+ 		if (!kept) {
++			IOBufferMemoryDescriptor * memory = b->memory;
++
++			b->memory = NULL;
++			IOLockUnlock(gSweetMaliLock);
+ 			sweet_mali_unmap(b->address, b->size);
+-			b->memory->release();         /* a mapping still alive, too big to keep, or no room */
++			memory->release();            /* a mapping still alive, too big to keep, or no room */
++			IOLockLock(gSweetMaliLock);
+ 		}
+ 	}
+ 	bzero(b, sizeof(*b));
+@@ -482,7 +498,7 @@ SweetMaliUserClient::freeSlot(uint32_t * handle)
+ 	for (uint32_t n = 0; n < SWEET_MALI_BUFFERS; n++) {
+ 		uint32_t i = (fNextBuffer + n) % SWEET_MALI_BUFFERS;
+ 
+-		if (fBuffers[i].memory == NULL && fBuffers[i].imported == NULL) {
++		if (fBuffers[i].memory == NULL && fBuffers[i].imported == NULL && !fBuffers[i].making && !fBuffers[i].freeing) {
+ 			*handle = i + 1;
+ 			fNextBuffer = i + 1;
+ 			return &fBuffers[i];
+@@ -515,9 +531,14 @@ SweetMaliUserClient::importHost(struct sweet_import_host * request)
+ 	if (b == NULL) {
+ 		return kIOReturnNoResources;
+ 	}
++	/* 0218: the pages wired and entered without the lock, as in createBO; the handle is taken meanwhile */
++	b->making = true;
++	IOLockUnlock(gSweetMaliLock);
+ 	memory = IOMemoryDescriptor::withAddressRange((mach_vm_address_t) request->address, (mach_vm_size_t) request->size,
+ 	    kIODirectionInOut, current_task());
+ 	if (memory == NULL) {
++		IOLockLock(gSweetMaliLock);
++		bzero(b, sizeof(*b));
+ 		return kIOReturnNoMemory;
+ 	}
+ 	/*
+@@ -539,6 +560,8 @@ SweetMaliUserClient::importHost(struct sweet_import_host * request)
+ 			}
+ 			IOLog("SweetMali: the pages at %#llx (%llu bytes) cannot be wired (%#x; for reading only %#x)\n",
+ 			    request->address, request->size, wired, readOnly);
++			IOLockLock(gSweetMaliLock);
++			bzero(b, sizeof(*b));
+ 			return kIOReturnVMError;
+ 		}
+ 		IOLog("SweetMali: the pages at %#llx (%llu bytes) are wired for reading only (%#x for writing)\n",
+@@ -565,17 +588,25 @@ SweetMaliUserClient::importHost(struct sweet_import_host * request)
+ 		mapped = sweet_mali_map_run(b->address + offset, phys, length);
+ 		offset += length;
+ 	}
+-	if (b->address == 0 || !mapped) {
+-		if (b->address != 0) {
+-			sweet_mali_unmap(b->address, request->size);
++	if (b->address != 0 && mapped) {
++		sweet_mali_mapped(b->address, request->size);
++	}
++	IOLockLock(gSweetMaliLock);
++	if (b->address == 0 || !mapped || fClosed) {
++		const uint64_t address = b->address;
++
++		IOLockUnlock(gSweetMaliLock);
++		if (address != 0) {
++			sweet_mali_unmap(address, request->size);
+ 		}
+-		bzero(b, sizeof(*b));
+ 		memory->complete();
+ 		memory->release();
+ 		IOLog("SweetMali: imported pages of %llu bytes cannot be entered into the GPU's address space\n", request->size);
++		IOLockLock(gSweetMaliLock);
++		bzero(b, sizeof(*b));
+ 		return kIOReturnNoMemory;
+ 	}
+-	sweet_mali_mapped();
++	b->making = false;
+ 	b->imported = memory;
+ 	if (fImported != NULL && fImportedCount < SWEET_MALI_BUFFERS) {
+ 		fImported[fImportedCount++] = (uint16_t)(handle - 1);  /* 0159 */
+@@ -648,6 +679,7 @@ SweetMaliUserClient::createBO(struct sweet_panfrost_create_bo * request)
+ 	 */
+ 	reused = false;
+ 	memory = NULL;
++	b->making = true;                       /* 0218: the handle is taken, buffer() does not find it yet */
+ 	const int keep = sweet_mali_exec_keep();        /* 0186 */
+ 	for (uint32_t k = 0; backing == size && k < SWEET_MALI_FREE && !(keep == 2 && exec); k++) {
+ 		if (fFree[k].memory != NULL && fFree[k].size == size && (keep != 1 || fFree[k].exec == exec)) {   /* 0185, 0186 */
+@@ -659,12 +691,19 @@ SweetMaliUserClient::createBO(struct sweet_panfrost_create_bo * request)
+ 			break;
+ 		}
+ 	}
++	/*
++	 * Patch 0218: the pages made, entered into the tables and cleaned without the lock. A texture the size of the screen is
++	 * 1-2 ms of it, and every SUBMIT of every program waited behind it (log-area85: up to 31 ms for one).
++	 */
++	IOLockUnlock(gSweetMaliLock);
+ 	if (memory == NULL) {
+ 		memory = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, kIODirectionInOut | kIOMemoryKernelUserShared,
+ 		    (vm_size_t) backing, PAGE_SIZE);
+ 	}
+ 	if (memory == NULL) {
+ 		IOLog("SweetMali: no memory for a buffer of %llu bytes\n", size);
++		IOLockLock(gSweetMaliLock);
++		bzero(b, sizeof(*b));
+ 		return kIOReturnNoMemory;
+ 	}
+ 	tPages = mach_absolute_time();
+@@ -697,12 +736,13 @@ SweetMaliUserClient::createBO(struct sweet_panfrost_create_bo * request)
+ 			if (b->address != 0) {
+ 				sweet_mali_unmap(b->address, size);
+ 			}
+-			bzero(b, sizeof(*b));
+ 			memory->release();
+ 			IOLog("SweetMali: a buffer of %llu bytes cannot be entered into the GPU's address space\n", size);
++			IOLockLock(gSweetMaliLock);
++			bzero(b, sizeof(*b));
+ 			return kIOReturnNoMemory;
+ 		}
+-		sweet_mali_mapped();
++		sweet_mali_mapped(b->address, backing);
+ 	} else {
+ 		/* what the program wrote through the old handle, gone: a fresh buffer is zero */
+ 		bzero(memory->getBytesNoCopy(), size);
+@@ -714,6 +754,18 @@ SweetMaliUserClient::createBO(struct sweet_panfrost_create_bo * request)
+ 	 * each job.
+ 	 */
+ 	sweet_mali_to_memory(memory->getBytesNoCopy(), backing);
++	IOLockLock(gSweetMaliLock);
++	if (fClosed) {
++		const uint64_t address = b->address;
++
++		IOLockUnlock(gSweetMaliLock);
++		sweet_mali_unmap(address, size);
++		memory->release();
++		IOLockLock(gSweetMaliLock);
++		bzero(b, sizeof(*b));
++		return kIOReturnNotOpen;
++	}
++	b->making = false;
+ 	b->memory = memory;
+ 	b->size = size;
+ 	b->backing = backing;
+@@ -1319,6 +1371,7 @@ IOReturn
+ SweetMaliUserClient::clientClose(void)
+ {
+ 	IOLockLock(gSweetMaliLock);
++	fClosed = true;
+ 	for (uint32_t i = 0; fBuffers != NULL && i < SWEET_MALI_BUFFERS; i++) {
+ 		if (fBuffers[i].memory != NULL || fBuffers[i].imported != NULL) {
+ 			freeBuffer(&fBuffers[i]);

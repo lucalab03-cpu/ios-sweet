@@ -5701,6 +5701,34 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   drop-air60 as it is, so the first boot counts already. Never booted yet. Back: payload-metal42-750sb.
   Next: name the 10 ms pass and make it cheaper; the driver's passes of a late frame in the log; names for the crashes of
   Preferences, mediaserverd and PhotosPosterProvider; assetsd's exception text.
+- 20:00: **Round 84's result** (payload-metal43-750sb + drop-air60, first boot, ~5 minutes: the script, then ~25 s by hand). On time:
+  whole boot 98.0 % (round 83: 93.1), script 98.8 (96.5), by hand 97.2 (92.5; few pictures, still to be confirmed). Refreshes
+  missed because iOS was late, per 1000 pictures: script 1.0, by hand 18.1 (82): 0216 did its part. Because of the GPU: 11.0 and
+  18.1 (33.9). sweetfast 3 against 2: the same. No crash but the photo library's (assetsd).
+  - What is left in the script is one thing: two late pictures each time the notification centre opens (29 of 33). In the 12 frames
+    of an opening there are ~60 changes of the GPU's mappings, and each waited for the running chain to end with the queue held
+    (41-61 ms in all; by hand 1120 changes, 379 ms, the longest 9.3 ms).
+  - GPU time by target (0217): 752x1680 2.83 ms a chain on average, 720x1616 0.80, 192x432 0.40, 64x64 31 us; between two chains
+    15.6 us without work, 37 ms in the busiest second.
+  - **The grain on text for a second after App Library -> home** (Luca: "e' lo sfondo sfocato che rimane"): right. The passes show it:
+    `750x1670 d46 | 190x420 d3 | 190x420 d2 | 750x1670 ...` for 14-25 frames after the blur's radius has reached 0. CoreAnimation
+    skips the blur (its filter is an identity at radius 0) but still copies the screen at the layer's `scale` (1/4) and puts it back.
+- 20:00: **0218: the GPU goes on while its mappings change.** Read: Linux v6.12 drivers/gpu/drm/panfrost/panfrost_mmu.c
+  (mmu_hw_do_operation: LOCK the region, then FLUSH_PT or FLUSH_MEM, jobs running) and Arm's kbase r49p1
+  (mali_kbase_mmu_hw_direct.c, the region's encoding). The entries of a table are written together and cleaned by line; pages,
+  tables and release no longer happen under the driver's lock. At bring-up the kernel tests the flush with a chain of 1024 jobs
+  running and uses it only if all is right. Off the phone: a model of the MMU with stale translations (24,000 changes, 730,000
+  accesses meanwhile, no error; the two wrong variants fail as they must) and the queue's code under real threads with a made-up
+  GPU that faults (300,000 chains, no error). Back: sweetmalimap=0.
+- 20:00: **0219: the next chain first.** What a finished chain needs besides (waking who waits, lines, sums) comes after the next one
+  has started, and the first 40 us of a chain are watched without sleeping. Back: sweetmalitight=0. Also: sweetmaliahead 64 and
+  sweetmalislow 4000 are the defaults now (room for boot-args; `repayload.py --unset`).
+- 20:00: **Round 85 = payload-metal44-750sb** (65004357...; kernel 62103740..., built in the container) with drop-air60 as it is: the
+  first boot counts. Never booted yet. The script's rounds alternate maplive 1/0. assetsd's own error text goes to the log this
+  time (sweetnull=...,assetsd and sweetenv=...;assetsd:OS_ACTIVITY_DT_MODE=YES). Back: payload-metal43-750sb.
+  Read: "SWEET MALI: N flushes while a chain of 1024 jobs ran", "changes of the GPU's mappings", "SWEET REPLAY: maplive",
+  "idle in those chains", "|assetsd|".
+  Next: the grain (drop-air61); sizes of big textures rounded up, so a growing one is reused (panfrost_bo_create rounds to 4 KB).
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
 - 11:15: **CPU time of a frame** (round 80, 1980 samples of the two threads that make it): QuartzCore half; ours 44 %, of which
