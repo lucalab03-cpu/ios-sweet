@@ -5792,6 +5792,24 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   symin contextstored's crash of fetch86. Never booted. Back: payload-metal45 + drop-air61. To read: "air64:", "air65" lines of sweetair.log,
   the times of the 750x1670 passes, "sweetexc:" and "SWEET VOLATTR" in the log area. For the next driver: `keep`'s two -1 put its 2.7 MB of
   zeroes into the file (__data); set them when it starts instead.
+- 23/12 22:50 (local): **round 86's result** (metal46 + drop-air66; fetch88 + log-area88; Luca: "fluidita' meravigliosa", the grain "dura uguale"):
+  no panic, no driver crash; 4,089 pictures of its boot 99.1 % on time (round 84: 98.0). air65 works: half of the screen's passes begin with
+  the kept picture (5.0-5.9 draws, 3.9-4.6 screens each), four self-checks identical. What still ended its comparison: a uniform read as 16
+  bits, compared as 32 with the rest of an older draw beside it (**fixed**: halves are compared), and the draws of "Tatc", which write a
+  second attachment (left for later).
+- 22:50: **air61 and air64 withdrawn**: CoreAnimation's own scale override was written (the log has it) and the copies stayed at a quarter.
+- 23:10: **air67: the backdrop at full size, in our driver** (tools/air/sweet_air_sharp.h, README): in the frames with the smallest blur the
+  picture drawn back over the screen is made from the screen itself, four (or two) times the copy's size, with CoreAnimation's own fills and
+  colours repeated on it. It compares itself with CoreAnimation's copy on the phone once and goes off if they differ. Looked up: Flutter's
+  Impeller blurs at full size up to a sigma of 4 pixels (CalculateScale, gaussian_blur_filter_contents.cc); ours is under 3.1 there.
+  Off the phone: at most 1 of 255 from a full-size backdrop; passes with anything unknown left as they were; random passes under
+  AddressSanitizer without a fault. Off: `air_grain=0`.
+- 23:10: **assetsd: "assetsd requires TCCPhotosService access"** (sweetexc in fetch88), and fetch84's half hour has it at every connection, all
+  day, with tccd running since long before: TCC refuses for good, not only in the first seconds. Searched for the text and for how
+  assetsd asks (nothing found; Apple's phones give it by com.apple.private.tcc.allow in its signature). **sweetexc v2**: in assetsd
+  alone it says what the signature holds, what TCC answers and which of TCC's questions the program itself asks; its question about its own Photos
+  permission is answered yes. If it asks through another library the answer has no effect in this round, and the log tells which.
+  Tried off the phone with a made-up TCC and program. READ: `grep -a sweetexc:`.
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
 - 11:15: **CPU time of a frame** (round 80, 1980 samples of the two threads that make it): QuartzCore half; ours 44 %, of which

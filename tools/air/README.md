@@ -787,21 +787,14 @@ MTLLoadActionDontCare, but air18 takes DontCare as a clear only for attachments 
 4.6 MB of linear memory, was read back into the tiles and drawn over: round 81's tag is "rtLpw", 1.2-1.5 ms. Now the pass begins
 with a clear ("rtLcw"). "air56:" says so once; air.args `air_noload=0`: as before. To read: the time of the "720x1604" chains.
 
-## air61 (2026-12-23): no grain once the blur has gone
+## air61, air64 (2026-12-23): withdrawn
 
-After App Library -> home the text stays grainy for up to 0.7 s (Luca). The blur behind the library is a backdrop layer: a copy of the
-screen at the layer's `scale` (0.25; see https://gist.github.com/torarnv/8b915957196d1a88e6e2fa81c67be8cb, "0.25 typically"),
-blurred and drawn back. When the radius comes to 0 CoreAnimation leaves out the blur, not the copy: 11-25 frames of a quarter-size
-picture magnified four times. CoreAnimation's Metal context has an override of that scale that nothing sets; `sweet_air_grain.c`
-sets it to full size while the screen is copied without a blur, and takes it back when a blur begins or the backdrop goes. How it
-tells (from the draws: which pass samples which), and how it finds the context (on the stack of the thread that asks for a
-texture; only in the one build of QuartzCore it knows, by a hash) is written in that file.
-
-- "air61:" lines: whether it is on, each context found, and for the first 40 times how many frames were copied at full size and what
-  ended it. air.args `air_grain=0` or the abtest token `nograin`: as before.
-- Tried off the phone on an emulated arm64 processor (qemu), with a made-up CoreAnimation that draws the stages of fetch85's list:
-  16 grainy frames -> 1, no blur ever drawn from a full-size copy at the start of a gesture, the app switcher and the wallpaper
-  gallery untouched, nothing written but that one number.
+After App Library -> home the text stays grainy for up to 0.7 s (Luca): the backdrop behind the library is a copy of the screen at a quarter
+of its size (a backdrop layer's `scale`, "0.25 typically", https://gist.github.com/torarnv/8b915957196d1a88e6e2fa81c67be8cb), and it is still
+copied, blurred by next to nothing and drawn back in the last 20-25 frames. air61 and air64 wrote an override of that scale into
+CoreAnimation's Metal context, where the copy reads it. On the phone (rounds 85 and 86) the number was written and the copies stayed at
+a quarter, so `sweet_air_grain.c` is gone; air67 below does it without CoreAnimation. The names of CoreAnimation's blurs, by the sigma in
+pixels of the copy (gaussian_blur in QuartzCore): under 0.045 none, to 0.775 sb3, 1.25 nb7, 1.94 n11, 2.64 n15, 3.37 n19, 4.1 n23.
 
 ## air62 (2026-12-23): buffers in steps
 
@@ -815,20 +808,6 @@ src/freedreno/drm/freedreno_bo_cache.c). At most an eighth more memory for those
 The tag of each pass of 40,000 pixels and more ends with CoreAnimation's names for its first and last draw's pipelines, without
 "PBGRA": " nXm_Tn11A2Xhf_Isrc~Xm_TimgA2Xhf_Isrc". air50 (a 300-character line made for every draw, for the battery's double bolt) is
 no longer applied: what it had to say is in fetch84's log, and it cost some 0.2-0.8 ms of processor time a frame.
-
-## air64 (2026-12-23): the grain again, by how wide the blur is
-
-air61 turned itself off on the phone. The end of App Library -> home is not a copy without a blur, as fetch85's sizes suggested, but 25
-frames with a blur of three samples ("sb3", air63's names in fetch86 and fetch87), and air61 took any blur for a blur. CoreAnimation picks the
-function by the blur's sigma in pixels of the copy (gaussian_blur in QuartzCore): under 0.045 none, to 0.775 sb3, 1.25 nb7, 1.94 n11,
-2.64 n15, 3.37 n19, 4.1 n23; beyond that it halves the copy first. So the function says how sharp a copy has to be. The number goes 0 -> 2
-(half size) at nb7 or less after a wider blur, 2 -> 1 (full size) after three frames of sb3 there or at once without a blur, back when
-the blur widens, to 0 when the backdrop is gone. Dearest frame: 2.7 million pixels more than before (some 1.5 ms), at the end of the
-movement. Only a backdrop whose own copy is a quarter counts: the notification centre's and the app switcher's (a half) are left alone.
-
-- "air64:" lines in sweetair.log: how many frames were copied sharper, how many at full size, what ended it. Off as air61.
-- Tried off the phone as air61 was, the made-up CoreAnimation now choosing its functions by those numbers: App Library -> home 0 grainy
-  frames of 82 (20 before), gestures that go back and forth, a finger that stands still or trembles, 5 % a frame, contexts that go away.
 
 ## air65, air66 (2026-12-23): what has not changed is not drawn again
 
@@ -849,6 +828,26 @@ CoreAnimation, which here draws every layer again for each frame.
 - Tried off the phone with HakiOS's software renderer (tools/mesa/host-air.sh), the same made-up scenes drawn with it and without:
   22,000 frames, every pixel of both attachments the same; 21 of 23 mistakes put in on purpose found (of the other two one changes
   nothing, and indices that change alone are too rare in those scenes to show).
+
+## air67 (2026-12-23): a backdrop whose blur has all but gone, at full size
+
+`sweet_air_sharp.h` (its head says it all). CoreAnimation goes on drawing its small copy; the library knows the four passes by what they are
+made of (screen; copy "Tds4"; smallest blur "Tsb3" and its colours; drawn back over the screen), paints the screen pixel for pixel into a
+picture two or four times the copy's size, repeats the backdrop's own fills and colours on it at that size, and puts it in the place of the
+blurred copy in the last pass. The blur left out has a sigma of at most 3.1 pixels of the screen. The rule that a blur this small is not worth a
+smaller copy is also Flutter's: up to a sigma of 4 pixels its blur works at full size (CalculateScale in
+impeller/entity/contents/filters/gaussian_blur_filter_contents.cc).
+
+- Sharp at once when an animation begins with it; after a wider blur its first two frames are left as they are. Notification centre: the
+  same, two to one.
+- "air67:" lines in sweetair.log: on or off, each thing it did not know (24 a boot) and the comparison with CoreAnimation's own copy on the
+  phone; "air67 10s:" how many frames. Its passes are 760x1680 in sweetdrm-chains.log. air.args `air_grain=0`, token `nograin`: as before.
+- About 1.5 ms of the GPU in those frames.
+- Tried off the phone with HakiOS's software renderer: a made-up CoreAnimation with these passes, both sizes, borders 0-2, colours, overlays,
+  a scissored screen, a screen drawn into in between: at most 1 of 255 from the same scene with a full-size backdrop, everything not known
+  as it was; and 1,900 of the kept picture's random frames again, with this in front.
+- `keep` (air65) now compares what a draw reads of its uniforms by halves of a word: a 16-bit number has the last draw's rest beside it,
+  and that rest had ended every comparison at the fourth or fifth draw.
 
 ## Built on Linux (2026-12-23)
 

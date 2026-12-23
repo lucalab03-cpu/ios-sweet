@@ -2760,70 +2760,6 @@ sweet_air56_scaling(const struct rwa_draw *draw)
     print("patch-air mesa: air56 in (the pass that scales the frame for the panel does not load the old picture)")
 
 
-def air61_mesa(tree):
-    """air61 (2026-12-23): the backdrop of the whole screen copied at full size once its blur has gone, against the grain that stays
-    on text for half a second after App Library -> home (Luca). What it is, how it is told and where the number is that does it:
-    sweet_air_grain.c. Here its three calls: a texture made (on CoreAnimation's own thread: its Metal context is on the stack), a
-    draw (its target, what it samples, its pipeline's name) and the end of a command buffer."""
-    am = os.path.join(tree, 'src/compiler/air/air_metal.c')
-    sub_once(am, """struct rwa_texture *
-rwa_texture_create(struct rwa_device *device, const struct rwa_texture_shape *shape,
-                   char *why, size_t why_size)
-{
-""", """#include "sweet_air_grain.h"   /* ios-sweet air61 */
-
-/* which picture a texture is: the surface it was made over (two textures may be over one), else its own memory */
-static const void *
-sweet_air61_picture(const struct rwa_texture *t)
-{
-   return t->sweet_air44_id != 0 ? (const void *)(uintptr_t)t->sweet_air44_id : (const void *)t->res;
-}
-
-struct rwa_texture *
-rwa_texture_create(struct rwa_device *device, const struct rwa_texture_shape *shape,
-                   char *why, size_t why_size)
-{
-   if (shape != NULL)
-      sweet_air61_look(shape->width, shape->height);   /* ios-sweet air61 */
-""")
-    sub_once(am, """uint64_t
-rwa_flush_seq(struct rwa_device *device)
-{
-   RWA_GUARD();
-""", """uint64_t
-rwa_flush_seq(struct rwa_device *device)
-{
-   RWA_GUARD();
-   sweet_air61_sent();   /* ios-sweet air61 */
-""")
-    sub_once(am, """int
-rwa_finish(struct rwa_device *device, char *why, size_t why_size)
-{
-   RWA_GUARD();
-""", """int
-rwa_finish(struct rwa_device *device, char *why, size_t why_size)
-{
-   RWA_GUARD();
-   sweet_air61_sent();   /* ios-sweet air61 */
-""")
-    sub_once(am, "      pipe->draw_vbo(pipe, &info, 0, NULL, &sc, 1);\n      t5 = os_time_get_nano();\n",
-             """      if (draw->color_count != 0) {   /* ios-sweet air61 */
-         const void *sampled[8];
-         unsigned count = 0;
-
-         for (unsigned i = 0; i < draw->fragment.texture_count && count < ARRAY_SIZE(sampled); i++) {
-            if (draw->fragment.textures[i] != NULL)
-               sampled[count++] = sweet_air61_picture(draw->fragment.textures[i]);
-         }
-         sweet_air61_draw(sweet_air61_picture(draw->color[0]), fb.width, fb.height, sampled, count, render->sweet_label);
-      }
-      pipe->draw_vbo(pipe, &info, 0, NULL, &sc, 1);
-      sweet_air19_current_label = NULL;   /* (a copy drawn later has no name, and this pipeline may be gone by then) */
-      t5 = os_time_get_nano();
-""")
-    print("patch-air mesa: air61 in (the whole screen's backdrop copied at full size once its blur has gone)")
-
-
 def air62_mesa(tree):
     """air62 (2026-12-23): buffers over 64 KB in steps of an eighth of their power of two. Mesa rounds a buffer to 4 KB, and both the
     driver's own list of freed buffers (one at least as large, of the same power of two) and the kernel's (0173: the same size)
@@ -2888,8 +2824,9 @@ def air63_mesa(tree):
 def air65_mesa(tree):
     """air65, air66 (2026-12-23): what has not changed on the screen is kept and not drawn again (sweet_air_keep.h, which says how
     and why it is right). Here only its hooks in air_metal.c: numbers that say when a texture was last written, what each stage
-    loads, every call that uses the context or lets go of something told first, and rwa_render_draw behind it. air61's look at
-    each draw moves out of the drawing function with it: it must see the draws as CoreAnimation made them."""
+    loads, every call that uses the context or lets go of something told first, and rwa_render_draw behind it.
+    air67 (2026-12-23): a backdrop whose blur has all but gone drawn at full size (sweet_air_sharp.h), before it in the same place:
+    it sees the draws as CoreAnimation made them."""
     a = os.path.join(tree, 'src', 'compiler', 'air', 'air_metal.c')
 
     # what it keeps on the library's objects
@@ -2902,7 +2839,8 @@ def air65_mesa(tree):
              "   uint64_t sweet_number, sweet_written;\n};\n")
     sub_once(a, "   void *cso_compare;   /* the same state with the comparison switched on */\n};\n",
              "   void *cso_compare;   /* the same state with the comparison switched on */\n"
-             "   uint64_t sweet_number;   /* ios-sweet air65 */\n};\n\n"
+             "   uint64_t sweet_number;   /* ios-sweet air65 */\n"
+             "   bool sweet_pixels;       /* ios-sweet air67: its coordinates are pixels, not 0 to 1 */\n};\n\n"
              "/* ios-sweet air65: what has not changed on the screen is kept, its first part */\n"
              "#define SWEET_KEEP_PART 1\n#include \"sweet_air_keep.h\"\n#undef SWEET_KEEP_PART\n")
     sub_once(a, "   char sweet_label[80];              /* ios-sweet air19: CoreAnimation's label, without its prefix */\n};\n",
@@ -2915,7 +2853,8 @@ def air65_mesa(tree):
              "   texture->shader_read = read;\n   texture->shader_write = write;\n"
              "   texture->sweet_number = texture->sweet_written = sweet_keep_next();   /* ios-sweet air65 */\n")
     sub_once(a, "   sampler->device = device;\n   sampler->cso = ",
-             "   sampler->device = device;\n   sampler->sweet_number = sweet_keep_next();   /* ios-sweet air65 */\n   sampler->cso = ")
+             "   sampler->device = device;\n   sampler->sweet_number = sweet_keep_next();   /* ios-sweet air65 */\n"
+             "   sampler->sweet_pixels = st.unnormalized_coords;   /* ios-sweet air67 */\n   sampler->cso = ")
     sub_once(a, "   render->device = device;\n",
              "   render->device = device;\n   render->sweet_number = sweet_keep_next();   /* ios-sweet air65 */\n")
     sub_once(a, "   if (info)\n      note_constant_reads(clone, info);\n",
@@ -2937,10 +2876,10 @@ def air65_mesa(tree):
              "   sweet_keep_touches(texture);   /* ios-sweet air65 */\n   texture->sweet_written = sweet_keep_next();\n")
     sub_once(a, "      say(why, why_size, \"a texture copy without two textures\");\n      return -1;\n   }\n",
              "      say(why, why_size, \"a texture copy without two textures\");\n      return -1;\n   }\n"
-             "   sweet_keep_ends();   /* ios-sweet air65 */\n   dst->sweet_written = sweet_keep_next();\n")
+             "   sweet_keep_stops();   /* ios-sweet air65 */\n   dst->sweet_written = sweet_keep_next();\n")
     sub_once(a, "   unsigned mask = 0;\n   union pipe_color_union clear = { 0 };\n\n   for (unsigned i = 0; i < color_count && i < PIPE_MAX_COLOR_BUFS; i++) {\n"
                 "      struct rwa_texture *t = color[i];\n\n      if (!t || !t->res)\n         continue;\n",
-             "   unsigned mask = 0;\n   union pipe_color_union clear = { 0 };\n\n   sweet_keep_ends();   /* ios-sweet air65 */\n"
+             "   unsigned mask = 0;\n   union pipe_color_union clear = { 0 };\n\n   sweet_keep_stops();   /* ios-sweet air65 */\n"
              "   for (unsigned i = 0; i < color_count && i < PIPE_MAX_COLOR_BUFS; i++) {\n"
              "      struct rwa_texture *t = color[i];\n\n      if (!t || !t->res)\n         continue;\n"
              "      t->sweet_written = sweet_keep_next();\n")
@@ -2948,19 +2887,19 @@ def air65_mesa(tree):
              "   if (depth && depth->res) {\n      depth->sweet_written = sweet_keep_next();\n      if (!depth->rt)\n")
     sub_once(a, "      say(why, why_size, \"a buffer copy of %zu bytes outside its buffers\", size);\n      return -1;\n   }\n",
              "      say(why, why_size, \"a buffer copy of %zu bytes outside its buffers\", size);\n      return -1;\n   }\n"
-             "   sweet_keep_ends();   /* ios-sweet air65 */\n   dst->sweet_gpu_writes = true;\n")
+             "   sweet_keep_stops();   /* ios-sweet air65 */\n   dst->sweet_gpu_writes = true;\n")
     sub_once(a, "      say(why, why_size, \"a fill of %zu bytes outside its buffer\", size);\n      return -1;\n   }\n",
              "      say(why, why_size, \"a fill of %zu bytes outside its buffer\", size);\n      return -1;\n   }\n"
-             "   sweet_keep_ends();   /* ios-sweet air65 */\n   buffer->sweet_gpu_writes = true;\n")
+             "   sweet_keep_stops();   /* ios-sweet air65 */\n   buffer->sweet_gpu_writes = true;\n")
     sub_once(a, "      say(why, why_size, \"mipmaps for no texture\");\n      return -1;\n   }\n",
              "      say(why, why_size, \"mipmaps for no texture\");\n      return -1;\n   }\n"
-             "   sweet_keep_ends();   /* ios-sweet air65 */\n   texture->sweet_written = sweet_keep_next();\n")
+             "   sweet_keep_stops();   /* ios-sweet air65 */\n   texture->sweet_written = sweet_keep_next();\n")
     sub_once(a, "      say(why, why_size, \"nowhere to read a texture into\");\n      return -1;\n   }\n",
              "      say(why, why_size, \"nowhere to read a texture into\");\n      return -1;\n   }\n"
-             "   sweet_keep_ends();   /* ios-sweet air65 */\n")
+             "   sweet_keep_stops();   /* ios-sweet air65 */\n")
     sub_once(a, "      say(why, why_size, \"a depth read that asks for neither aspect\");\n      return -1;\n   }\n",
              "      say(why, why_size, \"a depth read that asks for neither aspect\");\n      return -1;\n   }\n"
-             "   sweet_keep_ends();   /* ios-sweet air65 */\n")
+             "   sweet_keep_stops();   /* ios-sweet air65 */\n")
     sub_once(a, "   if (!buffer)\n      return;\n   /* Out of every argument-buffer record that named it,",
              "   if (!buffer)\n      return;\n   sweet_keep_touches(buffer);   /* ios-sweet air65 */\n"
              "   /* Out of every argument-buffer record that named it,")
@@ -2979,16 +2918,16 @@ def air65_mesa(tree):
 
     # what uses the context: what is held goes first
     sub_once(a, "   RWA_GUARD();\n   struct rwa_device *device = compute->device;\n",
-             "   RWA_GUARD();\n   sweet_keep_ends();   /* ios-sweet air65 */\n   struct rwa_device *device = compute->device;\n")
+             "   RWA_GUARD();\n   sweet_keep_stops();   /* ios-sweet air65 */\n   struct rwa_device *device = compute->device;\n")
     sub_once(a, "rwa_flush_seq(struct rwa_device *device)\n{\n   RWA_GUARD();\n",
-             "rwa_flush_seq(struct rwa_device *device)\n{\n   RWA_GUARD();\n   sweet_keep_ends();   /* ios-sweet air65 */\n")
+             "rwa_flush_seq(struct rwa_device *device)\n{\n   RWA_GUARD();\n   sweet_keep_stops();   /* ios-sweet air65 */\n")
     sub_once(a, "rwa_finish(struct rwa_device *device, char *why, size_t why_size)\n{\n   RWA_GUARD();\n",
              "rwa_finish(struct rwa_device *device, char *why, size_t why_size)\n{\n   RWA_GUARD();\n"
-             "   sweet_keep_ends();   /* ios-sweet air65 */\n")
+             "   sweet_keep_stops();   /* ios-sweet air65 */\n")
     sub_once(a, "   if (!device)\n      return;\n   if (device->default_sampler)\n",
              "   if (!device)\n      return;\n   sweet_keep_forgets(device);   /* ios-sweet air65 */\n   if (device->default_sampler)\n")
 
-    # the drawing function: its own name for the pass before, known to keep_paint too; the targets written; air61 out of it
+    # the drawing function: its own name for the pass before, known to keep_paint too; the targets written
     sub_once(a, "int\nrwa_render_draw(struct rwa_render *render, const struct rwa_draw *draw,\n                char *why, size_t why_size)\n{\n   RWA_GUARD();\n",
              "static struct pipe_surface *sweet_pass_cbuf, *sweet_pass_zs;   /* ios-sweet air65: (rwa_render_draw's own before) */\n\n"
              "static int\nrwa_render_draw_now(struct rwa_render *render, const struct rwa_draw *draw,\n"
@@ -3000,20 +2939,15 @@ def air65_mesa(tree):
              "         if (sweet_pass_cbuf || sweet_pass_zs) {\n")
     sub_once(a, "         last_cbuf = fb.nr_cbufs ? fb.cbufs[0] : NULL;\n         last_zs = fb.zsbuf;\n",
              "         sweet_pass_cbuf = fb.nr_cbufs ? fb.cbufs[0] : NULL;\n         sweet_pass_zs = fb.zsbuf;\n")
-    sub_once(a, """      if (draw->color_count != 0) {   /* ios-sweet air61 */
-         const void *sampled[8];
-         unsigned count = 0;
-
-         for (unsigned i = 0; i < draw->fragment.texture_count && count < ARRAY_SIZE(sampled); i++) {
-            if (draw->fragment.textures[i] != NULL)
-               sampled[count++] = sweet_air61_picture(draw->fragment.textures[i]);
-         }
-         sweet_air61_draw(sweet_air61_picture(draw->color[0]), fb.width, fb.height, sampled, count, render->sweet_label);
-      }
+    sub_once(a, """      pipe->draw_vbo(pipe, &info, 0, NULL, &sc, 1);
+      t5 = os_time_get_nano();
 """, """      for (unsigned i = 0; i < draw->color_count; i++)   /* ios-sweet air65 */
          draw->color[i]->sweet_written = sweet_keep_next();
       if (draw->depth != NULL)
          draw->depth->sweet_written = sweet_keep_next();
+      pipe->draw_vbo(pipe, &info, 0, NULL, &sc, 1);
+      sweet_air19_current_label = NULL;   /* (a copy drawn later has no name, and this pipeline may be gone by then) */
+      t5 = os_time_get_nano();
 """)
     s = rd(a)
     s += r"""
@@ -3021,28 +2955,17 @@ def air65_mesa(tree):
 #define SWEET_KEEP_PART 2
 #include "sweet_air_keep.h"
 #undef SWEET_KEEP_PART
+#include "sweet_air_sharp.h"   /* ios-sweet air67: a backdrop whose blur has all but gone, at full size */
 
 int
 rwa_render_draw(struct rwa_render *render, const struct rwa_draw *draw, char *why, size_t why_size)
 {
    RWA_GUARD();
-   if (draw != NULL && draw->color != NULL && draw->color_count != 0 && draw->color[0] != NULL) {   /* ios-sweet air61 */
-      const unsigned level = draw->color_level != NULL ? draw->color_level[0] : 0;
-      const void *sampled[8];
-      unsigned count = 0;
-
-      for (unsigned i = 0; i < draw->fragment.texture_count && count < ARRAY_SIZE(sampled); i++) {
-         if (draw->fragment.textures[i] != NULL)
-            sampled[count++] = sweet_air61_picture(draw->fragment.textures[i]);
-      }
-      sweet_air61_draw(sweet_air61_picture(draw->color[0]), u_minify(draw->color[0]->res->width0, level),
-                       u_minify(draw->color[0]->res->height0, level), sampled, count, render->sweet_label);
-   }
-   return sweet_keep_draw(render, draw, why, why_size);
+   return sweet_sharp_draw(render, draw, why, why_size);
 }
 """
     wr(a, s)
-    print("patch-air mesa: air65, air66 in (what has not changed on the screen is kept and not drawn again)")
+    print("patch-air mesa: air65, air66, air67 in (what has not changed on the screen is kept and not drawn again; a backdrop with next to no blur at full size)")
 
 
 def air50_mesa(tree):
@@ -4253,7 +4176,7 @@ def mesa(tree, hk, air):
     shutil.rmtree(dst, ignore_errors=True)
     shutil.copytree(os.path.join(hk_mesa, 'air'), dst)
     for f in ('sweet_air_glue.h', 'sweet_air_say.c', 'sweet_air_mesa.c', 'sweet_air_cache.c', 'sweet_air_cache.h',
-              'sweet_air_grain.c', 'sweet_air_grain.h', 'sweet_air_keep.h'):
+              'sweet_air_keep.h', 'sweet_air_sharp.h'):
         shutil.copy(os.path.join(air, f), os.path.join(dst, f))
     run_patch(tree, rd(os.path.join(hk_mesa, 'air-frontend.patch')), 'air-frontend.patch')
 
@@ -4270,8 +4193,7 @@ def mesa(tree, hk, air):
     m = os.path.join(tree, 'src', 'gallium', 'targets', 'osmesa', 'meson.build')
     sub_once(m, "  'osmesa_target.c',\n  gnu_symbol_visibility : 'hidden',\n",
              "  ['osmesa_target.c', '../../../compiler/air/air_metal.c', '../../../compiler/air/sweet_air_mesa.c',\n"
-             "   '../../../compiler/air/sweet_air_say.c', '../../../compiler/air/sweet_air_cache.c',\n"
-             "   '../../../compiler/air/sweet_air_grain.c'],\n"
+             "   '../../../compiler/air/sweet_air_say.c', '../../../compiler/air/sweet_air_cache.c'],\n"
              "  gnu_symbol_visibility : 'hidden',\n")
     # (their kernel's job-queue calls are weak: absent here, so a command buffer waits for its fence instead)
     sub_once(m, "  link_args : [ld_args_gc_sections, osmesa_link_args],\n",
@@ -4807,13 +4729,12 @@ panfrost_emit_frag_shader_meta(struct panfrost_batch *batch)
     air45_mesa(tree)
     air46_mesa(tree)
     air47_mesa(tree)
-    # air50 (the draws around the battery's double bolt) not applied since air61: it wrote a line of 300 characters for every draw
+    # air50 (the draws around the battery's double bolt) not applied since 23 December: it wrote a line of 300 characters for every draw
     # into its ring, some 0.2 ms of a frame of 60 draws, 0.8 ms of a heavy one; what it had to say is in fetch84's sweetair.log
     # air50_mesa(tree)
     air51_mesa(tree)
     air54_mesa(tree)
     air56_mesa(tree)
-    air61_mesa(tree)
     air62_mesa(tree)
     air63_mesa(tree)
     air65_mesa(tree)

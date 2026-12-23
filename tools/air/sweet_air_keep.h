@@ -43,10 +43,11 @@
 
 /* What a stage loads, from the shader as the driver gets it (make_stage_cso_remap; under the library's lock) */
 struct sweet_keep_stage {
-   uint32_t words[16][4];   /* of constant buffers 0 to 15: which of their first 128 words */
+   uint32_t halves[16][8];  /* of constant buffers 0 to 15: which of their first 256 halves of a word */
    uint16_t exact;          /* ... and of which of them that is all it loads */
    bool leaves_out;         /* it may leave pixels out, or write their depth (a vertex stage: clip away what it draws) */
    bool reads_target, writes_target, vertex_id;
+   bool texels;             /* it asks for a picture's size, or its texels by number (air67) */
 };
 
 static struct sweet_keep_stage sweet_keep_last;
@@ -79,6 +80,12 @@ sweet_keep_look(nir_shader *nir)
    nir_foreach_function_impl(impl, copy != NULL ? copy : nir) {
       nir_foreach_block(block, impl) {
          nir_foreach_instr(instr, block) {
+            if (instr->type == nir_instr_type_tex) {
+               const nir_tex_instr *t = nir_instr_as_tex(instr);
+
+               s->texels |= t->op == nir_texop_txf || t->op == nir_texop_txf_ms || t->op == nir_texop_txs || t->op == nir_texop_query_levels ||
+                            t->sampler_dim == GLSL_SAMPLER_DIM_RECT;
+            }
             if (instr->type != nir_instr_type_intrinsic)
                continue;
 
@@ -107,8 +114,9 @@ sweet_keep_look(nir_shader *nir)
                   unknown |= 1u << ubo;
                   break;
                }
-               for (uint64_t w = from / 4; w <= to / 4; w++)
-                  s->words[ubo][w / 32] |= 1u << (w % 32);
+               /* (halves: beside CoreAnimation's own there is whatever was there, new in every frame; air67) */
+               for (uint64_t w = from / 2; w <= to / 2; w++)
+                  s->halves[ubo][w / 32] |= 1u << (w % 32);
                break;
             }
             case nir_intrinsic_load_ubo_vec4:
@@ -159,10 +167,13 @@ sweet_keep_look(nir_shader *nir)
 }
 
 /* (part 2) before anything but a draw uses the context: what is held is drawn, and the pass is over */
-static void sweet_keep_ends(void);
+static void sweet_keep_stops(void);
 /* (part 2) before `thing`, a texture, a buffer, a pipeline or a sampler, changes or goes */
 static void sweet_keep_touches(const void *thing);
 static void sweet_keep_forgets(const struct rwa_device *device);
+/* (sweet_air_sharp.h, air67) the same two for the backdrop at full size */
+static void sweet_sharp_touches(const void *thing);
+static void sweet_sharp_forgets(const struct rwa_device *device);
 
 #else /* part 2 */
 
@@ -276,7 +287,7 @@ static struct {
    unsigned n_passes, n_painted, n_made, n_after_all, n_draws, n_spared, n_noload, n_let_go;
    float layers_spared;
    unsigned checks_done, ends_said, ends_said_all, failed;
-} keep = { .best = -1, .like = -1 };
+} keep;                              /* (zeroes until it is asked whether it is on: 2.7 MB) */
 
 static void keep_say(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void
@@ -311,6 +322,7 @@ keep_is_on(struct rwa_device *device)
          keep.on = -1;
 #endif
       keep.checks = strstr(text, "air_keepcheck=0") == NULL;
+      keep.best = keep.like = -1;
       keep.device = device;
       keep_say("air65: what has not changed on the screen is %s", keep.on > 0 ? "kept and not drawn again" : "drawn again, as before");
    }
@@ -389,23 +401,23 @@ keep_note_stage(struct keep_run *run, uint32_t from, unsigned stage, const struc
             want = r->reads;
 
          const bool exact = r->index < 16 && (loads->exact & (1u << r->index)) != 0;
-         unsigned words = 0, last = 0;
+         unsigned halves = 0, last = 0;
 
          if (exact) {
-            for (unsigned w = 0; w < 4; w++) {
-               words += util_bitcount(loads->words[r->index][w]);
-               if (loads->words[r->index][w])
-                  last = 32 * w + util_last_bit(loads->words[r->index][w]);
+            for (unsigned w = 0; w < 8; w++) {
+               halves += util_bitcount(loads->halves[r->index][w]);
+               if (loads->halves[r->index][w])
+                  last = 32 * w + util_last_bit(loads->halves[r->index][w]);
             }
-            if ((size_t)last * 4 > left)
+            if ((size_t)last * 2 > left)
                return "constants past their buffer";
-            want = (size_t)last * 4;
+            want = (size_t)last * 2;
          }
          if (want > KEEP_ONE)
             return keep_too_much;
          memcpy(keep.raw, (const uint8_t *)b->map + offset, want);
 
-         uint8_t *to = keep_put(run, from, KEEP_CONSTANTS, stage, r->index, exact ? (size_t)words * 4 : want);
+         uint8_t *to = keep_put(run, from, KEEP_CONSTANTS, stage, r->index, exact ? (size_t)halves * 2 : want);
 
          if (to == NULL)
             return keep_too_much;
@@ -413,9 +425,9 @@ keep_note_stage(struct keep_run *run, uint32_t from, unsigned stage, const struc
             memcpy(to, keep.raw, want);
          } else {
             for (unsigned w = 0; w < last; w++) {
-               if (loads->words[r->index][w / 32] & (1u << (w % 32))) {
-                  memcpy(to, keep.raw + 4 * w, 4);
-                  to += 4;
+               if (loads->halves[r->index][w / 32] & (1u << (w % 32))) {
+                  memcpy(to, keep.raw + 2 * w, 2);
+                  to += 2;
                }
             }
          }
@@ -919,7 +931,7 @@ keep_unlike(const struct keep_run *a, const struct keep_run *b, unsigned i, char
             snprintf(text, size, "%s %u", k < 2 ? "another texture at" : "the contents of texture", ca->slot);
          else
             snprintf(text, size, "%s%s %u, word %u of %u: %08x, %08x (%g, %g)", ca->stage == PIPE_SHADER_FRAGMENT ? "fragment " : "",
-                     parts[MIN2(ca->part, ARRAY_SIZE(parts) - 1)], ca->slot, k, ca->len / 4, wa[k], wb[k], uif(wa[k]), uif(wb[k]));
+                     parts[MIN2(ca->part, ARRAY_SIZE(parts) - 1)], ca->slot, k, DIV_ROUND_UP(ca->len, 4), wa[k], wb[k], uif(wa[k]), uif(wb[k]));
          return text;
       }
       pa += whole;
@@ -1098,16 +1110,14 @@ keep_paint(struct rwa_device *device, const struct rwa_draw *first, const struct
 /* ---- holding draws ---- */
 
 static bool
-keep_hold(struct rwa_render *render, const struct rwa_draw *draw)
+keep_take(struct keep_held *h, struct rwa_render *render, const struct rwa_draw *draw)
 {
-   if (keep.holding >= KEEP_DRAWS || draw->color_count > 8 || draw->vertex.buffer_count > KEEP_SLOTS ||
+   if (draw->color_count > 8 || draw->vertex.buffer_count > KEEP_SLOTS ||
        draw->vertex.texture_count > KEEP_SLOTS || draw->vertex.sampler_count > KEEP_SLOTS ||
        draw->fragment.buffer_count > KEEP_SLOTS || draw->fragment.texture_count > KEEP_SLOTS ||
        draw->fragment.sampler_count > KEEP_SLOTS || draw->vertex_stream_count > KEEP_SLOTS ||
        draw->vertex_buffer_table_count > KEEP_SLOTS || draw->fragment_buffer_table_count > KEEP_SLOTS)
       return false;
-
-   struct keep_held *h = &keep.held[keep.holding++];
 
 #define KEEP_TAKE(field, room, count) \
    do { \
@@ -1134,6 +1144,15 @@ keep_hold(struct rwa_render *render, const struct rwa_draw *draw)
    KEEP_TAKE(h->draw.vertex_buffer_table, h->vertex_table, draw->vertex_buffer_table_count);
    KEEP_TAKE(h->draw.fragment_buffer_table, h->fragment_table, draw->fragment_buffer_table_count);
 #undef KEEP_TAKE
+   return true;
+}
+
+static bool
+keep_hold(struct rwa_render *render, const struct rwa_draw *draw)
+{
+   if (keep.holding >= KEEP_DRAWS || !keep_take(&keep.held[keep.holding], render, draw))
+      return false;
+   keep.holding++;
    return true;
 }
 
@@ -1749,6 +1768,7 @@ keep_uses(const struct keep_held *h, const void *thing)
 static void
 sweet_keep_touches(const void *thing)
 {
+   sweet_sharp_touches(thing);      /* air67 */
    if (keep.busy || !keep.open || thing == NULL)
       return;
    /* an attachment of the pass (written or gone behind its back): the pass is over, whatever it holds */
@@ -1777,6 +1797,7 @@ sweet_keep_touches(const void *thing)
 static void
 sweet_keep_forgets(const struct rwa_device *device)
 {
+   sweet_sharp_forgets(device);
    if (keep.device != device || keep.on == 0)
       return;
    sweet_keep_ends();
