@@ -766,9 +766,10 @@ on the widgets page 17.3-20.8 ms, against 1.7 ms for passes with as many draws e
 six draws of 768 one-pixel lines, 9216 triangles since air24: ~1300 cycles a triangle, whatever its size (fix38 had seen the
 same on the GL path: "the cost goes with the primitives, not the pixels").
 - `air54_mesa`: `sweet_tiler_levels()` in pan_job.c in place of 25.0's choice, 25.2's table.
-- air.args "air_levels=0": as Mesa 25.0; "air_levels=0x28": that mask always.
-- abtest token `levels`: 0x82, 0x84, 0x88, 0x28 in turn, a quarter of a second each: which of them suits this phone's scenes is
-  then in one boot's chain times. The chain tag has each pass's mask (" h82").
+- air.args "air_bins=0": as Mesa 25.0; "air_bins=0x28": that mask always (`air_levels=` is air38's mip levels).
+- abtest token `bins`: for the process's first five minutes 0x82, 0x84, 0x88, 0x28 in turn, a quarter of a second each, then
+  0x82 alone: which of them suits this phone's scenes is then in one boot's chain times. The chain tag has each pass's mask
+  (" h82").
 - One line a process: "air54: the GPU sorts triangles into 2 bin sizes: mask ...".
 
 ## air55 (2026-12-23): the line shapes' vertices written once

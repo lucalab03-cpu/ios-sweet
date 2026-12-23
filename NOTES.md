@@ -5578,9 +5578,11 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   every triangle of a 512-pixel square. Mesa 25.2.0 spreads them (32 and 2048 pixels). All our passes pay it, by their number of
   triangles. Sources: Mesa's release notes 25.0.0 and 25.2.0, src/panfrost/lib/pan_util.h of 25.0.7 against pan_desc.c of
   26.3.2; PanVK 26.2.7's own dump on this phone (hierarchy mask 130 = two levels). Expected: the ring's passes near 2-3 ms;
-  the rest to be read: round 81 tries four masks in turn (abtest token `levels`), the tag says each pass's.
+  the rest to be read: round 81 tries four masks in turn (abtest token `bins`, five minutes), the tag says each pass's.
 - 11:40: air55: the same spans' vertices written once, straight into the upload buffer (tools/air/README.md "air55"). GitHub has
   Macs again: the first air-ios was picked up at 11:32.
+- 11:45: air54's switch renamed `air_bins` (air_levels was air38's already) and its trial of four masks ends after five
+  minutes, so that Luca then sees the real thing. air-ios 51310343129 (c035ed8, before this and air55) built: the fallback.
 - Boot-args: at most 607 characters, 593 used. sweetfb_fidelay=227 fits with sweetnull=AegirPoster (CollectionsPoster left out:
   its copies of stderr were for the wallpaper crashes of November and are read no more): 595.
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward

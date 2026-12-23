@@ -2605,9 +2605,10 @@ def air54_mesa(tree):
     panvk: spread hierarchy mask bits out when max_levels < 8") spreads them: 32 and 2048 pixels (0x82) for two; before 25.0
     it was 128 and 512 (0x28). Measured on the phone (round 80, kernel chain times by the chain tag): the battery widget's
     ring, 6 draws of 768 lines = 9216 small triangles in a pass that is otherwise 1.7 ms, 17-22 ms; ~1300 cycles a triangle.
-    Here 25.2's masks; air.args "air_levels=0x60" (or another): that one always; "air_levels=0": as Mesa 25.0. The abtest token
-    "levels": four masks in turn, a quarter of a second each (0x82 0x84 0x88 0x28), to choose by the kernel's chain times: the
-    chain tag says each pass's (" h82"). "air54:" says once what is used."""
+    Here 25.2's masks; air.args "air_bins=0x60" (or another): that one always; "air_bins=0": as Mesa 25.0 (air_levels= is air38's). The
+    abtest token "bins": four masks in turn, a quarter of a second each (0x82 0x84 0x88 0x28), for the process's first five
+    minutes, to choose by the kernel's chain times; then 25.2's, so that what is seen on the phone is the real thing. The chain
+    tag says each pass's (" h82"). "air54:" says what is used, and when the turns end."""
     pjh = os.path.join(tree, 'src', 'gallium', 'drivers', 'panfrost', 'pan_job.h')
     sub_once(pjh, "   struct pan_tiler_context tiler_ctx;\n",
              "   struct pan_tiler_context tiler_ctx;\n"
@@ -2637,6 +2638,7 @@ sweet_tiler_levels(unsigned width, unsigned height, unsigned max_levels)
    static const uint8_t spread[8] = { 0, 0x80, 0x82, 0xa2, 0xaa, 0xea, 0xee, 0xfe };
    static const uint8_t in_turn[4] = { 0x82, 0x84, 0x88, 0x28 };
    static int32_t mode = -1;   /* -1 not read, 0 Mesa 25.0's, 1 25.2's, 2 in turn, 0x100 | mask: that one */
+   static int64_t turns_end;   /* in turn: until then */
    const unsigned was = pan_select_tiler_hierarchy_mask(width, height, max_levels);
 
    if (max_levels == 0 || max_levels >= 8 || MAX2(width, height) > 2048)
@@ -2654,21 +2656,23 @@ sweet_tiler_levels(unsigned width, unsigned height, unsigned max_levels)
          fclose(f);
       }
       how = 1;
-      if (max_levels == 2 && phase != NULL && strstr(phase, "levels") != NULL)
+      if (max_levels == 2 && phase != NULL && strstr(phase, "bins") != NULL)
          how = 2;
-      asked = strstr(text, "air_levels=");
+      asked = strstr(text, "air_bins=");
       if (asked != NULL) {
-         unsigned long mask = strtoul(asked + strlen("air_levels="), NULL, 0);
+         unsigned long mask = strtoul(asked + strlen("air_bins="), NULL, 0);
          how = 0;
          if (mask != 0 && mask < 0x100 && util_bitcount(mask) <= max_levels)
             how = 0x100 | (int)mask;
       }
+      if (how == 2)
+         p_atomic_set(&turns_end, os_time_get() + 300 * INT64_C(1000000));
       if (p_atomic_cmpxchg(&mode, -1, how) == -1) {
          char line[200];
          int len = snprintf(line, sizeof(line),
                             "air54: the GPU sorts triangles into %u bin sizes: mask %#x for %ux%u, Mesa 25.0's was %#x%s",
                             max_levels, how == 0 ? was : how == 2 ? 0 : how == 1 ? spread[max_levels] : how & 0xff, width,
-                            height, was, how == 2 ? " (four in turn: 0x82 0x84 0x88 0x28)" : "");
+                            height, was, how == 2 ? " (for 300 s four in turn: 0x82 0x84 0x88 0x28)" : "");
          if (len > 0)
             sweet_air_line(line, MIN2((size_t)len, sizeof(line) - 1));
       }
@@ -2676,8 +2680,16 @@ sweet_tiler_levels(unsigned width, unsigned height, unsigned max_levels)
    }
    if (how == 0)
       return was;
-   if (how == 2)
-      return in_turn[(os_time_get() >> 18) & 3];
+   if (how == 2) {
+      const int64_t now = os_time_get();
+      if (now < p_atomic_read(&turns_end))
+         return in_turn[(now >> 18) & 3];
+      if (p_atomic_cmpxchg(&mode, 2, 1) == 2) {
+         static const char ended[] = "air54: the four in turn end here: mask 0x82 from now on";
+         sweet_air_line(ended, sizeof(ended) - 1);
+      }
+      how = 1;
+   }
    return how == 1 ? spread[max_levels] : (unsigned)how & 0xff;
 }
 
