@@ -5751,6 +5751,22 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   1404520e..., 15,262,368 bytes), metal2 51067833106, sbar 51307545731, abtest "0 air+fbafbc+noprof;replay 45 15" as before; metal.allow
   left as the phone has it. To read after it: "air61:" lines in sweetair.log, the names at the end of the lines of
   sweetdrm-chains.log, /var/tmp/sweetair-sym.txt, "SWEET REPLAY: maplive 1/0", "|assetsd|". Back: payload-metal43 + drop-air60.
+- 20:45: **0220: two things iOS expects of its volume** (APFS on an iPhone, HFS+ here). (1) assetsd ends in an uncaught exception 0.5 s
+  after each start, and with it what needs the photo library. HakiOS-MTK met the same on its own file system and says why
+  (kernel/overlay/bsd/miscfs/ramfs/ramfs.c, fa0e15f): getattrlist(2) fails as a whole with EINVAL when one volume attribute has no
+  value and the caller does not ask which came back; "CacheDelete then hands assetsd a nil volume". Of what it lists, HFS+
+  (hfs_vfs_getattr) leaves out only the quota and the reserve, which only APFS has: getvolattrlist() (bsd/vfs/vfs_attrlist.c) now
+  gives 0 for both, as it already has defaults for the subtype, the signature and the blocks. Likely, not proven: "SWEET VOLATTR"
+  lines name who asks, and "|assetsd|" has the exception's text. (2) HFS+ took the flash for a disk with a moving head and kept
+  copying files to better places; the copies fail (50 in fetch85, 89 in fetch84: "hfs_clonefile: cluster_write failed - 34"), with
+  the file locked meanwhile. HFS_SSD set at the mount: none of it any more. Not told by sweet_ufs (DKIOCISSOLIDSTATE), because
+  that would also shorten the waits of background I/O (spec_vnops.c: 200 -> 25 ms), and our driver keeps a CPU busy for each block.
+- 20:45: **Round 85's kernel is payload-metal45-750sb** (759eb1e7...; kernel 76636f93...) instead of metal44: the same boot-args, 0220
+  added; Luca had not started yet. Never booted. metal44 stays as the way back for 0220 alone.
+- 20:45: read in the code, for later: sweet_ufs.c moves every block with a CPU watching the controller (no sleep, one lock): two
+  thirds of a CPU in the first 10 s after the start, 1.5-4.5 % in use. In fetch85's hand-driven part "encoding" was 57-267 us a
+  draw against ~35 in the script: the driver's thread was waiting in the kernel for changes of the GPU's mappings (0218) and for new
+  large buffers (air62), so both are in this round already.
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
 - 11:15: **CPU time of a frame** (round 80, 1980 samples of the two threads that make it): QuartzCore half; ours 44 %, of which

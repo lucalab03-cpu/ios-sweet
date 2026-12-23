@@ -1,0 +1,110 @@
+Patch 0220 (2026-12-23): two things iOS expects of its volume, which is APFS on a real iPhone and HFS+ here.
+
+assetsd, the photo library's service, ends half a second after each of its starts in an uncaught exception (18 times in rounds 84 and
+85), and with it goes what needs the library: Photos, the pickers, the photo wallpapers. HakiOS-MTK met the same on its own file system
+and wrote down why (bsd/miscfs/ramfs/ramfs.c): getattrlist(2) fails as a whole with EINVAL when the file system leaves one of the asked
+volume attributes out and the caller does not ask which came back (ATTR_CMN_RETURNED_ATTRS); CacheDelete then hands assetsd a nil
+volume. HFS+ answers all of them but two, ATTR_VOL_QUOTA_SIZE and ATTR_VOL_RESERVED_SIZE, which only APFS has.
+
+- bsd/vfs/vfs_attrlist.c: both are 0 when the file system has no value for them, next to the defaults that are already there for the
+  subtype, the signature, the blocks. "SWEET VOLATTR" lines: who asked for them without asking what came back, and every other question
+  on a volume that ends in an error, 24 in all.
+- bsd/sweet_hfs/core/hfs_vfsops.c: the volume is on flash (HFS_SSD). HFS+ no longer tries to move files to better places, which failed
+  50 to 90 times a boot ("hfs_clonefile: cluster_write failed - 34"), each with the file locked and blocks taken and given back.
+
+Likely, not proven: that it is this question that assetsd's exception comes from. Its text is in the log from round 85 on (|assetsd|).
+Not on the phone yet.
+diff --git a/bsd/sweet_hfs/core/hfs_vfsops.c b/bsd/sweet_hfs/core/hfs_vfsops.c
+index 557430b..afef6f9 100644
+--- a/bsd/sweet_hfs/core/hfs_vfsops.c
++++ b/bsd/sweet_hfs/core/hfs_vfsops.c
+@@ -1300,6 +1300,14 @@ hfs_mountfs(struct vnode *devvp, struct mount *mp, struct hfs_mount_args *args,
+ 			hfsmp->hfs_flags |= HFS_SSD;
+ 		}
+ 	}
++	/*
++	 * Patch 0220: the phone's storage is flash, though its driver does not say so (sweet_ufs.c; to say it there would also change
++	 * how background I/O is held back, which is another matter). HFS+ took it for a disk with a moving head, and kept copying the
++	 * files read most, and those in many pieces, to better places. Those copies fail here, 50 to 90 times a boot ("hfs_clonefile:
++	 * cluster_write failed - 34": one that starts inside a page of 16 KB has to read past the end of the file first), each with
++	 * the file locked, blocks taken and given back, and up to 128 KB read. On flash HFS+ does none of it.
++	 */
++	hfsmp->hfs_flags |= HFS_SSD;
+ 
+ 	/* See if the underlying device is Core Storage or not */
+ 	dk_corestorage_info_t cs_info;
+diff --git a/bsd/vfs/vfs_attrlist.c b/bsd/vfs/vfs_attrlist.c
+index 963acec..b227749 100644
+--- a/bsd/vfs/vfs_attrlist.c
++++ b/bsd/vfs/vfs_attrlist.c
+@@ -937,6 +937,30 @@ getattrlist_findnamecomp(const char *mn, const char **np, ssize_t *nl)
+ }
+ 
+ 
++/*
++ * Patch 0220: who asks a volume for something it has no value for, the first 24 times. iOS knows only APFS volumes, and some of its
++ * programs do not get over an error here: CacheDelete then has no volume to hand to assetsd, which ends in an uncaught exception
++ * (HakiOS-MTK says so of its own file system, bsd/miscfs/ramfs/ramfs.c).
++ */
++static void
++sweet_volattr_log(vfs_context_t ctx, mount_t mnt, const struct attrlist *alp, attrgroup_t defaults, uint64_t missing, int error)
++{
++	static _Atomic uint32_t lines;
++
++	if (os_atomic_inc_orig(&lines, relaxed) >= 24) {
++		return;
++	}
++	if (error != 0) {
++		printf("SWEET VOLATTR: %s asks %s for common 0x%x, volume 0x%x: error %d (no answer to 0x%llx)\n",
++		    proc_best_name(vfs_context_proc(ctx)), mnt != NULL ? mnt->mnt_vfsstat.f_mntonname : "?", alp->commonattr,
++		    alp->volattr, error, missing);
++	} else {
++		printf("SWEET VOLATTR: %s asks %s for common 0x%x, volume 0x%x: answered, 0 for 0x%x (an error before 0220)\n",
++		    proc_best_name(vfs_context_proc(ctx)), mnt != NULL ? mnt->mnt_vfsstat.f_mntonname : "?", alp->commonattr,
++		    alp->volattr, defaults);
++	}
++}
++
+ static int
+ getvolattrlist(vfs_context_t ctx, vnode_t vp, struct attrlist *alp,
+     user_addr_t attributeBuffer, size_t bufferSize, uint64_t options,
+@@ -955,6 +979,7 @@ getvolattrlist(vfs_context_t ctx, vnode_t vp, struct attrlist *alp,
+ 	int             pack_invalid;
+ 	vnode_t         root_vp = NULL;
+ 	const char      *fstypename = NULL;
++	attrgroup_t     sweet_defaults = 0;     /* 0220 */
+ 
+ 	_ATTRLIST_BUF_INIT(&ab);
+ 	VATTR_INIT(&va);
+@@ -1052,6 +1077,21 @@ getvolattrlist(vfs_context_t ctx, vnode_t vp, struct attrlist *alp,
+ 				VFSATTR_RETURN(&vs, f_bused, mnt->mnt_vfsstat.f_blocks - vs.f_bfree);
+ 			}
+ 
++			/*
++			 * Patch 0220: no quota, nothing reserved. Only APFS has the two, and the phone's volume is HFS+. Without a
++			 * value they fail the whole question with EINVAL, unless its caller also asks which attributes came back.
++			 */
++			if (VFSATTR_IS_ACTIVE(&vs, f_quota)
++			    && !VFSATTR_IS_SUPPORTED(&vs, f_quota)) {
++				VFSATTR_RETURN(&vs, f_quota, 0);
++				sweet_defaults |= ATTR_VOL_QUOTA_SIZE;
++			}
++			if (VFSATTR_IS_ACTIVE(&vs, f_reserved)
++			    && !VFSATTR_IS_SUPPORTED(&vs, f_reserved)) {
++				VFSATTR_RETURN(&vs, f_reserved, 0);
++				sweet_defaults |= ATTR_VOL_RESERVED_SIZE;
++			}
++
+ 			/* default value for volume f_attributes */
+ 			if (VFSATTR_IS_ACTIVE(&vs, f_attributes)
+ 			    && !VFSATTR_IS_SUPPORTED(&vs, f_attributes)) {
+@@ -1610,6 +1650,9 @@ getvolattrlist(vfs_context_t ctx, vnode_t vp, struct attrlist *alp,
+ 	}
+ 
+ out:
++	if (error != 0 || (sweet_defaults != 0 && !return_valid)) {
++		sweet_volattr_log(ctx, mnt, alp, sweet_defaults, vs.f_active & ~vs.f_supported, error);
++	}
+ 	if (vs.f_vol_name != NULL) {
+ 		zfree(ZV_NAMEI, vs.f_vol_name);
+ 	}
