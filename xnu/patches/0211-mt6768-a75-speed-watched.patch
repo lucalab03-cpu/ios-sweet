@@ -14,8 +14,15 @@ loads in 1 MB (cache and memory). ~30 us with interrupts off in two parts.
 - when the clock falls under 85 % of the best seen, and when it is back (at most 40 lines): "SWEET CORE: CPU 6 slow: at N
   MHz ..., ARMPLL_L CON1 ..., CCIPLL CON1 ...": the PLL changed, or the core is held back past it.
 Boot-arg sweetcore=0: off.
+- at the start, at each of those moments, and every 10 s if it changed: what else can set that clock, read only. The dividers
+  after the PLLs (MCUCFG 0x0c53a2a4 the A75s', 0x0c53a2e0 the bus's), FHCTL's channels of 0x20c and 0x21c, and the memory
+  MediaTek's clock firmware (left running on the SSPM by Android) shares with cpufreq at 0x00110c00: its steps, voltages,
+  limits, requests and its log of 150 changes. "SWEET CORE: slow: dividers ...; firmware ...", "SWEET CORE: the clock firmware
+  changed something: [N] time A55s A75s bus". Names and offsets: MediaTek's cpufreq_v2 for the MT6768
+  (plat_k68/mtk_cpufreq_platform.c, mtk_cpufreq_hybrid.c/.h) and clk-fhctl-pll.c in
+  github.com/Badmaneers/kernel_realme_even-6.6; the node dvfsp@00110c00 in this phone's live.dts.
 diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
-index 19f912b..ec7b331 100644
+index 19f912b..b2936ab 100644
 --- a/bsd/dev/sweet_mali.c
 +++ b/bsd/dev/sweet_mali.c
 @@ -39,6 +39,8 @@
@@ -27,7 +34,7 @@ index 19f912b..ec7b331 100644
  
  extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
  extern kern_return_t thread_terminate(thread_t);
-@@ -3725,4 +3727,158 @@ static unsigned int sweet_fb_caps = 1;
+@@ -3725,4 +3727,239 @@ static unsigned int sweet_fb_caps = 1;
  SYSCTL_UINT(_sweetmali, OID_AUTO, fbcaps, CTLFLAG_RD | CTLFLAG_LOCKED, &sweet_fb_caps, 0,
      "the display's own cache maintenance of what it shows (patch 0180)");
  
@@ -40,11 +47,36 @@ index 19f912b..ec7b331 100644
 + * - 128 loads, each naming the next one's line in 1 MB: what a load past the core's own caches costs.
 + * Interrupts are off for each (~16 and ~13 us). Every 10 s "SWEET CORE: ..." with the least, mean and most of both, and at
 + * once when the clock falls under 85 % of the best seen, or is back, with the PLLs' registers. Boot-arg sweetcore=0: off.
++ *
++ * What else can set that clock, read only, at the start, at each of those moments and (when it changed) every 10 s:
++ * - the clusters' own dividers and sources after the PLLs (MCUCFG CKDIV1_L_CFG 0x0c53a2a4, _CCI_ 0x0c53a2e0; bits 10:9 the
++ *   source, 1 = its PLL, bits 21:17 the divider, 8 = whole);
++ * - FHCTL (0198), which can hold those PLLs whatever CON1 says: HP_EN and the MON (the multiplier in use) of the channels
++ *   of 0x20c and 0x21c (fh-id 0 and 7);
++ * - MediaTek's clock firmware, which Android leaves running on the SSPM: the memory it shares with cpufreq at 0x00110c00
++ *   (dvfsp@00110c00 in lamu-info/live.dts): the step (0 = fastest) and voltage it believes in, the limits and requests
++ *   it was left with, and its log of 150 changes of 5 words; a change that was not there before is printed.
++ * Names and offsets: MediaTek's cpufreq_v2 for the MT6768 (plat_k68/mtk_cpufreq_platform.c, mtk_cpufreq_hybrid.c/.h) and
++ * clk-fhctl-pll.c (github.com/Badmaneers/kernel_realme_even-6.6).
 + */
 +#define CORE_ADDS               32000u          /* 16 us at 2 GHz */
 +#define CORE_LINES              16384u          /* of 64 bytes */
 +#define CORE_LOADS              128u
 +#define CORE_APMIXED_PA         0x1000c000u
++#define CORE_MCUCFG_PA          0x0c53a000u
++#define CORE_DIV_BIG            0x2a4u
++#define CORE_DIV_BUS            0x2e0u
++#define CORE_FHCTL_PA           0x1000ce00u
++#define CORE_FW_PA              0x00110c00u     /* shared with the firmware, 0x1400 bytes */
++#define CORE_FW_LIMIT           0x320u          /* a word for each of A55s, A75s, bus, in each of these */
++#define CORE_FW_VOLT            0x32cu          /* ... Vproc12 (A55s and bus), Vproc11 (A75s) */
++#define CORE_FW_STEP            0x354u
++#define CORE_FW_ASKED           0x37cu
++#define CORE_FW_SCHED           0x3a4u
++#define CORE_FW_ONOFF           0x1224u
++#define CORE_FW_LOG             0x3d0u
++#define CORE_FW_CHANGES         150u
++#define CORE_FW_WORDS           5u              /* time (2 words), then a word for each of the three */
 +
 +static struct {
 +	uint32_t *lines;                        /* word 0 of each line: the next line */
@@ -54,6 +86,8 @@ index 19f912b..ec7b331 100644
 +	uint64_t mhz_sum, ns_sum, next, since, step, tens;
 +	int on;                                 /* 0: not started, 1 on, -1 off */
 +	bool slow;
++	vm_offset_t mcucfg, fhctl, fw;
++	uint32_t fw_log[CORE_FW_CHANGES * CORE_FW_WORDS], fw_said;
 +} core;
 +
 +static uint64_t
@@ -102,6 +136,52 @@ index 19f912b..ec7b331 100644
 +	return (unsigned)((((26ull * (con1 & 0x3fffffu)) >> 14)) >> ((con1 >> 24) & 7u));
 +}
 +
++/* 0211: the dividers, FHCTL and the clock firmware, as they are now */
++static void
++core_clock_says(const char * when)
++{
++	vm_offset_t f = core.fw;
++
++	printf("SWEET CORE: %s: dividers A75s %#x, bus %#x; FHCTL HP_EN %#x, MON %#x (0x20c) %#x (0x21c); firmware (A55s A75s "
++	    "bus): step %u %u %u, volt %#x %#x, limits %#x %#x %#x, asked %#x %#x %#x, sched %#x %#x %#x, on %#x %#x %#x (0211)\n",
++	    when, rd(core.mcucfg, CORE_DIV_BIG), rd(core.mcucfg, CORE_DIV_BUS), rd(core.fhctl, 0x4), rd(core.fhctl, 0x3c + 0x10),
++	    rd(core.fhctl, 0xc8 + 0x10), rd(f, CORE_FW_STEP), rd(f, CORE_FW_STEP + 4), rd(f, CORE_FW_STEP + 8),
++	    rd(f, CORE_FW_VOLT), rd(f, CORE_FW_VOLT + 4), rd(f, CORE_FW_LIMIT), rd(f, CORE_FW_LIMIT + 4),
++	    rd(f, CORE_FW_LIMIT + 8), rd(f, CORE_FW_ASKED), rd(f, CORE_FW_ASKED + 4), rd(f, CORE_FW_ASKED + 8),
++	    rd(f, CORE_FW_SCHED), rd(f, CORE_FW_SCHED + 4), rd(f, CORE_FW_SCHED + 8), rd(f, CORE_FW_ONOFF),
++	    rd(f, CORE_FW_ONOFF + 4), rd(f, CORE_FW_ONOFF + 8));
++}
++
++/* 0211: the firmware's log against what it was; the first time only kept. At most 200 lines a boot */
++static void
++core_firmware_log(bool first)
++{
++	uint32_t changed = 0;
++
++	for (uint32_t i = 0; i < CORE_FW_CHANGES; i++) {
++		uint32_t w[CORE_FW_WORDS], *was = &core.fw_log[i * CORE_FW_WORDS];
++		bool other = false;
++
++		for (uint32_t k = 0; k < CORE_FW_WORDS; k++) {
++			w[k] = rd(core.fw, CORE_FW_LOG + (i * CORE_FW_WORDS + k) * 4u);
++			other |= w[k] != was[k];
++			was[k] = w[k];
++		}
++		if (!other) {
++			continue;
++		}
++		changed++;
++		if (!first && core.fw_said < 200) {
++			core.fw_said++;
++			printf("SWEET CORE: the clock firmware changed something: [%u] %08x%08x %08x %08x %08x (0211)\n", i, w[1], w[0],
++			    w[2], w[3], w[4]);
++		}
++	}
++	if (first) {
++		printf("SWEET CORE: the clock firmware's log has %u changes from before (0211)\n", changed);
++	}
++}
++
 +void
 +sweet_core_speed(void)
 +{
@@ -122,7 +202,10 @@ index 19f912b..ec7b331 100644
 +		(void)PE_parse_boot_argn("sweetcore", &on, sizeof(on));
 +		core.lines = on ? (uint32_t *)kalloc_data(CORE_LINES * 64u, Z_WAITOK | Z_ZERO) : NULL;
 +		core.apmixed = on ? ml_io_map(CORE_APMIXED_PA, 0x1000) : 0;
-+		if (core.lines == NULL || core.apmixed == 0) {
++		core.mcucfg = on ? ml_io_map(CORE_MCUCFG_PA, 0x1000) : 0;
++		core.fhctl = on ? ml_io_map(CORE_FHCTL_PA, 0x200) : 0;
++		core.fw = on ? ml_io_map(CORE_FW_PA, 0x1400) : 0;
++		if (core.lines == NULL || core.apmixed == 0 || core.mcucfg == 0 || core.fhctl == 0 || core.fw == 0) {
 +			printf("SWEET CORE: the A75s' speed not watched (0211)\n");
 +			core.on = -1;
 +			return;
@@ -134,6 +217,8 @@ index 19f912b..ec7b331 100644
 +		clock_interval_to_absolutetime_interval(10, NSEC_PER_SEC, &core.tens);
 +		core.since = now;
 +		core.on = 1;
++		core_clock_says("at the start");
++		core_firmware_log(true);
 +	}
 +	ns = core_adds_ns();
 +	per = core_loads_ns() / CORE_LOADS;
@@ -170,6 +255,8 @@ index 19f912b..ec7b331 100644
 +				printf("SWEET CORE: CPU %d %s at %u MHz (best %u), %llu ns a load, at %llu us; ARMPLL_L CON1 %#x (%u "
 +				    "MHz), CCIPLL CON1 %#x (%u MHz) (0211)\n", cpu, slow ? "slow:" : "back", mhz, core.best, per,
 +				    us / 1000u, big, core_pll_mhz(big), bus, core_pll_mhz(bus));
++				core_clock_says(slow ? "slow" : "back");
++				core_firmware_log(false);
 +			}
 +		}
 +	}
@@ -179,6 +266,7 @@ index 19f912b..ec7b331 100644
 +		core.n = 0;
 +		core.mhz_sum = core.ns_sum = 0;
 +		core.since = now;
++		core_firmware_log(false);
 +	}
 +	core.next = now + core.step;
 +	__sync_synchronize();

@@ -5560,3 +5560,13 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   without times and the second with them) + drop-air58 (sweetsbar's 60 fps). Read: "a wait for the GPU no longer holds up"
   (0209), air10/air52 (frames made before the one before was done: should rise), the mapping wait gone from the sampler, the
   0208 cadence before and after "times sent from now on" (0210), sweetair-fps.log. "SWEET CORE" lines (0211).
+- 11:10: **0211 says more** (no kernel with the first form was ever built): in the slow window the display thread was on CPU 6 (the
+  sampler: 1258 of backboardd's samples there at t = 237 s), so it is the core that slows. Also said, at the start and whenever
+  the clock drops: the dividers and sources behind the PLLs (MCUCFG 0x0c53a2a4, 0x0c53a2e0), FHCTL's channels, and MediaTek's
+  clock firmware, which Android leaves running on the SSPM: its steps, voltages, limits and its log of changes in the memory it
+  shares with cpufreq (0x00110c00). It set 849 MHz when Android let go and knows nothing of 0193; a new entry in its log near a
+  drop would name it. Source: MediaTek's cpufreq_v2 for the MT6768 (plat_k68) in github.com/Badmaneers/kernel_realme_even-6.6.
+- Boot-args: at most 607 characters, 593 used. sweetfb_fidelay=227 fits with sweetnull=AegirPoster (CollectionsPoster left out:
+  its copies of stderr were for the wallpaper crashes of November and are read no more): 595.
+- `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
+  pixel kill for opaque draws. No visible defect, no gain: closed.
