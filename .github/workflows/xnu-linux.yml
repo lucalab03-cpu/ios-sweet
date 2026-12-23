@@ -33,15 +33,16 @@ jobs:
             gh run download "$BASE_RUN" -n xnu-kernel -D base
             gh run download "$BASE_RUN" -n xnu-buildtree -D tree
             JOB=$(gh api "repos/$GH_REPO/actions/runs/$BASE_RUN/jobs" --jq '.jobs[0].id')
-            gh api "repos/$GH_REPO/actions/jobs/$JOB/logs" > base.log
+            gh api --allow-escape-sequences "repos/$GH_REPO/actions/jobs/$JOB/logs" > base.log
             wc -l base.log
           ) > get1.log 2>&1 & A=$!
           (
             set -e
             curl -fsSL "$SWIFT_URL" -o swift.tar.gz
             curl -fsSL "$SWIFT_URL.sig" -o swift.tar.gz.sig
-            curl -fsSL https://swift.org/keys/all-keys.asc | gpg --import
-            gpg --verify swift.tar.gz.sig swift.tar.gz
+            # the key and the way of Swift's own images (swiftlang/swift-docker, 6.0/ubuntu/24.04/Dockerfile)
+            gpg --batch --quiet --keyserver keyserver.ubuntu.com --recv-keys "$SWIFT_KEY"
+            gpg --batch --verify swift.tar.gz.sig swift.tar.gz
             mkdir -p swift
             tar xzf swift.tar.gz -C swift --strip-components=1 --wildcards '*/usr/bin/clang*' '*/usr/lib/clang*'
             swift/usr/bin/clang --version

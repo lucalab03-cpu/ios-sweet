@@ -5650,6 +5650,14 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   com.apple.nanotimekitcompaniond, Apple Watch faces; whether iOS's launchd reads that file is to be seen: `exec
   nanotimekitcompaniond` every ~10 s or not). Both count from the SECOND boot after the drop. `symin`: assetsd's and
   contextstored's crash of round 82 by name. The first boot after any drop starts backboardd and SpringBoard twice.
+- 15:20: **The kernel without a Mac.** GitHub dropped every Mac job asked for since 14:40 (15 min each, "not acquired by Runner").
+  A finished xnu run already holds what a relink needs: `kernel.development.sweet.link/*.a` (all 1105 objects in link order, with
+  the arguments) in xnu-kernel, the patched source and generated headers in xnu-buildtree. ld64 from cctools-port (branch
+  973.0.1-ld64-609, builds on Linux in 40 s; Luca's OK 15:05) links round 82's objects into a kernel with the Mac's segments and
+  sections and 82157 of its 82159 relocations (missing: libfirehose_kernel, Xcode's libcc_kext, the CTF section, which nothing
+  here reads). `tools/xnu-linux/` + workflow xnu-linux.yml (starts on a push there; Luca's OK 15:13): the clang of Swift 6.0 (the
+  source branch of Xcode 16.0's), first the changed files unpatched against the Mac's objects, then the patches after
+  BASE_LAST_PATCH. xnu.yml also keeps an artifact xnu-objects from now on.
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
 - 11:15: **CPU time of a frame** (round 80, 1980 samples of the two threads that make it): QuartzCore half; ours 44 %, of which
