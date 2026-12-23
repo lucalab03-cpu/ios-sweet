@@ -5570,10 +5570,14 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   its copies of stderr were for the wallpaper crashes of November and are read no more): 595.
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
-- 11:30: **CPU time of a frame** (round 80, 1980 samples of the two threads that make it): QuartzCore half; ours 44 %, of which
+- 11:15: **CPU time of a frame** (round 80, 1980 samples of the two threads that make it): QuartzCore half; ours 44 %, of which
   the shim's kernel calls 11 % and its per-SUBMIT log line, flushed each time, 6 %. In a busy 10 s (~270 frames): 6404 SUBMITs
   106 ms, 6970 WAIT_BOs 113 ms, fix44 answering none of them on Mesa 25. **0212 + air53**: the kernel says in its replies which
   chains are over, the shim answers WAIT_BO by itself and writes its log 64 KB at a time. Expected: ~0.8 of ~5.5 ms a frame; the
   phone has to say. Next, with names on the samples (tools/air/names.py): state 16 us and draw_vbo 16 us a draw.
 - The shim and sweetsbar compile for iOS here on Linux with clang-18 and the Darwin headers of the ziglang package (PyPI): a
   check before a Mac is free.
+- 11:20: GitHub has had no Mac free since 9:20 (queued jobs are dropped after ~15 minutes). `sweetsbar.dylib` no longer needs
+  one: `tools/sweetsbar/linux/build.sh`, clang + ld64.lld 18, the headers above, CoreFoundation's few calls declared by hand,
+  the linker's stubs written from the object's own undefined symbols. arm64, minos 16.0, chained fixups, ad-hoc signature, the
+  same four load commands for libraries as Apple's build. sbar.yml runs on ubuntu-24.04 by default. Not booted yet.

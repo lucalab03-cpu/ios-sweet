@@ -9,8 +9,8 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: runner image (macos-15, macos-15-intel, macos-14, macos-26 -- whichever has a Mac free)
-        default: macos-15
+        description: runner image (ubuntu-24.04 needs no Mac; macos-15, macos-15-intel, macos-26 build it with Apple's tools)
+        default: ubuntu-24.04
       name:
         description: drop name (new every time)
         default: drop-sbar2
@@ -23,10 +23,25 @@ on:
       - '.github/workflows/sbar.yml'
 jobs:
   build:
-    runs-on: ${{ inputs.runner || 'macos-15' }}
+    runs-on: ${{ inputs.runner || 'ubuntu-24.04' }}
     steps:
       - uses: actions/checkout@v4
+      - name: Build on Linux
+        if: runner.os == 'Linux'
+        run: |
+          set -e
+          # tools/sweetsbar/linux/build.sh: clang + lld and the Darwin headers of the Zig compiler; nothing of an iOS SDK
+          command -v ld64.lld-18 >/dev/null && command -v clang-18 >/dev/null || { sudo apt-get update -q; sudo apt-get install -y -q clang-18 lld-18 llvm-18; }
+          pip download --no-deps -q ziglang==0.13.0 --platform manylinux2010_x86_64 --only-binary :all: -d zig
+          echo "$ZIG_SHA256  $(ls zig/*.whl)" | sha256sum -c
+          unzip -q zig/*.whl 'ziglang/lib/libc/include/any-macos-any/*' 'ziglang/lib/libc/darwin/*' -d zig
+          tools/sweetsbar/linux/build.sh "$PWD/zig/ziglang/lib/libc/include/any-macos-any" "$PWD/sweetsbar.dylib"
+          llvm-objdump-18 --macho --dylibs-used sweetsbar.dylib
+          grep -a -c -F "===== sweetsbar v2: " sweetsbar.dylib
+        env:
+          ZIG_SHA256: 3ce0c9f16547e5d61b32e0d226926e9a2552ef4b91fccf7ab5ea1a623a77824b
       - name: Build
+        if: runner.os == 'macOS'
         run: |
           set -e
           # any image with an iPhoneOS SDK will do (macos-14 and macos-26 carry other Xcode 16/26 releases)
