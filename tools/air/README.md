@@ -770,3 +770,11 @@ same on the GL path: "the cost goes with the primitives, not the pixels").
 - abtest token `levels`: 0x82, 0x84, 0x88, 0x28 in turn, a quarter of a second each: which of them suits this phone's scenes is
   then in one boot's chain times. The chain tag has each pass's mask (" h82").
 - One line a process: "air54: the GPU sorts triangles into 2 bin sizes: mask ...".
+
+## air55 (2026-12-23): the line shapes' vertices written once
+
+air24 rebuilds CoreAnimation's spans on the processor: ~330 lines a frame on the home screen, ~14000 on the widgets page (the
+ring's 4608 in each of three passes). Each line took a square root, divisions and twelve memcpy's into a malloc'ed copy, then a
+second copy into the upload buffer. Spans as CoreAnimation makes them (no indices, 16-byte records with the position first, a
+matrix without rotation, level lines) are now written straight into the upload buffer, with the half pixel worked out once:
+the same six vertices in the same order. Anything else takes the old road.

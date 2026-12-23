@@ -618,15 +618,59 @@ sweet_air24_lines_as_quads(struct rwa_device *device, const struct rwa_render *r
    const unsigned stride = vst->stride[k];
    const unsigned posoff = vst->element[pos].src_offset;
    const unsigned lines = draw->vertex_count / 2;
-   uint8_t *out = malloc((size_t)lines * 6 * stride);
-   if (!out)
-      return 0;
    const uint8_t *src = (const uint8_t *)st->buffer->map + st->offset;
    const size_t have = st->buffer->size - MIN2(st->buffer->size, st->offset);
    const uint8_t *idx = index_size && draw->index_buffer
                            ? (const uint8_t *)rwa_buffer_map(draw->index_buffer) + draw->index_buffer_offset : NULL;
-   unsigned made = 0;
-   for (unsigned i = 0; i < lines; i++) {
+   struct pipe_context *pipe = device->pipe;
+   struct pipe_resource *res = NULL;
+   unsigned upoff = 0, made = 0;
+
+   /* ios-sweet air55: CoreAnimation's spans as they are (no indices, records of 16 bytes with the position first, a matrix
+    * without rotation, level lines): the vertices the loop below makes, written once and straight into the upload buffer */
+   if (!index_size && stride == 16 && posoff == 0 && b == 0.0f && c == 0.0f && pipe->stream_uploader &&
+       ((size_t)draw->vertex_start + 2 * (size_t)lines) * 16 <= have) {
+      struct span_vertex { float x, y; uint64_t rest; } *to = NULL;
+      const uint8_t *from = src + (size_t)draw->vertex_start * 16;
+      const float half = a * 0.5f / det;
+      bool level = true;
+
+      u_upload_alloc(pipe->stream_uploader, 0, lines * 6 * 16, 64, &upoff, &res, (void **)&to);
+      for (unsigned i = 0; res && to && i < lines; i++) {
+         struct span_vertex va, vb;
+         memcpy(&va, from + (size_t)i * 32, 16);
+         memcpy(&vb, from + (size_t)i * 32 + 16, 16);
+         if (va.y != vb.y) {
+            level = false;
+            break;
+         }
+         const float dx = a * (vb.x - va.x);
+         if (!(fabsf(dx) > 1e-6f))
+            continue;
+         const float up = dx > 0.0f ? half : -half;
+         const struct span_vertex a0 = { va.x, va.y + up, va.rest }, a1 = { va.x, va.y - up, va.rest };
+         const struct span_vertex b0 = { vb.x, vb.y + up, vb.rest }, b1 = { vb.x, vb.y - up, vb.rest };
+         struct span_vertex *v = to + (size_t)made * 6;
+         v[0] = a0;
+         v[1] = a1;
+         v[2] = b0;
+         v[3] = a1;
+         v[4] = b1;
+         v[5] = b0;
+         made++;
+      }
+      if (res)
+         u_upload_unmap(pipe->stream_uploader);
+      if (!to || !level || !made) {
+         pipe_resource_reference(&res, NULL);
+         made = 0;
+      }
+   }
+
+   uint8_t *out = res ? NULL : malloc((size_t)lines * 6 * stride);
+   if (!res && !out)
+      return 0;
+   for (unsigned i = 0; !res && i < lines; i++) {
       unsigned v[2];
       for (unsigned j = 0; j < 2; j++) {
          unsigned at = 2 * i + j;
@@ -673,10 +717,7 @@ sweet_air24_lines_as_quads(struct rwa_device *device, const struct rwa_render *r
       made++;
    }
 
-   struct pipe_context *pipe = device->pipe;
-   struct pipe_resource *res = NULL;
-   unsigned upoff = 0;
-   if (made && pipe->stream_uploader) {
+   if (!res && made && pipe->stream_uploader) {
       u_upload_data(pipe->stream_uploader, 0, (unsigned)((size_t)made * 6 * stride), 64, out, &upoff, &res);
       u_upload_unmap(pipe->stream_uploader);
    }
