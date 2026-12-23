@@ -5640,6 +5640,16 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   CPU 6 when idle, into that core's own queue (the shared one is looked at first by the core the interrupt woke, CPU 0). Sources:
   Linux v6.6 Documentation/scheduler/sched-capacity.rst 5.1.2 and fair.c select_idle_capacity(); XNU's Edge scheduler. The script
   now alternates sweetfast 0/1/2 round by round ("SWEET REPLAY: fastcore N"). Not proven yet that this is the whole delay.
+- 14:45: Round 82 against 81, scripted gestures only (the display's own count, ~250 pictures per 10 s): refreshes missed because the GPU
+  was late 9-28 -> 2-4, because the swap was late 3-8 -> 2-4; on time ~95 -> ~98 %. Three changes at once (AFBC frame again, air56,
+  0210's times), so not told apart; air56 seen at work: the 720x1604 pass is "clear" now, no longer a read of the old picture. In
+  the first minute, by hand: swap late 40-57 per 10 s. So the script's figures are good and the real lag is the CPU side.
+- 14:45: **drop-air60** = drop-metal 51346793089 (zip 119affcf...): driver as drop-air59; abtest "0 air+fbafbc+noprof;replay 45 15" (our
+  sampler off: ~10 % of a core, and the display thread stopped every 8 ms); new inputs `svcoff` (ReportCrash off through sweetsvc:
+  crashes stay in the kernel's CRASH lines, no .ips any more; back with /var/sweet/svc-enable) and `agentoff` (disabled.501.plist:
+  com.apple.nanotimekitcompaniond, Apple Watch faces; whether iOS's launchd reads that file is to be seen: `exec
+  nanotimekitcompaniond` every ~10 s or not). Both count from the SECOND boot after the drop. `symin`: assetsd's and
+  contextstored's crash of round 82 by name. The first boot after any drop starts backboardd and SpringBoard twice.
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
 - 11:15: **CPU time of a frame** (round 80, 1980 samples of the two threads that make it): QuartzCore half; ours 44 %, of which
