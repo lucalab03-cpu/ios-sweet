@@ -5583,6 +5583,15 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   Macs again: the first air-ios was picked up at 11:32.
 - 11:45: air54's switch renamed `air_bins` (air_levels was air38's already) and its trial of four masks ends after five
   minutes, so that Luca then sees the real thing. air-ios 51310343129 (c035ed8, before this and air55) built: the fallback.
+- 11:55: GitHub gives no Mac again (10:38 UTC requests dropped at 10:53: "not acquired by Runner of type hosted"). Round 81
+  is split so that the phone does not wait: **round 81 = payload-metal39-750sb (as it is) + drop-air58** (drop-metal
+  51314625318: air-ios 51310343129 at c035ed8 = air53 and air54, sweetsbar 60 fps from Linux, metal2 51067833106; abtest
+  "0 air;replay 45 12", mask 0x82 all the boot: compare the widgets page with round 80's 17-22 ms); **round 82 = the new
+  kernel** (0209-0213), payload-metal40-750sb, with the driver of 95cc7b6 (air55, token `bins`) if it is built by then.
+  With the kernel of metal39 the shim's questions go unanswered and it asks as before (read in its source: SUBMIT looks at
+  one bit of `requirements`, WAIT_BO never at `pad`). sweetsbar from Linux: every function it imports is in iOS 16, signature
+  pages right, layout as the Mac-built libraries'; first time on the phone. If SpringBoard does not start: giro81/
+  payload-metal39-750-salvataggio.bin (no sweetenv).
 - Boot-args: at most 607 characters, 593 used. sweetfb_fidelay=227 fits with sweetnull=AegirPoster (CollectionsPoster left out:
   its copies of stderr were for the wallpaper crashes of November and are read no more): 595.
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
