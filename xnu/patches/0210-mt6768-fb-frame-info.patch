@@ -1,0 +1,331 @@
+Patch 0210 (2026-12-23): CoreAnimation is told when each picture came on the panel (frame info, "Presentation_time"), so it
+can time its frames by the panel's own refresh.
+
+Round 80: CoreAnimation starts its frames off a timer of its own, at exactly 60.000 Hz; the panel refreshes every 16.715 ms
+(59.83 Hz). The two slide past each other, a whole turn every ~5.8 s: a frame gets between ~6 and ~22 ms until the last
+moment it can be shown in time (0208), and a heavy one started in the wrong part of the turn misses its refresh. iOS 16
+moves that timer to the times the display driver reports with each picture; our driver answered that it reports none.
+
+The protocol, as iOS 16's IOMobileFramebuffer.framework uses it:
+- selector 74, SupportedFrameInfo: in a key's number; out how many keys there are, and the key's name (64 bytes);
+- selector 73, ChangeFrameInfo: in 3 (the notification type) and a mask of keys; the callback through selector 72, type 3;
+- each picture: a type 3 message [mask, swap id, a value for each key of the mask], 64 bits each, times on
+  mach_continuous_time's clock. CoreAnimation drops a time later than now, and averages the refresh over 256 of them.
+
+iokit/Kernel/arm/SweetFramebuffer.cpp:
+- one key, "Presentation_time": the frame done the picture was shown after (fDoneAt, 0208), smoothed on the panel's beat.
+  A frame started then has 16.7 + 5.7 ms. Sent right after the picture is switched in; only for one started that way
+  (presented scaled, with the frame done seen).
+- a notification port for each type, as the framework registers them (the last one replaced the others).
+- Boot-args: sweetfb_frameinfo=0 off (as before); sweetfb_fishift=US moves the time (-15000..15000); sweetfb_fidelay=S sends
+  a time of 0 for the first S seconds, which CoreAnimation ignores: one boot then shows both ways in the same scenes.
+  Off by itself when the second client that had it on goes away (a window server that crashes).
+- Log: "SWEET FB: frame info (0210) offered / on / times sent from now on / N sent" and 0208's cadence line.
+
+Scion-Project's hackios-xnu-kernel PR 163 sends the same key on the Galaxy S9 (iOS 27; there the phase locked, at the cost
+of 1.7 fps with its own panel timing). The time and the smoothing here are lamu's.
+
+Not proven on the phone yet.
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index 7489eda..bbda7b0 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -21,7 +21,8 @@
+  *      vsyncs (halving each pixel) and keeps it black until on again;
+  *      the panel itself stays powered (AMOLED black pixels are off).
+  *   18 IsMainDisplay,
+- *   28 GetDotPitch, 72 Enable/DisableNotifications [func, refcon, type, 0]
++ *   28 GetDotPitch, 72 Enable/DisableNotifications [func, refcon, type, 0],
++ *   73 ChangeFrameInfo [3, mask], 74 SupportedFrameInfo [key] -> count, name (0210)
+  * Everything else is accepted and logged once.
+  *
+  * SwapEnd copies the enabled layers' surfaces into the panel memory (no
+@@ -286,6 +287,8 @@ enum {
+ 	kSweetFBIsMainDisplay           = 18,
+ 	kSweetFBGetDotPitch             = 28,
+ 	kSweetFBNotifications           = 72,
++	kSweetFBChangeFrameInfo         = 73,
++	kSweetFBSupportedFrameInfo      = 74,
+ };
+ 
+ #define SWEET_FB_SWAP_REC_SIZE          0x46c
+@@ -298,7 +301,9 @@ enum {
+ #define SWEET_FB_REC_SIZE               SWEET_FB_REC_SHADOW(SWEET_FB_LAYERS)
+ #define SWEET_FB_NOTIFY_TYPES           8
+ #define SWEET_FB_HIST                   8       /* 0190: swaps remembered by the presenter */
++#define SWEET_FB_NOTIFY_FRAMEINFO       3       /* 0210 */
+ #define SWEET_FB_NOTIFY_VSYNC           5
++#define SWEET_FB_FI_NAME_BYTES          64      /* 0210: the library reads a key's name from this many bytes */
+ #define SWEET_FB_VSYNC_US               16667
+ #define SWEET_FB_DOT_PITCH              458     /* ppi, as the iPhone X panel */
+ /*
+@@ -438,6 +443,17 @@ public:
+ 	uint64_t      fStatFlipWaited, fStatFlipWaitUs, fStatFlipWaitMax;      /* 0205: marks found, the GPU waited for */
+ 	void          scanoutStart(void);
+ 	bool          scanoutShow(int idx);
++	/* 0210: frame info -- each picture's time on the panel, which CoreAnimation times its frames by */
++	bool          fFrameInfo;       /* offered (sweetfb_frameinfo, default 1) */
++	int32_t       fFIShiftUs;       /* sweetfb_fishift: added to the time */
++	uint32_t      fFIDelay;         /* sweetfb_fidelay: seconds from the first client on without a time (for an A/B) */
++	uint32_t      fFILost;          /* clients gone that had it on: at 2 it stays off for the boot */
++	uint64_t      fFISince;         /* a client turned it on first (absolute time) */
++	uint64_t      fFIGrid;          /* the refresh the last picture came with, off the panel's own beat */
++	uint64_t      fFISent;          /* the last time sent */
++	uint64_t      fStatFI;
++	void          frameInfoStart(void);
++	void          frameInfo(const uint8_t *rec);
+ 
+ 	bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
+ 	void addClient(IOMobileFramebufferUserClient *client);
+@@ -460,7 +476,9 @@ class IOMobileFramebufferUserClient : public IOUserClient {
+ public:
+ 	AppleCLCD          *fFB;
+ 	task_t              fTask;
+-	mach_port_t         fPort;
++	mach_port_t         fPorts[SWEET_FB_NOTIFY_TYPES];      /* 0210: one for each notification type, as the library makes them */
++	uint32_t            fPortLast;                          /* the type of the one registered last */
++	uint32_t            fFIMask;                            /* 0210: the frame info keys turned on, a bit each */
+ 	io_user_reference_t fFunc[SWEET_FB_NOTIFY_TYPES];
+ 	io_user_reference_t fRefcon[SWEET_FB_NOTIFY_TYPES];
+ 
+@@ -719,6 +737,7 @@ AppleCLCD::start(IOService *provider)
+ 	sweet_disp_dump();       /* 0188 */
+ 	tearFreeStart();
+ 	scanoutStart();          /* 0204 */
++	frameInfoStart();        /* 0210 */
+ 	{
+ 		/*
+ 		 * Patch 0171: the vsync CoreAnimation paces its frames by was a 60 Hz timer, while the panel refreshes at 90 Hz
+@@ -1149,6 +1168,90 @@ AppleCLCD::cadence(uint64_t arrived, uint64_t drawn)
+ 	}
+ }
+ 
++/* 0210: the boot-args */
++void
++AppleCLCD::frameInfoStart(void)
++{
++	int on = 1, shift = 0, delay = 0;
++
++	PE_parse_boot_argn("sweetfb_frameinfo", &on, sizeof(on));
++	PE_parse_boot_argn("sweetfb_fishift", &shift, sizeof(shift));
++	PE_parse_boot_argn("sweetfb_fidelay", &delay, sizeof(delay));
++	fFIShiftUs = shift < -15000 ? -15000 : shift > 15000 ? 15000 : shift;
++	fFIDelay = delay < 0 ? 0 : (uint32_t)delay;
++	fFrameInfo = on != 0 && fTearFree && fPanelAbs != 0 && fStage == 0;
++	IOLog("SWEET FB: frame info (0210) %s: each picture's time on the panel (%+d us), %u s after a client asks for it\n",
++	    fFrameInfo ? "offered" : "not offered", fFIShiftUs, fFIDelay);
++}
++
++/*
++ * 0210 (presenter thread, after the picture was shown): the clients that asked are told when the picture's swap came on
++ * the panel. CoreAnimation starts its frames off a timer of its own at exactly 60 Hz, and only these times (a mean of the
++ * last 256) bring it to the panel's beat, 59.83 Hz here: without them its frames slid through the panel's refresh, a
++ * whole turn in 5.8 s, and in part of each turn there was no time left for a heavy one. The time is the frame done the
++ * picture was shown after, taken off the panel's own beat (one read late by the 100 us polling moves it by an eighth
++ * only), never later than now -- CoreAnimation drops one that is -- and never before the last one sent. The library wants
++ * [keys, swap id, a value for each key], times on mach_continuous_time's clock. Every swap is answered, with a time of 0
++ * while sweetfb_fidelay runs: CoreAnimation keeps a record of each swap until its frame info comes.
++ */
++void
++AppleCLCD::frameInfo(const uint8_t *rec)
++{
++	uint64_t now = mach_absolute_time(), at = fDoneAt, time = 0, ns = 0;
++	uint32_t swapID;
++
++	if (!fFrameInfo || fFISince == 0) {
++		return;
++	}
++	absolutetime_to_nanoseconds(now - fFISince, &ns);
++	if (at != 0 && fTearFree) {
++		if (fFIGrid != 0) {
++			uint64_t n = at > fFIGrid ? (at - fFIGrid + fPanelAbs / 2) / fPanelAbs : 0;
++			uint64_t due = fFIGrid + n * fPanelAbs;
++			int64_t off = (int64_t)(at - due);
++
++			if (n == 0) {
++				at = fFIGrid;                   /* the same refresh again */
++			} else if (n <= 120 && off < (int64_t)(fPanelAbs / 8) && off > -(int64_t)(fPanelAbs / 8)) {
++				at = due + (uint64_t)(off / 8);
++			}
++		}
++		fFIGrid = at;
++		if (ns >= (uint64_t)fFIDelay * NSEC_PER_SEC) {
++			uint64_t shift;
++
++			clock_interval_to_absolutetime_interval((uint32_t)(fFIShiftUs < 0 ? -fFIShiftUs : fFIShiftUs),
++			    kMicrosecondScale, &shift);
++			at = fFIShiftUs < 0 ? at - shift : at + shift;
++			while (at > now) {
++				at -= fPanelAbs;
++			}
++			if (at < fFISent + fPanelAbs / 2) {
++				at = fFISent;
++			}
++			if (fFISent == 0) {
++				IOLog("SWEET FB: frame info (0210): times sent from now on (panel's refresh %llu ticks%s)\n", fPanelAbs,
++				    fPanelFine ? "" : ", not known finely yet");
++			}
++			fFISent = at;
++			time = absolutetime_to_continuoustime(at);
++		}
++	}
++	memcpy(&swapID, rec + 0x50, sizeof(swapID));
++	uint64_t values[3] = { 1, swapID, time };
++
++	IOLockLock(fLock);
++	for (unsigned int i = 0; i < fClients->getCount(); i++) {
++		IOMobileFramebufferUserClient *client = (IOMobileFramebufferUserClient *)fClients->getObject(i);
++
++		if (client->fFIMask != 0) {
++			client->notify(SWEET_FB_NOTIFY_FRAMEINFO, values, 3);
++			fStatFI++;
++		}
++	}
++	IOLockUnlock(fLock);
++}
++
+ /* (presenter thread, fPresentLock held) until the overlay engine has sent a frame, so the copy starts in the blanking */
+ void
+ AppleCLCD::waitScanout(void)
+@@ -1440,6 +1543,7 @@ AppleCLCD::presenterLoop(void)
+ 			t15 = mach_absolute_time();
+ 			present(rec);
+ 			cadence(arrived, t1);           /* 0208 */
++			frameInfo(rec);                 /* 0210 */
+ 		} else {
+ 			/* 0190: out of the surface now, into the panel after the frame done */
+ 			int32_t rects[SWEET_FB_LAYERS][4];
+@@ -1551,6 +1655,10 @@ AppleCLCD::stats(void)
+ 		fStatCad[0] = fStatCad[1] = fStatCad[2] = fStatCad[3] = 0;
+ 		fStatMissSwap = fStatMissGPU = fStatMissOther = fStatEarly = 0;
+ 	}
++	if (fStatFI != 0) {
++		IOLog("SWEET FB: frame info (0210): %llu sent, %s\n", fStatFI, fFISent != 0 ? "with times" : "without times yet");
++		fStatFI = 0;
++	}
+ 	if (fScale) {
+ 		uint64_t k[3];
+ 
+@@ -2143,13 +2251,25 @@ IOReturn
+ IOMobileFramebufferUserClient::clientClose(void)
+ {
+ 	if (fFB != NULL) {
++		mach_port_t old[SWEET_FB_NOTIFY_TYPES];
++
+ 		fFB->removeClient(this);
+ 		IOLockLock(fFB->fLock);
+-		mach_port_t old = fPort;
+-		fPort = MACH_PORT_NULL;
++		memcpy(old, fPorts, sizeof(old));
++		bzero(fPorts, sizeof(fPorts));
++		bool lost = fFIMask != 0 && ++fFB->fFILost == 2;        /* 0210 */
++		fFIMask = 0;
++		if (lost) {
++			fFB->fFrameInfo = false;
++		}
+ 		IOLockUnlock(fFB->fLock);
+-		if (old != MACH_PORT_NULL) {
+-			releaseNotificationPort(old);
++		for (uint32_t t = 0; t < SWEET_FB_NOTIFY_TYPES; t++) {
++			if (old[t] != MACH_PORT_NULL) {
++				releaseNotificationPort(old[t]);
++			}
++		}
++		if (lost) {
++			IOLog("SWEET FB: frame info (0210): the second client with it on went away; off from now on\n");
+ 		}
+ 	}
+ 	terminate();
+@@ -2157,13 +2277,19 @@ IOMobileFramebufferUserClient::clientClose(void)
+ }
+ 
+ IOReturn
+-IOMobileFramebufferUserClient::registerNotificationPort(mach_port_t port, __unused UInt32 type,
++IOMobileFramebufferUserClient::registerNotificationPort(mach_port_t port, UInt32 type,
+     __unused io_user_reference_t refCon)
+ {
++	/*
++	 * 0210: IOMobileFramebuffer.framework makes a port for each notification type, on a run loop of its own choice. The
++	 * last one took every type's messages before.
++	 */
++	uint32_t slot = type < SWEET_FB_NOTIFY_TYPES ? type : 0;
+ 	mach_port_t old;
+ 	IOLockLock(fFB->fLock);
+-	old = fPort;
+-	fPort = port;
++	old = fPorts[slot];
++	fPorts[slot] = port;
++	fPortLast = slot;
+ 	IOLockUnlock(fFB->fLock);
+ 	if (old != MACH_PORT_NULL) {
+ 		releaseNotificationPort(old);
+@@ -2177,11 +2303,15 @@ IOMobileFramebufferUserClient::notify(uint32_t type, const uint64_t *values, uin
+ {
+ 	OSAsyncReference64 ref;
+ 
+-	if (type >= SWEET_FB_NOTIFY_TYPES || fFunc[type] == 0 || fPort == MACH_PORT_NULL) {
++	if (type >= SWEET_FB_NOTIFY_TYPES || fFunc[type] == 0) {
++		return;
++	}
++	mach_port_t port = fPorts[type] != MACH_PORT_NULL ? fPorts[type] : fPorts[fPortLast];   /* 0210 */
++	if (port == MACH_PORT_NULL) {
+ 		return;
+ 	}
+ 	bzero(ref, sizeof(ref));
+-	setAsyncReference64(ref, fPort, (mach_vm_address_t)fFunc[type], fRefcon[type], fTask);
++	setAsyncReference64(ref, port, (mach_vm_address_t)fFunc[type], fRefcon[type], fTask);
+ 	sendAsyncResult64WithOptions(ref, kIOReturnSuccess, (io_user_reference_t *)values, count,
+ 	    kIOUserNotifyOptionCanDrop);
+ }
+@@ -2196,6 +2326,7 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
+ 	IOReturn ret = kIOReturnSuccess;
+ 	uint64_t out[2] = { 0, 0 };
+ 	uint32_t outCount = 0;
++	const char *name0 = NULL;       /* 0210: a string for the structure output */
+ 
+ 	switch (selector) {
+ 	case kSweetFBGetLayerDefaultSurface:
+@@ -2252,6 +2383,33 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
+ 			    args->scalarInput[0] ? "on" : "off");
+ 		}
+ 		break;
++	case kSweetFBSupportedFrameInfo:
++		/* 0210: in: a key's number; out: how many keys there are, this one's name. None: no frame info, as before. */
++		if (fFB->fFrameInfo) {
++			if (args->scalarInputCount >= 1 && args->scalarInput[0] != 0) {
++				ret = kIOReturnBadArgument;
++				break;
++			}
++			out[0] = 1;
++			outCount = 1;
++			name0 = "Presentation_time";
++		}
++		break;
++	case kSweetFBChangeFrameInfo:
++		/* 0210: in: the notification type (3), the keys wanted (a bit each) */
++		if (fFB->fFrameInfo && args->scalarInputCount >= 2) {
++			uint32_t mask = (uint32_t)args->scalarInput[1] & 1;
++
++			IOLockLock(fFB->fLock);
++			fFIMask = mask;
++			if (mask != 0 && fFB->fFISince == 0) {
++				fFB->fFISince = mach_absolute_time();
++			}
++			IOLockUnlock(fFB->fLock);
++			IOLog("SWEET FB: frame info (0210) %s (asked [%llu %#llx])\n", mask != 0 ? "on" : "off", args->scalarInput[0],
++			    args->scalarInput[1]);
++		}
++		break;
+ 	case kSweetFBRequestPowerChange:
+ 		if (args->scalarInputCount >= 1) {
+ 			bool off = args->scalarInput[0] == 0;
+@@ -2307,6 +2465,9 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
+ 	}
+ 	if (args->structureOutputDescriptor == NULL && args->structureOutput != NULL) {
+ 		bzero(args->structureOutput, args->structureOutputSize);
++		if (name0 != NULL && args->structureOutputSize >= SWEET_FB_FI_NAME_BYTES) {     /* 0210 */
++			strlcpy((char *)args->structureOutput, name0, args->structureOutputSize);
++		}
+ 	}
+ 	if (selector >= 64 || !(sweet_fb_logged & (1ULL << selector))) {
+ 		if (selector < 64) {

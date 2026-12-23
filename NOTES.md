@@ -5528,3 +5528,30 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   any restart of SpringBoard is a real crash. Kernel unchanged (payload-metal39-750sb).
 - Built: air-ios 51160922838 (5d22281), drop-air57 = drop-metal 51163071123 (metal2 51067833106; sha256 c8643d1c...), handed to
   Luca 21:36 local. Read: "air51:" lines, "air52: road" lines, sweetair-qc-* (rebuild the sections: base64 + zlib a section).
+
+### 2026-12-23 09:30 — round 80 (payload-metal39-750sb + drop-air57): why CoreAnimation waits for the GPU; 0209, 0210
+- Files air+fetch80 / log-area80. One phase, no crash: one backboardd (212) and one SpringBoard (213) the whole boot. air51 not
+  proven (no line of the old case).
+- Cadence, whole boot: 2372 pictures, 94.4 % one refresh after the last; 185 refreshes missed: 84 swap late, 100 GPU late,
+  1 other. After a still minute the first frames take 10-40 ms of our own encoding (3-5 otherwise).
+- **CPU and GPU in a row, the cause:** IOKit's default lock around our GPU user client. A client that names no
+  kIOUserClientDefaultLocking* property gets a read/write lock: shared in externalMethod, exclusive in IOConnectMapMemory
+  (xnu-8796 iokit/Kernel/IOUserClient.cpp is_io_service_open_extended; iokit/IOKit/IOUserClient.h, "2022 IOUserClient"). The
+  driver's completion thread sits in SYNCOBJ_WAIT for every frame, so the display thread's first new texture of the next frame
+  waited for the GPU to end this one. The sampler had it: the third most common wait of the display thread is mach_msg <-
+  IOConnectMapMemory <- drmMap <- panfrost <- rwa_texture_create. XNU itself leaves out kexts that depend on IOSurface (GPU
+  drivers). No other port looked at names the property for its GPU client. **0209** turns it off for ours.
+- The frames' starts, without that lock counted: exactly 60.000 Hz (a software timer), against the panel's 16.715 ms. They slide
+  48 us a frame, a turn in ~5.8 s; the time a frame has until its last chance goes from ~6 to ~22 ms and back. iOS 16 moves the
+  timer only to the times of frame info. **0210** answers selectors 73/74 with one key, Presentation_time, and sends it.
+  Protocol in the patch's header, read from iOS 16's own framework on the phone (tools/sweetqc; nothing of it in this repo).
+- The lead of 12-22 20:10 is dropped: CA_LOG_TRIPLE_BUFFERING / CA_FORCE_DOUBLE_BUFFERING are not what makes CoreAnimation wait.
+  CA_FORCE_TIMER=1 (frames started by the refresh notification) would need the interval as the third value; ours is a counter.
+- SpringBoard asks for 20-30 fps itself in some animations: tools/sweetsbar raises requests under 60 to 60 (02960db; source:
+  Scion-Project scion sb_fps; `fps=0` in /var/sweet/sbar.args = off; log /var/tmp/sweetair-fps.log).
+- Sources: Scion-Project/hackios-xnu-kernel PR 163 (frame info on the Galaxy S9, iOS 27: phase locked, 1.7 fps lost there) and
+  PR 170 (SpringBoard's caps); apple-oss-distributions/xnu xnu-8796 (default locking).
+- **Round 81:** kernel with 0209 + 0210 (payload-metal40-750sb, sweetfb_fidelay so that the first half of the replay runs
+  without times and the second with them) + drop-air58 (sweetsbar's 60 fps). Read: "a wait for the GPU no longer holds up"
+  (0209), air10/air52 (frames made before the one before was done: should rise), the mapping wait gone from the sampler, the
+  0208 cadence before and after "times sent from now on" (0210), sweetair-fps.log.

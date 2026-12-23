@@ -1,0 +1,48 @@
+Patch 0209 (2026-12-23): a thread waiting for the GPU no longer holds up its program's other calls to the GPU driver.
+
+Round 80: CoreAnimation's display thread, in the heavy frames of an opening, stood in IOConnectMapMemory (a new texture's
+buffer) in 12 of the sampler's windows, and the next frame was made 2-5 ms after the GPU had finished the one before,
+whatever the time in the refresh: CPU and GPU in a row, ~24.5 ms, where either alone fits a 16.7 ms refresh.
+
+IOKit gives a user client that names no kIOUserClientDefaultLocking* property a read/write lock of its own around every
+call (IOUserClient.cpp, is_io_service_open_extended): shared in externalMethod, exclusive in IOConnectMapMemory. A client
+whose kext depends on IOSurface -- Apple's GPU drivers -- is left out; SweetMaliUserClient is built in, so it was not.
+SYNCOBJ_WAIT, WAIT_BO and a SUBMIT too far ahead hold it shared until the GPU is done (the driver's completion thread
+waits so for every frame): a thread mapping a buffer meanwhile waits for the GPU as well.
+
+iokit/Kernel/arm/SweetMali.cpp: start() sets the three properties to false, as IOUserClient.h documents them. All of the
+client's state is guarded by gSweetMaliLock already (externalMethod, clientMemoryForType and clientClose take it; it is
+let go while waiting; the arrays go in free() only, and every call holds a reference to the client).
+Boot-arg sweetmalilock=1: IOKit's lock as before. Log: "SweetMali: a wait for the GPU no longer holds up ... (0209)".
+
+Not proven on the phone yet: read from the code and round 80's samples.
+diff --git a/iokit/Kernel/arm/SweetMali.cpp b/iokit/Kernel/arm/SweetMali.cpp
+index eac99c5..dabc41f 100644
+--- a/iokit/Kernel/arm/SweetMali.cpp
++++ b/iokit/Kernel/arm/SweetMali.cpp
+@@ -296,6 +296,25 @@ SweetMaliUserClient::start(IOService * provider)
+ 	}
+ 	proc_selfname(fName, sizeof(fName));   /* 0180: start() runs in the opening process */
+ 	IOLog("SweetMali: a client opened the GPU (%s)\n", fName);
++	/*
++	 * Patch 0209: without these properties IOKit takes a user client's read/write lock around every call, shared for
++	 * externalMethod and exclusive for IOConnectMapMemory. SYNCOBJ_WAIT holds it shared until the GPU is done, so a
++	 * thread mapping a new buffer meanwhile (CoreAnimation's, making the next frame's textures) waited for the GPU too,
++	 * and every other call queued behind it. All of this client's state is guarded by gSweetMaliLock, which is let go
++	 * while waiting. Boot-arg sweetmalilock=1: IOKit's lock as before.
++	 */
++	int lock = 0;
++	PE_parse_boot_argn("sweetmalilock", &lock, sizeof(lock));
++	if (lock == 0) {
++		setProperty(kIOUserClientDefaultLockingKey, kOSBooleanFalse);
++		setProperty(kIOUserClientDefaultLockingSetPropertiesKey, kOSBooleanFalse);
++		setProperty(kIOUserClientDefaultLockingSingleThreadExternalMethodKey, kOSBooleanFalse);
++	}
++	static bool said;
++	if (!said) {
++		said = true;
++		IOLog("SweetMali: a wait for the GPU %s the client's other calls (0209)\n", lock == 0 ? "no longer holds up" : "holds up");
++	}
+ 	fBuffers = IONewZeroData(struct sweet_mali_buffer, SWEET_MALI_BUFFERS);
+ 	fSyncobjs = IONewZeroData(struct sweet_syncobj, SWEET_MALI_SYNCOBJS);
+ 	fImported = IONewZeroData(uint16_t, SWEET_MALI_BUFFERS);
