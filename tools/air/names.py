@@ -20,7 +20,7 @@ def read_names(path):
     names, lib, lines = {}, None, []
     for line in open(path, errors='replace'):
         text = re.sub(r'^\S+Z ', '', line.rstrip('\n'))         # the log's own time stamp
-        m = re.match(r'NAMES-BEGIN (\S+) \d+$', text)
+        m = re.match(r'NAMES-BEGIN (\S+)\s+\d+$', text)
         if m:
             lib, lines = re.sub(r'(\.unstripped)?\.dylib$', '', m[1]), []
         elif text == 'NAMES-END' and lib:

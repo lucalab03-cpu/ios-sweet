@@ -1,0 +1,131 @@
+name: air-linux
+# libsweet-air.dylib (Mesa + the AIR frontend) built on Linux (tools/air/linux/build.sh), for when GitHub has no Mac free:
+# on 2026-12-23 every air-ios run asked for since noon was dropped in the queue.
+# The Metal side, mtltest and the rest come from an air-ios run (input air_base) built on a Mac: right as long as nothing but
+# the library changed since; the job stops if the Metal side's sources did. The artifacts have air-ios's names and layout, so
+# drop-metal.yml takes this run as its air_run, and tools/air/names.py reads this log.
+on:
+  workflow_dispatch:
+    inputs:
+      air_base:
+        description: air-ios run whose artifact holds the Metal side
+        required: true
+        default: '51310343129'
+      air_base_commit:
+        description: the commit that run was built from
+        required: true
+        default: c035ed8
+  push:
+    # (a workflow that is not on the default branch cannot be asked for by hand)
+    paths:
+      - 'tools/air/**'
+      - 'tools/mesa-ios/**'
+      - 'tools/panvk-ios/sweet-drm/**'
+      - '!tools/air/**.md'
+      - '!tools/air/names.py'
+      - '.github/workflows/air-linux.yml'
+permissions:
+  actions: read
+  contents: read
+env:
+  AIR_BASE: ${{ inputs.air_base || '51310343129' }}
+  AIR_BASE_COMMIT: ${{ inputs.air_base_commit || 'c035ed8' }}
+  HK_PIN: fa0e15fe6a991a0ec28157a934103c65b8f86038
+  ZIG_SHA256: 3ce0c9f16547e5d61b32e0d226926e9a2552ef4b91fccf7ab5ea1a623a77824b
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/checkout@v4
+        with:
+          repository: oosexgang/xnu-kernel-mtk-helio
+          ref: ${{ env.HK_PIN }}
+          path: hk
+          sparse-checkout: |
+            tools/mesa
+            userland/src
+            LICENSES
+          sparse-checkout-cone-mode: true
+      - name: The Metal side is the one of the Mac's run
+        run: |
+          set -e
+          BASE=$AIR_BASE_COMMIT
+          # the same edits of the Metal side, from that commit and from this one
+          git worktree add -q base "$BASE"
+          python3 -I base/tools/air/patch-air.py plugin "$PWD/hk" "$PWD/plug.base" "$PWD/base/tools/air" > /dev/null
+          python3 -I tools/air/patch-air.py plugin "$PWD/hk" "$PWD/plug.now" "$PWD/tools/air" > /dev/null
+          diff -r plug.base plug.now || { echo "::error::the Metal side changed since $BASE: a Mac has to build it (air-ios.yml)"; exit 1; }
+          git diff --exit-code "$BASE" HEAD -- tools/metal2/mtltest.m tools/metal2/mtltest.metal tools/sweetdu tools/sweetgrow tools/sweetrecent tools/sweetqc \
+            || { echo "::error::a program of the drop changed since $BASE: a Mac has to build it (air-ios.yml)"; exit 1; }
+      - uses: actions/download-artifact@v4
+        with:
+          name: air-ios
+          run-id: ${{ env.AIR_BASE }}
+          github-token: ${{ github.token }}
+          path: out
+      - uses: actions/download-artifact@v4
+        with:
+          name: air-ios-symbols
+          run-id: ${{ env.AIR_BASE }}
+          github-token: ${{ github.token }}
+          path: symbols
+      - name: Tools
+        run: |
+          set -e
+          command -v ld64.lld-18 >/dev/null && command -v clang-18 >/dev/null && command -v llvm-strip-18 >/dev/null && command -v bison >/dev/null && command -v flex >/dev/null \
+            || { sudo apt-get update -q; sudo apt-get install -y -q clang-18 lld-18 llvm-18 bison flex; }
+          python3 -m venv venv
+          venv/bin/pip install -q meson==1.13.1 ninja mako pyyaml packaging setuptools
+          pip download --no-deps -q ziglang==0.13.0 --platform manylinux2010_x86_64 --only-binary :all: -d zig
+          echo "$ZIG_SHA256  $(ls zig/*.whl)" | sha256sum -c
+          unzip -q zig/*.whl 'ziglang/lib/libc/include/any-macos-any/*' 'ziglang/lib/libc/darwin/*' 'ziglang/lib/libcxx/include/*' -d zig
+      - name: Mesa 25.0.7, ours, then air
+        run: |
+          set -e
+          curl -sL --fail --retry 5 -o mesa.tar.xz https://archive.mesa3d.org/mesa-25.0.7.tar.xz
+          echo "592272df3cf01e85e7db300c449df5061092574d099da275d19e97ef0510f8a6  mesa.tar.xz" | sha256sum -c
+          tar xJf mesa.tar.xz
+          python3 -I tools/mesa-ios/patch-mesa.py "$PWD/mesa-25.0.7" "$PWD/tools/mesa-ios"
+          python3 -I tools/air/linux/endian.py "$PWD/mesa-25.0.7"
+          python3 -I tools/air/patch-air.py mesa "$PWD/mesa-25.0.7" "$PWD/hk" "$PWD/tools/air"
+      - name: Build libsweet-air
+        run: |
+          set -e
+          PATH="$PWD/venv/bin:$PATH" tools/air/linux/build.sh "$PWD/mesa-25.0.7" "$PWD/zig/ziglang/lib" "$PWD/lx"
+          llvm-nm-18 -gU out/usr/local/lib/libsweet-air.dylib | awk '{ print $NF }' | sort -u > exports.base
+          llvm-nm-18 -gU lx/libsweet-air.dylib | awk '{ print $NF }' | sort -u > exports.now
+          gone=$(comm -23 exports.base exports.now)
+          [ -z "$gone" ] || { echo "::error::no longer in the library:" $gone; exit 1; }
+          cp lx/libsweet-air.dylib out/usr/local/lib/libsweet-air.dylib
+          cp lx/libsweet-air.unstripped.dylib symbols/libsweet-air.unstripped.dylib
+          chmod 755 out/usr/local/lib/*.dylib out/usr/local/bin/*
+          echo "::notice::libsweet-air.dylib built on Linux, $(stat -c %s lx/libsweet-air.dylib) bytes, $(sha256sum lx/libsweet-air.dylib | cut -c1-16); the rest from air-ios $AIR_BASE"
+          find out -type f -exec ls -l {} \;
+      - name: Function names, for reading the phone's CPU samples (metal19's offsets)
+        run: |
+          for f in symbols/*.dylib; do
+            llvm-nm-18 -n "$f" | awk '$2 ~ /^[tT]$/ { print $1, $3 }' > names.txt
+            echo "NAMES-BEGIN $(basename "$f") $(wc -l < names.txt)"
+            python3 -c 'import base64,lzma,sys; sys.stdout.write(base64.encodebytes(lzma.compress(open("names.txt","rb").read(), preset=9)).decode())'
+            echo "NAMES-END"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: air-ios
+          path: out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: air-ios-symbols
+          path: symbols
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: air-ios-logs
+          path: |
+            lx/configure.log
+            lx/build.log
+          if-no-files-found: ignore

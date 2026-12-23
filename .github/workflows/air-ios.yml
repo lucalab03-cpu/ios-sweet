@@ -18,6 +18,8 @@ on:
   push:
     paths:
       - 'tools/air/**'
+      - '!tools/air/linux/**'
+      - '!tools/air/names.py'
       - 'tools/sweetdu/**'
       - 'tools/sweetgrow/**'
       - 'tools/sweetrecent/**'

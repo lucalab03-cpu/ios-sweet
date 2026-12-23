@@ -779,3 +779,13 @@ ring's 4608 in each of three passes). Each line took a square root, divisions an
 second copy into the upload buffer. Spans as CoreAnimation makes them (no indices, 16-byte records with the position first, a
 matrix without rotation, level lines) are now written straight into the upload buffer, with the half pixel worked out once:
 the same six vertices in the same order. Anything else takes the old road.
+
+## Built on Linux (2026-12-23)
+
+`tools/air/linux/build.sh` compiles libsweet-air.dylib with clang and lld 18, no Mac and nothing of Apple's SDK: libc, libc++ headers
+and libSystem's symbol list from the Zig compiler (PyPI ziglang 0.13.0), libc++'s exports from LLVM 14's own list for Apple
+(`libcxx/lib/abi/arm64-apple-darwin...abilist`, the release iOS 16 carries), the 17 calls of IOKit, IOSurface and CoreFoundation
+declared by hand. Against drop-air58's, built by a Mac: Mesa's configuration gives the same 138 answers, the exports are the same,
+what dyld binds is the same but `___chkstk_darwin` (Apple's clang probes large stack frames), the segments and the ad-hoc
+signature have the same form. `air-linux.yml` puts it beside the Metal side of an air-ios run (libsweet-air-metal.dylib needs
+Apple's headers) and stops if that side's sources changed since.
