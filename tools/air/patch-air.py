@@ -2731,7 +2731,7 @@ sweet_air56_scaling(const struct rwa_draw *draw)
       FILE *f = fopen("/var/sweet/air.args", "r");
 
       if (f != NULL) {
-         text[fread(text, 1, sizeof(text) - 1, f)] = '\0';
+         text[fread(text, 1, sizeof(text) - 1, f)] = '\\0';
          fclose(f);
       }
       const int v_on = sysctlbyname("sweetmali.fbshadow", v, &n, NULL, 0) == 0 && n >= sizeof(v) && v[0] != 0 && v[2] != 0 &&
@@ -2758,6 +2758,131 @@ sweet_air56_scaling(const struct rwa_draw *draw)
       /* An aspect is cleared only if the attachment has it: clearing the stencil of a
 """)
     print("patch-air mesa: air56 in (the pass that scales the frame for the panel does not load the old picture)")
+
+
+def air61_mesa(tree):
+    """air61 (2026-12-23): the backdrop of the whole screen copied at full size once its blur has gone, against the grain that stays
+    on text for half a second after App Library -> home (Luca). What it is, how it is told and where the number is that does it:
+    sweet_air_grain.c. Here its three calls: a texture made (on CoreAnimation's own thread: its Metal context is on the stack), a
+    draw (its target, what it samples, its pipeline's name) and the end of a command buffer."""
+    am = os.path.join(tree, 'src/compiler/air/air_metal.c')
+    sub_once(am, """struct rwa_texture *
+rwa_texture_create(struct rwa_device *device, const struct rwa_texture_shape *shape,
+                   char *why, size_t why_size)
+{
+""", """#include "sweet_air_grain.h"   /* ios-sweet air61 */
+
+/* which picture a texture is: the surface it was made over (two textures may be over one), else its own memory */
+static const void *
+sweet_air61_picture(const struct rwa_texture *t)
+{
+   return t->sweet_air44_id != 0 ? (const void *)(uintptr_t)t->sweet_air44_id : (const void *)t->res;
+}
+
+struct rwa_texture *
+rwa_texture_create(struct rwa_device *device, const struct rwa_texture_shape *shape,
+                   char *why, size_t why_size)
+{
+   if (shape != NULL)
+      sweet_air61_look(shape->width, shape->height);   /* ios-sweet air61 */
+""")
+    sub_once(am, """uint64_t
+rwa_flush_seq(struct rwa_device *device)
+{
+   RWA_GUARD();
+""", """uint64_t
+rwa_flush_seq(struct rwa_device *device)
+{
+   RWA_GUARD();
+   sweet_air61_sent();   /* ios-sweet air61 */
+""")
+    sub_once(am, """int
+rwa_finish(struct rwa_device *device, char *why, size_t why_size)
+{
+   RWA_GUARD();
+""", """int
+rwa_finish(struct rwa_device *device, char *why, size_t why_size)
+{
+   RWA_GUARD();
+   sweet_air61_sent();   /* ios-sweet air61 */
+""")
+    sub_once(am, "      pipe->draw_vbo(pipe, &info, 0, NULL, &sc, 1);\n      t5 = os_time_get_nano();\n",
+             """      if (draw->color_count != 0) {   /* ios-sweet air61 */
+         const void *sampled[8];
+         unsigned count = 0;
+
+         for (unsigned i = 0; i < draw->fragment.texture_count && count < ARRAY_SIZE(sampled); i++) {
+            if (draw->fragment.textures[i] != NULL)
+               sampled[count++] = sweet_air61_picture(draw->fragment.textures[i]);
+         }
+         sweet_air61_draw(sweet_air61_picture(draw->color[0]), fb.width, fb.height, sampled, count, render->sweet_label);
+      }
+      pipe->draw_vbo(pipe, &info, 0, NULL, &sc, 1);
+      sweet_air19_current_label = NULL;   /* (a copy drawn later has no name, and this pipeline may be gone by then) */
+      t5 = os_time_get_nano();
+""")
+    print("patch-air mesa: air61 in (the whole screen's backdrop copied at full size once its blur has gone)")
+
+
+def air62_mesa(tree):
+    """air62 (2026-12-23): buffers over 64 KB in steps of an eighth of their power of two. Mesa rounds a buffer to 4 KB, and both the
+    driver's own list of freed buffers (one at least as large, of the same power of two) and the kernel's (0173: the same size)
+    then have nothing for a picture that grows a little every frame: the notification centre's list coming down asked the kernel
+    for a new one of 3-5 MB each frame, zeroed and mapped, and gave the old one back (round 84, kernel 0217's counts; its last
+    two late frames at every opening). In steps, three frames out of four get the one of a frame before. At most an eighth more
+    memory for those, a sixteenth on average. Not the GPU's own heap (it grows by itself) nor shaders."""
+    pb = os.path.join(tree, 'src/gallium/drivers/panfrost/pan_bo.c')
+    sub_once(pb, """   size = ALIGN_POT(size, 4096);
+""", """   size = ALIGN_POT(size, 4096);
+#ifdef SWEET_IOS
+   /* ios-sweet air62: large ones in steps of an eighth of their power of two, so that one a little larger finds the last one */
+   if (size > 65536 && !(flags & (PAN_BO_GROWABLE | PAN_BO_EXECUTE)))
+      size = ALIGN_POT(size, (size_t)1 << (util_logbase2_64(size) - 3));
+#endif
+""")
+    print("patch-air mesa: air62 in (buffers over 64 KB in steps of an eighth of their power of two)")
+
+
+def air63_mesa(tree):
+    """air63 (2026-12-23): each pass in the kernel's list of the GPU's work (/var/tmp/sweetdrm-chains.log) says what it draws: the
+    names CoreAnimation gave the pipelines of its first and last draw, without their common beginning ("nXm_Tn11A2Xhf_Isrc"; the
+    function they sample through is after "_T"). Until now only sizes: the 10 ms pass of the screen lighting up (round 83) had no
+    name, and to give it one took a boot with air26's pass times, which cost frames. Only passes of 40,000 pixels and more."""
+    pjh = os.path.join(tree, 'src/gallium/drivers/panfrost/pan_job.h')
+    sub_once(pjh, "   unsigned sweet_levels;   /* ios-sweet air54: the hierarchy mask in it */\n",
+             "   unsigned sweet_levels;   /* ios-sweet air54: the hierarchy mask in it */\n"
+             "   char sweet_name[2][28];  /* ios-sweet air63: its first and last draw's pipelines, as CoreAnimation names them */\n")
+    cs = os.path.join(tree, 'src/gallium/drivers/panfrost/pan_cmdstream.c')
+    sub_once(cs, "   JOBX(launch_draw)(batch, info, drawid_offset, draw, vertex_count);\n   batch->draw_count++;\n}\n",
+             """#ifdef SWEET_IOS
+   {  /* ios-sweet air63: the pass's name in the kernel's list of the GPU's work */
+      extern const char *sweet_air19_current_label;
+      const char *name = sweet_air19_current_label;
+
+      if (name != NULL && batch->key.width * batch->key.height >= 40000) {
+         if (strncmp(name, "PBGRA", 5) == 0)
+            name += 5;
+         char *to = batch->sweet_name[batch->sweet_name[0][0] != '\\0'];
+         strncpy(to, name, sizeof(batch->sweet_name[0]) - 1);   /* (the batch is zeroed when it ends) */
+      }
+   }
+#endif
+   JOBX(launch_draw)(batch, info, drawid_offset, draw, vertex_count);
+   batch->draw_count++;
+}
+""")
+    sub_once(cs, '#include "util/u_viewport.h"\n', '#include "util/u_viewport.h"\n#include <string.h>   /* ios-sweet air63 */\n')
+    pj = os.path.join(tree, 'src/gallium/drivers/panfrost/pan_job.c')
+    sub_once(pj, """         at += snprintf(tag + at, sizeof(tag) - at, " h%02x", batch->sweet_levels);   /* air54 */
+""", """         at += snprintf(tag + at, sizeof(tag) - at, " h%02x", batch->sweet_levels);   /* air54 */
+         if (batch->sweet_name[0][0] != '\\0' && at < (int)sizeof(tag) - 80) {   /* air63 */
+            const bool two = batch->sweet_name[1][0] != '\\0' && strcmp(batch->sweet_name[0], batch->sweet_name[1]) != 0;
+
+            at += snprintf(tag + at, sizeof(tag) - at, " n%s%s%s", batch->sweet_name[0], two ? "~" : "",
+                           two ? batch->sweet_name[1] : "");
+         }
+""")
+    print("patch-air mesa: air63 in (each pass's name in the kernel's list of the GPU's work)")
 
 
 def air50_mesa(tree):
@@ -3967,7 +4092,8 @@ def mesa(tree, hk, air):
     dst = os.path.join(tree, 'src', 'compiler', 'air')
     shutil.rmtree(dst, ignore_errors=True)
     shutil.copytree(os.path.join(hk_mesa, 'air'), dst)
-    for f in ('sweet_air_glue.h', 'sweet_air_say.c', 'sweet_air_mesa.c', 'sweet_air_cache.c', 'sweet_air_cache.h'):
+    for f in ('sweet_air_glue.h', 'sweet_air_say.c', 'sweet_air_mesa.c', 'sweet_air_cache.c', 'sweet_air_cache.h',
+              'sweet_air_grain.c', 'sweet_air_grain.h'):
         shutil.copy(os.path.join(air, f), os.path.join(dst, f))
     run_patch(tree, rd(os.path.join(hk_mesa, 'air-frontend.patch')), 'air-frontend.patch')
 
@@ -3984,7 +4110,8 @@ def mesa(tree, hk, air):
     m = os.path.join(tree, 'src', 'gallium', 'targets', 'osmesa', 'meson.build')
     sub_once(m, "  'osmesa_target.c',\n  gnu_symbol_visibility : 'hidden',\n",
              "  ['osmesa_target.c', '../../../compiler/air/air_metal.c', '../../../compiler/air/sweet_air_mesa.c',\n"
-             "   '../../../compiler/air/sweet_air_say.c', '../../../compiler/air/sweet_air_cache.c'],\n"
+             "   '../../../compiler/air/sweet_air_say.c', '../../../compiler/air/sweet_air_cache.c',\n"
+             "   '../../../compiler/air/sweet_air_grain.c'],\n"
              "  gnu_symbol_visibility : 'hidden',\n")
     # (their kernel's job-queue calls are weak: absent here, so a command buffer waits for its fence instead)
     sub_once(m, "  link_args : [ld_args_gc_sections, osmesa_link_args],\n",
@@ -4520,10 +4647,15 @@ panfrost_emit_frag_shader_meta(struct panfrost_batch *batch)
     air45_mesa(tree)
     air46_mesa(tree)
     air47_mesa(tree)
-    air50_mesa(tree)
+    # air50 (the draws around the battery's double bolt) not applied since air61: it wrote a line of 300 characters for every draw
+    # into its ring, some 0.2 ms of a frame of 60 draws, 0.8 ms of a heavy one; what it had to say is in fetch84's sweetair.log
+    # air50_mesa(tree)
     air51_mesa(tree)
     air54_mesa(tree)
     air56_mesa(tree)
+    air61_mesa(tree)
+    air62_mesa(tree)
+    air63_mesa(tree)
     print("patch-air mesa: ok")
 
 

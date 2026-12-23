@@ -5729,6 +5729,23 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   Read: "SWEET MALI: N flushes while a chain of 1024 jobs ran", "changes of the GPU's mappings", "SWEET REPLAY: maplive",
   "idle in those chains", "|assetsd|".
   Next: the grain (drop-air61); sizes of big textures rounded up, so a growing one is reused (panfrost_bo_create rounds to 4 KB).
+- 20:30: **Round 85 goes out whole** (Luca, 19:59: "aspetto che fai tutto in un colpo"): metal44 has not been booted; it goes with
+  drop-air61, below, not with drop-air60. The first boot after a drop starts backboardd and SpringBoard twice: judge the second.
+- 20:30: **air61: no grain once the blur has gone** (tools/air/sweet_air_grain.c says it all). CoreAnimation's Metal context has an
+  override of every backdrop's scale (a divisor; 0 = the layer's own) that nothing in QuartzCore writes and only the copy reads.
+  The library follows the passes by what they sample (screen -> small copy -> colours -> screen) and sets it to 1 while there is no
+  blur on that way, 0 again when a blur begins or the copy is gone. The context is found on the stack of the thread that asks for a
+  texture, by its class's table; QuartzCore's build is recognised by a hash first, any other is left alone. Looked up: `scale` of
+  CABackdropLayer "0.25 typically" (gist.github.com/torarnv/8b915957196d1a88e6e2fa81c67be8cb). Off the phone (qemu, arm64, a
+  made-up CoreAnimation drawing fetch85's stages): 16 grainy frames -> 1; start of a gesture, app switcher, wallpaper gallery as
+  before; a context that ends, another QuartzCore, a number set by somebody else: left alone. About 2 ms more GPU in those frames.
+  Back: air.args `air_grain=0`.
+- 20:30: **air62: buffers in steps** (an eighth of the power of two above 64 KB), so a picture that grows a little each frame finds the
+  buffer of a frame before instead of asking the kernel for 3-5 MB (freedreno and iris do so with four steps). **air63**: the list
+  of passes has CoreAnimation's names of each large pass's first and last draw. air50 is out: 300 characters written for every
+  draw, some 0.2-0.8 ms of processor time a frame.
+- 20:30: drop-air61's other changes: `svcoff` with nanotimekitcompaniond beside ReportCrash (31 starts in round 84's 5 minutes); `symin`
+  with round 83's crashes (Preferences, mediaserverd, PhotosPosterProvider, Photos, the photo file provider, fileproviderd).
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
 - 11:15: **CPU time of a frame** (round 80, 1980 samples of the two threads that make it): QuartzCore half; ours 44 %, of which

@@ -787,6 +787,35 @@ MTLLoadActionDontCare, but air18 takes DontCare as a clear only for attachments 
 4.6 MB of linear memory, was read back into the tiles and drawn over: round 81's tag is "rtLpw", 1.2-1.5 ms. Now the pass begins
 with a clear ("rtLcw"). "air56:" says so once; air.args `air_noload=0`: as before. To read: the time of the "720x1604" chains.
 
+## air61 (2026-12-23): no grain once the blur has gone
+
+After App Library -> home the text stays grainy for up to 0.7 s (Luca). The blur behind the library is a backdrop layer: a copy of the
+screen at the layer's `scale` (0.25; see https://gist.github.com/torarnv/8b915957196d1a88e6e2fa81c67be8cb, "0.25 typically"),
+blurred and drawn back. When the radius comes to 0 CoreAnimation leaves out the blur, not the copy: 11-25 frames of a quarter-size
+picture magnified four times. CoreAnimation's Metal context has an override of that scale that nothing sets; `sweet_air_grain.c`
+sets it to full size while the screen is copied without a blur, and takes it back when a blur begins or the backdrop goes. How it
+tells (from the draws: which pass samples which), and how it finds the context (on the stack of the thread that asks for a
+texture; only in the one build of QuartzCore it knows, by a hash) is written in that file.
+
+- "air61:" lines: whether it is on, each context found, and for the first 40 times how many frames were copied at full size and what
+  ended it. air.args `air_grain=0` or the abtest token `nograin`: as before.
+- Tried off the phone on an emulated arm64 processor (qemu), with a made-up CoreAnimation that draws the stages of fetch85's list:
+  16 grainy frames -> 1, no blur ever drawn from a full-size copy at the start of a gesture, the app switcher and the wallpaper
+  gallery untouched, nothing written but that one number.
+
+## air62 (2026-12-23): buffers in steps
+
+`panfrost_bo_create()` rounds to 4 KB, so a picture that grows a little every frame (the notification centre's list) never finds a
+freed buffer again and asks the kernel for a new one of 3-5 MB each frame. Over 64 KB sizes now go in steps of an eighth of their
+power of two; freedreno and iris do the same with four steps ("power of two buckets was too wasteful of memory",
+src/freedreno/drm/freedreno_bo_cache.c). At most an eighth more memory for those buffers.
+
+## air63 (2026-12-23): names in the list of passes
+
+The tag of each pass of 40,000 pixels and more ends with CoreAnimation's names for its first and last draw's pipelines, without
+"PBGRA": " nXm_Tn11A2Xhf_Isrc~Xm_TimgA2Xhf_Isrc". air50 (a 300-character line made for every draw, for the battery's double bolt) is
+no longer applied: what it had to say is in fetch84's log, and it cost some 0.2-0.8 ms of processor time a frame.
+
 ## Built on Linux (2026-12-23)
 
 `tools/air/linux/build.sh` compiles libsweet-air.dylib with clang and lld 18, no Mac and nothing of Apple's SDK: libc, libc++ headers
