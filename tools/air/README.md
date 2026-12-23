@@ -752,3 +752,21 @@ Round 80's samples (display thread + sweet-air-display, 1980 while running): 11 
   the lines still in memory first (`sweet_drm_chain_flush`).
 - The build prints the libraries' function names into its log (xz + base64); `tools/air/names.py` puts them on metal19's
   offsets, so the next fetch says which functions of Mesa and of the driver a frame's CPU time goes to.
+
+## air54 (2026-12-23): triangles sorted into the right bin sizes
+
+The GPU's tiler sorts each triangle into a bin of one of a few sizes; every 16x16 tile then walks all the triangles of the bins
+it lies in. This GPU keeps two sizes only (TILER_FEATURES of the G52 MC2: 2 levels; PanVK 26.2.7's dump on this phone shows
+the mask of two, 130). Mesa 25.0's choice was written for eight ("reuse tiler hierarchy mask selection from panvk", 25.0.0):
+the largest that cover the target, 512 and 1024 pixels here (0x60), so 1024 tiles or more walk every triangle, however small.
+Mesa 25.2.0 corrects it ("spread hierarchy mask bits out when max_levels < 8"): 0x82 for two levels, 32 and 2048 pixels.
+Before 25.0 it was 0x28 (128 and 512).
+What it cost, round 80 (the kernel's times of the chains, joined to the driver's tags by address and time): passes of 9 draws
+on the widgets page 17.3-20.8 ms, against 1.7 ms for passes with as many draws elsewhere; they hold the battery widget's ring,
+six draws of 768 one-pixel lines, 9216 triangles since air24: ~1300 cycles a triangle, whatever its size (fix38 had seen the
+same on the GL path: "the cost goes with the primitives, not the pixels").
+- `air54_mesa`: `sweet_tiler_levels()` in pan_job.c in place of 25.0's choice, 25.2's table.
+- air.args "air_levels=0": as Mesa 25.0; "air_levels=0x28": that mask always.
+- abtest token `levels`: 0x82, 0x84, 0x88, 0x28 in turn, a quarter of a second each: which of them suits this phone's scenes is
+  then in one boot's chain times. The chain tag has each pass's mask (" h82").
+- One line a process: "air54: the GPU sorts triangles into 2 bin sizes: mask ...".

@@ -5570,6 +5570,15 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   and 700-1300 MHz, sane voltages, each read back; at most 8 times a boot, 2 s apart) and says the voltages of that moment. If it
   is the PLL that went back to 849, the slow seconds end within half a second of the first touch, in this same round; if it is
   anything else, nothing is touched and the line says what it found. sweetbigagain=0: only 0211's lines.
+- 11:35: **the widgets page's 17-22 ms passes: the GPU's bin sizes** (air54). The chain times of round 80 joined to the driver's
+  tags: 750x1670 passes with 9 draws and 13 buffers of varyings 17.3-20.8 ms, 46 of them in 2.5 s of widgets page (25-30 frames a
+  second there); passes with 6-15 draws elsewhere 1.7 ms. They are the battery ring, 9216 one-pixel-high triangles (air24, fix38):
+  November's fix39 (GL path) had taken them off the GPU, the Metal path never did. Why a small triangle costs ~1300 cycles: the
+  G52 MC2 has two tiler levels, and Mesa 25.0.0 began to give such GPUs the two largest (512 and 1024 pixels), so 1024 tiles walk
+  every triangle of a 512-pixel square. Mesa 25.2.0 spreads them (32 and 2048 pixels). All our passes pay it, by their number of
+  triangles. Sources: Mesa's release notes 25.0.0 and 25.2.0, src/panfrost/lib/pan_util.h of 25.0.7 against pan_desc.c of
+  26.3.2; PanVK 26.2.7's own dump on this phone (hierarchy mask 130 = two levels). Expected: the ring's passes near 2-3 ms;
+  the rest to be read: round 81 tries four masks in turn (abtest token `levels`), the tag says each pass's.
 - Boot-args: at most 607 characters, 593 used. sweetfb_fidelay=227 fits with sweetnull=AegirPoster (CollectionsPoster left out:
   its copies of stderr were for the wallpaper crashes of November and are read no more): 595.
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward

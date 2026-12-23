@@ -2556,6 +2556,100 @@ panfrost_ptr_unmap(struct pipe_context *pctx, struct pipe_transfer *transfer)
     print("patch-air mesa: air51 in (a texture going from tiles to rows gets the memory its rows need)")
 
 
+def air54_mesa(tree):
+    """air54 (2026-12-23): the tile sizes the GPU sorts triangles into. Every 16x16 tile walks all the triangles of the bins it
+    lies in, and this GPU (Mali-G52 MC2) keeps bins of two sizes only (TILER_FEATURES, max levels 2). Mesa 25.0 began to
+    choose them for GPUs with eight: it takes the largest that cover the target, here 512 and 1024 pixels (mask 0x60) for
+    anything as tall as the screen, so a tile walks the triangles of a 512x512 square, 1024 tiles of it. Mesa 25.2 ("panfrost,
+    panvk: spread hierarchy mask bits out when max_levels < 8") spreads them: 32 and 2048 pixels (0x82) for two; before 25.0
+    it was 128 and 512 (0x28). Measured on the phone (round 80, kernel chain times by the chain tag): the battery widget's
+    ring, 6 draws of 768 lines = 9216 small triangles in a pass that is otherwise 1.7 ms, 17-22 ms; ~1300 cycles a triangle.
+    Here 25.2's masks; air.args "air_levels=0x60" (or another): that one always; "air_levels=0": as Mesa 25.0. The abtest token
+    "levels": four masks in turn, a quarter of a second each (0x82 0x84 0x88 0x28), to choose by the kernel's chain times: the
+    chain tag says each pass's (" h82"). "air54:" says once what is used."""
+    pjh = os.path.join(tree, 'src', 'gallium', 'drivers', 'panfrost', 'pan_job.h')
+    sub_once(pjh, "   struct pan_tiler_context tiler_ctx;\n",
+             "   struct pan_tiler_context tiler_ctx;\n"
+             "   unsigned sweet_levels;   /* ios-sweet air54: the hierarchy mask in it */\n")
+    sub_once(pjh, "struct panfrost_batch {\n   struct panfrost_context *ctx;\n",
+             "/* ios-sweet air54 (pan_job.c) */\n"
+             "unsigned sweet_tiler_levels(unsigned width, unsigned height, unsigned max_levels);\n\n"
+             "struct panfrost_batch {\n   struct panfrost_context *ctx;\n")
+    pjm = os.path.join(tree, 'src', 'gallium', 'drivers', 'panfrost', 'pan_jm.c')
+    sub_once(pjm, """      tiler.hierarchy_mask =
+         pan_select_tiler_hierarchy_mask(batch->key.width,
+                                         batch->key.height,
+                                         dev->tiler_features.max_levels);
+""", """      batch->sweet_levels = tiler.hierarchy_mask =   /* ios-sweet air54 */
+         sweet_tiler_levels(batch->key.width, batch->key.height, dev->tiler_features.max_levels);
+""")
+    pj = os.path.join(tree, 'src', 'gallium', 'drivers', 'panfrost', 'pan_job.c')
+    sub_once(pj, "static int\npanfrost_batch_init(struct panfrost_context *ctx,\n", r"""/* ios-sweet air54: which bin sizes (bit n: 16 << n pixels) a pass's triangles are sorted into (patch-air.py air54_mesa) */
+#include <stdlib.h>
+#include <string.h>
+#include "util/os_time.h"
+unsigned
+sweet_tiler_levels(unsigned width, unsigned height, unsigned max_levels)
+{
+   extern void sweet_air_line(const char *text, size_t len);
+   /* Mesa 25.2's, by how many the GPU has */
+   static const uint8_t spread[8] = { 0, 0x80, 0x82, 0xa2, 0xaa, 0xea, 0xee, 0xfe };
+   static const uint8_t in_turn[4] = { 0x82, 0x84, 0x88, 0x28 };
+   static int32_t mode = -1;   /* -1 not read, 0 Mesa 25.0's, 1 25.2's, 2 in turn, 0x100 | mask: that one */
+   const unsigned was = pan_select_tiler_hierarchy_mask(width, height, max_levels);
+
+   if (max_levels == 0 || max_levels >= 8 || MAX2(width, height) > 2048)
+      return was;
+
+   int how = p_atomic_read(&mode);
+   if (how < 0) {
+      const char *phase = getenv("SWEET_AB_PHASE"), *asked;
+      char text[1024] = "";
+      FILE *f = fopen("/var/sweet/air.args", "r");
+
+      if (f != NULL) {
+         size_t n = fread(text, 1, sizeof(text) - 1, f);
+         text[n] = '\0';
+         fclose(f);
+      }
+      how = 1;
+      if (max_levels == 2 && phase != NULL && strstr(phase, "levels") != NULL)
+         how = 2;
+      asked = strstr(text, "air_levels=");
+      if (asked != NULL) {
+         unsigned long mask = strtoul(asked + strlen("air_levels="), NULL, 0);
+         how = 0;
+         if (mask != 0 && mask < 0x100 && util_bitcount(mask) <= max_levels)
+            how = 0x100 | (int)mask;
+      }
+      if (p_atomic_cmpxchg(&mode, -1, how) == -1) {
+         char line[200];
+         int len = snprintf(line, sizeof(line),
+                            "air54: the GPU sorts triangles into %u bin sizes: mask %#x for %ux%u, Mesa 25.0's was %#x%s",
+                            max_levels, how == 0 ? was : how == 2 ? 0 : how == 1 ? spread[max_levels] : how & 0xff, width,
+                            height, was, how == 2 ? " (four in turn: 0x82 0x84 0x88 0x28)" : "");
+         if (len > 0)
+            sweet_air_line(line, MIN2((size_t)len, sizeof(line) - 1));
+      }
+      how = p_atomic_read(&mode);
+   }
+   if (how == 0)
+      return was;
+   if (how == 2)
+      return in_turn[(os_time_get() >> 18) & 3];
+   return how == 1 ? spread[max_levels] : (unsigned)how & 0xff;
+}
+
+static int
+panfrost_batch_init(struct panfrost_context *ctx,
+""")
+    sub_once(pj, """         snprintf(tag + at, sizeof(tag) - at, " t%llu",
+""", """         at += snprintf(tag + at, sizeof(tag) - at, " h%02x", batch->sweet_levels);   /* air54 */
+         snprintf(tag + at, sizeof(tag) - at, " t%llu",
+""")
+    print("patch-air mesa: air54 in (triangles sorted into bins of 32 and 2048 pixels, as Mesa 25.2 for two levels)")
+
+
 def air50_mesa(tree):
     """air50 (2026-12-20): the draws around a destination-out draw, for the battery's double bolt (Luca 19/12: a second,
     bigger all-white bolt right of the battery; still in round 75's shots). The charging bolt's knock-out is drawn with
@@ -4318,6 +4412,7 @@ panfrost_emit_frag_shader_meta(struct panfrost_batch *batch)
     air47_mesa(tree)
     air50_mesa(tree)
     air51_mesa(tree)
+    air54_mesa(tree)
     print("patch-air mesa: ok")
 
 
