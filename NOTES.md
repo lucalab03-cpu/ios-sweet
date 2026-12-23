@@ -5619,6 +5619,12 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   (`fbafbc`): round 73 measured -6 % GPU time and no fewer late frames, but then iOS's own delays hid it; 6 % of 16.8 is 1 ms.
 - **No Mac for the driver any more**: air-linux.yml / tools/air/linux (README "Built on Linux"): 2 min 20 s, same exports and same
   imports as the Mac's library. Every air-ios run asked for since noon was dropped in GitHub's queue. The kernel still needs one.
+- 14:15: **Round 82 = payload-metal41-750sb (0214, sweetfb_fidelay=100: counted from the first client, ~122 s of uptime, so that the
+  times start in the middle of the script) + drop-air59** (drop-metal 51340048487, 7fbbaf3e...: air-linux 51339349418 at 9744370 =
+  air55, air56, `bins`; the first driver library built on Linux; metal2 51067833106, sbar 51307545731; abtest "0 air+fbafbc;replay
+  45 12"). The kernel waits for a Mac (xnu 51338259351). To read: "0214" lines; time of the "720x1604" chains and their tag (rtLcw);
+  "rtApw" on 750x1670 and GPU ms of the 16-pass frames against 16.3-17.2; encoding on the widgets page against 12-20 ms; cadence
+  before and after "times sent from now on". If the screen stays black: drop-air58 back, the Linux library first of all suspects.
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
 - 11:15: **CPU time of a frame** (round 80, 1980 samples of the two threads that make it): QuartzCore half; ours 44 %, of which
