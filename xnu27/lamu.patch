@@ -9795,7 +9795,7 @@ index fc9e78d..a554120 100644
  	sweet_c2_start();
  #endif
 diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
-index dcade7f..8fa661a 100644
+index dcade7f..8e032b4 100644
 --- a/iokit/Kernel/arm/SweetFramebuffer.cpp
 +++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
 @@ -50,7 +50,7 @@
@@ -9816,7 +9816,113 @@ index dcade7f..8fa661a 100644
  	uint64_t            fOpenedAt;      /* mach_absolute_time() of the open */
  	uint64_t            fFirstOn;       /* of its first RequestPowerChange(1), 0 = none yet */
  	bool                fBackboardd;    /* opened by backboardd (SweetBacklight.cpp's way back counts its ends) */
-@@ -3088,7 +3088,7 @@ IOMobileFramebufferUserClient::initWithTask(task_t owningTask, void *securityID,
+@@ -798,6 +798,17 @@ AppleCLCD::start(IOService *provider)
+ 		PE_parse_boot_argn("sweetfb_gpu", &gpu, sizeof(gpu));
+ 		fGpu = gpu != 0;
+ 	}
++#elif defined(ARM64_BOARD_CONFIG_LAMU)
++	/* The panel is 720x1604: no iPhone's. sweetfb_w/sweetfb_h present another size (the device tree's canvas), scaledCopy() brings it to the
++	 * panel. Equal to the panel's own, or without them, nothing is scaled. */
++	uint32_t lw = 0, lh = 0;
++	PE_parse_boot_argn("sweetfb_w", &lw, sizeof(lw));
++	PE_parse_boot_argn("sweetfb_h", &lh, sizeof(lh));
++	if (!native && lw >= 320 && lh >= 480 && lw <= 2048 && lh <= 4096) {
++		fLogicalW = lw;
++		fLogicalH = lh;
++		fScaled = lw != fWidth || lh != fHeight;
++	}
+ #elif !defined(ARM64_BOARD_CONFIG_A5XELTE)
+ 	if (!native && fWidth <= SWEET_FB_LOGICAL_W && fHeight <= SWEET_FB_LOGICAL_H) {
+ 		fLogicalW = SWEET_FB_LOGICAL_W;
+@@ -1976,10 +1987,77 @@ AppleCLCD::swap(const uint8_t *rec, uint32_t size)
+  */
+ static bool sweet_fb_blend;	/* scaledCopy() of a layer above the first: blend, do not copy */
+ 
++#if defined(ARM64_BOARD_CONFIG_LAMU)
++/* Two 8888 pixels, the second by f/256. */
++static inline uint32_t
++sweet_fb_lerp(uint32_t p, uint32_t q, uint32_t f)
++{
++	uint32_t even = (((p & 0xff00ff) * (256 - f) + (q & 0xff00ff) * f) >> 8) & 0xff00ff;
++	uint32_t odd = (((p >> 8) & 0xff00ff) * (256 - f) + ((q >> 8) & 0xff00ff) * f) & 0xff00ff00;
++	return even | odd;
++}
++
++/* The logical rectangle (dx,dy,w,h) at src to its place on the panel, any ratio, bilinear. A row is made in cached memory and stored once: the
++ * panel's mapping is not cached. */
++static uint64_t
++sweet_fb_bilinear(uintptr_t panel, uint32_t panelRowBytes, int64_t pw, int64_t ph, int64_t lw, int64_t lh,
++    uintptr_t src, uint32_t srcRowBytes, int32_t dx, int32_t dy, int32_t w, int32_t h)
++{
++	static uint32_t column[2048], mixed[2049], row[2048];
++	int32_t x0 = (int32_t)(dx * pw / lw), x1 = (int32_t)(((dx + w) * pw + lw - 1) / lw);
++	int32_t y0 = (int32_t)(dy * ph / lh), y1 = (int32_t)(((dy + h) * ph + lh - 1) / lh);
++
++	x1 = x1 > pw ? (int32_t)pw : x1;
++	y1 = y1 > ph ? (int32_t)ph : y1;
++	int32_t n = x1 - x0;
++	if (w <= 0 || h <= 0 || w > 2048 || n <= 0 || y1 <= y0 || n > 2048) {
++		return 0;
++	}
++	/* where a panel pixel's centre falls in the source, in 1/256 of a pixel */
++	for (int32_t x = 0; x < n; x++) {
++		int64_t at = (2 * (x0 + x) + 1) * lw * 128 / pw - 128 - (int64_t)dx * 256;
++		column[x] = (uint32_t)(at < 0 ? 0 : (at > (w - 1) * 256 ? (w - 1) * 256 : at));
++	}
++	for (int32_t y = y0; y < y1; y++) {
++		int64_t at = (2 * y + 1) * lh * 128 / ph - 128 - (int64_t)dy * 256;
++		at = at < 0 ? 0 : (at > (h - 1) * 256 ? (h - 1) * 256 : at);
++		uint32_t f = at & 255;
++		const uint8_t *a = (const uint8_t *)(src + (uint64_t)(at >> 8) * srcRowBytes);
++		const uint8_t *b = f != 0 ? a + srcRowBytes : a;
++		uint8_t *m = (uint8_t *)mixed;
++		for (int32_t i = 0; i < w * 4; i++) {
++			m[i] = (uint8_t)((a[i] * (256 - f) + b[i] * f) >> 8);
++		}
++		mixed[w] = mixed[w - 1];
++		uint32_t *out = (uint32_t *)(panel + (uint64_t)y * panelRowBytes) + x0;
++		for (int32_t x = 0; x < n; x++) {
++			uint32_t c = column[x];
++			row[x] = sweet_fb_lerp(mixed[c >> 8], mixed[(c >> 8) + 1], c & 255);
++		}
++		if (sweet_fb_blend) {
++			/* a layer above the first: premultiplied, over what is there */
++			for (int32_t x = 0; x < n; x++) {
++				uint32_t v = row[x], k = 255 - (v >> 24), o = k != 0 ? out[x] : 0, res = 0xff000000u;
++				for (uint32_t sh = 0; sh < 24; sh += 8) {
++					uint32_t c = ((v >> sh) & 0xff) + (((o >> sh) & 0xff) * k + 127) / 255;
++					res |= (c > 255 ? 255 : c) << sh;
++				}
++				row[x] = res;
++			}
++		}
++		memcpy(out, row, (size_t)n * 4);
++	}
++	return (uint64_t)n * (uint64_t)(y1 - y0) * 4;
++}
++#endif
++
+ uint64_t
+ AppleCLCD::scaledCopy(uintptr_t src, uint32_t srcRowBytes, int32_t dx, int32_t dy,
+     int32_t w, int32_t h)
+ {
++#if defined(ARM64_BOARD_CONFIG_LAMU)
++	return sweet_fb_bilinear(fPixels, fRowBytes, fWidth, fHeight, fLogicalW, fLogicalH, src, srcRowBytes, dx, dy, w, h);
++#endif
+ 	static uint16_t column[2048];
+ #if defined(ARM64_BOARD_CONFIG_STARLTE)
+ 	/* S9 1440x2960: the logical canvas keeps its aspect, scaled to the
+@@ -2603,6 +2681,9 @@ AppleCLCD::present(const uint8_t *rec)
+ 			sweetSaveUnderRect(dx, dy, w, h);
+ 			sweetSaveUnder(true);
+ 		}
++#endif
++#if defined(ARM64_BOARD_CONFIG_LAMU)
++		sweet_fb_blend = layer > 0;
+ #endif
+ 		if (src != 0 && bpe == 4 && fScaled) {
+ 			copied += scaledCopy(src + s->offset + (uint64_t)sy * s->bytesPerRow + (uint64_t)sx * 4,
+@@ -3088,7 +3169,7 @@ IOMobileFramebufferUserClient::initWithTask(task_t owningTask, void *securityID,
  		return false;
  	}
  	fTask = owningTask;
@@ -9825,7 +9931,7 @@ index dcade7f..8fa661a 100644
  	char who[24];
  	proc_selfname(who, sizeof(who));
  	fOpenedAt = mach_absolute_time();
-@@ -3112,7 +3112,7 @@ IOMobileFramebufferUserClient::start(IOService *provider)
+@@ -3112,7 +3193,7 @@ IOMobileFramebufferUserClient::start(IOService *provider)
  IOReturn
  IOMobileFramebufferUserClient::clientClose(void)
  {
@@ -9834,7 +9940,19 @@ index dcade7f..8fa661a 100644
  	if (fBackboardd && !fGone) {
  		uint64_t lived = 0;
  		fGone = true;
-@@ -3272,7 +3272,7 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
+@@ -3237,7 +3318,11 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
+ 		}
+ 		break;
+ 	case kSweetFBGetDotPitch:
++#if defined(ARM64_BOARD_CONFIG_LAMU)
++		out[0] = fFB->fLogicalW == 828 ? 326 : SWEET_FB_DOT_PITCH;      /* 828: the iPhone 11's width */
++#else
+ 		out[0] = SWEET_FB_DOT_PITCH;
++#endif
+ 		outCount = 1;
+ 		break;
+ 	case kSweetFBNotifications:
+@@ -3272,7 +3357,7 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
  				IOLog("SWEET FB CAV: RequestPowerChange(%llu) at %llu ms: CA renders %s\n", args->scalarInput[0],
  				    up / 1000000ULL, off ? "at most 10 Hz from now on (display off)" : "on vsync");
  			}
@@ -9843,7 +9961,7 @@ index dcade7f..8fa661a 100644
  			int keep_on = 0;
  			if (!off && fFirstOn == 0) {
  				fFirstOn = mach_absolute_time();
-@@ -3469,8 +3469,8 @@ IOMobileFramebufferUserClient::setProperties(OSObject *properties)
+@@ -3469,8 +3554,8 @@ IOMobileFramebufferUserClient::setProperties(OSObject *properties)
  }
  #endif
  #endif /* SWEET || A5XELTE */
@@ -11964,7 +12082,7 @@ index 5d2eacd..fcfb241 100644
  #endif
 diff --git a/osfmk/arm/lamu_bootargs.h b/osfmk/arm/lamu_bootargs.h
 new file mode 100644
-index 0000000..3e8d3d5
+index 0000000..7718198
 --- /dev/null
 +++ b/osfmk/arm/lamu_bootargs.h
 @@ -0,0 +1,23 @@
@@ -11986,7 +12104,7 @@ index 0000000..3e8d3d5
 +static const char lamu_default_bootargs[] =
 +    "cs_enforcement_disable=1 cs_integrity_skip=1 ignition_level=1 launchd_unsecure_cache=1 persona_lax=1 wdt=-1 "
 +    "sweetacl=1 sweetatpath=1 sweet_priv_ent=1 sweetmanifest=1 sweetsyscfg=1 sweetsurfdim=16777216 sweetspeed=0x13580d21 "
-+    "sweetfb_native=1 sweetfb_hz=60 sweetfb_align=1 a5fb_keep_on=1 "
++    "sweetfb_w=828 sweetfb_h=1844 sweetfb_hz=60 sweetfb_align=1 a5fb_keep_on=1 "
 +    /* the two Cortex-A75 are CPUs 6 and 7 (sched_prim.c's default is for four fast cores) */
 +    "sweetfast=0xc0";
 +
