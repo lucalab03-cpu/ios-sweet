@@ -1044,11 +1044,23 @@ static void fill_limits(id device)
 	uint8_t *table = (uint8_t *)(__bridge void *)device + at;
 	const int filled = at > 0 && (size_t)at < all ? sweet_limits_fill(table, all - (size_t)at, type, limit_of, (__bridge void *)device, left, sizeof(left), &size) : -1;
 	uint32_t side[2] = {};
+	const char *by_hand = "";
 
-	if (size >= 140)
+	/* where PhotosUICore of 16.7.16 reads them; put there if the type did not lead to it */
+	if (at > 0 && (size_t)at + 140 <= all) {
+		uint64_t w = 0, h = 0;
+
 		memcpy(side, table + 132, sizeof(side));
-	sm2_log("limits: Metal's table of limits: %d fields filled of %zu bytes at %td%s; at 132 (the largest 2D texture, for Photos): %u %u", filled, size, at,
-		filled < 0 ? " (its type does not read as expected)" : "", side[0], side[1]);
+		if (side[0] == 0 && side[1] == 0 && limit_of((__bridge void *)device, "maxTextureWidth2D", &w) &&
+			limit_of((__bridge void *)device, "maxTextureHeight2D", &h)) {
+			side[0] = (uint32_t)w;
+			side[1] = (uint32_t)h;
+			memcpy(table + 132, side, sizeof(side));
+			by_hand = " (by hand)";
+		}
+	}
+	sm2_log("limits: Metal's table of limits: %d fields filled of %zu bytes at %td%s; at 132 (the largest 2D texture, for Photos): %u %u%s", filled, size, at,
+		filled < 0 ? " (its type does not read as expected)" : "", side[0], side[1], by_hand);
 	const char *rest = filled < 0 ? type : left;
 	for (int n = 0; n < 5 && *rest; n++, rest += strnlen(rest, 500))
 		sm2_log("limits: %s: %.500s", filled < 0 ? "its type" : "still zero", rest);

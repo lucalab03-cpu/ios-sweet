@@ -5869,7 +5869,7 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
     empty. `tools/metal2/sweet_limits.h` fills the zero fields with the device's own answers, by the names in the ivar's type; "limits:" lines in
     sweetmtl2.log. sweetexc v4's picture of ours was not the cure.
   - **mtltest3d** (tools/metal2, drop-metal `air_tests=3d`): no app can be installed on the phone yet, so what a 3D program asks of the apps'
-    driver is tried by a program of ours: 20 small pictures with known results (depth, shadows, stencil, mipmaps, ASTC, multisampling, instances,
+    driver is tried by a program of ours: 18 small pictures with known results (depth, shadows, stencil, mipmaps, ASTC, multisampling, instances,
     indirect draws, argument buffers, ...) and a scene at the screen's size, 1,203 draws a frame. Once for each build, a minute after Metal is up;
     /var/tmp/sweetmtl3d.log and .ppm. Known before it runs: metal2 has no argument encoder.
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
