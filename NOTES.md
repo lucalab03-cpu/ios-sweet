@@ -6079,6 +6079,10 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
     tile shaders nobody asks for here). **Three bugs of Mesa's Bifrost compiler** came out of it, in 26.2.6 and 26.2.7: 67 kernels stopped on an assertion, in a release build they
     are wrong code. tools/panvk-ios/bifrost-atomics-and-swizzles.patch says which; it is in PanVK too (3q, ea776e9, panvk-linux run 51675278143).
   - Next: mmtest on the phone's GPU **under iOS 16** (it needs only SweetMali; mmcheck runs its 14 tests once and writes /var/tmp/malitest-mm.log), in the next drop.
+- 24/12 23:15: **Round 95 handed over, in place of 94** (Luca had not run it yet) = payload-metal50-750sb + **drop-air80** (/mnt/project-files/giro95/drop-air80.zip,
+  sha256 f4992d8e, 29 files): drop-air79 with PanVK 3q (drop-metal run 51676086591, panvk-linux 51675278143, the other runs as before) + usr/local/bin/mmtest and mmcheck,
+  put in by hand, and three lines at the end of root.cmd. To read, besides round 94's: malitest-mm.log, "MMCHECK: X of 14 ok". Also offered: payload-ios27-prova.bin
+  (iOS 27's kernel of run 51657762669, writes nothing, a photo of where it stops). mali-metal's host checks run again with the corrected Mesa: all pass.
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
 - 11:15: **CPU time of a frame** (round 80, 1980 samples of the two threads that make it): QuartzCore half; ours 44 %, of which
