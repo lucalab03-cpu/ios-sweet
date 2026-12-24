@@ -4,7 +4,7 @@ usage: patch-panvk.py MESA_DIR SHIM_DIR      (SHIM_DIR = tools/panvk-ios/sweet-d
 
 Everything is under the `sweet-ios` option (-DSWEET_IOS), so the same tree also builds the native tools
 (mesa_clc, vtn_bindgen2, panfrost_compile) unchanged. Every anchor is asserted: a Mesa that differs stops here."""
-import os, re, shutil, sys
+import os, re, shutil, subprocess, sys
 
 mesa, shim = sys.argv[1], sys.argv[2]
 
@@ -1281,6 +1281,11 @@ sub_once('src/vulkan/vulkan.sym',
 """		vk_icdNegotiateLoaderICDInterfaceVersion;
 		sweet_panvk_*;
 """)
+
+# 3q. The Bifrost compiler: three cases it packs wrongly (atomics, 16-bit pairs), found with iOS 27's image kernels. The
+#     same file is in tools/ios27/metal/scion-v7.patch.
+subprocess.run(['patch', '-s', '-p1', '--fuzz=0', '-d', mesa, '-i',
+                os.path.join(os.path.dirname(os.path.abspath(__file__)), 'bifrost-atomics-and-swizzles.patch')], check=True)
 
 # 4. iOS has no Vulkan loader: the driver itself exports vkGetInstanceProcAddr (the metal2vulkan bridge opens
 #    the driver as its loader, as ios-flame does with Turnip).
