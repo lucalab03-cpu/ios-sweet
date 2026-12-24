@@ -1276,10 +1276,10 @@ index 0000000..6bb5c49
 +#endif /* ARM64_BOARD_CONFIG_SWEET */
 diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
 new file mode 100644
-index 0000000..b9d47af
+index 0000000..b3c7efd
 --- /dev/null
 +++ b/bsd/dev/sweet_mali.c
-@@ -0,0 +1,4436 @@
+@@ -0,0 +1,4563 @@
 +/*
 + * Moto G05 (MT6768 "lamu") Mali-G52 MC2 bring-up from XNU, steps 1 to 6.
 + *
@@ -2871,6 +2871,16 @@ index 0000000..b9d47af
 +static uint64_t queue_timeout;              /* JOB_TIMEOUT_MS in mach_absolute_time units */
 +static uint32_t queue_spin_us = 2000;       /* sweetmalispin (0142) */
 +/*
++ * ios-sweet 0226 (2026-12-24): a chain that touches an address with nothing behind it does not end: the MMU says so (MMU_INT_RAWSTAT
++ * bit 0, bit 16 for a bus error) and stalls the address space every chain uses, and the picture stood still for the 2 s after which a
++ * chain counts as hung (24/12, fetch971: a draw of no indices). Nothing here maps a page on such a fault, so nothing can go on: once the
++ * fault has stood this long without a slot saying "failed", the chains are ended and the GPU is reset, as after the 2 s.
++ * Boot-arg sweetmalifault (us; 0: only the 2 s, as before).
++ */
++static uint32_t queue_fault_us = 3000;
++static uint64_t queue_fault_seen;           /* when the fault that stands now was first seen */
++static uint32_t queue_faults;               /* ended this way; the first 100 are told */
++/*
 + * Patch 0219: less time between two chains. A frame of the window server is up to ~40 chains, each waiting for the one before,
 + * two thirds of them shorter than 40 us (drawn into 64x64, 128x64, or only the tiler's). Round 84 (log-area85):
 + *  - 15.6 us from the end of a chain, once seen, to the start of the next ("ready 37 ms" in a second with 2364 chains). Most of
@@ -3364,8 +3374,16 @@ index 0000000..b9d47af
 +{
 +	uint32_t raw = rd(mali, JOB_INT_RAWSTAT);
 +	uint64_t now = mach_absolute_time();
-+	bool busy = false;
++	bool busy = false, faulted = false;
 +
++	if (queue_fault_us != 0 && (rd(mali, MMU_INT_RAWSTAT) & ((1u << 16) | 1u)) != 0) {      /* 0226 */
++		if (queue_fault_seen == 0) {
++			queue_fault_seen = now;
++		}
++		faulted = abs_to_us(now - queue_fault_seen) >= queue_fault_us;
++	} else {
++		queue_fault_seen = 0;
++	}
 +	for (uint32_t s = 0; s < 2; s++) {
 +		struct queue_slot *q = &slots[s];
 +		uint32_t done = 1u << s, failed = 1u << (s + 16);
@@ -3396,11 +3414,15 @@ index 0000000..b9d47af
 +		} else if (raw & done) {
 +			wr(mali, JOB_INT_CLEAR, done);
 +			finish_job(s, 0, now);
-+		} else if (now - q->jobs[q->head].started > queue_timeout) {
-+			/* a chain that has not ended in 2 s hangs */
-+			printf("SWEET MALI: chain %#llx on slot %u did not end in %u ms (status %#x)\n", q->jobs[q->head].chain, s,
-+			    JOB_TIMEOUT_MS, rd(mali, q->js + JS_STATUS));
-+			{
++		} else if (faulted || now - q->jobs[q->head].started > queue_timeout) {
++			/* a chain that has not ended in 2 s hangs; 0226: at once when the MMU says why */
++			if (faulted) {
++				queue_faults++;
++			}
++			if (!faulted || queue_faults <= 100) {
++				printf("SWEET MALI: chain %#llx on slot %u did not end in %llu us (status %#x)%s\n", q->jobs[q->head].chain, s,
++				    abs_to_us(now - q->jobs[q->head].started), rd(mali, q->js + JS_STATUS),
++				    faulted ? ": it stands on an MMU fault (0226)" : "");
 +				/*
 +				 * Patch 0182: before the reset loses it. MMU_INT_RAWSTAT bit 0: AS0 page fault, bit 16: AS0 bus
 +				 * error; AS0 FAULTSTATUS bits 0-7 the exception (0xc0-0xc7 translation fault at level 0-7 & 3, 0xc8
@@ -3432,7 +3454,8 @@ index 0000000..b9d47af
 +					finish_job(o, 0xff, now);       /* the reset ends whatever runs */
 +				}
 +			}
-+			queue_reset("a chain hung");
++			queue_reset(faulted ? "an MMU fault, no chain ended" : "a chain hung");
++			queue_fault_seen = 0;
 +			return false;
 +		} else {
 +			busy = true;
@@ -3692,6 +3715,7 @@ index 0000000..b9d47af
 +
 +	(void)PE_parse_boot_argn("sweetmaliasync", &on, sizeof(on));
 +	(void)PE_parse_boot_argn("sweetmalispin", &queue_spin_us, sizeof(queue_spin_us));
++	(void)PE_parse_boot_argn("sweetmalifault", &queue_fault_us, sizeof(queue_fault_us));
 +	(void)PE_parse_boot_argn("sweetmalitight", &queue_tight, sizeof(queue_tight));
 +	nanoseconds_to_absolutetime((uint64_t)JOB_TIMEOUT_MS * NSEC_PER_MSEC, &queue_timeout);
 +	slots[0].js = JS0;
@@ -4193,6 +4217,104 @@ index 0000000..b9d47af
 +	return now;
 +}
 +
++/*
++ * ios-sweet 0226 (2026-12-24): Android's 823 MHz made here when Android left the GPU lower. On 24/12 (fetch972) the jump came with the
++ * GPU on OPP 24: MFGPLL CON1 0x3170000 (299 MHz, /8), VGPU 612.5 mV; 0136 put the GPU on syspll_d3 and 0195 refused to go on, so the
++ * whole boot ran at 364 MHz instead of 900, and Luca saw it. start-ios.sh asks Android for the first OPP, but Android's limits
++ * (/proc/gpufreqv2/limit_table) can say no. This is what its own driver does for that change (MediaTek's gpufreq_mt6768.c): the voltages
++ * first, the GPU on the other clock because the post divider changes, CON1 = PCW change | /4 | PCW, 20 us, back. The values are the ones
++ * this phone's Android has at 823 MHz (every boot since fetch51): CON1 0x1fa762 at /4, VGPU step 38 (737.5 mV), VSRAM_GPU step 56 (850 mV).
++ * CON1 is read back before the GPU goes there, and the clock is counted after; anything else, and the GPU stays on syspll_d3 as before.
++ * True: the GPU is on MFGPLL at 823 MHz, and 0195's raise goes on from there. Boot-arg sweetgpulow=0: off.
++ */
++#define MFGPLL_823_CON1         0x021fa762u     /* /4, PCW 0x1fa762: 822.9 MHz */
++#define MFGPLL_CON1_KEPT        (~((7u << 24) | 0x3fffffu | (1u << 31)))
++
++static bool
++gpu_from_low_opp(vm_offset_t apmixed, uint32_t con0, uint32_t con1, uint32_t elr, uint32_t vcon, uint32_t *gp, uint32_t *sp)
++{
++	uint32_t on = 1, v = 0, g = *gp, s = *sp, was = mfgpll_mhz(con1), gt = lamu_gpu_step(823), rb;
++	unsigned parked, now;
++
++	(void)PE_parse_boot_argn("sweetgpulow", &on, sizeof(on));
++	if (on == 0) {
++		return false;
++	}
++	if (!(con0 & 1u) || was < 200 || was >= 780 || (elr & 0x7fu) != g || g < 8 || g > gt || s < g + GPU_SRAM_DIFF_MIN ||
++	    s > g + GPU_SRAM_DIFF_MAX || s > GPU_SRAM_STEP_MAX) {
++		printf("SWEET GPUCLK: not an OPP of Android's below 823 MHz with sane steps: not raised (0226)\n");
++		return false;
++	}
++	/* VSRAM to its floor when it is under it, never more than 250 mV over VGPU; then VGPU, 16 steps at a time */
++	for (unsigned pass = 0; (g < gt || s < GPU_SRAM_STEP_MIN) && pass < 8; pass++) {
++		uint32_t ns = GPU_SRAM_STEP_MIN > g + GPU_SRAM_DIFF_MAX ? g + GPU_SRAM_DIFF_MAX : GPU_SRAM_STEP_MIN;
++		uint32_t ng = g + 16u > gt ? gt : g + 16u;
++
++		if (ns > s) {
++			if (sweet_pmic_write(MT6358_VSRAM_CON3, (vcon & ~0x7fu) | ns)) {
++				break;
++			}
++			delay(1000);
++			if (sweet_pmic_read(MT6358_VSRAM_GPU_DBG0, &v) || ((v >> 8) & 0x7fu) != ns) {
++				break;
++			}
++			s = ns;
++		}
++		if (ng + GPU_SRAM_DIFF_MIN > s) {
++			ng = s - GPU_SRAM_DIFF_MIN;
++		}
++		if (ng > g) {
++			if (sweet_pmic_write(MT6358_VGPU_ELR0, (elr & ~0x7fu) | ng)) {
++				break;
++			}
++			delay(1000);
++			if (sweet_pmic_read(MT6358_VGPU_DBG0, &v) || (v & 0x7fu) != ng) {
++				break;
++			}
++			g = ng;
++		}
++	}
++	*gp = g;
++	*sp = s;
++	if (g != gt || s < GPU_SRAM_STEP_MIN) {
++		printf("SWEET GPUCLK: voltages stopped at VGPU step %u, VSRAM_GPU step %u (wanted %u, %u): not raised (0226)\n", g, s, gt,
++		    GPU_SRAM_STEP_MIN);
++		return false;
++	}
++	mfg_sel_to(MFG_SEL_SYSPLL_D3);
++	mali_wait(1);
++	parked = gpu_mhz();
++	if (parked < 300 || parked > 430) {
++		mfg_sel_syspll_d3();
++		printf("SWEET GPUCLK: syspll_d3 counted %u MHz, not 364: MFGPLL untouched (0226)\n", parked);
++		return false;
++	}
++	wr(apmixed, MFGPLL_CON1, (con1 & MFGPLL_CON1_KEPT) | MFGPLL_823_CON1);
++	delay(1);
++	wr(apmixed, MFGPLL_CON1, (con1 & MFGPLL_CON1_KEPT) | MFGPLL_823_CON1 | (1u << 31));
++	delay(30);
++	rb = rd(apmixed, MFGPLL_CON1);
++	if ((rb & ~MFGPLL_CON1_KEPT & ~(1u << 31)) != MFGPLL_823_CON1) {
++		printf("SWEET GPUCLK: CON1 %#x reads %#x after Android's 823 MHz: not taken, the GPU stays at %u MHz (0226)\n", con1, rb,
++		    parked);
++		return false;
++	}
++	mfg_sel_to(MFG_SEL_MFGPLL);
++	mali_wait(1);
++	now = gpu_mhz();
++	if (now < 780 || now > 850) {
++		mfg_sel_syspll_d3();
++		mali_wait(1);
++		gpu_clock_mhz = gpu_mhz();
++		printf("SWEET GPUCLK: %u MHz counted with CON1 %#x, not 823: syspll_d3 again, %u MHz (0226)\n", now, rb, gpu_clock_mhz);
++		return false;
++	}
++	printf("SWEET GPUCLK: Android had left the GPU at %u MHz: Android's own 823 MHz made here, %u MHz counted, CON1 %#x, VGPU step %u "
++	    "(%u mV), VSRAM_GPU step %u (%u mV) (0226)\n", was, now, rb, g, gpu_step_mv(g), s, gpu_step_mv(s));
++	gpu_clock_mhz = now;
++	return true;
++}
++
 +static void
 +gpu_clock_raise(bool kept, uint32_t clk)
 +{
@@ -4238,6 +4360,11 @@ index 0000000..b9d47af
 +		printf("SWEET GPUCLK: VGPU DBG0 step %u is not ELR0's %u: ELR0 used, as Linux does (0195)\n", g,
 +		    elr & 0x7fu);
 +		g = elr & 0x7fu;
++	}
++	if (kept && mfgpll_mhz(con1) < 780 && gpu_from_low_opp(apmixed, con0, con1, elr, vcon, &g, &s)) {       /* 0226 */
++		clk = rd(topckgen, CLK_CFG_1);
++		con1 = rd(apmixed, MFGPLL_CON1);
++		posdiv = (con1 >> 24) & 7u;
 +	}
 +	uint32_t counted_pll = mfgpll_mhz(con1);
 +	if (!kept || (clk & 3u) != MFG_SEL_MFGPLL || gpu_clock_mhz < 780 || gpu_clock_mhz > 850 || !(con0 & 1u) ||
