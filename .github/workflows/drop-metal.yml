@@ -186,7 +186,7 @@ jobs:
                 mkdir -p "$(dirname "$D/$N")" "$D/usr/local/share/sweet"
                 cp "$T/bin/mtltest3d" "$D/$N"
                 cp "$T/share/sweet/mtltest3d.metallib" "$D/usr/local/share/sweet/"
-                printf 'run /%s\n' "$N" >> "$D/var/sweet/root.cmd" ;;
+                printf 'chmod 755 /%s\nrun /%s\n' "$N" "$N" >> "$D/var/sweet/root.cmd" ;;
               *) echo "::error::air_tests: empty, metal2, all or 3d"; exit 1 ;;
             esac
             # round 60: what fills the iOS volume (tools/sweetdu, read only; /var/tmp/sweetdu.log). Round 67: no longer at
