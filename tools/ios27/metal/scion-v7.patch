@@ -25,10 +25,21 @@ index 8871b68..a6e317a 100644
  #define MM_G72_TILER_FEATURES 0x809u
  
 diff --git a/mali-metal/include/mm_driver.h b/mali-metal/include/mm_driver.h
-index eacf615..f3def40 100644
+index eacf615..2bad631 100644
 --- a/mali-metal/include/mm_driver.h
 +++ b/mali-metal/include/mm_driver.h
-@@ -20,7 +20,7 @@
+@@ -11,23 +11,23 @@
+ 
+ /* The driver's name: what every refusal and log line starts with */
+ #define MM_DRIVER "mali-metal"
+-#define MM_DEVICE_NAME "Mali-G72 MP18 (" MM_DRIVER ")"
++#define MM_DEVICE_NAME "Mali-G52 MC2 (" MM_DRIVER ")"
+ #define MM_DEVICE_VENDOR "ARM"
+-#define MM_GPU_CORES 18 /* MP18 */
++#define MM_GPU_CORES 2 /* MC2 */
+ 
+ #define MM_MAX_BUFFER_LENGTH (256ull << 20) /* what one GPU address range below 4 GB gives a buffer here */
+ #define MM_LINEAR_ALIGN 64 /* a texture's base and rows over a buffer or a surface: what the driver's own use */
  #define MM_IMAGES_IN_ROWS 1 /* every image is rows of texels: Mesa's linear layout (an AFBC one the CPU never reads) */
  #define MM_MAX_TEXTURE_SIDE 16384
  #define MM_THREADS_PER_GROUP 256 /* compute: Bifrost runs 256 threads a workgroup at any register count */
@@ -37,6 +48,15 @@ index eacf615..f3def40 100644
  #define MM_THREADGROUP_MEMORY 32768 /* Bifrost's shared memory, as PanVK's maxComputeSharedMemorySize */
  
  /* setTriangleFillMode: lines; without it, why not */
+ #define MM_FILL_LINES 0
+-#define MM_NO_FILL_LINES "Bifrost v6 has no wireframe polygon fill mode"
++#define MM_NO_FILL_LINES "Bifrost v7 has no wireframe polygon fill mode"
+ /* Why a format is no colour attachment, where the format's own entry does not say */
+-#define MM_NOT_A_TARGET "not a colour render target on Bifrost v6"
++#define MM_NOT_A_TARGET "not a colour render target on Bifrost v7"
+ 
+ /* A colour attachment's blending, as mali-metal/tables translates Metal's (fixed function only; set: false is blending
+  * off with every channel written). */
 diff --git a/mali-metal/src/encoder.c b/mali-metal/src/encoder.c
 index 5b494b7..a9229ca 100644
 --- a/mali-metal/src/encoder.c
@@ -477,3 +497,125 @@ index 0a4d4d3..bcee1df 100755
          args = shlex.split(e["command"])
          break
  else:
+diff --git a/tools/ios27/mesa-ios/bifrost-atomics-and-swizzles.patch b/tools/ios27/mesa-ios/bifrost-atomics-and-swizzles.patch
+new file mode 100644
+index 0000000..696b2ef
+--- /dev/null
++++ b/tools/ios27/mesa-ios/bifrost-atomics-and-swizzles.patch
+@@ -0,0 +1,103 @@
++Bifrost: three cases the compiler packed wrongly (sweet, 24 December 2026)
++
++Found with the compute kernels of iOS 27's MPSImage and CMImaging on v7. With assertions the compiler stops; without them
++(a release build) the program that comes out is wrong.
++
++1. SEG_ADD.i64, an atomic's address in threadgroup memory, has one destination and becomes *SEG_ADD and +SEG_ADD, which
++   write two registers. The scheduler counted one, so the pair could be the last tuple of a clause, which can write one.
++2. ATOM_RETURN's value is a staging source, which costs no register port. But it becomes *ATOM_C and +ATOM_CX, and
++   *ATOM_C reads the value through a port. Uncounted, a tuple that reads three followed one that writes two.
++3. +IADD.v2s16, .v2u16 and ISUB's take .h10 on the first source or a replicated/widened half on the second one, not both.
++
++--- a/src/panfrost/compiler/bifrost/bifrost/bi_schedule.c
+++++ b/src/panfrost/compiler/bifrost/bifrost/bi_schedule.c
++@@ -919,8 +919,12 @@
++    if (!(src.type == BI_INDEX_NORMAL || src.type == BI_INDEX_REGISTER))
++       return false;
++ 
++-   /* Staging register reads bypass the usual register file mechanism */
++-   if (bi_is_staging_src(instr, src_idx))
+++   /* Staging register reads bypass the usual register file mechanism. But the
+++    * pseudo atomics become *ATOM_C and +ATOM_CX (bi_lower_atom_c), and *ATOM_C
+++    * reads the value, their staging source, from the register file too. */
+++   if (bi_is_staging_src(instr, src_idx) &&
+++       instr->op != BI_OPCODE_ATOM_RETURN_I32 &&
+++       instr->op != BI_OPCODE_ATOM_RETURN_I64)
++       return false;
++ 
++    /* If a source is already read in the tuple, it is already counted */
++@@ -1029,6 +1033,18 @@
++ 
++    unsigned count = 0;
++ 
+++   /* +SEG_ADD.i64 becomes *SEG_ADD and +SEG_ADD (bi_lower_seg_add): one
+++    * destination here, two registers written. The last tuple of a clause can
+++    * write only one. */
+++   if (instr->op == BI_OPCODE_SEG_ADD_I64) {
+++      for (unsigned w = 0; w < 2; ++w) {
+++         if (live_after_temp & BITFIELD64_BIT(instr->dest[0].value + w))
+++            count++;
+++      }
+++
+++      return count;
+++   }
+++
++    bi_foreach_dest(instr, d) {
++       if (d == 0 && bi_get_opcode_props(instr)->sr_write)
++          continue;
++--- a/src/panfrost/compiler/bifrost/bi_lower_swizzle.c
+++++ b/src/panfrost/compiler/bifrost/bi_lower_swizzle.c
++@@ -158,6 +158,44 @@
++    ins->src[src].swizzle = BI_SWIZZLE_H01;
++ }
++ 
+++/* +IADD.v2s16 and its family take .h10 on the first source, and a replicated or
+++ * widened half on the second one, but not both at once (three encodings in
+++ * ISA.xml); each source alone passes bi_op_supports_swizzle. */
+++static void
+++lower_iadd_v2_swizzles(bi_context *ctx, bi_instr *ins)
+++{
+++   switch (ins->op) {
+++   case BI_OPCODE_IADD_V2S16:
+++   case BI_OPCODE_IADD_V2U16:
+++   case BI_OPCODE_ISUB_V2S16:
+++   case BI_OPCODE_ISUB_V2U16:
+++      break;
+++   default:
+++      return;
+++   }
+++
+++   if (ctx->arch >= 9 || ins->src[0].swizzle != BI_SWIZZLE_H10 ||
+++       ins->src[1].swizzle == BI_SWIZZLE_H01 ||
+++       ins->src[1].swizzle == BI_SWIZZLE_H10)
+++      return;
+++
+++   if (ins->src[1].type == BI_INDEX_CONSTANT &&
+++       (ins->src[1].swizzle == BI_SWIZZLE_H00 ||
+++        ins->src[1].swizzle == BI_SWIZZLE_H11)) {
+++      ins->src[1].value =
+++         bi_apply_swizzle(ins->src[1].value, ins->src[1].swizzle);
+++      ins->src[1].swizzle = BI_SWIZZLE_H01;
+++      return;
+++   }
+++
+++   bi_builder b = bi_init_builder(ctx, bi_before_instr(ins));
+++   bi_index stripped = bi_replace_index(bi_null(), ins->src[0]);
+++   stripped.swizzle = BI_SWIZZLE_H10;
+++
+++   bi_replace_src(ins, 0, bi_swz_v2i16(&b, stripped));
+++   ins->src[0].swizzle = BI_SWIZZLE_H01;
+++}
+++
++ static bool
++ bi_instr_replicates(bi_instr *I, BITSET_WORD *replicates_16)
++ {
++@@ -239,6 +277,8 @@
++ 
++          lower_swizzle(ctx, ins, s);
++       }
+++
+++      lower_iadd_v2_swizzles(ctx, ins);
++    }
++ 
++    /* Now that we've lowered swizzles, clean up the mess */
+diff --git a/tools/ios27/metal/mk-panvk27.sh b/tools/ios27/metal/mk-panvk27.sh
+index 3d642a4..77f0a9f 100755
+--- a/tools/ios27/metal/mk-panvk27.sh
++++ b/tools/ios27/metal/mk-panvk27.sh
+@@ -13,7 +13,7 @@ SB=${SB:-$(cd "$(dirname "$0")/../../.." && pwd)}
+ # shim of that day, except for the two braces mesa26-panvk-batch-stats.patch restores in panvk_vX_cmd_query.c.
+ PATCHES="mesa26-panvk-ios mesa26-panvk-null-vs mesa26-panvk-shader-size-cap mesa26-bifrost-ra-multispill mesa26-bifrost-v6-clper-read-invocation mesa26-panvk-host-images mesa26-panvk-spare-slabs
+ 	mesa26-panvk-tiler-heap-halves mesa26-panvk-batch-stats mesa26-panvk-cpu-desc-copy mesa26-panvk-cpu-minmax mesa26-panvk-cpu-direct
+-	mesa26-panvk-compile-budget mesa26-panvk-fp16-knob mesa26-panvk-cache-id mesa26-panvk-alloc-fail mesa26-bifrost-loop-blocks mesa26-bifrost-ra-livelist"
++	mesa26-panvk-compile-budget mesa26-panvk-fp16-knob mesa26-panvk-cache-id mesa26-panvk-alloc-fail mesa26-bifrost-loop-blocks mesa26-bifrost-ra-livelist bifrost-atomics-and-swizzles"
+ # mesa26-bifrost-ra-livelist (17 December, on: a compile-time fix, the same binaries): the register allocator's interference
+ # pass walked every node of the shader for every value an instruction writes, to find the live ones. QuartzCore's Liquid Glass
+ # fragment shaders (Control Centre, the switcher) are ~40k nodes and ~40k writes: 1.6e9 steps, about 1.2 s of a 1.8 s compile on

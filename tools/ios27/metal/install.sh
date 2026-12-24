@@ -34,6 +34,7 @@ MM_MSAA=1
 MM_DEPTH=1
 MM_VISIBLE=1
 MM_AFBC=0
+MM_WATCHDOG_S=30
 ENV
 chmod 644 "$L"/mtl2-*
 : > "$L/mtl2.log"

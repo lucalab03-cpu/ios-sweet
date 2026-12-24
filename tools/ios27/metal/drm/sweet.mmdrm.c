@@ -130,6 +130,31 @@ nothing_add(void *address, uint64_t size)
 	return handle;
 }
 
+/*
+ * With the lock held: what the GPU writes when a chain is through, "done" in every job's header (the driver looks for
+ * it). Mali's job header up to v9: exception status, first incomplete task, fault pointer, type and index, dependencies,
+ * and at byte 24 the next job's GPU address.
+ */
+static void
+nothing_done(uint64_t job)
+{
+	for (unsigned n = 0; job != 0 && n < 100000; n++) {
+		uint32_t handle = 1;
+		uint8_t *header;
+
+		while (handle <= nothing_buffers && (maps[handle].gpu == 0 || job < maps[handle].gpu ||
+		    job + 32 > maps[handle].gpu + maps[handle].size)) {
+			handle++;
+		}
+		if (handle > nothing_buffers || maps[handle].address == NULL) {
+			return;
+		}
+		header = (uint8_t *)maps[handle].address + (job - maps[handle].gpu);
+		*(uint32_t *)header = 1;        /* DONE */
+		memcpy(&job, header + 24, sizeof(job));
+	}
+}
+
 static int
 nothing_call(unsigned number, void *data)
 {
@@ -193,6 +218,8 @@ nothing_call(unsigned number, void *data)
 		((struct drm_syncobj_create *)data)->handle = atomic_fetch_add(&nothing_syncobjs, 1) + 1;
 		break;
 	case NR_SUBMIT:
+		nothing_done(((struct drm_panfrost_submit *)data)->jc);
+		break;
 	case NR_SYNCOBJ_DESTROY:
 	case NR_SYNCOBJ_WAIT:
 		break;

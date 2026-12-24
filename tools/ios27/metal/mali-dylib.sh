@@ -1,5 +1,5 @@
 #!/bin/sh
-# libmali_metal.dylib for iOS 27 on the G05, made on Linux: mali-metal and native-metal of Scion-Project/scion-kernel (with
+# libmali_metal.dylib for iOS 27 on the G05, and its test program mmtest (run by mmcheck), made on Linux: mali-metal and native-metal of Scion-Project/scion-kernel (with
 # scion-v7.patch: Bifrost v7), their AIR front end and Mesa's Panfrost, over SweetMali (drm/). What tools/ios27/metal2/mk-mmtest.sh
 # (TARGETS=dylib) does there on a Mac for the Galaxy S9.
 #
@@ -70,4 +70,15 @@ printf '_mmd_abi\n_mmd_abi_count\n_mm_set_refusal_hook\n_mm_set_log_hook\n_mm_te
 	-Wl,-exported_symbols_list,"$O/exports" -Wl,-dead_strip -Wl,-fixup_chains -Wl,-adhoc_codesign -F"$O/frameworks" -framework IOKit -framework CoreFoundation -lz
 cp "$OUT/libmali_metal.unstripped.dylib" "$OUT/libmali_metal.dylib"
 llvm-strip-18 -x "$OUT/libmali_metal.dylib"
-ls -l "$OUT/libmali_metal.dylib"
+
+# mmtest: the driver's own pictures and sums against the processor's, a program of its own that needs neither Metal nor
+# iOS 27 (it also runs under iOS 16 on this kernel's SweetMali)
+for f in mmtest depth; do
+	# shellcheck disable=SC2086
+	"$SDK/cc" $FLAGS $MESA -c "$MM/mmtest/$f.c" -o "$O/test-$f.ob"
+done
+"$SDK/c++" -o "$OUT/mmtest" "$O"/*.ob "$O"/*.o $LIBS -Wl,-dead_strip -Wl,-adhoc_codesign -F"$O/frameworks" \
+	-framework IOKit -framework CoreFoundation -lz
+"$SDK/cc" -O2 -Wall -Werror -D_DARWIN_C_SOURCE "$HERE/mmcheck.c" -o "$OUT/mmcheck" -Wl,-adhoc_codesign
+llvm-strip-18 -x "$OUT/mmtest" "$OUT/mmcheck"
+ls -l "$OUT/libmali_metal.dylib" "$OUT/mmtest" "$OUT/mmcheck"
