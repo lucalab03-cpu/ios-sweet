@@ -56,6 +56,10 @@ on:
         description: "round 83: labels (comma-separated) of the user's jobs (domain user/501) to turn off: launchd's disabled.501.plist, only if the phone has none"
         required: false
         default: ''
+      test3d_run:
+        description: "with air_tests=3d: the mtltest3d run to take the test from, when the metal2 run has none (empty = the metal2 run's)"
+        required: false
+        default: ''
       sbar_run:
         description: "sbar run whose drop holds sweetsbar.dylib (air58: SpringBoard's frame rate requests; empty = none; the phone's sbar.args stays)"
         required: false
@@ -89,6 +93,13 @@ jobs:
           run-id: ${{ inputs.air_run }}
           github-token: ${{ github.token }}
           path: art/air
+      - uses: actions/download-artifact@v4
+        if: inputs.test3d_run != ''
+        with:
+          pattern: mtltest3d-*
+          run-id: ${{ inputs.test3d_run }}
+          github-token: ${{ github.token }}
+          path: art/3d
       - uses: actions/download-artifact@v4
         if: inputs.sbar_run != ''
         with:
@@ -165,11 +176,17 @@ jobs:
               '') echo "air_tests: none" ;;
               metal2) printf 'run /usr/local/bin/mtltest\n' >> "$D/var/sweet/root.cmd" ;;
               all) printf 'run /usr/local/bin/mtltest\nrun /usr/local/bin/mtltest-air\nrun /usr/local/bin/mtltest-airqc\n' >> "$D/var/sweet/root.cmd" ;;
-              3d)   # round 90: tools/metal2/mtltest3d.m, from the metal2 run; it runs once for each build of it
-                mkdir -p "$D/usr/local/bin" "$D/usr/local/share/sweet"
-                cp art/metal2/usr/local/bin/mtltest3d "$D/usr/local/bin/"
-                cp art/metal2/usr/local/share/sweet/mtltest3d.metallib "$D/usr/local/share/sweet/"
-                printf 'run /usr/local/bin/mtltest3d\n' >> "$D/var/sweet/root.cmd" ;;
+              3d)   # round 90: tools/metal2/mtltest3d.m, from the metal2 run or from its own; it runs once for each build of it
+                T=art/metal2/usr/local N=usr/local/bin/mtltest3d
+                if [ -d art/3d ]; then
+                  # by the name "mtltest" the phone's metal.allow has it already: drivers older than the test do not know it by its own
+                  T=$(find art/3d -path '*/bin/mtltest3d' | sort | head -1) N=usr/local/bin/3d/mtltest
+                  T=${T%/bin/mtltest3d}
+                fi
+                mkdir -p "$(dirname "$D/$N")" "$D/usr/local/share/sweet"
+                cp "$T/bin/mtltest3d" "$D/$N"
+                cp "$T/share/sweet/mtltest3d.metallib" "$D/usr/local/share/sweet/"
+                printf 'run /%s\n' "$N" >> "$D/var/sweet/root.cmd" ;;
               *) echo "::error::air_tests: empty, metal2, all or 3d"; exit 1 ;;
             esac
             # round 60: what fills the iOS volume (tools/sweetdu, read only; /var/tmp/sweetdu.log). Round 67: no longer at
