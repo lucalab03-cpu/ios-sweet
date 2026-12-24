@@ -6067,6 +6067,18 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   default for every process on the Galaxy S9's iOS 27). Written for Bifrost v6 (G72); ours is v7 (G52 r1, GPU_ID 0x74021000). Built here for v7 in /tmp/ios27/mm: what differs
   between the two in PanVK and Gallium was gone through one by one (varyings' formats, forward pixel kill, RGB1 in the blend unit, AFBC's channel order, the depth load's
   mode, warps of 8). Of its 20,723 host checks (every chain through Mesa's pandecode) 23 fail, all where the test expects v6's own values. Nothing has run on a GPU yet.
+- 24/12 23:10: **iOS 27 draws through our Metal driver in QEMU** (observed; no GPU there: a made-up Mali-G52 takes every chain and draws nothing, so the screen stays black
+  by design). backboardd, SpringBoard, cameracaptured and mtl27test load SweetMTLDriver.bundle and mali-metal, compile iOS 27's shaders (Liquid Glass's too) in the process,
+  191 binaries kept in m2v-cache, and send their frames. **Nothing of it has run on a GPU yet.**
+  - What was missing: (1) IOAcceleratorES only came with the GPU: boot-arg `sweetmali=4` starts it alone (36c97e8); (2) dyld refused the arm64 plug-in in arm64e programs unless
+    a library was inserted: every program is now told `ptrauth_disabled=1`, no core here has PAC (2b350c5; Scion's 0324 is the source of the idea). Kernel run 51672705722.
+  - tools/ios27/metal: scion.sh (Scion's tree at the pinned commit + scion-v7.patch), mesa-ios.sh, mali-dylib.sh (libmali_metal.dylib, mmtest, mmcheck, all on Linux),
+    frontend-mac.sh by metal27.yml (run 51670130186), install.sh, drm/ (mali-metal's libdrm over SweetMali). Host checks: all 20,732 pass with v7's values.
+  - The driver's watchdog (5 s without progress ends the process with status 70) went off three times while QEMU's four cores were full: MM_WATCHDOG_S=30 in mtl2-env.
+  - Coverage by mm-pipelines (host, assertions on): QuartzCore 249/249 functions, RenderBox 109/109; MPSImage's kernels 1727 of 1836, CMImaging's 107 of 209 (46 of the refused are
+    tile shaders nobody asks for here). **Three bugs of Mesa's Bifrost compiler** came out of it, in 26.2.6 and 26.2.7: 67 kernels stopped on an assertion, in a release build they
+    are wrong code. tools/panvk-ios/bifrost-atomics-and-swizzles.patch says which; it is in PanVK too (3q, ea776e9, panvk-linux run 51675278143).
+  - Next: mmtest on the phone's GPU **under iOS 16** (it needs only SweetMali; mmcheck runs its 14 tests once and writes /var/tmp/malitest-mm.log), in the next drop.
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
 - 11:15: **CPU time of a frame** (round 80, 1980 samples of the two threads that make it): QuartzCore half; ours 44 %, of which
