@@ -3,6 +3,7 @@ name: panvk-ios
 # Two builds from one patched tree: the native compile tools for this Mac (mesa_clc, vtn_bindgen2,
 # panfrost_compile need LLVM), then the driver for iOS, which uses them as "system" tools and needs no LLVM.
 # Errors are also printed as annotations, so they show on the run's summary page.
+# Only when asked for: GitHub's Macs left the runs in the queue, and panvk-linux.yml builds the same library on every push (2026-12-24).
 on:
   workflow_dispatch:
     inputs:
@@ -10,10 +11,6 @@ on:
         description: runner label (macos-15-intel when the arm64 Macs are queued)
         required: false
         default: macos-15
-  push:
-    paths:
-      - 'tools/panvk-ios/**'
-      - '.github/workflows/panvk-ios.yml'
 jobs:
   build:
     runs-on: ${{ inputs.runner || 'macos-15' }}

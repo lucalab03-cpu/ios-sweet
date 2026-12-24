@@ -413,6 +413,221 @@ sub_once('src/panfrost/vulkan/panvk_image.c',
 #endif
 """)
 
+# 3m. (2026-12-24) A draw's descriptors are put in the Bifrost tables by the CPU as it is recorded, where PanVK runs a
+#     compute job for each stage of each draw (desc_copy): up to two more jobs a draw, which its vertex job waits
+#     for. The CPU has the descriptors anyway: a push set's lie in the command buffer's own memory, and a set that is
+#     not UPDATE_AFTER_BIND may not change once it is bound. The compute job stays for shaders with storage images
+#     (their table is made otherwise), for UPDATE_AFTER_BIND sets (read as the GPU runs) and for more than 48
+#     descriptors. SWEET_GPU_DESC=1: PanVK's own way. SWEET_BENCH: the same on a computer, for trying it there.
+sub_once('src/panfrost/vulkan/panvk_shader.h',
+"""      struct panvk_priv_mem map;
+      uint32_t count[PANVK_BIFROST_DESC_TABLE_COUNT];
+   } others;
+""",
+"""      struct panvk_priv_mem map;
+      uint32_t count[PANVK_BIFROST_DESC_TABLE_COUNT];
+#if defined(SWEET_IOS) || defined(SWEET_BENCH)
+      /* map as the CPU reads it at each draw; host_count 0: it has none, or more than fit */
+      uint32_t host_count;
+      uint32_t host[48];
+#endif
+   } others;
+""")
+sub_once('src/panfrost/vulkan/panvk_cmd_desc_state.h',
+"""   uint64_t img_attrib_table;
+   uint64_t dyn_ssbos;
+""",
+"""   uint64_t img_attrib_table;
+   uint64_t dyn_ssbos;
+#if defined(SWEET_IOS) || defined(SWEET_BENCH)
+   bool filled; /* the tables hold their descriptors already */
+#endif
+""")
+sub_once('src/panfrost/vulkan/panvk_vX_nir_lower_descriptors.c',
+"""   desc_info->used_set_mask = lower_info->used_set_mask;
+}
+""",
+"""#if PAN_ARCH < 9 && (defined(SWEET_IOS) || defined(SWEET_BENCH))
+   desc_info->others.host_count = copy_count <= ARRAY_SIZE(desc_info->others.host) ? copy_count : 0;
+   if (desc_info->others.host_count)
+      memcpy(desc_info->others.host, lower_info->others[0].map, copy_count * sizeof(uint32_t));
+#endif
+   desc_info->used_set_mask = lower_info->used_set_mask;
+}
+""")
+sub_once('src/panfrost/vulkan/panvk_vX_shader.c',
+"""         blob_copy_bytes(blob, copy_table, others_count * sizeof(*copy_table));
+      }
+   }
+""",
+"""         blob_copy_bytes(blob, copy_table, others_count * sizeof(*copy_table));
+#if defined(SWEET_IOS) || defined(SWEET_BENCH)
+         if (others_count <= ARRAY_SIZE(shader->desc_info.others.host)) {
+            shader->desc_info.others.host_count = others_count;
+            memcpy(shader->desc_info.others.host, copy_table, others_count * sizeof(*copy_table));
+         }
+#endif
+      }
+   }
+""")
+sub_once('src/panfrost/vulkan/panvk_vX_cmd_desc_state.c',
+"""VkResult
+panvk_per_arch(cmd_prepare_shader_desc_tables)(
+""",
+"""#if defined(SWEET_IOS) || defined(SWEET_BENCH)
+/* What bifrost/panvk_vX_meta_desc_copy.c's shader does, on the CPU; false: that shader has to. */
+static bool
+fill_tables(const struct panvk_descriptor_state *desc_state, const struct panvk_shader_desc_info *desc_info,
+            uint8_t *const tables[PANVK_BIFROST_DESC_TABLE_COUNT])
+{
+   static int gpu = -1;
+   if (gpu < 0)
+      gpu = getenv("SWEET_GPU_DESC") != NULL;
+   if (gpu || !desc_info->others.host_count || desc_info->others.count[PANVK_BIFROST_DESC_TABLE_IMG])
+      return false;
+
+   const uint8_t *sets[16] = {0};
+   uint32_t counts[16] = {0};
+   for (uint32_t i = 0; i < desc_info->others.host_count; i++) {
+      const uint32_t s = COPY_DESC_HANDLE_EXTRACT_TABLE(desc_info->others.host[i]);
+      if (sets[s])
+         continue;
+      const struct panvk_descriptor_set *set = s < MAX_SETS ? desc_state->sets[s] : NULL;
+      if (!set || !set->descs.host ||
+          (set != desc_state->push_sets[s] &&
+           (!set->layout ||
+            (set->layout->flags & VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT))))
+         return false;
+      sets[s] = set->descs.host;
+      counts[s] = set->desc_count;
+   }
+
+   const uint32_t *handle = desc_info->others.host;
+   for (uint32_t t = 0; t < PANVK_BIFROST_DESC_TABLE_COUNT; t++) {
+      const size_t size = t == PANVK_BIFROST_DESC_TABLE_UBO ? 8 : PANVK_DESCRIPTOR_SIZE;
+      for (uint32_t i = 0; i < desc_info->others.count[t]; i++, handle++) {
+         const uint32_t s = COPY_DESC_HANDLE_EXTRACT_TABLE(*handle);
+         const uint32_t from = COPY_DESC_HANDLE_EXTRACT_INDEX(*handle);
+         if (from < counts[s])
+            memcpy(tables[t] + i * size, sets[s] + (size_t)from * PANVK_DESCRIPTOR_SIZE, size);
+         else
+            memset(tables[t] + i * size, 0, size);
+      }
+   }
+   return true;
+}
+#endif
+
+VkResult
+panvk_per_arch(cmd_prepare_shader_desc_tables)(
+""")
+sub_once('src/panfrost/vulkan/panvk_vX_cmd_desc_state.c',
+"""   struct panvk_shader_desc_state *shader_desc_state)
+{
+   for (uint32_t i = 0; i < ARRAY_SIZE(desc_info->others.count); i++) {
+""",
+"""   struct panvk_shader_desc_state *shader_desc_state)
+{
+#if defined(SWEET_IOS) || defined(SWEET_BENCH)
+   uint8_t *cpu_tables[PANVK_BIFROST_DESC_TABLE_COUNT] = {0};
+#endif
+   for (uint32_t i = 0; i < ARRAY_SIZE(desc_info->others.count); i++) {
+""")
+sub_once('src/panfrost/vulkan/panvk_vX_cmd_desc_state.c',
+"""      shader_desc_state->tables[i] = ptr.gpu;
+
+""",
+"""      shader_desc_state->tables[i] = ptr.gpu;
+#if defined(SWEET_IOS) || defined(SWEET_BENCH)
+      cpu_tables[i] = ptr.cpu;
+#endif
+
+""")
+sub_once('src/panfrost/vulkan/panvk_vX_cmd_desc_state.c',
+"""   uint32_t tex_count =
+      desc_info->others.count[PANVK_BIFROST_DESC_TABLE_TEXTURE];
+""",
+"""#if defined(SWEET_IOS) || defined(SWEET_BENCH)
+   shader_desc_state->filled = fill_tables(desc_state, desc_info, cpu_tables);
+#endif
+
+   uint32_t tex_count =
+      desc_info->others.count[PANVK_BIFROST_DESC_TABLE_TEXTURE];
+""")
+sub_once('src/panfrost/vulkan/bifrost/panvk_vX_meta_desc_copy.c',
+"""   uint64_t copy_table = panvk_priv_mem_dev_addr(desc_info->others.map);
+   if (!copy_table)
+      return VK_SUCCESS;
+""",
+"""   uint64_t copy_table = panvk_priv_mem_dev_addr(desc_info->others.map);
+   if (!copy_table)
+      return VK_SUCCESS;
+#if defined(SWEET_IOS) || defined(SWEET_BENCH)
+   if (shader_desc_state->filled)
+      return VK_SUCCESS;
+#endif
+""")
+
+# 3n. (2026-12-24) Descriptors updated after they are bound, and arrays only partly filled, on Bifrost v7:
+#     metal2vulkan puts every live texture and sampler in such arrays for argument buffers (mtltest3d, 24/12: "an
+#     argument buffer"). PanVK's own comment has it: "In theory, update-after-bind is supported on bifrost, but the
+#     descriptor limits would be too low for the descriptorIndexing feature" (which stays off). The compute job above
+#     reads the sets as the GPU runs, and copies an element nobody reads as it lies. The limits are PanVK's own per
+#     stage. SWEET_NO_UAB=1 takes it back.
+s = rd('src/panfrost/vulkan/panvk_vX_physical_device.c')
+uab = "(PAN_ARCH >= 9 || (PAN_ARCH >= 7 && !getenv(\"SWEET_NO_UAB\")))"
+n = 0
+for name in ('descriptorBindingSampledImageUpdateAfterBind', 'descriptorBindingStorageImageUpdateAfterBind',
+             'descriptorBindingStorageBufferUpdateAfterBind', 'descriptorBindingUniformTexelBufferUpdateAfterBind',
+             'descriptorBindingStorageTexelBufferUpdateAfterBind', 'descriptorBindingUpdateUnusedWhilePending',
+             'descriptorBindingPartiallyBound'):
+    old = "      .%s = PAN_ARCH >= 9,\n" % name
+    if s.count(old) != 1:
+        sys.exit("patch-panvk: %s anchor" % name)
+    s = s.replace(old, "      .%s = SWEET_UAB,\n" % name)
+for name in ('Samplers', 'UniformBuffers', 'StorageBuffers', 'SampledImages', 'StorageImages', 'InputAttachments',
+             'UniformBuffersDynamic', 'StorageBuffersDynamic'):
+    for scope in ('maxPerStageDescriptor', 'maxDescriptorSet'):
+        old = "      .%sUpdateAfterBind%s =\n         PAN_ARCH >= 9 ?" % (scope, name)
+        if s.count(old) != 1:
+            if scope == 'maxPerStageDescriptor' and name.endswith('Dynamic'):
+                continue
+            sys.exit("patch-panvk: %sUpdateAfterBind%s anchor" % (scope, name))
+        s = s.replace(old, "      .%sUpdateAfterBind%s =\n         SWEET_UAB ?" % (scope, name))
+old = "      .maxPerStageUpdateAfterBindResources =\n         PAN_ARCH >= 9 ?"
+if s.count(old) != 1:
+    sys.exit("patch-panvk: maxPerStageUpdateAfterBindResources anchor")
+s = s.replace(old, "      .maxPerStageUpdateAfterBindResources =\n         SWEET_UAB ?")
+s = s.replace("maxUpdateAfterBindDescriptorsInAllPools =\n         PAN_ARCH >= 9 ?", "maxUpdateAfterBindDescriptorsInAllPools =\n         SWEET_UAB ?")
+s = s.replace("maxUpdateAfterBindDescriptorsInAllPools = PAN_ARCH >= 9 ?", "maxUpdateAfterBindDescriptorsInAllPools = SWEET_UAB ?")
+i = s.index('\nvoid\npanvk_per_arch(get_physical_device_extensions)')
+s = s[:i] + ("\n#if defined(SWEET_IOS) || defined(SWEET_BENCH)\n#define SWEET_UAB %s\n#else\n#define SWEET_UAB (PAN_ARCH >= 9)\n#endif\n" % uab) + s[i:]
+wr('src/panfrost/vulkan/panvk_vX_physical_device.c', s)
+
+# 3o. (2026-12-24) Linear images over host pages at the caller's row pitch (VK_EXT_image_drm_format_modifier, an
+#     explicit layout). CoreAnimation's surfaces have rows 128 bytes apart (750 pixels: 3072), PanVK's own linear
+#     images 64 (3008), so each app's screen was a shadow, copied in and out on every frame (metal14, 4/12; again
+#     "lays rows 3008 bytes apart" on 24/12). metal2vulkan asks for such an image, and PanVK refused it for host
+#     allocations alone. SWEET_NO_HOSTPITCH=1 takes it back.
+s = rd('src/panfrost/vulkan/panvk_physical_device.c')
+old = "      if (pImageFormatInfo->type != VK_IMAGE_TYPE_2D || pImageFormatInfo->tiling != VK_IMAGE_TILING_LINEAR)\n"
+if s.count(old) != 1:
+    sys.exit("patch-panvk: host memory tiling anchor")
+s = s.replace(old, """      const VkPhysicalDeviceImageDrmFormatModifierInfoEXT *mod =
+         vk_find_struct_const(pImageFormatInfo->pNext, PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT);
+      const bool pitched = pImageFormatInfo->tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT && mod &&
+                           mod->drmFormatModifier == DRM_FORMAT_MOD_LINEAR && !getenv("SWEET_NO_HOSTPITCH");
+      if (pImageFormatInfo->type != VK_IMAGE_TYPE_2D ||
+          (pImageFormatInfo->tiling != VK_IMAGE_TILING_LINEAR && !pitched))
+""")
+wr('src/panfrost/vulkan/panvk_physical_device.c', s)
+sub_once('src/panfrost/vulkan/panvk_image.c',
+"         : (image->vk.tiling == VK_IMAGE_TILING_LINEAR && !is_disjoint(image) &&\n",
+"""         : ((image->vk.tiling == VK_IMAGE_TILING_LINEAR ||
+             (image->vk.tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT &&
+              image->vk.drm_format_mod == DRM_FORMAT_MOD_LINEAR)) && !is_disjoint(image) &&
+""")
+
 # 4. iOS has no Vulkan loader: the driver itself exports vkGetInstanceProcAddr (the metal2vulkan bridge opens
 #    the driver as its loader, as ios-flame does with Turnip).
 s = rd('src/panfrost/vulkan/panvk_instance.c')

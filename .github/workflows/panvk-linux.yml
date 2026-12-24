@@ -1,0 +1,66 @@
+name: panvk-linux
+# libvulkan_panfrost.dylib (PanVK, Mesa 26.2.7) for iOS built on Linux (tools/panvk-ios/linux), for when GitHub has no Mac free: the build
+# of panvk-ios.yml, which since 24 December 2026 runs only when asked for. The artifacts have its names and layout, so drop-metal.yml takes
+# this run as its panvk_run. vktest and the boot list, which only a Mac's run makes, are not in it.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'tools/panvk-ios/**'
+      - 'tools/air/linux/**'
+      - '.github/workflows/panvk-linux.yml'
+permissions:
+  contents: read
+env:
+  ZIG_SHA256: 3ce0c9f16547e5d61b32e0d226926e9a2552ef4b91fccf7ab5ea1a623a77824b
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          set -e
+          sudo apt-get update -q
+          sudo apt-get install -y -q clang-18 lld-18 llvm-18 bison flex glslang-tools llvm-20-dev libclang-20-dev libclang-cpp20-dev libclc-20-dev \
+            libllvmspirvlib-20-dev spirv-tools libdrm-dev
+          python3 -m venv venv
+          venv/bin/pip install -q meson==1.9.1 ninja mako pyyaml packaging setuptools
+          pip download --no-deps -q ziglang==0.13.0 --platform manylinux2010_x86_64 --only-binary :all: -d zig
+          echo "$ZIG_SHA256  $(ls zig/*.whl)" | sha256sum -c
+          unzip -q zig/*.whl 'ziglang/lib/libc/include/any-macos-any/*' 'ziglang/lib/libc/darwin/*' 'ziglang/lib/libcxx/include/*' -d zig
+      - name: Mesa 26.2.7, ours
+        run: |
+          set -e
+          curl -sL --fail --retry 5 -o mesa.tar.xz https://archive.mesa3d.org/mesa-26.2.7.tar.xz
+          echo "04294f75d22e9f61cd1e050206bc48b3d39366e788f1803a3368e3d5a872ce18  mesa.tar.xz" | sha256sum -c
+          tar xJf mesa.tar.xz
+          python3 -I tools/panvk-ios/patch-panvk.py "$PWD/mesa-26.2.7" "$PWD/tools/panvk-ios/sweet-drm"
+          python3 -I tools/air/linux/endian.py "$PWD/mesa-26.2.7"
+      - name: Mesa's compile tools
+        run: PATH="$PWD/venv/bin:$PATH" tools/panvk-ios/linux/host-tools.sh "$PWD/mesa-26.2.7" "$PWD/ht"
+      - name: PanVK for iOS
+        run: |
+          set -e
+          PATH="$PWD/venv/bin:$PATH" tools/panvk-ios/linux/build.sh "$PWD/mesa-26.2.7" "$PWD/zig/ziglang/lib" "$PWD/ht/bin" "$PWD/lx"
+          mkdir -p drop/usr/local/lib symbols
+          cp lx/libvulkan_panfrost.dylib drop/usr/local/lib/
+          cp lx/libvulkan_panfrost.unstripped.dylib symbols/libvulkan_panfrost.dylib
+          echo "::notice::libvulkan_panfrost.dylib built on Linux, $(stat -c %s lx/libvulkan_panfrost.dylib) bytes, $(sha256sum lx/libvulkan_panfrost.dylib | cut -c1-16)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: panvk-ios
+          path: drop
+      - uses: actions/upload-artifact@v4
+        with:
+          name: panvk-ios-symbols
+          path: symbols
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: panvk-logs
+          path: |
+            ht/*.log
+            lx/*.log
+          if-no-files-found: ignore
