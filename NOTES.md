@@ -5854,6 +5854,24 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   as drop-air67 but for sweetexc. Luca, 08:47 UTC: in some earlier drops Photos opened, and crashed after two or three openings; the log
   areas agree (no crash of Photos up to 23/12 13:28 UTC): its Metal part worked then. Read: "air67 (as of air68)", "air67 10s" (refused),
   "sweetexc: MobileSlideShow ... a texture". Back: drop-air67.
+- 24/12, 10:13: **round 89's result** (payload-metal47-750sb + drop-air69; fetch92, log-area92). Luca: "foto non si apre, sgranatura sparita a
+  tratti, ogni tanto riappare, e quando non appare sembra che la home si riassesti di un pixel".
+  - One early panic at 10:05 with metal47 (photo): "SWEET EARLY 1: arm_init entered", then a data abort in current_percpu_base, far 0x228, no
+    thread yet: a second fault, whose first is not shown; before the disk is read. The next try booted. Next kernel: show the first one.
+  - Grain: all 65 frames with the smallest blur in the last 27 s were drawn at full size. What was left is the last frame of an animation, with no
+    blur asked for: CoreAnimation puts the colours on the quarter-size copy ("Tds4 ... Tcim" in one pass) and draws it back; at 345.75 s it stayed
+    for 250 ms. **air69** (tools/air/README.md) makes it sharp, keeps the narrowing blur over the home screen's last movement, and checks the
+    way back to the screen. The movement was measured in Luca's video of round 87 against the clock, the camera hole and the battery: icons
+    1.7 -> 0.7 -> 0 pixels in the first 80 ms of the smallest blur, then nothing: CoreAnimation's own copy lies where the sharp screen does
+    (within 0.1 pixels).
+  - Photos: `PXGMetalCompatibleImageByRedrawingCGImage` clamps the picture's size to `-[device limits]`, Metal's private table in
+    `_MTLDevice._limits` (field names: the ivar's type in the iOS runtime headers), whose largest 2D texture was 0: metal2's `-initLimits` left it
+    empty. `tools/metal2/sweet_limits.h` fills the zero fields with the device's own answers, by the names in the ivar's type; "limits:" lines in
+    sweetmtl2.log. sweetexc v4's picture of ours was not the cure.
+  - **mtltest3d** (tools/metal2, drop-metal `air_tests=3d`): no app can be installed on the phone yet, so what a 3D program asks of the apps'
+    driver is tried by a program of ours: 20 small pictures with known results (depth, shadows, stencil, mipmaps, ASTC, multisampling, instances,
+    indirect draws, argument buffers, ...) and a scene at the screen's size, 1,203 draws a frame. Once for each build, a minute after Metal is up;
+    /var/tmp/sweetmtl3d.log and .ppm. Known before it runs: metal2 has no argument encoder.
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
 - 11:15: **CPU time of a frame** (round 80, 1980 samples of the two threads that make it): QuartzCore half; ours 44 %, of which

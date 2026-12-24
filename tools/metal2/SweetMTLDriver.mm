@@ -129,7 +129,7 @@ static bool allowed(void)
 	if (answer >= 0)
 		return answer;
 	const char *me = getprogname();
-	if (air_listed()) {
+	if (air_listed() || !strcmp(me, "mtltest3d")) {   /* (metal.allow on the phone is older than that test) */
 		answer = 1;
 		return true;
 	}

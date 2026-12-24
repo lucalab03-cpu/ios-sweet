@@ -1,0 +1,924 @@
+/*
+ * mtltest3d: what a 3D program asks of Metal, through the apps' driver (metal2), without an app: this phone has no way to
+ * install one yet. First small pictures with known results (depth, culling, vertex descriptors, mipmaps, cube, array and
+ * volume textures, ASTC, shadow comparison, stencil, multisampling, instances, compute into vertices, blending, indirect
+ * draws, half floats, visibility counts, argument buffers), each compared pixel by pixel; then a scene at the size of the
+ * screen for 240 frames: a shadow map, 600 crates with a draw call each, a ground of 32768 triangles, 2000 sparks.
+ *
+ * Log: /var/tmp/sweetmtl3d.log, one line a test, "ok" or "WRONG", and at the end "mtltest3d: RESULT ...". The last frame,
+ * a quarter of its size: /var/tmp/sweetmtl3d.ppm. Runs from root.cmd once for each build of it, a minute after Metal is
+ * up (/var/tmp/sweetmtl3d.done holds the build it was done for).
+ */
+#import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
+#import <objc/runtime.h>
+#include <mach-o/dyld.h>
+#include <signal.h>
+#include <simd/simd.h>
+#include <spawn.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/sysctl.h>
+#include <time.h>
+#include <unistd.h>
+
+#define LIB "/usr/local/share/sweet/mtltest3d.metallib"
+#define DONE "/var/tmp/sweetmtl3d.done"
+#define BUILD __DATE__ " " __TIME__
+#define SIZE 64                                   /* the small pictures */
+
+extern char **environ;
+static FILE *out;
+static const char *volatile g_step = "start";     /* what was being done, for the crash line */
+static int g_ok, g_wrong;
+static id<MTLDevice> dev;
+static id<MTLCommandQueue> queue;
+static id<MTLLibrary> lib;
+
+static void say(NSString *fmt, ...) NS_FORMAT_FUNCTION(1, 2);
+static void say(NSString *fmt, ...)
+{
+	va_list ap;
+	va_start(ap, fmt);
+	NSString *s = [[NSString alloc] initWithFormat:fmt arguments:ap];
+	va_end(ap);
+	fprintf(out, "[%s %d] mtltest3d: %s\n", getprogname(), getpid(), s.UTF8String);
+	fflush(out);
+}
+
+static double now(void)
+{
+	struct timespec t;
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return t.tv_sec + t.tv_nsec / 1e9;
+}
+
+static void on_signal(int sig)
+{
+	fprintf(out, "[%s %d] mtltest3d: RESULT %s (signal %d) during \"%s\"; before it %d ok, %d WRONG\n", getprogname(), getpid(),
+		sig == SIGALRM ? "timeout" : "crashed", sig, g_step, g_ok, g_wrong);
+	fflush(out);
+	_exit(3);
+}
+
+static void verdict(BOOL ok, NSString *what)
+{
+	ok ? g_ok++ : g_wrong++;
+	say(@"%@ %s: %@", ok ? @"ok   " : @"WRONG", g_step, what);
+}
+
+/* ---- the small pictures ---- */
+
+typedef struct {
+	simd_float4 rect, color;
+	float z, pad[3];
+} Flat;
+
+static id<MTLTexture> texture(MTLPixelFormat format, MTLTextureUsage usage, BOOL mips, int samples)
+{
+	MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format width:SIZE height:SIZE mipmapped:mips];
+	d.usage = usage;
+	d.storageMode = samples > 1 || format == MTLPixelFormatDepth32Float || format == MTLPixelFormatDepth32Float_Stencil8
+		? MTLStorageModePrivate : MTLStorageModeShared;
+	if (samples > 1) {
+		d.textureType = MTLTextureType2DMultisample;
+		d.sampleCount = samples;
+	}
+	return [dev newTextureWithDescriptor:d];
+}
+
+static id<MTLTexture> target(void)
+{
+	return texture(MTLPixelFormatBGRA8Unorm, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead, NO, 1);
+}
+
+static MTLRenderPassDescriptor *pass_into(id<MTLTexture> color, id<MTLTexture> depth, double cleared_depth)
+{
+	MTLRenderPassDescriptor *p = [MTLRenderPassDescriptor renderPassDescriptor];
+	if (color) {
+		p.colorAttachments[0].texture = color;
+		p.colorAttachments[0].loadAction = MTLLoadActionClear;
+		p.colorAttachments[0].storeAction = MTLStoreActionStore;
+		p.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1);
+	}
+	if (depth) {
+		p.depthAttachment.texture = depth;
+		p.depthAttachment.loadAction = MTLLoadActionClear;
+		p.depthAttachment.storeAction = MTLStoreActionStore;
+		p.depthAttachment.clearDepth = cleared_depth;
+	}
+	return p;
+}
+
+static id<MTLRenderPipelineState> pipeline(NSString *vertex, NSString *fragment, MTLPixelFormat color, MTLPixelFormat depth, int samples,
+					   BOOL added, MTLVertexDescriptor *vertices)
+{
+	NSError *err = nil;
+	MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
+	d.vertexFunction = [lib newFunctionWithName:vertex];
+	d.fragmentFunction = fragment ? [lib newFunctionWithName:fragment] : nil;
+	d.colorAttachments[0].pixelFormat = color;
+	d.depthAttachmentPixelFormat = depth;
+	if (depth == MTLPixelFormatDepth32Float_Stencil8)
+		d.stencilAttachmentPixelFormat = depth;
+	d.rasterSampleCount = samples;
+	d.vertexDescriptor = vertices;
+	if (added) {
+		d.colorAttachments[0].blendingEnabled = YES;
+		d.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorOne;
+		d.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOne;
+		d.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorZero;
+		d.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOne;
+	}
+	id<MTLRenderPipelineState> ps = [dev newRenderPipelineStateWithDescriptor:d error:&err];
+	if (!ps)
+		say(@"no pipeline of %@ and %@: %@", vertex, fragment, err);
+	return ps;
+}
+
+static id<MTLRenderPipelineState> flat(NSString *fragment)
+{
+	return pipeline(@"flat_vertex", fragment, MTLPixelFormatBGRA8Unorm, MTLPixelFormatInvalid, 1, NO, nil);
+}
+
+static id<MTLDepthStencilState> depth_state(MTLCompareFunction f, BOOL write)
+{
+	MTLDepthStencilDescriptor *d = [MTLDepthStencilDescriptor new];
+	d.depthCompareFunction = f;
+	d.depthWriteEnabled = write;
+	return [dev newDepthStencilStateWithDescriptor:d];
+}
+
+static id<MTLSamplerState> sampler(MTLSamplerMinMagFilter filter, BOOL mips, BOOL compare, BOOL arguments)
+{
+	MTLSamplerDescriptor *d = [MTLSamplerDescriptor new];
+	d.minFilter = d.magFilter = filter;
+	d.mipFilter = mips ? MTLSamplerMipFilterLinear : MTLSamplerMipFilterNotMipmapped;
+	d.sAddressMode = d.tAddressMode = compare ? MTLSamplerAddressModeClampToEdge : MTLSamplerAddressModeRepeat;
+	if (compare)
+		d.compareFunction = MTLCompareFunctionLess;
+	if (mips)
+		d.maxAnisotropy = 4;
+	d.supportArgumentBuffers = arguments;
+	return [dev newSamplerStateWithDescriptor:d];
+}
+
+static void quad(id<MTLRenderCommandEncoder> e, float x0, float y0, float x1, float y1, float z, simd_float4 color)
+{
+	Flat f = { { x0, y0, x1, y1 }, color, z, { 0 } };
+	[e setVertexBytes:&f length:sizeof(f) atIndex:0];
+	[e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+}
+
+static BOOL done(id<MTLCommandBuffer> cb)
+{
+	[cb commit];
+	[cb waitUntilCompleted];
+	if (cb.status == MTLCommandBufferStatusCompleted)
+		return YES;
+	verdict(NO, [NSString stringWithFormat:@"the command buffer ended with status %ld, %@", (long)cb.status, cb.error]);
+	return NO;
+}
+
+/* every pixel of `t` against want(x, y) (0xAARRGGBB), each channel at most `off` away */
+static void compare(id<MTLTexture> t, int off, uint32_t (^want)(int x, int y))
+{
+	uint32_t *p = calloc(SIZE * SIZE, 4), got = 0, wanted = 0;
+	int bad = 0, at = 0;
+	[t getBytes:p bytesPerRow:SIZE * 4 fromRegion:MTLRegionMake2D(0, 0, SIZE, SIZE) mipmapLevel:0];
+	for (int i = 0; i < SIZE * SIZE; i++) {
+		const uint32_t w = want(i % SIZE, i / SIZE);
+		BOOL differs = NO;
+		for (int c = 0; c < 32; c += 8)
+			differs |= abs((int)(p[i] >> c & 255) - (int)(w >> c & 255)) > off;
+		if (differs && !bad++) {
+			got = p[i];
+			wanted = w;
+			at = i;
+		}
+	}
+	free(p);
+	verdict(bad == 0, bad ? [NSString stringWithFormat:@"%d of %d pixels, the first at %d,%d: %08x, not %08x", bad, SIZE * SIZE, at % SIZE,
+				 at / SIZE, got, wanted] : @"every pixel");
+}
+
+#define RED ((simd_float4){ 1, 0, 0, 1 })
+#define GREEN ((simd_float4){ 0, 1, 0, 1 })
+#define BLUE ((simd_float4){ 0, 0, 1, 1 })
+#define WHITE ((simd_float4){ 1, 1, 1, 1 })
+static const uint32_t FOUR[4] = { 0xffff0000, 0xff00ff00, 0xff0000ff, 0xffffff00 };
+
+/* one draw of `ps` over all of a new target */
+static id<MTLTexture> drawn(id<MTLRenderPipelineState> ps, void (^with)(id<MTLRenderCommandEncoder> e))
+{
+	if (!ps) {
+		verdict(NO, @"no pipeline");
+		return nil;
+	}
+	id<MTLTexture> t = target();
+	id<MTLCommandBuffer> cb = [queue commandBuffer];
+	id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:pass_into(t, nil, 0)];
+	[e setRenderPipelineState:ps];
+	with(e);
+	quad(e, -1, -1, 1, 1, 0.5f, WHITE);
+	[e endEncoding];
+	return done(cb) ? t : nil;
+}
+
+static void test_depth(void)
+{
+	id<MTLRenderPipelineState> ps = pipeline(@"flat_vertex", @"flat_fragment", MTLPixelFormatBGRA8Unorm, MTLPixelFormatDepth32Float, 1, NO, nil);
+	for (int greater = 0; greater < 2 && ps; greater++) {
+		g_step = greater ? "depth, the farthest wins" : "depth, the nearest wins";
+		id<MTLTexture> t = target(), z = texture(MTLPixelFormatDepth32Float, MTLTextureUsageRenderTarget, NO, 1);
+		id<MTLCommandBuffer> cb = [queue commandBuffer];
+		id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:pass_into(t, z, greater ? 0 : 1)];
+		[e setRenderPipelineState:ps];
+		[e setDepthStencilState:depth_state(greater ? MTLCompareFunctionGreater : MTLCompareFunctionLess, YES)];
+		quad(e, -1, -1, 1, 1, 0.8f, RED);
+		quad(e, -1, -1, 0, 1, 0.2f, GREEN);          /* the left half */
+		quad(e, -1, -1, 1, 1, 0.5f, BLUE);
+		[e endEncoding];
+		if (done(cb))
+			compare(t, 0, ^uint32_t(int x, int y) { return greater ? 0xffff0000 : x < 32 ? 0xff00ff00 : 0xff0000ff; });
+	}
+}
+
+static void test_culling(void)
+{
+	g_step = "culling";
+	id<MTLTexture> t = drawn(flat(@"flat_fragment"), ^(id<MTLRenderCommandEncoder> e) {
+		[e setCullMode:MTLCullModeBack];
+		[e setFrontFacingWinding:MTLWindingCounterClockwise];
+		quad(e, -1, -1, 0, 1, 0.5f, GREEN);          /* as it is: corner 0, 1, 2 go round against the clock */
+		quad(e, 1, -1, 0, 1, 0.5f, RED);             /* turned over */
+		[e setFrontFacingWinding:MTLWindingClockwise];
+	});
+	if (t)
+		compare(t, 0, ^uint32_t(int x, int y) { return x < 32 ? 0xff00ff00 : 0xff000000; });
+}
+
+static void test_fetch(void)
+{
+	g_step = "vertex descriptor, 32-bit indices, base vertex";
+	MTLVertexDescriptor *vd = [MTLVertexDescriptor vertexDescriptor];
+	vd.attributes[0].format = MTLVertexFormatFloat3;
+	vd.attributes[1].format = MTLVertexFormatHalf2;
+	vd.attributes[1].offset = 12;
+	vd.attributes[2].format = MTLVertexFormatUChar4Normalized;
+	vd.attributes[2].offset = 16;
+	for (int i = 0; i < 3; i++)
+		vd.attributes[i].bufferIndex = 3;
+	vd.layouts[3].stride = 20;
+	id<MTLRenderPipelineState> ps = pipeline(@"fetch_vertex", @"fetched_fragment", MTLPixelFormatBGRA8Unorm, MTLPixelFormatInvalid, 1, NO, vd);
+	struct __attribute__((packed)) { float p[3]; uint16_t uv[2]; uint8_t c[4]; } v[4];
+	id<MTLBuffer> vb = [dev newBufferWithLength:sizeof(v) + 100 * sizeof(v[0]) options:MTLResourceStorageModeShared];
+	id<MTLBuffer> ib = [dev newBufferWithLength:6 * 4 + 256 options:MTLResourceStorageModeShared];
+	const uint32_t index[6] = { 70000, 70001, 70002, 70001, 70003, 70002 };
+	for (int i = 0; i < 4; i++) {
+		v[i].p[0] = i & 1 ? 1 : -1;
+		v[i].p[1] = i & 2 ? -1 : 1;
+		v[i].p[2] = 0.5f;
+		v[i].uv[0] = v[i].uv[1] = 0x3800;            /* 0.5 */
+		memcpy(v[i].c, (uint8_t[4]){ 255, 128, 64, 255 }, 4);
+	}
+	memcpy((char *)vb.contents + 100 * sizeof(v[0]), v, sizeof(v));
+	memcpy((char *)ib.contents + 256, index, sizeof(index));
+	if (!ps)
+		return verdict(NO, @"no pipeline");
+	id<MTLTexture> t = target();
+	id<MTLCommandBuffer> cb = [queue commandBuffer];
+	id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:pass_into(t, nil, 0)];
+	[e setRenderPipelineState:ps];
+	[e setVertexBuffer:vb offset:0 atIndex:3];
+	[e drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:6 indexType:MTLIndexTypeUInt32 indexBuffer:ib indexBufferOffset:256
+		   instanceCount:1 baseVertex:100 - 70000 baseInstance:0];
+	[e endEncoding];
+	if (done(cb))
+		compare(t, 1, ^uint32_t(int x, int y) { return 0xffff8040; });
+}
+
+static void test_mipmaps(void)
+{
+	id<MTLSamplerState> s = sampler(MTLSamplerMinMagFilterLinear, YES, NO, NO);
+	id<MTLTexture> pic = texture(MTLPixelFormatBGRA8Unorm, MTLTextureUsageShaderRead, YES, 1);
+	uint32_t *p = malloc(SIZE * SIZE * 4);
+	g_step = "levels of a texture";
+	for (int l = 0; l < 4; l++) {
+		for (int i = 0; i < SIZE * SIZE; i++)
+			p[i] = FOUR[l];
+		[pic replaceRegion:MTLRegionMake2D(0, 0, SIZE >> l, SIZE >> l) mipmapLevel:l withBytes:p bytesPerRow:(SIZE >> l) * 4];
+	}
+	id<MTLTexture> t = drawn(flat(@"level_fragment"), ^(id<MTLRenderCommandEncoder> e) {
+		[e setFragmentTexture:pic atIndex:0];
+		[e setFragmentSamplerState:s atIndex:0];
+	});
+	if (t)
+		compare(t, 1, ^uint32_t(int x, int y) { return FOUR[(x < 32 ? 0 : 1) + (y < 32 ? 0 : 2)]; });
+
+	g_step = "generateMipmaps";
+	for (int i = 0; i < SIZE * SIZE; i++)
+		p[i] = (i % SIZE + i / SIZE) & 1 ? 0xffffffff : 0xff000000;
+	id<MTLTexture> board = texture(MTLPixelFormatBGRA8Unorm, MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget, YES, 1);
+	[board replaceRegion:MTLRegionMake2D(0, 0, SIZE, SIZE) mipmapLevel:0 withBytes:p bytesPerRow:SIZE * 4];
+	free(p);
+	id<MTLCommandBuffer> cb = [queue commandBuffer];
+	id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
+	[b generateMipmapsForTexture:board];
+	[b endEncoding];
+	if (!done(cb))
+		return;
+	t = drawn(flat(@"last_level_fragment"), ^(id<MTLRenderCommandEncoder> e) {
+		[e setFragmentTexture:board atIndex:0];
+		[e setFragmentSamplerState:s atIndex:0];
+	});
+	if (t)
+		compare(t, 2, ^uint32_t(int x, int y) { return 0xff808080; });
+}
+
+static void test_shapes(void)
+{
+	static const uint32_t six[6] = { 0xffff0000, 0xff00ff00, 0xff0000ff, 0xffffff00, 0xffff00ff, 0xff00ffff };
+	id<MTLSamplerState> s = sampler(MTLSamplerMinMagFilterNearest, NO, NO, NO);
+	uint32_t p[16 * 16];
+
+	g_step = "a cube of textures";
+	MTLTextureDescriptor *d = [MTLTextureDescriptor textureCubeDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm size:16 mipmapped:NO];
+	id<MTLTexture> cube = [dev newTextureWithDescriptor:d];
+	for (int f = 0; f < 6; f++) {
+		for (int i = 0; i < 256; i++)
+			p[i] = six[f];
+		[cube replaceRegion:MTLRegionMake2D(0, 0, 16, 16) mipmapLevel:0 slice:f withBytes:p bytesPerRow:64 bytesPerImage:1024];
+	}
+	id<MTLTexture> t = drawn(flat(@"cube_fragment"), ^(id<MTLRenderCommandEncoder> e) {
+		[e setFragmentTexture:cube atIndex:0];
+		[e setFragmentSamplerState:s atIndex:0];
+	});
+	if (t)
+		compare(t, 0, ^uint32_t(int x, int y) { return six[(int)((x + 0.5) / 64 * 6)]; });
+
+	g_step = "array and volume textures";
+	d = [MTLTextureDescriptor new];
+	d.pixelFormat = MTLPixelFormatBGRA8Unorm;
+	d.width = d.height = 16;
+	d.textureType = MTLTextureType2DArray;
+	d.arrayLength = 4;
+	id<MTLTexture> array = [dev newTextureWithDescriptor:d];
+	d.textureType = MTLTextureType3D;
+	d.arrayLength = 1;
+	d.depth = 4;
+	id<MTLTexture> volume = [dev newTextureWithDescriptor:d];
+	for (int f = 0; f < 4; f++) {
+		for (int i = 0; i < 256; i++)
+			p[i] = FOUR[f];
+		[array replaceRegion:MTLRegionMake2D(0, 0, 16, 16) mipmapLevel:0 slice:f withBytes:p bytesPerRow:64 bytesPerImage:1024];
+		for (int i = 0; i < 256; i++)
+			p[i] = FOUR[3 - f];
+		[volume replaceRegion:MTLRegionMake3D(0, 0, f, 16, 16, 1) mipmapLevel:0 slice:0 withBytes:p bytesPerRow:64 bytesPerImage:1024];
+	}
+	t = drawn(flat(@"layers_fragment"), ^(id<MTLRenderCommandEncoder> e) {
+		[e setFragmentTexture:array atIndex:0];
+		[e setFragmentTexture:volume atIndex:1];
+		[e setFragmentSamplerState:s atIndex:0];
+	});
+	if (t)
+		compare(t, 0, ^uint32_t(int x, int y) { return FOUR[y < 32 ? x / 16 : 3 - x / 16]; });
+
+	/* one block of 4 x 4 pixels, all of one colour ("void extent"): 0xff80 40 as 16-bit numbers */
+	g_step = "ASTC, the format of games for this system";
+	static const uint8_t block[16] = { 0xfc, 0xfd, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x80, 0x80, 0x40, 0x40, 0xff, 0xff };
+	d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatASTC_4x4_LDR width:4 height:4 mipmapped:NO];
+	id<MTLTexture> astc = [dev newTextureWithDescriptor:d];
+	if (!astc)
+		return verdict(NO, @"no such texture");
+	[astc replaceRegion:MTLRegionMake2D(0, 0, 4, 4) mipmapLevel:0 withBytes:block bytesPerRow:16];
+	t = drawn(flat(@"texture_fragment"), ^(id<MTLRenderCommandEncoder> e) {
+		[e setFragmentTexture:astc atIndex:0];
+		[e setFragmentSamplerState:s atIndex:0];
+	});
+	if (t)
+		compare(t, 1, ^uint32_t(int x, int y) { return 0xffff8040; });
+}
+
+static void test_shadow_and_stencil(void)
+{
+	g_step = "depth compared in a shader (shadows)";
+	id<MTLTexture> z = texture(MTLPixelFormatDepth32Float, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead, NO, 1), t = target();
+	id<MTLRenderPipelineState> only = pipeline(@"flat_vertex", nil, MTLPixelFormatInvalid, MTLPixelFormatDepth32Float, 1, NO, nil);
+	id<MTLRenderPipelineState> look = flat(@"compare_fragment");
+	id<MTLCommandBuffer> cb = [queue commandBuffer];
+	if (only && look) {
+		id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:pass_into(nil, z, 1)];
+		[e setRenderPipelineState:only];
+		[e setDepthStencilState:depth_state(MTLCompareFunctionLess, YES)];
+		quad(e, 0, -1, 1, 1, 0.25f, WHITE);          /* the right half is nearer than what asks */
+		[e endEncoding];
+		e = [cb renderCommandEncoderWithDescriptor:pass_into(t, nil, 0)];
+		[e setRenderPipelineState:look];
+		[e setFragmentTexture:z atIndex:0];
+		[e setFragmentSamplerState:sampler(MTLSamplerMinMagFilterNearest, NO, YES, NO) atIndex:0];
+		quad(e, -1, -1, 1, 1, 0.5f, WHITE);
+		[e endEncoding];
+		if (done(cb))
+			compare(t, 0, ^uint32_t(int x, int y) { return x < 32 ? 0xffffffff : 0xff000000; });
+	} else {
+		verdict(NO, @"no pipeline");
+	}
+
+	g_step = "stencil";
+	z = texture(MTLPixelFormatDepth32Float_Stencil8, MTLTextureUsageRenderTarget, NO, 1);
+	t = target();
+	id<MTLRenderPipelineState> ps = pipeline(@"flat_vertex", @"flat_fragment", MTLPixelFormatBGRA8Unorm, MTLPixelFormatDepth32Float_Stencil8, 1,
+						 NO, nil);
+	if (!ps)
+		return verdict(NO, @"no pipeline");
+	MTLDepthStencilDescriptor *mark = [MTLDepthStencilDescriptor new], *where = [MTLDepthStencilDescriptor new];
+	mark.frontFaceStencil.depthStencilPassOperation = mark.backFaceStencil.depthStencilPassOperation = MTLStencilOperationReplace;
+	where.frontFaceStencil.stencilCompareFunction = where.backFaceStencil.stencilCompareFunction = MTLCompareFunctionEqual;
+	cb = [queue commandBuffer];
+	MTLRenderPassDescriptor *p = pass_into(t, z, 1);
+	p.stencilAttachment.texture = z;
+	p.stencilAttachment.loadAction = MTLLoadActionClear;
+	id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:p];
+	[e setRenderPipelineState:ps];
+	[e setStencilReferenceValue:7];
+	[e setDepthStencilState:[dev newDepthStencilStateWithDescriptor:mark]];
+	quad(e, -1, 0, 1, 1, 0.5f, BLUE);                    /* the upper half */
+	[e setDepthStencilState:[dev newDepthStencilStateWithDescriptor:where]];
+	quad(e, -1, -1, 0, 1, 0.5f, GREEN);                  /* the left half, where marked */
+	[e endEncoding];
+	if (done(cb))
+		compare(t, 0, ^uint32_t(int x, int y) { return y >= 32 ? 0xff000000 : x < 32 ? 0xff00ff00 : 0xff0000ff; });
+}
+
+static void test_multisampling(void)
+{
+	g_step = "four samples a pixel";
+	if (![dev supportsTextureSampleCount:4])
+		return verdict(NO, @"not supported");
+	id<MTLTexture> many = texture(MTLPixelFormatBGRA8Unorm, MTLTextureUsageRenderTarget, NO, 4), t = target();
+	id<MTLRenderPipelineState> ps = pipeline(@"flat_vertex", @"flat_fragment", MTLPixelFormatBGRA8Unorm, MTLPixelFormatInvalid, 4, NO, nil);
+	if (!many || !ps)
+		return verdict(NO, @"no texture or no pipeline");
+	MTLRenderPassDescriptor *p = pass_into(many, nil, 0);
+	p.colorAttachments[0].resolveTexture = t;
+	p.colorAttachments[0].storeAction = MTLStoreActionMultisampleResolve;
+	id<MTLCommandBuffer> cb = [queue commandBuffer];
+	id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:p];
+	[e setRenderPipelineState:ps];
+	quad(e, -1, -1, 1.0f / 64, 1, 0.5f, WHITE);          /* to the middle of column 32 */
+	[e endEncoding];
+	if (!done(cb))
+		return;
+	uint32_t row[SIZE];
+	[t getBytes:row bytesPerRow:SIZE * 4 fromRegion:MTLRegionMake2D(0, 20, SIZE, 1) mipmapLevel:0];
+	const int edge = row[32] & 255;
+	verdict((row[31] & 255) == 255 && (row[33] & 255) == 0 && edge > 60 && edge < 195,
+		[NSString stringWithFormat:@"across the edge %u, %d, %u", row[31] & 255, edge, row[33] & 255]);
+}
+
+static void test_many(void)
+{
+	g_step = "4096 instances";
+	id<MTLRenderPipelineState> ps = pipeline(@"instance_vertex", @"flat_fragment", MTLPixelFormatBGRA8Unorm, MTLPixelFormatInvalid, 1, NO, nil);
+	id<MTLTexture> t = target();
+	id<MTLCommandBuffer> cb = [queue commandBuffer];
+	id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:pass_into(t, nil, 0)];
+	if (ps) {
+		[e setRenderPipelineState:ps];
+		[e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6 instanceCount:4096];
+	}
+	[e endEncoding];
+	if (done(cb))
+		compare(t, 1, ^uint32_t(int x, int y) { return 0xff0000ff | (uint32_t)x << 16 | (uint32_t)y << 8; });
+
+	g_step = "vertices made by a compute shader, drawn indirectly";
+	NSError *err = nil;
+	id<MTLComputePipelineState> make = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"make_vertices"] error:&err];
+	ps = pipeline(@"made_vertex", @"flat_fragment", MTLPixelFormatBGRA8Unorm, MTLPixelFormatInvalid, 1, NO, nil);
+	if (!make || !ps)
+		return verdict(NO, [NSString stringWithFormat:@"no pipeline: %@", err]);
+	id<MTLBuffer> made = [dev newBufferWithLength:384 * 32 options:MTLResourceStorageModePrivate];
+	const uint32_t how[4] = { 384, 1, 0, 0 };
+	id<MTLBuffer> indirect = [dev newBufferWithBytes:how length:sizeof(how) options:MTLResourceStorageModeShared];
+	t = target();
+	cb = [queue commandBuffer];
+	id<MTLComputeCommandEncoder> c = [cb computeCommandEncoder];
+	[c setComputePipelineState:make];
+	[c setBuffer:made offset:0 atIndex:0];
+	[c dispatchThreadgroups:MTLSizeMake(384 / 32, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+	[c endEncoding];
+	e = [cb renderCommandEncoderWithDescriptor:pass_into(t, nil, 0)];
+	[e setRenderPipelineState:ps];
+	[e setVertexBuffer:made offset:0 atIndex:0];
+	[e drawPrimitives:MTLPrimitiveTypeTriangle indirectBuffer:indirect indirectBufferOffset:0];
+	[e endEncoding];
+	if (done(cb))
+		compare(t, 1, ^uint32_t(int x, int y) {
+			return 0xff000000 | (uint32_t)lrint(x / 8 * 255 / 7.0) << 16 | (uint32_t)lrint((7 - y / 8) * 255 / 7.0) << 8;
+		});
+}
+
+static void test_blending(void)
+{
+	g_step = "four draws added";
+	id<MTLRenderPipelineState> add = pipeline(@"flat_vertex", @"flat_fragment", MTLPixelFormatBGRA8Unorm, MTLPixelFormatInvalid, 1, YES, nil);
+	id<MTLTexture> t = drawn(add, ^(id<MTLRenderCommandEncoder> e) {
+		for (int i = 0; i < 3; i++)
+			quad(e, -1, -1, 0, 1, 0.5f, (simd_float4){ 0.2f, 0, 0, 1 });
+		[e setScissorRect:(MTLScissorRect){ 0, 0, 32, 32 }];   /* (then all of it in white: clipped to a quarter) */
+	});
+	if (t)
+		compare(t, 1, ^uint32_t(int x, int y) { return x >= 32 ? 0xff000000 : y < 32 ? 0xffffffff : 0xff990000; });
+
+	g_step = "half floats, brighter than white";
+	id<MTLTexture> bright = texture(MTLPixelFormatRGBA16Float, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead, NO, 1);
+	add = pipeline(@"flat_vertex", @"flat_fragment", MTLPixelFormatRGBA16Float, MTLPixelFormatInvalid, 1, YES, nil);
+	id<MTLRenderPipelineState> dark = flat(@"half_fragment");
+	if (!bright || !add || !dark)
+		return verdict(NO, @"no texture or no pipeline");
+	id<MTLCommandBuffer> cb = [queue commandBuffer];
+	id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:pass_into(bright, nil, 0)];
+	[e setRenderPipelineState:add];
+	quad(e, -1, -1, 1, 1, 0.5f, (simd_float4){ 1.5f, 0.5f, 0, 1 });
+	quad(e, -1, -1, 1, 1, 0.5f, (simd_float4){ 1.5f, 0.5f, 0, 1 });
+	[e endEncoding];
+	t = target();
+	e = [cb renderCommandEncoderWithDescriptor:pass_into(t, nil, 0)];
+	[e setRenderPipelineState:dark];
+	[e setFragmentTexture:bright atIndex:0];
+	quad(e, -1, -1, 1, 1, 0.5f, WHITE);
+	[e endEncoding];
+	if (done(cb))
+		compare(t, 1, ^uint32_t(int x, int y) { return 0xffbf4000; });
+}
+
+static void test_counting(void)
+{
+	g_step = "pixels counted as they are drawn (visibility)";
+	id<MTLBuffer> counts = [dev newBufferWithLength:64 options:MTLResourceStorageModeShared];
+	id<MTLRenderPipelineState> ps = flat(@"flat_fragment");
+	MTLRenderPassDescriptor *p = pass_into(target(), nil, 0);
+	p.visibilityResultBuffer = counts;
+	id<MTLCommandBuffer> cb = [queue commandBuffer];
+	id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:p];
+	[e setRenderPipelineState:ps];
+	[e setVisibilityResultMode:MTLVisibilityResultModeCounting offset:8];
+	quad(e, -1, -1, 0, 1, 0.5f, WHITE);
+	[e setVisibilityResultMode:MTLVisibilityResultModeDisabled offset:0];
+	quad(e, -1, -1, 1, 1, 0.5f, WHITE);
+	[e endEncoding];
+	if (done(cb))
+		verdict(((uint64_t *)counts.contents)[1] == 2048, [NSString stringWithFormat:@"%llu of 2048", ((uint64_t *)counts.contents)[1]]);
+}
+
+static void test_arguments(void)
+{
+	g_step = "an argument buffer";
+	id<MTLFunction> f = [lib newFunctionWithName:@"argument_fragment"];
+	id<MTLArgumentEncoder> a = [f newArgumentEncoderWithBufferIndex:0];
+	if (!a)
+		return verdict(NO, @"no encoder for it");
+	id<MTLTexture> pic = texture(MTLPixelFormatBGRA8Unorm, MTLTextureUsageShaderRead, NO, 1);
+	uint32_t *p = malloc(SIZE * SIZE * 4);
+	for (int i = 0; i < SIZE * SIZE; i++)
+		p[i] = i % SIZE < 32 ? 0xffffffff : 0xff808080;
+	[pic replaceRegion:MTLRegionMake2D(0, 0, SIZE, SIZE) mipmapLevel:0 withBytes:p bytesPerRow:SIZE * 4];
+	free(p);
+	const simd_float4 tint = { 1, 0.5f, 0, 1 };
+	id<MTLBuffer> tints = [dev newBufferWithBytes:&tint length:sizeof(tint) options:MTLResourceStorageModeShared];
+	id<MTLBuffer> table = [dev newBufferWithLength:MAX(a.encodedLength, 16) options:MTLResourceStorageModeShared];
+	[a setArgumentBuffer:table offset:0];
+	[a setTexture:pic atIndex:0];
+	[a setSamplerState:sampler(MTLSamplerMinMagFilterNearest, NO, NO, YES) atIndex:1];
+	[a setBuffer:tints offset:0 atIndex:2];
+	id<MTLTexture> t = drawn(flat(@"argument_fragment"), ^(id<MTLRenderCommandEncoder> e) {
+		[e setFragmentBuffer:table offset:0 atIndex:0];
+		[e useResource:pic usage:MTLResourceUsageRead | MTLResourceUsageSample];
+		[e useResource:tints usage:MTLResourceUsageRead];
+	});
+	if (t)
+		compare(t, 1, ^uint32_t(int x, int y) { return x < 32 ? 0xffff8000 : 0xff804000; });
+}
+
+/* ---- the scene ---- */
+
+#define WIDE 750
+#define HIGH 1670
+#define CRATES 600
+#define FRAMES 240
+#define FIRST 30                                  /* frames not counted: pipelines, first uses */
+
+typedef struct {
+	simd_float4x4 view, light;
+	simd_float4 sun, eye;
+	float time, pad[3];
+} Scene;
+
+typedef struct {
+	simd_float4x4 model;
+	simd_float4 tint;
+} Thing;
+
+static simd_float4x4 look_at(simd_float3 eye, simd_float3 to)
+{
+	const simd_float3 z = simd_normalize(eye - to), x = simd_normalize(simd_cross((simd_float3){ 0, 1, 0 }, z)), y = simd_cross(z, x);
+	return (simd_float4x4){ { { x.x, y.x, z.x, 0 }, { x.y, y.y, z.y, 0 }, { x.z, y.z, z.z, 0 },
+				  { -simd_dot(x, eye), -simd_dot(y, eye), -simd_dot(z, eye), 1 } } };
+}
+
+static simd_float4x4 perspective(float up, float aspect, float near, float far)
+{
+	const float f = 1 / tanf(up / 2);
+	return (simd_float4x4){ { { f / aspect, 0, 0, 0 }, { 0, f, 0, 0 }, { 0, 0, far / (near - far), -1 }, { 0, 0, near * far / (near - far), 0 } } };
+}
+
+static simd_float4x4 box_view(float half, float far)
+{
+	return (simd_float4x4){ { { 1 / half, 0, 0, 0 }, { 0, 1 / half, 0, 0 }, { 0, 0, -1 / far, 0 }, { 0, 0, 0, 1 } } };
+}
+
+static simd_float4x4 placed(simd_float3 at, float turn, float size)
+{
+	const float c = cosf(turn) * size, s = sinf(turn) * size;
+	return (simd_float4x4){ { { c, 0, -s, 0 }, { 0, size, 0, 0 }, { s, 0, c, 0 }, { at.x, at.y, at.z, 1 } } };
+}
+
+static void picture_out(id<MTLTexture> t)
+{
+	uint8_t *p = malloc(WIDE * HIGH * 4);
+	const int w = WIDE / 4, h = HIGH / 4;
+	FILE *f = fopen("/var/tmp/sweetmtl3d.ppm", "wb");
+	long sky = 0, dark = 0;
+	[t getBytes:p bytesPerRow:WIDE * 4 fromRegion:MTLRegionMake2D(0, 0, WIDE, HIGH) mipmapLevel:0];
+	if (f)
+		fprintf(f, "P6\n%d %d\n255\n", w, h);
+	for (int y = 0; y < h; y++)
+		for (int x = 0; x < w; x++) {
+			int sum[3] = { 0 };
+			for (int i = 0; i < 16; i++)
+				for (int c = 0; c < 3; c++)
+					sum[c] += p[((y * 4 + i / 4) * WIDE + x * 4 + i % 4) * 4 + 2 - c];
+			const uint8_t rgb[3] = { sum[0] / 16, sum[1] / 16, sum[2] / 16 };
+			sky += rgb[2] > rgb[0] + 30;
+			dark += rgb[0] + rgb[1] + rgb[2] < 12;
+			if (f)
+				fwrite(rgb, 1, 3, f);
+		}
+	if (f)
+		fclose(f);
+	free(p);
+	const double all = w * h;
+	verdict(sky > all * 0.05 && sky < all * 0.9 && dark < all * 0.05,
+		[NSString stringWithFormat:@"the last picture: %.0f %% of it sky, %.1f %% black", 100 * sky / all, 100 * dark / all]);
+}
+
+static void scene(void)
+{
+	g_step = "the scene, getting ready";
+	MTLVertexDescriptor *vd = [MTLVertexDescriptor vertexDescriptor];
+	vd.attributes[0].format = vd.attributes[1].format = MTLVertexFormatFloat3;
+	vd.attributes[1].offset = 12;
+	vd.attributes[2].format = MTLVertexFormatFloat2;
+	vd.attributes[2].offset = 24;
+	vd.layouts[0].stride = 32;
+	const MTLPixelFormat C = MTLPixelFormatBGRA8Unorm, Z = MTLPixelFormatDepth32Float;
+	const double p0 = now();
+	id<MTLRenderPipelineState> crate = pipeline(@"thing_vertex", @"lit_fragment", C, Z, 1, NO, vd);
+	id<MTLRenderPipelineState> shadow = pipeline(@"shadow_vertex", nil, MTLPixelFormatInvalid, Z, 1, NO, vd);
+	id<MTLRenderPipelineState> ground = pipeline(@"ground_vertex", @"lit_fragment", C, Z, 1, NO, nil);
+	id<MTLRenderPipelineState> sky = pipeline(@"sky_vertex", @"flat_fragment", C, Z, 1, NO, nil);
+	id<MTLRenderPipelineState> spark = pipeline(@"spark_vertex", @"spark_fragment", C, Z, 1, YES, nil);
+	const double pipelines_ms = (now() - p0) * 1000;
+	if (!crate || !shadow || !ground || !sky || !spark)
+		return verdict(NO, @"no pipeline");
+
+	/* a crate: six faces of four corners */
+	float v[24][8];
+	uint16_t index[36];
+	for (int f = 0; f < 6; f++) {
+		const int axis = f / 2, side = f % 2 ? -1 : 1;
+		for (int i = 0; i < 4; i++) {
+			const float a = i & 1 ? 1 : -1, b = i & 2 ? 1 : -1;
+			float *o = v[f * 4 + i];
+			memset(o, 0, sizeof(v[0]));
+			o[axis] = side;
+			o[(axis + 1) % 3] = a * side;
+			o[(axis + 2) % 3] = b;
+			o[3 + axis] = side;
+			o[6] = (a + 1) / 2;
+			o[7] = (b + 1) / 2;
+		}
+		const int corners[6] = { 0, 1, 2, 1, 3, 2 };
+		for (int i = 0; i < 6; i++)
+			index[f * 6 + i] = f * 4 + corners[i];
+	}
+	id<MTLBuffer> vb = [dev newBufferWithBytes:v length:sizeof(v) options:MTLResourceStorageModeShared];
+	id<MTLBuffer> ib = [dev newBufferWithBytes:index length:sizeof(index) options:MTLResourceStorageModeShared];
+
+	/* planks, 256 x 256 with all levels */
+	MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:C width:256 height:256 mipmapped:YES];
+	d.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
+	id<MTLTexture> wood = [dev newTextureWithDescriptor:d];
+	uint32_t *p = malloc(256 * 256 * 4);
+	for (int y = 0; y < 256; y++)
+		for (int x = 0; x < 256; x++) {
+			const BOOL edge = x < 14 || y < 14 || x > 241 || y > 241 || x % 48 < 3;
+			const int g = (edge ? 120 : 200) + (x * 7 + y * y / 9) % 40;
+			p[y * 256 + x] = 0xff000000 | (uint32_t)g << 16 | (uint32_t)(g * 8 / 10) << 8 | (uint32_t)(g * 6 / 10);
+		}
+	[wood replaceRegion:MTLRegionMake2D(0, 0, 256, 256) mipmapLevel:0 withBytes:p bytesPerRow:1024];
+	free(p);
+	id<MTLCommandBuffer> cb = [queue commandBuffer];
+	id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
+	[b generateMipmapsForTexture:wood];
+	[b endEncoding];
+	if (!done(cb))
+		return;
+
+	d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:C width:WIDE height:HIGH mipmapped:NO];
+	d.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+	id<MTLTexture> screen[3];
+	for (int i = 0; i < 3; i++)
+		screen[i] = [dev newTextureWithDescriptor:d];
+	d.pixelFormat = Z;
+	d.storageMode = MTLStorageModePrivate;
+	d.usage = MTLTextureUsageRenderTarget;
+	id<MTLTexture> depth = [dev newTextureWithDescriptor:d];
+	d.width = d.height = 1024;
+	d.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+	id<MTLTexture> shadows = [dev newTextureWithDescriptor:d];
+	id<MTLSamplerState> soft = sampler(MTLSamplerMinMagFilterLinear, YES, NO, NO), less = sampler(MTLSamplerMinMagFilterLinear, NO, YES, NO);
+	id<MTLDepthStencilState> nearer = depth_state(MTLCompareFunctionLessEqual, YES), look = depth_state(MTLCompareFunctionLessEqual, NO);
+
+	Thing *things = calloc(CRATES, sizeof(Thing));
+	const simd_float4 sun = { 0.42f, 0.78f, 0.46f, 0 };
+	const simd_float4x4 light = simd_mul(box_view(22, 60), look_at(sun.xyz * 30, (simd_float3){ 0, 0, 0 }));
+	const simd_float4x4 lens = perspective(1.05f, (float)WIDE / HIGH, 0.2f, 60);
+	const BOOL timed = [cb respondsToSelector:@selector(GPUEndTime)] && [cb respondsToSelector:@selector(GPUStartTime)];
+	dispatch_semaphore_t free_ = dispatch_semaphore_create(3);
+	__block double gpu = 0, gpu_worst = 0;
+	__block int failed = 0;
+	double cpu = 0, begun = 0, last = 0, worst = 0;
+
+	g_step = "the scene";
+	for (int n = 0; n < FRAMES; n++) @autoreleasepool {
+		dispatch_semaphore_wait(free_, DISPATCH_TIME_FOREVER);
+		const double t0 = now();
+		if (n == FIRST)
+			begun = t0;
+		else if (n > FIRST && t0 - last > worst)
+			worst = t0 - last;
+		last = t0;
+		const float time = n / 60.0f, turn = time * 0.35f;
+		const simd_float3 eye = { sinf(turn) * 13, 5.5f + sinf(time), cosf(turn) * 13 };
+		Scene s = { .view = simd_mul(lens, look_at(eye, (simd_float3){ 0, 1, 0 })), .light = light, .sun = sun,
+			    .eye = simd_make_float4(eye, 1), .time = time };
+		for (int i = 0; i < CRATES; i++) {
+			const float a = i * 2.399963f, r = 1.5f + 0.72f * sqrtf(i), up = (i * 7) % 5 == 0 ? 1.2f + sinf(time * 2 + i) : 0;
+			things[i].model = placed((simd_float3){ cosf(a) * r, up, sinf(a) * r }, a + time * (i % 3), 0.22f + 0.02f * (i % 9));
+			things[i].tint = (simd_float4){ 0.6f + 0.4f * sinf(i), 0.6f + 0.4f * sinf(i * 1.7f + 2), 0.6f + 0.4f * sinf(i * 2.3f + 4), 1 };
+		}
+		cb = [queue commandBuffer];
+		id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:pass_into(nil, shadows, 1)];
+		[e setRenderPipelineState:shadow];
+		[e setDepthStencilState:nearer];
+		[e setVertexBuffer:vb offset:0 atIndex:0];
+		[e setVertexBytes:&s length:sizeof(s) atIndex:1];
+		for (int i = 0; i < CRATES; i++) {
+			[e setVertexBytes:&things[i] length:sizeof(Thing) atIndex:2];
+			[e drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:36 indexType:MTLIndexTypeUInt16 indexBuffer:ib indexBufferOffset:0];
+		}
+		[e endEncoding];
+
+		MTLRenderPassDescriptor *pass = pass_into(screen[n % 3], depth, 1);
+		pass.depthAttachment.storeAction = MTLStoreActionDontCare;
+		e = [cb renderCommandEncoderWithDescriptor:pass];
+		[e setDepthStencilState:nearer];
+		[e setVertexBuffer:vb offset:0 atIndex:0];
+		[e setVertexBytes:&s length:sizeof(s) atIndex:1];
+		[e setFragmentBytes:&s length:sizeof(s) atIndex:1];
+		[e setFragmentTexture:wood atIndex:0];
+		[e setFragmentTexture:shadows atIndex:1];
+		[e setFragmentSamplerState:soft atIndex:0];
+		[e setFragmentSamplerState:less atIndex:1];
+		[e setRenderPipelineState:crate];
+		for (int i = 0; i < CRATES; i++) {
+			[e setVertexBytes:&things[i] length:sizeof(Thing) atIndex:2];
+			[e drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:36 indexType:MTLIndexTypeUInt16 indexBuffer:ib indexBufferOffset:0];
+		}
+		[e setRenderPipelineState:ground];
+		[e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:128 * 128 * 6];
+		[e setDepthStencilState:look];
+		[e setRenderPipelineState:sky];
+		[e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+		[e setRenderPipelineState:spark];
+		[e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6 instanceCount:2000];
+		[e endEncoding];
+		[cb addCompletedHandler:^(id<MTLCommandBuffer> c) {
+			const double took = timed ? c.GPUEndTime - c.GPUStartTime : 0;
+			if (c.status != MTLCommandBufferStatusCompleted)
+				failed++;
+			if (n >= FIRST) {
+				gpu += took;
+				gpu_worst = MAX(gpu_worst, took);
+			}
+			dispatch_semaphore_signal(free_);
+		}];
+		[cb commit];
+		if (n >= FIRST)
+			cpu += now() - t0;
+	}
+	for (int i = 0; i < 3; i++)
+		dispatch_semaphore_wait(free_, DISPATCH_TIME_FOREVER);
+	const double each = (now() - begun) / (FRAMES - FIRST);
+	for (int i = 0; i < 3; i++)
+		dispatch_semaphore_signal(free_);         /* (a semaphore let go below the number it was made with aborts) */
+	free(things);
+	say(@"the scene: %dx%d, %d draws a frame, %d triangles, pipelines in %.0f ms", WIDE, HIGH, 2 * CRATES + 3,
+	    2 * CRATES * 12 + 128 * 128 * 2 + 2 + 4000, pipelines_ms);
+	verdict(failed == 0, [NSString stringWithFormat:@"%.1f frames a second (%.1f ms each, the worst %.1f); the processor %.1f ms a frame, the GPU "
+			      "%.1f (the worst %.1f); %d frames failed", 1 / each, each * 1000, worst * 1000, cpu * 1000 / (FRAMES - FIRST),
+			      gpu * 1000 / (FRAMES - FIRST), gpu_worst * 1000, failed]);
+	picture_out(screen[(FRAMES - 1) % 3]);
+	say(@"RESULT %d ok, %d WRONG; the scene at %.1f frames a second", g_ok, g_wrong, 1 / each);
+}
+
+static BOOL running(const char *name)
+{
+	int mib[3] = { CTL_KERN, KERN_PROC, KERN_PROC_ALL };
+	size_t size = 0;
+	BOOL found = NO;
+	if (sysctl(mib, 3, NULL, &size, NULL, 0) != 0 || size == 0)
+		return NO;
+	size += size / 4;
+	struct kinfo_proc *procs = malloc(size);
+	if (procs && sysctl(mib, 3, procs, &size, NULL, 0) == 0)
+		for (size_t i = 0; i < size / sizeof(struct kinfo_proc) && !found; i++)
+			found = strcmp(procs[i].kp_proc.p_comm, name) == 0;
+	free(procs);
+	return found;
+}
+
+int main(int argc, char **argv)
+{
+	char was[64] = "";
+	FILE *f = fopen(DONE, "r");
+	if (f) {
+		fgets(was, sizeof(was), f);
+		fclose(f);
+	}
+	if (argc < 2 && strcmp(was, BUILD) == 0)             /* (any argument: again) */
+		return 0;
+	/* started by root.cmd, before Metal's accelerator is up: a copy waits in the background and the boot goes on */
+	if (getenv("SWEET_MTL3D_CHILD") == NULL) {
+		char path[1024];
+		uint32_t size = sizeof(path);
+		pid_t child;
+		if (_NSGetExecutablePath(path, &size) != 0)
+			return 1;
+		setenv("SWEET_MTL3D_CHILD", "1", 1);
+		return posix_spawn(&child, path, NULL, NULL, argv, environ) != 0;
+	}
+	for (int i = 0; i < 240 && !running("sweetaccel-d"); i++)
+		sleep(1);
+	sleep(argc < 2 ? 60 : 1);
+	@autoreleasepool {
+		out = fopen("/var/tmp/sweetmtl3d.log", "a");
+		if (!out)
+			out = stdout;
+		const int signals[] = { SIGALRM, SIGSEGV, SIGBUS, SIGILL, SIGABRT, SIGTRAP };
+		for (int i = 0; i < 6; i++)
+			signal(signals[i], on_signal);
+		alarm(150);
+		f = fopen(DONE, "w");                        /* (written first: a test that brings the phone down is not made at every boot) */
+		if (f) {
+			fputs(BUILD, f);
+			fclose(f);
+		}
+		time_t wall = time(NULL);
+		say(@"start, built %s, %s", BUILD, strtok(ctime(&wall), "\n"));
+		dev = MTLCreateSystemDefaultDevice();
+		NSError *err = nil;
+		lib = [dev newLibraryWithURL:[NSURL fileURLWithPath:@LIB] error:&err];
+		queue = [dev newCommandQueue];
+		if (!dev || !lib || !queue) {
+			say(@"RESULT no device (%@) or no library (%@)", dev.name, err);
+			return 1;
+		}
+		say(@"%@, %s", dev.name, object_getClassName(dev));
+		void (^const tests[])(void) = { ^{ test_depth(); }, ^{ test_culling(); }, ^{ test_fetch(); }, ^{ test_mipmaps(); }, ^{ test_shapes(); },
+						^{ test_shadow_and_stencil(); }, ^{ test_multisampling(); }, ^{ test_many(); }, ^{ test_blending(); },
+						^{ test_counting(); }, ^{ test_arguments(); }, ^{ scene(); } };
+		for (size_t i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) @autoreleasepool {
+			@try {
+				tests[i]();
+			} @catch (NSException *x) {
+				verdict(NO, [NSString stringWithFormat:@"%@: %@", x.name, x.reason]);
+			}
+		}
+		say(@"end: %d ok, %d WRONG", g_ok, g_wrong);
+	}
+	return 0;
+}

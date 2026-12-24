@@ -130,16 +130,20 @@ jobs:
           codesign -s - --force "$B/SweetMTLDriver"
           $C -O1 -fobjc-arc tools/metal2/mtltest.m -framework Foundation -framework Metal -framework IOSurface -o mtltest
           $C -O1 tools/sweetsvc/sweetsvc.c -framework CoreFoundation -o sweetsvc
-          codesign -s - --force mtltest sweetsvc
+          # what a 3D program asks of the apps' driver: small pictures with known results and a scene (round 90)
+          $C -O2 -fobjc-arc tools/metal2/mtltest3d.m -framework Foundation -framework Metal -o mtltest3d
+          codesign -s - --force mtltest mtltest3d sweetsvc
           xcrun -sdk iphoneos metal -std=ios-metal2.4 -mios-version-min=16.0 -c tools/metal2/mtltest.metal -o mtltest.air
           xcrun -sdk iphoneos metallib mtltest.air -o mtltest.metallib
-          ls -l mtltest.metallib
+          xcrun -sdk iphoneos metal -std=ios-metal2.4 -mios-version-min=16.0 -c tools/metal2/mtltest3d.metal -o mtltest3d.air
+          xcrun -sdk iphoneos metallib mtltest3d.air -o mtltest3d.metallib
+          ls -l mtltest.metallib mtltest3d.metallib
       - name: Package
         run: |
           set -e
           mkdir -p drop/usr/local/bin drop/usr/local/etc drop/usr/local/share/sweet drop/System/Library/Extensions/SweetMTLDriver.bundle drop/var/sweet
           # m2vtest (about 20 MB) stays out of the drop: the one already on the phone does; the artifact keeps it apart
-          cp mtltest sweetsvc drop/usr/local/bin/
+          cp mtltest mtltest3d sweetsvc drop/usr/local/bin/
           # phase 4: backboardd gets the Metal device (the wrapper runs it as backboardd.orig). PosterBoard draws the
           # wallpaper with Metal; without a device it dies with SIGTRAP (boot 2026-11-15) and the wallpaper stays black
           printf 'backboardd\nbackboardd.orig\nPosterBoard\nmetaltest\nmtltest\n' > drop/var/sweet/metal.allow
@@ -148,7 +152,7 @@ jobs:
           # the rescue drop: Metal back to the tests only (sweet-boot can overwrite, not delete)
           mkdir -p rescue/var/sweet && printf 'metaltest\nmtltest\n' > rescue/var/sweet/metal.allow
           mkdir -p extra && cp m2vtest extra/
-          cp mtltest.metallib drop/usr/local/share/sweet/
+          cp mtltest.metallib mtltest3d.metallib drop/usr/local/share/sweet/
           cp SweetMTLDriver.bundle/SweetMTLDriver SweetMTLDriver.bundle/Info.plist drop/System/Library/Extensions/SweetMTLDriver.bundle/
           # the Metal tests last (a slow dropbox install may still be copying them); mtltest twice: the second run's
           # pipeline times show the shader cache

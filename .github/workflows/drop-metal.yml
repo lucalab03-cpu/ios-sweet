@@ -37,7 +37,7 @@ on:
         required: false
         default: ''
       air_tests:
-        description: "mtltest runs at every boot: empty = none (air3), metal2 = mtltest, all = mtltest, mtltest-air, mtltest-airqc"
+        description: "mtltest runs at every boot: empty = none (air3), metal2 = mtltest, all = mtltest, mtltest-air, mtltest-airqc; 3d = mtltest3d, once"
         required: false
         default: ''
       rootcmd:
@@ -165,7 +165,12 @@ jobs:
               '') echo "air_tests: none" ;;
               metal2) printf 'run /usr/local/bin/mtltest\n' >> "$D/var/sweet/root.cmd" ;;
               all) printf 'run /usr/local/bin/mtltest\nrun /usr/local/bin/mtltest-air\nrun /usr/local/bin/mtltest-airqc\n' >> "$D/var/sweet/root.cmd" ;;
-              *) echo "::error::air_tests: empty, metal2 or all"; exit 1 ;;
+              3d)   # round 90: tools/metal2/mtltest3d.m, from the metal2 run; it runs once for each build of it
+                mkdir -p "$D/usr/local/bin" "$D/usr/local/share/sweet"
+                cp art/metal2/usr/local/bin/mtltest3d "$D/usr/local/bin/"
+                cp art/metal2/usr/local/share/sweet/mtltest3d.metallib "$D/usr/local/share/sweet/"
+                printf 'run /usr/local/bin/mtltest3d\n' >> "$D/var/sweet/root.cmd" ;;
+              *) echo "::error::air_tests: empty, metal2, all or 3d"; exit 1 ;;
             esac
             # round 60: what fills the iOS volume (tools/sweetdu, read only; /var/tmp/sweetdu.log). Round 67: no longer at
             # every boot (each walk costs ~50-70 % of a CPU for a minute); ask for it with rootcmd "run /usr/local/bin/sweetdu"
