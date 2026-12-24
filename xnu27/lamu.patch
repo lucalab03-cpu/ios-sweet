@@ -1276,10 +1276,10 @@ index 0000000..6bb5c49
 +#endif /* ARM64_BOARD_CONFIG_SWEET */
 diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
 new file mode 100644
-index 0000000..172e7c1
+index 0000000..8a9d1cb
 --- /dev/null
 +++ b/bsd/dev/sweet_mali.c
-@@ -0,0 +1,4573 @@
+@@ -0,0 +1,4580 @@
 +/*
 + * Moto G05 (MT6768 "lamu") Mali-G52 MC2 bring-up from XNU, steps 1 to 6.
 + *
@@ -1335,6 +1335,7 @@ index 0000000..172e7c1
 +extern addr64_t kvtophys(vm_offset_t va);
 +extern vm_offset_t phystokv(uint64_t pa);
 +void sweet_mali_init(void);
++void sweet_mali_nothing(void);
 +extern void SweetMaliStart(void);
 +
 +#define TOPCKGEN_PA     0x10000000u
@@ -4899,14 +4900,6 @@ index 0000000..172e7c1
 +	(void)result;
 +	(void)PE_parse_boot_argn("sweetmali", &mode, sizeof(mode));
 +	(void)PE_parse_boot_argn("sweetmalidelay", &delay_s, sizeof(delay_s));
-+	if (mode == 4) {
-+		extern void SweetAccelStart(void);
-+
-+		printf("SWEET MALI: mode 4: no GPU; the Metal plug-in's driver makes one up\n");
-+		SweetAccelStart();
-+		(void)thread_terminate(current_thread());
-+		thread_block(THREAD_CONTINUE_NULL);
-+	}
 +	printf("SWEET MALI: mode %d, starting in %u s\n", mode, delay_s);
 +	mali_wait(delay_s * 1000u);
 +	mali_up(mode);
@@ -5005,6 +4998,20 @@ index 0000000..172e7c1
 +	clock_set_calendar_microtime((clock_sec_t)secs, 0);
 +	printf("SWEET RTC: %04lld-%02lld-%02lld %02lld:%02lld:%02lld UTC from the MT6358, calendar set (%lld)\n",
 +	    y, mo, d, h, mi, se, secs);
++}
++
++/* On a computer (iOS 27 in QEMU): sweetmali=4 */
++void
++sweet_mali_nothing(void)
++{
++	extern void SweetAccelStart(void);
++	int mode = 0;
++
++	(void)PE_parse_boot_argn("sweetmali", &mode, sizeof(mode));
++	if (mode == 4) {
++		printf("SWEET MALI: mode 4: no GPU; the Metal plug-in's driver makes one up\n");
++		SweetAccelStart();
++	}
 +}
 +
 +void
@@ -6626,10 +6633,10 @@ index 0000000..7dad6cb
 +#endif /* ARM64_BOARD_CONFIG_SWEET */
 diff --git a/bsd/dev/sweet_ufs.c b/bsd/dev/sweet_ufs.c
 new file mode 100644
-index 0000000..91a70bc
+index 0000000..15a104b
 --- /dev/null
 +++ b/bsd/dev/sweet_ufs.c
-@@ -0,0 +1,1843 @@
+@@ -0,0 +1,1845 @@
 +/*
 + * SWEET internal storage root device (MT6768 variant: eMMC on MSDC0).
 + *
@@ -6686,6 +6693,7 @@ index 0000000..91a70bc
 +extern void sweet_conn_init(void);
 +extern void sweet_gpu_init(void);
 +extern void sweet_mali_init(void);
++extern void sweet_mali_nothing(void);
 +extern void sweet_touch_init(void);
 +extern void sweet_usb_probe(void);
 +
@@ -8297,6 +8305,7 @@ index 0000000..91a70bc
 +	    su.writable ? "read-write" : "read-only", su.dma_pa);
 +	sweet_log_start();
 +	if (semi_card >= 0) {
++		sweet_mali_nothing();
 +		return 0;               /* none of the phone's other hardware is there either */
 +	}
 +	sweet_sample_start();
