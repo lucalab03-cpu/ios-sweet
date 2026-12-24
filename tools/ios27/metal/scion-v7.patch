@@ -57,6 +57,114 @@ index eacf615..2bad631 100644
  
  /* A colour attachment's blending, as mali-metal/tables translates Metal's (fixed function only; set: false is blending
   * off with every channel written). */
+diff --git a/mali-metal/mmtest/mmtest.c b/mali-metal/mmtest/mmtest.c
+index 782b048..56581dd 100644
+--- a/mali-metal/mmtest/mmtest.c
++++ b/mali-metal/mmtest/mmtest.c
+@@ -729,7 +729,7 @@ cmd_features(NmbDevice *dev, NmbQueue *q, uint32_t w, uint32_t h, bool fake)
+    static const float tri[] = {-1, 1, 0, 0, 1, 1, 1, 0, -1, -1, 0, 1};
+    static const float full[] = {-1, 1, 0, 0, 3, 1, 2, 0, -1, -3, 0, 2};
+    int faults = 0, rc = 1;
+-   unsigned bad_load = ~0u, bad_vbytes = ~0u, bad_mrt = ~0u, bad_levels = ~0u, level_px = 0;
++   unsigned bad_load = ~0u, bad_vbytes = ~0u, bad_mrt = ~0u, bad_levels = ~0u, bad_steps = ~0u, level_px = 0;
+    struct target t;
+    uint32_t *tex_px = malloc(64 * 64 * 4), *want = NULL;
+    NmbLibrary *lv = mmd_library_new(dev, mm_tri_vs_bc, mm_tri_vs_bc_size, true);
+@@ -932,11 +932,93 @@ cmd_features(NmbDevice *dev, NmbQueue *q, uint32_t w, uint32_t h, bool fake)
+              "pixels wrong%s\n", bad_levels, level_px, nothing);
+       mmd_command_buffer_release(cb);
+    }
++   /* 5. Vertex buffers that step by instances: eight columns, a draw each, every instance over all of its column and with
++    * the uv of one texel of the pattern, so the last instance's texel stays: element base + (instances - 1) / rate. The
++    * draws begin at vertex 0, 6 or 10 of the positions: the hardware adds that after the division by the step rate and
++    * the encoder takes it off again. A rate of 0 is a constant step here. */
++   {
++      static const struct { uint32_t rate, prim, count, first, instances, base; } how[8] = {
++         {1, 4, 4, 0, 1, 9}, {1, 4, 4, 0, 6, 0}, {1, 4, 4, 6, 6, 2}, {2, 4, 4, 6, 9, 1},
++         {1, 3, 3, 10, 5, 0}, {3, 3, 3, 10, 11, 4}, {3, 4, 4, 6, 8, 0}, {0, 4, 4, 6, 5, 3},
++      };
++      float at[13][2], uv[64][2];
++      for (unsigned i = 0; i < 13; i++)
++         at[i][0] = at[i][1] = 5; /* outside */
++      for (unsigned i = 0; i < 4; i++)
++         for (unsigned c = 0; c < 2; c++)
++            at[i][c] = at[6 + i][c] = (i >> c & 1) ? 1 : -1;
++      for (unsigned i = 0; i < 3; i++) {
++         at[10 + i][0] = full[4 * i];
++         at[10 + i][1] = full[4 * i + 1];
++      }
++      for (unsigned i = 0; i < 64; i++) {
++         uv[i][0] = (i + 0.5f) / 64;
++         uv[i][1] = 5.5f / 64;
++      }
++      NmbRenderPipeline *steps[4] = {NULL};
++      int f = 0;
++      for (unsigned r = 0; r < 4; r++) {
++         struct NmbRenderPipelineDescriptor *d = calloc(1, sizeof(*d));
++         d->vertex = vs;
++         d->fragment = fs;
++         d->colors[0] = (struct NmbColorAttachment){.format = FMT_BGRA8, .write_mask = 0xf};
++         d->vertex_inputs = 1;
++         d->attributes[0] = (struct NmbVertexAttribute){FLOAT2, 0, 0};
++         d->attributes[1] = (struct NmbVertexAttribute){FLOAT2, 0, 1};
++         d->layouts[0] = (struct NmbVertexLayout){8, 1, 1};
++         d->layouts[1] = (struct NmbVertexLayout){8, r ? 2 : 0, r};
++         steps[r] = mmd_render_pipeline_new(dev, d);
++         free(d);
++         f |= !steps[r];
++      }
++      NmbCommandBuffer *cb = mmd_command_buffer_new(q);
++      struct NmbRenderPassDescriptor pass = {.width = w, .height = h};
++      pass.colors[0] = (struct NmbPassAttachment){.texture = t.tex, .load = LOAD_CLEAR, .store = STORE_STORE};
++      memcpy(pass.colors[0].clear, clear, sizeof(clear));
++      NmbEncoder *enc = mmd_render_encoder_new(cb, &pass);
++      f |= !enc;
++      for (unsigned c = 0; c < 8 && !f; c++) {
++         const double column[6] = {c * (w / 8), 0, w / 8, h, 0, 1};
++         f = !mmd_render_set_pipeline(enc, steps[how[c].rate]) || !mmd_encoder_set_bytes(enc, 1, at, sizeof(at), 0) ||
++             !mmd_encoder_set_bytes(enc, 1, uv, sizeof(uv), 1) || !mmd_encoder_set_texture(enc, 2, tex, 0) ||
++             !mmd_encoder_set_sampler(enc, 2, smp, 0) || !mmd_render_set_viewport(enc, column) ||
++             !mmd_render_draw(enc, how[c].prim, how[c].first, how[c].count, how[c].instances, how[c].base);
++      }
++      f = f || !mmd_encoder_end(enc);
++      if (f)
++         fprintf(stderr, "mali-metal: steps: %s\n", mmd_last_error());
++      else
++         f = run(cb);
++      faults |= f;
++      target_read(&t);
++      bad_steps = 0;
++      for (unsigned c = 0; c < 8; c++) {
++         const uint32_t element = how[c].rate ? how[c].base + (how[c].instances - 1) / how[c].rate : 0;
++         const uint32_t rgba = tex_px[5 * 64 + element];
++         const uint32_t expect = (rgba & 0xff00ff00u) | (rgba & 0xff) << 16 | (rgba >> 16 & 0xff); /* RGBA8 in a BGRA8 target */
++         const uint32_t *px = t.mem;
++         unsigned wrong = 0, at_y = 0, at_x = 0;
++         for (uint32_t y = 0; y < h; y++)
++            for (uint32_t x = c * (w / 8); x < (c + 1) * (w / 8); x++)
++               if (px[y * pitch_px + x] != expect && !wrong++)
++                  at_x = x, at_y = y;
++         if (wrong && !fake)
++            printf("mali-metal: steps: column %u (a step of %u, %u vertices from %u, %u instances from %u): %u pixels not "
++                   "0x%08x, element %u (first 0x%08x)\n", c, how[c].rate, how[c].count, how[c].first, how[c].instances,
++                   how[c].base, wrong, expect, element, px[at_y * pitch_px + at_x]);
++         bad_steps += wrong;
++      }
++      printf("mali-metal: steps (vertex buffers by instance, first vertices and instances): %u pixels wrong%s\n", bad_steps,
++             nothing);
++      mmd_command_buffer_release(cb);
++      for (unsigned r = 0; r < 4; r++)
++         mmd_render_pipeline_release(steps[r]);
++   }
+    const uint64_t was = mmd_texture_set_purgeable_state(lt, 3), then = mmd_texture_set_purgeable_state(lt, 2);
+    printf("mali-metal: purgeable state: %llu, then %llu\n", (unsigned long long)was, (unsigned long long)then);
+    printf("mali-metal: faults %d\n", faults);
+    drm_report(dev, fake);
+-   rc = faults || (!fake && (bad_load || bad_vbytes || bad_mrt || bad_levels));
++   rc = faults || (!fake && (bad_load || bad_vbytes || bad_mrt || bad_levels || bad_steps));
+    target_free(&t);
+ out:
+    mmd_fence_release(fence);
 diff --git a/mali-metal/mmtest/pipelines.c b/mali-metal/mmtest/pipelines.c
 index f277c9c..54cb68b 100644
 --- a/mali-metal/mmtest/pipelines.c
@@ -143,7 +251,7 @@ index f277c9c..54cb68b 100644
        free(seen[i]);
     free(seen);
 diff --git a/mali-metal/src/encoder.c b/mali-metal/src/encoder.c
-index 5b494b7..a9229ca 100644
+index 5b494b7..0586e1f 100644
 --- a/mali-metal/src/encoder.c
 +++ b/mali-metal/src/encoder.c
 @@ -354,7 +354,7 @@ mm_device_new(struct mm_gpu *gpu)
@@ -230,6 +338,115 @@ index 5b494b7..a9229ca 100644
           cfg.internal.fixed_function.rt = rt;
           cfg.internal.fixed_function.conversion.register_format =
              writes ? pan_blend_type_from_nir(fs->bifrost.blend[rt].type) : MALI_REGISTER_FILE_FORMAT_F32;
+@@ -1910,6 +1933,9 @@ mm_pipeline_new(struct mm_device *dev, const struct mm_pipeline_desc *desc)
+    p->attribute_count = desc->attribute_count;
+    p->attribute_buffer_count = attribute_buffer_count;
+    memcpy(p->buffer_stride, desc->buffer_stride, sizeof(p->buffer_stride));
++   memcpy(p->buffer_divisor, desc->buffer_divisor, sizeof(p->buffer_divisor));
++   for (unsigned b = 0; b < attribute_buffer_count; b++)
++      p->steps_instances |= p->buffer_divisor[b] != 0;
+    memcpy(p->attrs, desc->attributes, sizeof(p->attrs));
+ 
+    struct pan_ptr vs_rsd = pan_pool_alloc_desc(&dev->state.base, RENDERER_STATE);
+@@ -2570,9 +2596,12 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
+    struct pan_ptr vertex = pan_pool_alloc_desc(pool, COMPUTE_JOB);
+    struct pan_ptr tiler = pan_pool_alloc_desc(pool, TILER_JOB);
+    struct pan_ptr viewport = pan_pool_alloc_desc(pool, VIEWPORT);
+-   const unsigned nr_attr_bufs = p->attribute_buffer_count + 1; /* + the empty one that stops Bifrost's prefetch */
++   /* A buffer that steps by instances may take two records, the second one its divisor's: every buffer gets two then
++    * (PanVK), so a buffer's records begin at an even one, as they must. */
++   const unsigned ab_step = p->steps_instances && instances > 1 ? 2 : 1;
++   const unsigned nr_attr_bufs = p->attribute_buffer_count * ab_step + 1; /* + the empty one that stops Bifrost's prefetch */
+    const unsigned nr_attrs = MAX2(p->attribute_count, p->vs.info.attribute_count);
+-   struct pan_ptr attr_bufs = pan_pool_alloc_desc_array(pool, nr_attr_bufs, ATTRIBUTE_BUFFER);
++   struct pan_ptr attr_bufs = pan_pool_alloc_aligned(pool, nr_attr_bufs * pan_size(ATTRIBUTE_BUFFER), 64);
+    struct pan_ptr attrs = pan_pool_alloc_desc_array(pool, MAX2(nr_attrs, 1), ATTRIBUTE);
+    const unsigned nr_vary_bufs = util_bitcount(p->present);
+    struct pan_ptr vary_bufs = pan_pool_alloc_desc_array(pool, nr_vary_bufs + 1, ATTRIBUTE_BUFFER);
+@@ -2586,26 +2615,57 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
+    for (unsigned b = 0; b < p->attribute_buffer_count; b++) {
+       const uint64_t addr = d->vertex_buffers[b];
+       misalign[b] = addr & 63;
+-      pan_pack(&ab[b], ATTRIBUTE_BUFFER, cfg) {
+-         /* every buffer steps per vertex (a per-instance step function refuses at the pipeline) */
+-         cfg.type = instances > 1 ? MALI_ATTRIBUTE_TYPE_1D_MODULUS : MALI_ATTRIBUTE_TYPE_1D;
+-         if (instances > 1)
+-            cfg.divisor = padded;
++      /* The hardware counts vertices through all instances, `padded` an instance: modulo that count it is the vertex,
++       * divided by it (times Metal's step rate) the instance (panfrost_emit_vertex_data, docs/drivers/panfrost/
++       * instancing.rst). One instance: a buffer that steps by instances gives everybody its first element. */
++      const unsigned divisor = p->buffer_divisor[b];
++      const bool by_instance = divisor && instances > 1;
++      const uint64_t period = (uint64_t)padded * divisor; /* past 2^31 no instance drawn reaches the second element */
++      const bool one = !p->buffer_stride[b] || (divisor && !by_instance) || (by_instance && period > INT32_MAX);
++      unsigned shift = 0, round = 0, magic = 0;
++      if (by_instance && !one && !util_is_power_of_two_nonzero((unsigned)period))
++         magic = pan_compute_npot_divisor((unsigned)period, &shift, &round);
++      pan_pack(&ab[b * ab_step], ATTRIBUTE_BUFFER, cfg) {
++         cfg.type = MALI_ATTRIBUTE_TYPE_1D;
+          cfg.pointer = addr & ~63ull;
+-         cfg.stride = p->buffer_stride[b];
++         cfg.stride = one ? 0 : p->buffer_stride[b];
+          cfg.size = d->vertex_buffer_size[b] + misalign[b];
++         if (by_instance && !one) {
++            cfg.type = magic ? MALI_ATTRIBUTE_TYPE_1D_NPOT_DIVISOR : MALI_ATTRIBUTE_TYPE_1D_POT_DIVISOR;
++            cfg.divisor_r = magic ? shift : util_logbase2((unsigned)period);
++            cfg.divisor_e = round;
++         } else if (instances > 1 && !one) {
++            cfg.type = MALI_ATTRIBUTE_TYPE_1D_MODULUS;
++            cfg.divisor = padded;
++         }
++      }
++      if (magic) {
++         pan_cast_and_pack(&ab[b * ab_step + 1], ATTRIBUTE_BUFFER_CONTINUATION_NPOT, cfg) {
++            cfg.divisor_numerator = magic;
++            cfg.divisor = divisor;
++         }
++      } else if (ab_step > 1) {
++         pan_pack(&ab[b * ab_step + 1], ATTRIBUTE_BUFFER, cfg)
++            ;
+       }
+    }
+-   pan_pack(&ab[p->attribute_buffer_count], ATTRIBUTE_BUFFER, cfg)
++   pan_pack(&ab[p->attribute_buffer_count * ab_step], ATTRIBUTE_BUFFER, cfg)
+       ;
+    struct mali_attribute_packed *ar = attrs.cpu;
+    for (unsigned i = 0; i < MAX2(nr_attrs, 1); i++) {
+       if (i < p->attribute_count && p->attrs[i].format != 0) {
+          const struct mm_vertex_attribute *a = &p->attrs[i];
+          pan_pack(&ar[i], ATTRIBUTE, cfg) {
+-            cfg.buffer_index = a->buffer;
++            cfg.buffer_index = a->buffer * ab_step;
+             cfg.format = GENX(pan_format_from_pipe_format)(mm_vertex_pipe_format(a->format))->hw;
+             cfg.offset = a->offset + misalign[a->buffer];
++            if (p->buffer_divisor[a->buffer]) {
++               /* Metal's base instance moves the first element. The hardware adds the draw's first vertex after the
++                * division too (panfrost_emit_vertex_data): taken off again where the buffer has a stride. */
++               const int64_t stride = p->buffer_stride[a->buffer];
++               const bool steps = instances > 1 && (uint64_t)padded * p->buffer_divisor[a->buffer] <= INT32_MAX;
++               cfg.offset += (int32_t)(stride * d->base_instance - (steps ? stride * first : 0));
++            }
+          }
+       } else {
+          pan_pack(&ar[i], ATTRIBUTE, cfg)
+@@ -3011,9 +3071,14 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
+             if (p->attrs[a].format && p->attrs[a].buffer == b)
+                end = MAX2(end, p->attrs[a].offset +
+                                   util_format_get_blocksize(mm_vertex_pipe_format(p->attrs[a].format)));
+-         const uint64_t stride = b < ARRAY_SIZE(p->buffer_stride) ? p->buffer_stride[b] : 0;
+-         lo = stride * first;
+-         hi = MIN2(hi, end ? stride * (first + range - 1) + end : 0);
++         const uint64_t stride = p->buffer_stride[b];
++         uint32_t from = first, elements = range;
++         if (p->buffer_divisor[b]) {
++            from = d->base_instance;
++            elements = (instances - 1) / p->buffer_divisor[b] + 1;
++         }
++         lo = stride * from;
++         hi = MIN2(hi, end ? stride * ((uint64_t)from + elements - 1) + end : 0);
+       }
+       if (lo < hi)
+          mm_uses_add(&pass->uses, d->vertex_buffers[b] + lo, hi - lo, false, MM_USE_VERTEX, b);
 diff --git a/mali-metal/src/frame.c b/mali-metal/src/frame.c
 index e71c5d9..2e3213b 100644
 --- a/mali-metal/src/frame.c
@@ -256,7 +473,7 @@ index e71c5d9..2e3213b 100644
        pass->zs_frame_shader_code = fs->code;
     else
 diff --git a/mali-metal/src/mm_private.h b/mali-metal/src/mm_private.h
-index 23d3bb4..eddb0c7 100644
+index 23d3bb4..1b6527a 100644
 --- a/mali-metal/src/mm_private.h
 +++ b/mali-metal/src/mm_private.h
 @@ -22,7 +22,7 @@
@@ -268,6 +485,20 @@ index 23d3bb4..eddb0c7 100644
  #error "mali-metal is built for Bifrost v6 (Mali-G72) only"
  #endif
  
+@@ -164,10 +164,11 @@ struct mm_pipeline {
+    uint32_t general_stride; /* bytes per vertex in the general varying buffer */
+    /* Vertex attributes (Metal's vertex descriptor): ATTRIBUTE records per draw, as a buffer's address is only known
+     * then and Bifrost wants the record's offset to carry the address's misalignment below 64 bytes. */
+-   struct mm_vertex_attribute attrs[8];
++   struct mm_vertex_attribute attrs[MM_MAX_ATTRIBUTES];
+    uint32_t attribute_count;
+    uint32_t attribute_buffer_count;
+-   uint32_t buffer_stride[4];
++   uint32_t buffer_stride[MM_MAX_VERTEX_BUFFERS], buffer_divisor[MM_MAX_VERTEX_BUFFERS];
++   bool steps_instances; /* a buffer_divisor is set */
+    unsigned sample_count; /* MM_MSAA: 1 or 4 */
+    bool alpha_to_coverage; /* render target 0's alpha masks the samples covered (Metal's alphaToCoverageEnabled) */
+    /* MM_DEPTH: the depth and the stencil attachment's formats (NONE: none) the pipeline draws with */
 diff --git a/mali-metal/src/shaders.c b/mali-metal/src/shaders.c
 index 8b7b355..50ca263 100644
 --- a/mali-metal/src/shaders.c
@@ -665,10 +896,151 @@ index 22e27b0..761ca05 100644
              "found, %llu compiled)", (unsigned long long)s5.hits, (unsigned long long)s5.misses);
        cache_rm(g);
 diff --git a/mali-metal/tests/test_n8.c b/mali-metal/tests/test_n8.c
-index 614b7bc..223ea69 100644
+index 614b7bc..ff46306 100644
 --- a/mali-metal/tests/test_n8.c
 +++ b/mali-metal/tests/test_n8.c
-@@ -887,7 +887,11 @@ test_pipeline_formats(void)
+@@ -237,6 +237,131 @@ n8_draw(NmbDevice *dev, NmbQueue *q, NmbTexture *target, NmbRenderPipeline *rp,
+    return ok;
+ }
+ 
++/* what the hardware reads of a stage_in attribute at vertex V of instance I: the byte offset into its buffer
++ * (docs/drivers/panfrost/instancing.rst; the draw's first vertex is added after the division) */
++static int64_t
++n8_fetch(const struct mali_attribute_buffer_packed *bufs, const struct mali_attribute_packed *attr, unsigned padded,
++         unsigned first, unsigned v, unsigned i, const char **bad)
++{
++   pan_unpack(attr, ATTRIBUTE, a);
++   pan_unpack(&bufs[a.buffer_index], ATTRIBUTE_BUFFER, b);
++   const uint32_t id = padded * i + v;
++   uint64_t element = id;
++   switch (b.type) {
++   case MALI_ATTRIBUTE_TYPE_1D:
++      break;
++   case MALI_ATTRIBUTE_TYPE_1D_MODULUS:
++      element = id % b.divisor;
++      break;
++   case MALI_ATTRIBUTE_TYPE_1D_POT_DIVISOR:
++      element = id >> b.divisor_r;
++      break;
++   case MALI_ATTRIBUTE_TYPE_1D_NPOT_DIVISOR: {
++      if (a.buffer_index & 1)
++         *bad = "a record with a continuation at an odd place";
++      pan_cast_and_unpack(&bufs[a.buffer_index + 1], ATTRIBUTE_BUFFER_CONTINUATION_NPOT, c);
++      if (c.type != MALI_ATTRIBUTE_TYPE_CONTINUATION)
++         *bad = "no continuation record";
++      element = (((uint64_t)id + b.divisor_e) * (c.divisor_numerator | (1u << 31)) >> 32) >> b.divisor_r;
++      break;
++   }
++   default:
++      *bad = "a type of record nobody asked for";
++   }
++   return (int64_t)b.pointer + (int64_t)(element + first) * b.stride + a.offset;
++}
++
++/* Vertex buffers that step by instances, at any rate and from any base instance, or never (a constant step), and more
++ * than four buffers and eight attributes: each value fetched is the one Metal names. */
++static void
++test_steps(NmbDevice *dev, NmbQueue *q, NmbTexture *target, NmbBuffer *vbo, NmbFunction *tvs, NmbFunction *tfs)
++{
++   struct mm_fake_gpu *f = mm_objects_fake_gpu(dev);
++   NmbBuffer *big = mmd_buffer_new(dev, 65536, 0, NULL);
++   const struct {
++      uint32_t rate, instances, base;
++   } runs[] = {{1, 5, 0}, {1, 7, 3}, {2, 9, 1}, {3, 11, 2}, {5, 23, 4}, {1, 1, 6}, {0x7fffffff, 4, 1}};
++   for (unsigned r = 0; r < ARRAY_SIZE(runs); r++) {
++      struct NmbRenderPipelineDescriptor *d = calloc(1, sizeof(*d));
++      d->vertex = tvs;
++      d->fragment = tfs;
++      d->colors[0] = (struct NmbColorAttachment){.format = 80, .write_mask = 0xf};
++      d->vertex_inputs = 1;
++      /* 0: per instance; 1: per vertex; 2-5: more buffers, the last one constant; attributes to the sixteenth */
++      const struct {
++         unsigned attribute, buffer, offset;
++      } at[] = {{0, 0, 4}, {1, 6, 8}, {3, 7, 0}, {8, 8, 12}, {11, 9, 0}, {15, 10, 16}};
++      for (unsigned i = 0; i < ARRAY_SIZE(at); i++) {
++         d->attributes[at[i].attribute] = (struct NmbVertexAttribute){29, at[i].offset, at[i].buffer};
++         d->layouts[at[i].buffer] = (struct NmbVertexLayout){24, 1, 1};
++      }
++      d->layouts[0] = (struct NmbVertexLayout){20, 2, runs[r].rate};
++      d->layouts[9] = (struct NmbVertexLayout){32, 2, 1};
++      d->layouts[10] = (struct NmbVertexLayout){0, 0, 0};
++      NmbRenderPipeline *rp = mmd_render_pipeline_new(dev, d);
++      free(d);
++      CHECK(rp, "a pipeline with a buffer a step of %u instance(s), a constant one, six buffers, attribute 15: %s",
++            runs[r].rate, mmd_last_error());
++      if (!rp)
++         continue;
++      struct NmbRenderPassDescriptor pass = {0};
++      pass.colors[0] = (struct NmbPassAttachment){.texture = target, .load = 2, .store = 1};
++      pass.width = pass.height = 64;
++      NmbCommandBuffer *cb = mmd_command_buffer_new(q);
++      NmbEncoder *e = mmd_render_encoder_new(cb, &pass);
++      const float tint[4] = {1, 1, 1, 1};
++      const unsigned subs = f->nr_submits, first = 5;
++      bool ok = e && mmd_render_set_pipeline(e, rp) && mmd_encoder_set_buffer(e, 1, vbo, 0, 0) &&
++                mmd_encoder_set_bytes(e, 1, tint, 8, 1) && mmd_encoder_set_bytes(e, 2, tint, sizeof(tint), 0);
++      for (unsigned b = 6; b <= 10; b++)
++         ok = ok && mmd_encoder_set_buffer(e, 1, big, b * 1024 + 4 * b, b);
++      ok = ok && mmd_render_draw(e, 3, first, 3, runs[r].instances, runs[r].base) && mmd_encoder_end(e) &&
++           mmd_command_buffer_commit(cb) && mmd_command_buffer_wait(cb, 1000) == 0;
++      CHECK(ok, "steps %u: %u instances from %u: %s", r, runs[r].instances, runs[r].base, mmd_last_error());
++      struct n8_jobs j;
++      if (!ok || !n8_jobs(f, subs, &j)) {
++         CHECK(false, "steps %u: the vertex and tiler jobs", r);
++         mmd_command_buffer_release(cb);
++         mmd_render_pipeline_release(rp);
++         continue;
++      }
++      pan_section_unpack(j.vertex, COMPUTE_JOB, DRAW, vd);
++      const struct mali_attribute_buffer_packed *bufs =
++         vd.attribute_buffers ? n8_cpu(f, vd.attribute_buffers, 13 * pan_size(ATTRIBUTE_BUFFER)) : NULL;
++      const struct mali_attribute_packed *attrs =
++         vd.attributes ? n8_cpu(f, vd.attributes, 16 * pan_size(ATTRIBUTE)) : NULL;
++      CHECK(bufs && attrs, "steps %u: the vertex job's attributes", r);
++      const char *bad = NULL;
++      unsigned wrong = 0;
++      const unsigned padded = runs[r].instances > 1 ? pan_padded_vertex_count(3) : 3;
++      for (unsigned k = 0; bufs && attrs && k < ARRAY_SIZE(at); k++) {
++         const uint64_t base = at[k].buffer ? mmd_buffer_gpu_address(big) + at[k].buffer * 1028ull
++                                            : mmd_buffer_gpu_address(vbo);
++         for (unsigned i = 0; i < runs[r].instances; i++)
++            for (unsigned v = 0; v < 3; v++) {
++               const int64_t want = base + at[k].offset +
++                                    (at[k].buffer == 0   ? 20ull * (runs[r].base + i / runs[r].rate)
++                                     : at[k].buffer == 9 ? 32ull * (runs[r].base + i)
++                                     : at[k].buffer == 10 ? 0
++                                                          : 24ull * (first + v));
++               const int64_t got = n8_fetch(bufs, &attrs[at[k].attribute], padded, first, v, i, &bad);
++               if (want != got && !wrong++)
++                  fprintf(stderr, "steps %u: attribute %u, vertex %u of instance %u: byte %lld, want %lld\n", r,
++                          at[k].attribute, v, i, (long long)(got - (int64_t)base), (long long)(want - (int64_t)base));
++            }
++      }
++      CHECK(!wrong && !bad, "steps %u (every %u instances, %u from %u): %u values read elsewhere%s%s", r, runs[r].rate,
++            runs[r].instances, runs[r].base, wrong, bad ? ", " : "", bad ? bad : "");
++      char *text = NULL;
++      CHECK(mm_test_decode(f, f->submits[subs % MM_FAKE_MAX_SUBMITS].vtc_jc, &text), "steps %u: pandecode:\n%s", r,
++            text ? text : "");
++      free(text);
++      mmd_command_buffer_release(cb);
++      mmd_render_pipeline_release(rp);
++   }
++   mmd_buffer_release(big);
++}
++
+ static void
+ test_instanced(void)
+ {
+@@ -361,6 +486,8 @@ test_instanced(void)
+       mmd_command_buffer_release(cb);
+    }
+ 
++   test_steps(dev, q, target, vbo, tvs, tfs);
++
+    /* no instance: Metal draws nothing */
+    unsigned subs = 0;
+    struct n8_jobs j;
+@@ -887,7 +1014,11 @@ test_pipeline_formats(void)
     CHECK(made == sizeof(accepted) / sizeof(accepted[0]), "%u of %zu pipelines made", made,
           sizeof(accepted) / sizeof(accepted[0]));
     /* twins: formats the bridge makes no colour target of (or this GPU has none of) stay refused by name */
@@ -751,6 +1123,50 @@ index 0a4d4d3..bcee1df 100755
          args = shlex.split(e["command"])
          break
  else:
+diff --git a/native-metal/include/mm_pass.h b/native-metal/include/mm_pass.h
+index 4c8bdbc..7f02969 100644
+--- a/native-metal/include/mm_pass.h
++++ b/native-metal/include/mm_pass.h
+@@ -79,9 +79,9 @@ struct mm_draw {
+    struct mm_pipeline *pipeline;
+    uint32_t primitive; /* MM_PRIM_* */
+    uint32_t vertex_start, vertex_count; /* indexed: vertex_count is the index count, vertex_start unused */
+-   uint64_t vertex_buffers[4]; /* GPU addresses (Metal setVertexBuffer:offset: resolved) */
+-   uint64_t vertex_buffer_size[4];
+-   const void *vertex_bytes[4]; /* setVertexBytes: data the pass copies, where vertex_buffers[] is 0 */
++   uint64_t vertex_buffers[MM_MAX_VERTEX_BUFFERS]; /* GPU addresses (Metal setVertexBuffer:offset: resolved) */
++   uint64_t vertex_buffer_size[MM_MAX_VERTEX_BUFFERS];
++   const void *vertex_bytes[MM_MAX_VERTEX_BUFFERS]; /* setVertexBytes: data the pass copies, where vertex_buffers[] is 0 */
+    struct mm_image *textures[MM_MAX_TEXTURES];
+    struct mm_sampler *samplers[MM_MAX_TEXTURES];
+    uint32_t texture_count, sampler_count;
+diff --git a/native-metal/include/mm_pipeline.h b/native-metal/include/mm_pipeline.h
+index 89068e0..f2c1544 100644
+--- a/native-metal/include/mm_pipeline.h
++++ b/native-metal/include/mm_pipeline.h
+@@ -18,6 +18,10 @@ extern "C" {
+ 
+ #define MM_MAX_COLORS 4 /* colour attachments a pass and a pipeline take (backboardd's drawable passes use three) */
+ 
++/* NIR has 16 generic attributes (a function with one past them is refused by the translator); a buffer for each at most */
++#define MM_MAX_ATTRIBUTES 16
++#define MM_MAX_VERTEX_BUFFERS 16
++
+ struct mm_vertex_attribute {
+    uint32_t format; /* MTLVertexFormat: 29 float2, 30 float3, 31 float4 */
+    uint32_t offset;
+@@ -33,8 +37,9 @@ struct mm_pipeline_desc {
+    uint32_t vs_linked_count, fs_linked_count;
+    uint64_t color_formats[MM_MAX_COLORS]; /* MTLPixelFormat of each colour attachment, 0: none (0 must be set) */
+    uint32_t attribute_count;
+-   struct mm_vertex_attribute attributes[8];
+-   uint32_t buffer_stride[4];
++   struct mm_vertex_attribute attributes[MM_MAX_ATTRIBUTES];
++   uint32_t buffer_stride[MM_MAX_VERTEX_BUFFERS]; /* 0: every vertex reads the first element (MTLVertexStepFunctionConstant) */
++   uint32_t buffer_divisor[MM_MAX_VERTEX_BUFFERS]; /* 0: a step a vertex; n: a step every n instances */
+    float solid_color[4]; /* MM_FS_SOLID only */
+    const struct mm_conv_key *conv; /* MM_FS_CONVERT only (held/conv.h): read while the pipeline is made */
+    /* Each colour attachment's blending, as the back end packs it (mm_state.h; all zero is blending off with every channel
 diff --git a/native-metal/include/mm_shader.h b/native-metal/include/mm_shader.h
 index 82497fb..0bbeb9f 100644
 --- a/native-metal/include/mm_shader.h
@@ -882,8 +1298,21 @@ index 737c24b..ff2c0e2 100644
  }
  
  void
+diff --git a/native-metal/src/pipeline/pipeline.h b/native-metal/src/pipeline/pipeline.h
+index d925d3f..6f2a764 100644
+--- a/native-metal/src/pipeline/pipeline.h
++++ b/native-metal/src/pipeline/pipeline.h
+@@ -36,7 +36,7 @@ struct mo_stage_textures {
+ 
+ struct NmbRenderPipeline {
+    struct mm_pipeline *p;
+-   uint32_t slot_buffer[4]; /* encoder vertex buffer index (Metal's) of each of the pipeline's buffer slots */
++   uint32_t slot_buffer[MM_MAX_VERTEX_BUFFERS]; /* encoder vertex buffer index (Metal's) of each of the pipeline's buffer slots */
+    uint32_t slots;
+    struct mo_stage_textures stages[2]; /* [0] vertex, [1] fragment */
+ };
 diff --git a/native-metal/src/pipeline/render_pipeline.c b/native-metal/src/pipeline/render_pipeline.c
-index 9ff8c6f..99673a1 100644
+index 9ff8c6f..6501c88 100644
 --- a/native-metal/src/pipeline/render_pipeline.c
 +++ b/native-metal/src/pipeline/render_pipeline.c
 @@ -49,10 +49,13 @@ mo_linked(const struct NmbLinkedFunctions *l, const struct mm_air_function **out
@@ -921,7 +1350,54 @@ index 9ff8c6f..99673a1 100644
        .depth_format = z_format,
        .stencil_format = s_format,
        .sample_count = desc->samples > 1 ? (desc->samples > UINT32_MAX ? UINT32_MAX : (uint32_t)desc->samples) : 1,
-@@ -181,7 +184,7 @@ mo_render_pipeline(NmbDevice *d, const struct NmbRenderPipelineDescriptor *desc)
+@@ -146,33 +149,36 @@ mo_render_pipeline(NmbDevice *d, const struct NmbRenderPipelineDescriptor *desc)
+       MO_REFUSE("render_pipeline_new", MM_DRIVER ": out of memory");
+       return NULL;
+    }
+-   /* Metal's vertex buffer indices (0..30) folded onto the encoder's four buffer slots, in first-use order. */
++   /* Metal's vertex buffer indices (0..30) folded onto the encoder's buffer slots, in first-use order. */
+    if (desc->vertex_inputs) {
+       for (unsigned i = 0; i < 31; i++) {
+          const struct NmbVertexAttribute *a = &desc->attributes[i];
+          if (!a->format)
+             continue;
+-         if (i >= 8 || a->buffer >= 31) {
+-            MO_REFUSE("render_pipeline_new", MM_DRIVER ": not supported: vertex attribute %u on buffer %llu (M0: attributes 0..7)", i,
+-                       (unsigned long long)a->buffer);
++         if (i >= MM_MAX_ATTRIBUTES || a->buffer >= 31) {
++            MO_REFUSE("render_pipeline_new", MM_DRIVER ": not supported: vertex attribute %u on buffer %llu (attributes 0..%u)", i,
++                       (unsigned long long)a->buffer, MM_MAX_ATTRIBUTES - 1);
+             goto fail;
+          }
+          const struct NmbVertexLayout *lay = &desc->layouts[a->buffer];
+-         if (lay->step_function != 1 /* per vertex */ || lay->stride == 0) {
+-            MO_REFUSE("render_pipeline_new", MM_DRIVER ": not supported: vertex buffer %llu's step function %llu (M0: per vertex)",
+-                       (unsigned long long)a->buffer, (unsigned long long)lay->step_function);
++         /* MTLVertexStepFunction: 0 constant, 1 per vertex, 2 per instance (3 and 4 are tessellation's) */
++         if (lay->step_function > 2 || (lay->step_function && lay->stride == 0) || lay->step_rate > UINT32_MAX) {
++            MO_REFUSE("render_pipeline_new", MM_DRIVER ": not supported: vertex buffer %llu's step function %llu, stride %llu",
++                       (unsigned long long)a->buffer, (unsigned long long)lay->step_function,
++                       (unsigned long long)lay->stride);
+             goto fail;
+          }
+          unsigned slot = 0;
+          while (slot < rp->slots && rp->slot_buffer[slot] != a->buffer)
+             slot++;
+          if (slot == rp->slots) {
+-            if (rp->slots == 4) {
+-               MO_REFUSE("render_pipeline_new", MM_DRIVER ": not supported: more than four vertex buffers");
++            if (rp->slots == MM_MAX_VERTEX_BUFFERS) {
++               MO_REFUSE("render_pipeline_new", MM_DRIVER ": not supported: more than %u vertex buffers", MM_MAX_VERTEX_BUFFERS);
+                goto fail;
+             }
+             rp->slot_buffer[rp->slots++] = (uint32_t)a->buffer;
+-            pd.buffer_stride[slot] = (uint32_t)lay->stride;
++            pd.buffer_stride[slot] = lay->step_function ? (uint32_t)lay->stride : 0;
++            pd.buffer_divisor[slot] = lay->step_function == 2 ? (lay->step_rate ? (uint32_t)lay->step_rate : 1) : 0;
+          }
+          pd.attributes[i] = (struct mm_vertex_attribute){(uint32_t)a->format, (uint32_t)a->offset, slot};
+          pd.attribute_count = i + 1 > pd.attribute_count ? i + 1 : pd.attribute_count;
+@@ -181,7 +187,7 @@ mo_render_pipeline(NmbDevice *d, const struct NmbRenderPipelineDescriptor *desc)
     mm_set_call("render_pipeline_new");
     if (!(rp->p = mm_pipeline_new(d->dev, &pd)))
        goto fail;
