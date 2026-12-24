@@ -6,6 +6,7 @@
  *   iosfile make FILE MIB          makes the file: preallocated and pinned, so that f2fs never moves it
  *   iosfile prove FILE             proves that the runs are where the file is (see below)
  *   iosfile fill FILE IMAGE        IMAGE (or - for stdin) into the file, straight on the card, read back; then the last block
+ *   iosfile fill FILE PART...      the same from the parts that tools/ios27/pack.py makes: compressed, only the volume's blocks in use
  *   iosfile check FILE             is the file still where it was when it was filled?
  *   iosfile put FILE PAYLOAD       check, then the list of runs into the payload's device tree, where the kernel looks for it
  *                                  (/sweet-ufs "map", bsd/dev/sweet_ufs.c; tools/payload-map.py makes the room). Before every start.
@@ -40,6 +41,8 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+
+#include "zstddeclib.c" /* facebook/zstd v1.5.6, build/single_file_libs/create_single_file_decoder.sh (BSD) */
 
 #define BLOCK 4096u
 #define PIECE (1u << 20)
@@ -79,12 +82,14 @@ static void die(const char *fmt, ...) {
 }
 
 static uint32_t crc32(uint32_t crc, const void *data, size_t size) {
+	static uint32_t table[256];
 	const uint8_t *b = data;
-	crc = ~crc;
-	while (size--) {
-		crc ^= *b++;
-		for (int i = 0; i < 8; i++) crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
+	for (uint32_t i = 0; i < 256 && !table[255]; i++) {
+		table[i] = i;
+		for (int k = 0; k < 8; k++) table[i] = (table[i] >> 1) ^ (0xedb88320u & (0u - (table[i] & 1u)));
 	}
+	crc = ~crc;
+	while (size--) crc = (crc >> 8) ^ table[(crc ^ *b++) & 255];
 	return ~crc;
 }
 
@@ -353,13 +358,78 @@ static void write_card(int card, uint64_t block, uint32_t blocks) {
 	if (memcmp(piece, again, blocks * (size_t)BLOCK)) die("block %llu reads back differently", (unsigned long long)block);
 }
 
-static void fill(const char *path, const char *image) {
-	int in = strcmp(image, "-") ? open(image, O_RDONLY) : 0, card = open(part_path, O_RDWR | O_DIRECT);
-	if (in < 0) die("%s: %s", image, strerror(errno));
-	if (card < 0) die("%s: %s", part_path, strerror(errno));
-	uint64_t block = 0, last = map.nblocks - 1;
+/* What a part begins with, and each of its records. The image's id is the same in all its parts. */
+struct part {
+	char magic[8]; /* "SWEETPK1" */
+	uint8_t id[16];
+	uint32_t index, parts, records, reserved;
+	uint64_t image_blocks, data_blocks;
+};
+struct record {
+	uint32_t block, blocks, size, crc; /* where in the image, how many of 4096 bytes, compressed bytes that follow, crc32 of the plain ones */
+};
+#define RECORD_BLOCKS 2048u
+
+static int open_part(const char *name, struct part *part) {
+	int fd = open(name, O_RDONLY);
+	if (fd < 0) die("%s: %s", name, strerror(errno));
+	if (read(fd, part, sizeof *part) != sizeof *part || memcmp(part->magic, "SWEETPK1", 8)) return close(fd), -1;
+	return fd;
+}
+
+/* Every record of the parts: checked (card < 0), or written to the card. Returns the blocks. */
+static uint64_t parts(int count, char **names, int card) {
+	struct part first, part;
+	size_t room = ZSTD_COMPRESSBOUND(RECORD_BLOCKS * (size_t)BLOCK);
+	uint8_t *in = malloc(room), *out = malloc(RECORD_BLOCKS * (size_t)BLOCK);
+	uint64_t done = 0, next = 0;
 	time_t t = time(NULL);
-	(void)path;
+	if (!in || !out) die("memory");
+	memset(&first, 0, sizeof first);
+	for (int i = 0; i < count; i++) {
+		int fd = open_part(names[i], &part);
+		if (fd < 0) die("%s is not a part of an image", names[i]);
+		if (i == 0) first = part;
+		if (memcmp(part.id, first.id, 16) || part.parts != first.parts || part.image_blocks != first.image_blocks || part.data_blocks != first.data_blocks)
+			die("%s is of another image than %s", names[i], names[0]);
+		if (part.index != (uint32_t)i || part.parts != (uint32_t)count) die("%s is part %u of %u: give all of them, in order", names[i], part.index + 1, part.parts);
+		if (part.image_blocks > map.nblocks - 1) die("the image is larger than the file: make it with at least %llu MiB", (unsigned long long)(part.image_blocks >> 8) + 1);
+		for (uint32_t r = 0; r < part.records; r++) {
+			struct record rec;
+			whole(read(fd, &rec, sizeof rec), sizeof rec, names[i]);
+			if (rec.blocks == 0 || rec.blocks > RECORD_BLOCKS || rec.size > room || rec.block < next || (uint64_t)rec.block + rec.blocks > part.image_blocks)
+				die("%s: record %u makes no sense", names[i], r);
+			next = (uint64_t)rec.block + rec.blocks;
+			for (size_t have = 0; have < rec.size;) {
+				ssize_t n = read(fd, in + have, rec.size - have);
+				if (n <= 0) die("%s is cut short", names[i]);
+				have += n;
+			}
+			size_t bytes = rec.blocks * (size_t)BLOCK;
+			if (ZSTD_decompress(out, bytes, in, rec.size) != bytes || crc32(0, out, bytes) != rec.crc) die("%s: record %u is damaged: copy this part again", names[i], r);
+			for (uint32_t b = 0; card >= 0 && b < rec.blocks; b += PIECE / BLOCK) {
+				uint32_t n = rec.blocks - b < PIECE / BLOCK ? rec.blocks - b : PIECE / BLOCK;
+				memcpy(piece, out + b * (size_t)BLOCK, n * (size_t)BLOCK);
+				write_card(card, (uint64_t)rec.block + b, n);
+			}
+			done += rec.blocks;
+		}
+		char more;
+		if (read(fd, &more, 1) != 0) die("%s goes on after its end", names[i]);
+		close(fd);
+		printf("%s %s: %llu MiB, %ld s\n", names[i], card < 0 ? "is good" : "written", (unsigned long long)done >> 8, (long)(time(NULL) - t));
+	}
+	if (done != first.data_blocks) die("%llu blocks in the parts, not %llu", (unsigned long long)done, (unsigned long long)first.data_blocks);
+	free(in);
+	free(out);
+	return done;
+}
+
+static uint64_t whole_image(const char *image, int card) {
+	int in = strcmp(image, "-") ? open(image, O_RDONLY) : 0;
+	if (in < 0) die("%s: %s", image, strerror(errno));
+	uint64_t block = 0;
+	time_t t = time(NULL);
 	for (;;) {
 		size_t have = 0;
 		while (have < PIECE) {
@@ -368,20 +438,35 @@ static void fill(const char *path, const char *image) {
 			if (n == 0) break;
 			have += n;
 		}
-		if (!have) break;
+		if (!have) return block;
 		uint32_t blocks = (have + BLOCK - 1) / BLOCK;
 		memset(piece + have, 0, blocks * (size_t)BLOCK - have);
-		if (block + blocks > last) die("the image is larger than the file");
+		if (block + blocks > map.nblocks - 1) die("the image is larger than the file");
 		write_card(card, block, blocks);
 		block += blocks;
 		if (block % 262144 < blocks) printf("%llu GiB, %ld s\n", (unsigned long long)block >> 18, (long)(time(NULL) - t));
 	}
+}
+
+static void fill(int file, const char *path, int count, char **names) {
+	struct part part;
+	int fd = strcmp(names[0], "-") ? open_part(names[0], &part) : -1;
+	if (fd >= 0) {
+		close(fd);
+		parts(count, names, -1); /* all of them read and checked before the first write */
+	} else if (count != 1) {
+		die("%s is not a part of an image", names[0]);
+	}
+	prove(file, path);
+	int card = open(part_path, O_RDWR | O_DIRECT);
+	if (card < 0) die("%s: %s", part_path, strerror(errno));
+	uint64_t blocks = fd >= 0 ? parts(count, names, card) : whole_image(names[0], card);
 	memset(piece, 0, BLOCK);
 	memcpy(piece, "SWEETEND", 8);
 	memcpy(piece + 8, &map.crc, 4);
-	write_card(card, last, 1);
+	write_card(card, map.nblocks - 1, 1);
 	if (fsync(card)) die("fsync: %s", strerror(errno));
-	printf("filled: %llu MiB written to the card and read back\n", (unsigned long long)block >> 8);
+	printf("filled: %llu MiB written to the card and read back\n", (unsigned long long)blocks >> 8);
 }
 
 /* "fill" left the list's sum in the file's last block, on the card. */
@@ -455,9 +540,9 @@ int main(int argc, char **argv) {
 		make(argv[2], mib, 8192);
 	} else if (!strcmp(what, "prove") && argc == 3) {
 		prove(open_file(argv[2]), argv[2]);
-	} else if (!strcmp(what, "fill") && argc == 4) {
-		prove(open_file(argv[2]), argv[2]);
-		fill(argv[2], argv[3]);
+	} else if (!strcmp(what, "fill") && argc >= 4) {
+		int fd = open_file(argv[2]);
+		fill(fd, argv[2], argc - 3, argv + 3);
 	} else if (!strcmp(what, "check") && argc == 3) {
 		open_file(argv[2]);
 		check();
@@ -466,7 +551,7 @@ int main(int argc, char **argv) {
 		check();
 		put(argv[3]);
 	} else {
-		die("look [DIR] | test [DIR] | make FILE MIB | prove FILE | fill FILE IMAGE | check FILE | put FILE PAYLOAD");
+		die("look [DIR] | test [DIR] | make FILE MIB | prove FILE | fill FILE IMAGE|PART... | check FILE | put FILE PAYLOAD");
 	}
 	return 0;
 }

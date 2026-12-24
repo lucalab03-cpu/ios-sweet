@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""hfsget.py IMAGE [PATH [OUT]]     Reads an HFS+ volume (bare, or the partition "ios27" of a card), also while QEMU runs on it: what is not yet written is missing.
+
+Without PATH: the whole list. PATH a directory: its list. PATH a file: to OUT or to the screen. A PATH that ends in * takes every file that begins so (OUT a directory).
+"""
+import mmap
+import os
+import struct
+import sys
+
+f = open(sys.argv[1], 'rb')
+data = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+base = 0
+if data[512:520] == b'EFI PART':
+    base = struct.unpack_from('<Q', data, 1024 + 32)[0] * 512
+head = data[base + 1024:base + 1536]
+size = struct.unpack_from('>I', head, 40)[0]
+
+
+def fork(at, where):
+    length, _, _, *e = struct.unpack_from('>QII16I', where, at)
+    return length, [(e[i], e[i + 1]) for i in range(0, 16, 2) if e[i + 1]]
+
+
+def read(length, extents):
+    return b''.join(data[base + a * size:base + (a + n) * size] for a, n in extents)[:length]
+
+
+def records(tree):
+    node = struct.unpack_from('>H', tree, 14 + 18)[0]
+    at = struct.unpack_from('>I', tree, 14 + 10)[0]                 # the first leaf
+    while at:
+        n = tree[at * node:(at + 1) * node]
+        after, _, kind, _, count = struct.unpack_from('>IIbBH', n, 0)
+        assert kind == -1
+        for i in range(count):
+            a = struct.unpack_from('>H', n, node - 2 * (i + 1))[0]
+            key = struct.unpack_from('>H', n, a)[0]
+            yield n[a + 2:a + 2 + key], n[a + 2 + key + (key & 1):]
+        at = after
+
+
+more = {}
+for key, value in records(read(*fork(192, head))):
+    kind, _, ident, start = struct.unpack_from('>BBII', key)
+    if kind == 0:
+        e = struct.unpack_from('>16I', value)
+        more.setdefault(ident, []).append((start, [(e[i], e[i + 1]) for i in range(0, 16, 2) if e[i + 1]]))
+names, files = {}, {}
+length, extents = fork(272, head)
+for _, e in sorted(more.get(4, [])):
+    extents += e
+links = {}
+for key, value in records(read(length, extents)):
+    parent, n = struct.unpack_from('>IH', key)
+    kind = struct.unpack_from('>H', value)[0]
+    if kind in (1, 2):
+        ident = struct.unpack_from('>I', value, 8)[0]
+        name = key[6:6 + 2 * n].decode('utf-16-be', 'replace').replace(':', '/')
+        names[ident] = (parent, name)
+        if kind == 2:
+            files[ident] = (struct.unpack_from('>H', value, 42)[0], value[48:56], struct.unpack_from('>I', value, 44)[0], fork(88, value), struct.unpack_from('>I', value, 16)[0])
+
+
+def path(ident):
+    out = []
+    while ident != 2 and ident in names:
+        ident, name = names[ident]
+        out.append(name)
+    return '/' + '/'.join(reversed(out))
+
+
+where = {path(i): i for i in names}
+private = next((i for i, (p, n) in names.items() if p == 2 and 'HFS+ Private Data' in n and i not in files), None)
+
+
+def content(ident):
+    mode, kind, special, (length, extents), _ = files[ident]
+    if kind == b'hlnkhfs+':
+        return content(next(i for i, (p, n) in names.items() if p == private and n == f'iNode{special}'))
+    for _, e in sorted(more.get(ident, [])):
+        extents = extents + e
+    return read(length, extents)
+
+
+want = sys.argv[2].rstrip('/') if len(sys.argv) > 2 else ''
+if want.endswith('*'):
+    for p in sorted(where):
+        if p.startswith(want[:-1]) and where[p] in files:
+            out = os.path.join(sys.argv[3], os.path.basename(p))
+            open(out, 'wb').write(content(where[p]))
+            print(out)
+elif want and where.get(want) in files:
+    body = content(where[want])
+    open(sys.argv[3], 'wb').write(body) if len(sys.argv) > 3 else sys.stdout.buffer.write(body)
+else:
+    assert not want or want in where, f'{want}: not there'
+    for p in sorted(where):
+        if p.startswith(want + '/'):
+            i = where[p]
+            print(f'{files[i][3][0] if i in files else "-":>12} {files[i][4] - 2082844800 if i in files else "":>11} {p}')

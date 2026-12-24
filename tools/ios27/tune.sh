@@ -11,4 +11,6 @@ python3 "$S/edit-launchd.py" "$R" "$T/fullroot/lists" --set bp --gpsd-off
 SCION_STATUSBAR_PROVIDER= python3 "$S/edit-prefs.py" "$R"
 bash "$S/50-xpc-disable.sh" "$R"
 bash "$S/70-lsd-extkit.sh" "$R"
+# without bluetoothd audiomxd's Bluetooth plug-in asks for it without a pause
+bash "$S/93-bt-hal-plugin.sh" "$R"
 python3 "$HERE/tune.py" "$R"

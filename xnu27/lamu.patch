@@ -6489,10 +6489,10 @@ index 0000000..7dad6cb
 +#endif /* ARM64_BOARD_CONFIG_SWEET */
 diff --git a/bsd/dev/sweet_ufs.c b/bsd/dev/sweet_ufs.c
 new file mode 100644
-index 0000000..57b6443
+index 0000000..91a70bc
 --- /dev/null
 +++ b/bsd/dev/sweet_ufs.c
-@@ -0,0 +1,1792 @@
+@@ -0,0 +1,1843 @@
 +/*
 + * SWEET internal storage root device (MT6768 variant: eMMC on MSDC0).
 + *
@@ -7266,7 +7266,6 @@ index 0000000..57b6443
 +	return error;
 +}
 +
-+/* Read nsec 512-byte sectors starting at sector into the bounce buffer. */
 +/*
 + * QEMU's virt board has no such controller: there the card is a file of the computer's, reached with Arm's semihosting calls, so that a
 + * whole system can be started before it is on a phone (tools/qemu-sweet.py --card). Only with "semihosting-card" (the file's name) in the
@@ -7289,6 +7288,49 @@ index 0000000..57b6443
 +	return (int64_t)x0;
 +}
 +
++/*
++ * The finger and the keys there: the file CARD.input, to which the computer adds records while it runs (tools/ios27/finger.py), in panel pixels.
++ */
++extern void sweet_hid_touch(int finger, int down, int x, int y);
++extern void sweet_hid_key(int key, int down);
++
++struct semi_input {
++	uint32_t kind;          /* 1 a finger, 2 a key */
++	uint32_t which, down, x, y;
++	uint32_t wait;          /* milliseconds after it */
++};
++static char semi_input_name[256];
++
++static void
++semi_input_thread(__unused void *arg, __unused wait_result_t wr)
++{
++	uint64_t file[3] = { (uint64_t)(uintptr_t)semi_input_name, 1 /* "rb" */, strlen(semi_input_name) };
++	int64_t fd = semi_call(SEMI_OPEN, file);
++	uint64_t at = 0;
++
++	while (fd >= 0) {
++		struct semi_input in = { 0 };
++		uint64_t seek[2] = { (uint64_t)fd, at };
++		uint64_t read[3] = { (uint64_t)fd, (uint64_t)(uintptr_t)&in, sizeof(in) };
++		uint32_t ms = 20;
++
++		if (semi_call(SEMI_SEEK, seek) == 0 && semi_call(SEMI_READ, read) == 0) {
++			at += sizeof(in);
++			ms = in.wait < 10000 ? in.wait : 10000;
++			if (in.kind == 1) {
++				sweet_hid_touch((int)in.which, (int)in.down, (int)in.x, (int)in.y);
++			} else if (in.kind == 2) {
++				sweet_hid_key((int)in.which, (int)in.down);
++			}
++		}
++		if (ms != 0) {
++			assert_wait_timeout((event_t)semi_input_name, THREAD_UNINT, ms, NSEC_PER_MSEC);
++			thread_block(THREAD_CONTINUE_NULL);
++		}
++	}
++	printf("SWEET EMMC: no %s: no finger\n", semi_input_name);
++}
++
 +static int
 +semi_open(DTEntry node)
 +{
@@ -7302,6 +7344,14 @@ index 0000000..57b6443
 +
 +	semi_card = semi_call(SEMI_OPEN, arg);
 +	printf("SWEET EMMC: the card is the computer's file %s: %s\n", name, semi_card < 0 ? "not opened" : "open");
++	if (semi_card >= 0) {
++		thread_t thread = THREAD_NULL;
++
++		snprintf(semi_input_name, sizeof(semi_input_name), "%s.input", name);
++		if (kernel_thread_start(semi_input_thread, NULL, &thread) == KERN_SUCCESS) {
++			thread_deallocate(thread);
++		}
++	}
 +	return semi_card < 0 ? ENXIO : 0;
 +}
 +
@@ -7317,6 +7367,7 @@ index 0000000..57b6443
 +	return semi_call(SEMI_SEEK, seek) == 0 && semi_call(write ? SEMI_WRITE : SEMI_READ, arg) == 0 ? 0 : EIO;
 +}
 +
++/* Read nsec 512-byte sectors starting at sector into the bounce buffer. */
 +static int
 +emmc_read_sectors(uint64_t sector, uint32_t nsec)
 +{

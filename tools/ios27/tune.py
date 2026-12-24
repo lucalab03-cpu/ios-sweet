@@ -2,6 +2,7 @@
 """tune.py ROOT: the Moto G05's own settings in iOS 27's files (called by tune.sh).
 
   - Italian first, English behind it; Italy's region and time zone
+  - no data migration: nothing to bring over, the apps it would install are staged, and it takes minutes before the first picture
   - the media library's directory
   - until the GPU has its Metal driver: CoreAnimation draws with the CPU. Its asynchronous layers end backboardd there
     (CA_DISABLE_ASYNCHRONOUS) and it has no Liquid Glass (the feature flag Solarium off): scion-kernel's 84-ca-software.sh
@@ -32,6 +33,11 @@ def edit(path, change, owner=(0, 0), mode=0o644):
 def main():
     edit('/private/var/mobile/Library/Preferences/.GlobalPreferences.plist', lambda d: d.update(
         AppleLanguages=['it-IT', 'en-IT'], AppleLocale='it_IT', AppleLanguagesDidMigrate='24A446'), (501, 501), 0o600)
+
+    # backboardd compares the build with the last one that ran here; launchd's own list keeps the migrator from starting
+    build = plistlib.load(open(ROOT + '/System/Library/CoreServices/SystemVersion.plist', 'rb'))['ProductBuildVersion']
+    edit('/private/var/mobile/Library/Preferences/com.apple.migration.plist', lambda d: d.update(LastSystemVersion=build), (501, 501), 0o600)
+    edit('/private/var/db/com.apple.xpc.launchd/disabled.plist', lambda d: d.update({'com.apple.datamigrator': True}))
 
     def job(d):
         jobs = [j for k, j in d['LaunchDaemons'].items() if j.get('Label') == 'com.apple.backboardd']
