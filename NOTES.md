@@ -6084,7 +6084,7 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   put in by hand, and three lines at the end of root.cmd. To read, besides round 94's: malitest-mm.log, "MMCHECK: X of 14 ok". Also offered: payload-ios27-prova.bin
   (iOS 27's kernel of run 51657762669, writes nothing, a photo of where it stops). mali-metal's host checks run again with the corrected Mesa: all pass.
 - 24/12 23:50: **iOS 27's Metal, what the apps asked for and did not get** (QEMU run m7 of 21:02 UTC, home, Settings, Photos, Maps, Safari, Music; journals in /tmp/i27/m5x, Apple's, not for git).
-  Six causes, all corrected in tools/ios27/metal/scion-v7.patch and tried on the host with the same journals (p276: 137 pipelines of iconservicesagent, all made; before 65):
+  Six causes, all corrected in tools/ios27/metal/scion-v7.patch and tried on the host with the same journals (p276: 137 pipelines of iconservicesagent, all made; 5 of them had been refused in the run):
   - pipelines without a fragment function, bicubic samplers (8941fe2);
   - a linked function called by its `specializedName`, with function constants and program-scope variables of its own (the icons' `clampedPlusL_v1` as `custom_blend`);
   - RenderBox's visible functions for Liquid Glass (glassBackground_v1, glassForeground_v1, displacementMap_v1, distanceGradient_v1, clampToEdges_v1): a local that holds a texture and
