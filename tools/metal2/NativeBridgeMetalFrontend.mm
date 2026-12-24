@@ -19,6 +19,7 @@
 #include <unordered_map>
 #include <vector>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <CommonCrypto/CommonDigest.h>
 #include <dlfcn.h>
 #include <execinfo.h>
