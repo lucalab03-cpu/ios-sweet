@@ -239,6 +239,7 @@ def main():
     ap.add_argument('--live-serial', action='store_true', help='stream serial console output to stdout in real time')
     ap.add_argument('--check-env', action='store_true', help='check QEMU installation and dependencies without running a payload')
     ap.add_argument('--card', action='store_true', help='let the kernel read and write the file that the device tree\'s /sweet-ufs "semihosting-card" names (xnu27/mkadt.py --card)')
+    ap.add_argument('--ram', metavar='FILE', help="the guest's memory in this file (/dev/shm/...), to be read while it runs (tools/ios27/guestps.py)")
     ap.add_argument('--cpus', type=int, default=1, help='cores (the device tree has to name as many: xnu27/mkadt.py --cpus)')
     ap.add_argument('--quiet', action='store_true', help='no log of every interrupt (qemu.log grows by a megabyte a second)')
     ap.add_argument('--fb', metavar='ADDR,WIDTH,HEIGHT', help='where the kernel draws, when it is not the Redmi\'s screen (Moto G05: 0x78200000,720,1604)')
@@ -299,6 +300,8 @@ def main():
            '-device', f'loader,file={out}/ram.bin,addr={phys_base:#x},force-raw=on',
            '-device', f'loader,file={out}/stub.bin,addr={STUB_PA:#x},force-raw=on',
            '-device', f'loader,addr={STUB_PA:#x},cpu-num=0']
+    if a.ram:
+        cmd += ['-object', f'memory-backend-file,id=ram,share=on,size={ram_gib}G,mem-path={a.ram}', '-machine', 'memory-backend=ram']
     if a.card:
         cmd += ['-semihosting-config', 'enable=on,target=native']
     if a.gdb:

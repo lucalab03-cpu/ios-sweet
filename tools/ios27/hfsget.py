@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""hfsget.py IMAGE [PATH [OUT]]     Reads an HFS+ volume (bare, or the partition "ios27" of a card), also while QEMU runs on it: what is not yet written is missing.
+"""hfsget.py IMAGE [PATH [OUT]]     Reads an HFS+ volume (bare, or the partition "ios27" of a card), also while QEMU runs on it, with what its journal holds.
 
 Without PATH: the whole list. PATH a directory: its list. PATH a file: to OUT or to the screen. A PATH that ends in * takes every file that begins so (OUT a directory).
 """
@@ -22,8 +22,67 @@ def fork(at, where):
     return length, [(e[i], e[i + 1]) for i in range(0, 16, 2) if e[i + 1]]
 
 
+def journal():
+    """What the journal holds and is not in its place yet, as the kernel's replay_journal() takes it (hfs_journal.c): {sector of 512: bytes}."""
+    out = {}
+    if not struct.unpack_from('>I', head, 4)[0] & 0x2000:
+        return out
+    info = base + struct.unpack_from('>I', head, 12)[0] * size
+    first, whole = struct.unpack_from('>QQ', data, info + 36)
+    first += base
+
+    def checksum(b):
+        c = 0
+        for x in b:
+            c = (c << 8 ^ c + x) & 0xffffffff
+        return c ^ 0xffffffff
+
+    magic, _, start, end, whole, block, _, header, _ = struct.unpack_from('<IIqqqiIiI', data, first)
+    if magic != 0x4a4e4c78 or start == end or not 512 <= header < whole <= 1 << 30 or not 512 <= block < whole:
+        return out
+
+    def around(at, n):
+        part = data[first + at:first + min(at + n, whole)]
+        return part + data[first + header:first + header + n - len(part)]
+
+    def wrap(at):
+        return at if at < whole else header + at - whole
+
+    at, last, past = wrap(start), 0, False
+    while True:                                                     # also past "end", as long as the numbers go on
+        b = around(at, block)
+        if checksum(b[:8] + bytes(4) + b[12:32]) != struct.unpack_from('<I', b, 8)[0]:
+            break
+        room, count, used = struct.unpack_from('<HHi', b)
+        number = struct.unpack_from('<I', b, 28)[0]
+        if not 0 < count <= room or 16 + 16 * count > block or used <= 0 or last and number and number not in (last, last + 1) or past and not number:
+            break
+        last, to = number, wrap(at + block)
+        for i in range(1, count):
+            place, n = struct.unpack_from('<qi', b, 16 + 16 * i)
+            if place != -1:
+                body = around(to, n)
+                for k in range(0, n, 512):
+                    out[(place * header + k) // 512] = body[k:k + 512]
+            to = wrap(to + n)
+        at = wrap(at + used)
+        past = past or at == wrap(end)
+    return out
+
+
+late = {}
+
+
 def read(length, extents):
-    return b''.join(data[base + a * size:base + (a + n) * size] for a, n in extents)[:length]
+    out = bytearray()
+    for a, n in extents:
+        first, last = a * size // 512, (a + n) * size // 512
+        piece = bytearray(data[base + a * size:base + (a + n) * size])
+        for s in range(first, last) if last - first < len(late) else [s for s in late if first <= s < last]:
+            if s in late:
+                piece[(s - first) * 512:(s - first + 1) * 512] = late[s]
+        out += piece
+    return bytes(out[:length])
 
 
 def records(tree):
@@ -39,6 +98,9 @@ def records(tree):
             yield n[a + 2:a + 2 + key], n[a + 2 + key + (key & 1):]
         at = after
 
+
+late = journal()
+head = b''.join(late.get(s, data[base + s * 512:base + (s + 1) * 512]) for s in (2, 3))[:512]
 
 more = {}
 for key, value in records(read(*fork(192, head))):

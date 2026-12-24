@@ -1,6 +1,7 @@
 #!/bin/bash
-# tune.sh ROOT TOOLS     What iOS 27 needs changed in its files to run on the Moto G05 (as root, on the directory stage.py made).
+# tune.sh ROOT TOOLS [DARWIN-HEADERS]     What iOS 27 needs changed in its files to run on the Moto G05 (as root, on the directory stage.py made).
 # TOOLS = scion-kernel's tools/ios27 (MIT-0): its steps, with what this phone needs. Each may run twice.
+# DARWIN-HEADERS (tools/sweetsbar/linux/build.sh says which): then the program that takes new files from Android is built too (drop/).
 set -euo pipefail
 R=${1:?usage: tune.sh ROOT TOOLS}; T=${2:?usage: tune.sh ROOT TOOLS}; S=$T/fullroot/steps.d; HERE=$(cd "$(dirname "$0")" && pwd)
 command -v plutil >/dev/null || { mkdir -p /tmp/tune-bin; printf '#!/bin/sh\nexit 0\n' > /tmp/tune-bin/plutil; chmod +x /tmp/tune-bin/plutil; PATH=$PATH:/tmp/tune-bin; }
@@ -14,3 +15,11 @@ bash "$S/70-lsd-extkit.sh" "$R"
 # without bluetoothd audiomxd's Bluetooth plug-in asks for it without a pause
 bash "$S/93-bt-hal-plugin.sh" "$R"
 python3 "$HERE/tune.py" "$R"
+if [ -n "${3:-}" ]; then
+	# in the place of a boot task for Apple's updates; the box is made here, whole, so that Android finds it in one piece
+	[ -e "$R/usr/libexec/MSUEarlyBootTask.apple" ] || mv "$R/usr/libexec/MSUEarlyBootTask" "$R/usr/libexec/MSUEarlyBootTask.apple"
+	PROGRAM=1 LD64=${LD64:-ld64.lld-18} NM=${NM:-llvm-nm-18} sh "$HERE/../sweetsbar/linux/build.sh" "$3" "$R/usr/libexec/MSUEarlyBootTask" "$HERE/drop/sweet-drop.c"
+	chmod 755 "$R/usr/libexec/MSUEarlyBootTask"
+	mkdir -p "$R/private/var/sweet"
+	truncate -s 256M "$R/private/var/sweet/dropbox.bin"
+fi

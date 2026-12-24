@@ -10,6 +10,8 @@
  *   iosfile check FILE             is the file still where it was when it was filled?
  *   iosfile put FILE PAYLOAD       check, then the list of runs into the payload's device tree, where the kernel looks for it
  *                                  (/sweet-ufs "map", bsd/dev/sweet_ufs.c; tools/payload-map.py makes the room). Before every start.
+ *   iosfile get FILE TAR [PATH...] after a start: the kernel's log and iOS's own logs (or these files and folders) out of the volume, into a tar
+ *   iosfile drop FILE PACKAGE      new files for iOS (tools/ios27/drop/mkdrop.py), which it takes at its next start
  *
  * Android's userdata is f2fs over dm-default-key: what goes through the file is encrypted on its way to the card. iOS's kernel knows nothing
  * of that and reads the card, so the image has to be written to the card itself, at the file's own blocks and nowhere else. Two things say
@@ -46,6 +48,7 @@
 
 #define BLOCK 4096u
 #define PIECE (1u << 20)
+#define LOG_ROOM 2048u /* blocks at the file's end that are not the volume's: the kernel's log and the last block */
 #define RUNS_MAX 4096u /* SWEET_MAP_MAX */
 #define F2FS_MAGIC 0xf2f52010u
 #define F2FS_SET_PIN _IOW(0xf5, 13, uint32_t)
@@ -393,7 +396,7 @@ static uint64_t parts(int count, char **names, int card) {
 		if (memcmp(part.id, first.id, 16) || part.parts != first.parts || part.image_blocks != first.image_blocks || part.data_blocks != first.data_blocks)
 			die("%s is of another image than %s", names[i], names[0]);
 		if (part.index != (uint32_t)i || part.parts != (uint32_t)count) die("%s is part %u of %u: give all of them, in order", names[i], part.index + 1, part.parts);
-		if (part.image_blocks > map.nblocks - 1) die("the image is larger than the file: make it with at least %llu MiB", (unsigned long long)(part.image_blocks >> 8) + 1);
+		if (part.image_blocks + LOG_ROOM > map.nblocks) die("the image is larger than the file: make it with at least %llu MiB", (unsigned long long)((part.image_blocks + LOG_ROOM + 255) >> 8));
 		for (uint32_t r = 0; r < part.records; r++) {
 			struct record rec;
 			whole(read(fd, &rec, sizeof rec), sizeof rec, names[i]);
@@ -441,7 +444,7 @@ static uint64_t whole_image(const char *image, int card) {
 		if (!have) return block;
 		uint32_t blocks = (have + BLOCK - 1) / BLOCK;
 		memset(piece + have, 0, blocks * (size_t)BLOCK - have);
-		if (block + blocks > map.nblocks - 1) die("the image is larger than the file");
+		if (block + blocks + LOG_ROOM > map.nblocks) die("the image is larger than the file");
 		write_card(card, block, blocks);
 		block += blocks;
 		if (block % 262144 < blocks) printf("%llu GiB, %ld s\n", (unsigned long long)block >> 18, (long)(time(NULL) - t));
@@ -509,6 +512,8 @@ static void put(const char *path) {
 	close(fd);
 }
 
+#include "hfsread.c"
+
 int main(int argc, char **argv) {
 	const char *what = argc > 1 ? argv[1] : "";
 	setvbuf(stdout, NULL, _IOLBF, 0);
@@ -550,8 +555,16 @@ int main(int argc, char **argv) {
 		open_file(argv[2]);
 		check();
 		put(argv[3]);
+	} else if (!strcmp(what, "get") && argc >= 4) {
+		open_file(argv[2]);
+		check();
+		get(argv[3], argc - 4, argv + 4);
+	} else if (!strcmp(what, "drop") && argc == 4) {
+		open_file(argv[2]);
+		check();
+		drop(argv[3]);
 	} else {
-		die("look [DIR] | test [DIR] | make FILE MIB | prove FILE | fill FILE IMAGE|PART... | check FILE | put FILE PAYLOAD");
+		die("look [DIR] | test [DIR] | make FILE MIB | prove FILE | fill FILE IMAGE|PART... | check FILE | put FILE PAYLOAD | get FILE TAR [PATH...] | drop FILE PACKAGE");
 	}
 	return 0;
 }

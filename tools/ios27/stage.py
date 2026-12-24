@@ -3,9 +3,9 @@
 
   stage.py OS_ROOT SYSTEMOS_ROOT APPOS_ROOT OUT      the three images mounted with apfs-fuse (their "root")
 
-After scion-kernel's stage-full-root.sh (which files go where) and ElfariaKensington/a21s-ios27's list of what a phone of this kind does
-without. Left out: other languages than English and Italian, voices, models for a neural engine this phone does not have, the watch, films,
-apps that need hardware or an account that are not here. The shared cache is not copied: mkhfs.py puts the rewritten one in. Owners and modes
+After scion-kernel's stage-full-root.sh (which files go where). Nearly all of it, about 10 GB. Left out: other languages than English and
+Italian, voices, programs for a neural engine and a camera processor that this phone does not have, the watch, the car, Apple's repair apps and
+its first setup. The shared cache is not copied: mkhfs.py puts the rewritten one in. Owners and modes
 are kept, hard links too. Everything written here is Apple's: it stays on the computer that made it.
 """
 import errno
@@ -19,38 +19,21 @@ from concurrent.futures import ThreadPoolExecutor
 
 LANGUAGES = ('en', 'it', 'en_GB', 'en_US', 'en_AU', 'Base', 'English', 'Italian')
 OUT_DIRS = '''
-/usr/standalone /usr/share/i18n /usr/share/tokenizer /usr/share/morphun /usr/libexec/Moments.framework /.resolve /.nofollow /.b
-/Library/Audio/Tunings /System/Library/Audio/Tunings /System/Library/NanoTimeKit /System/Library/NanoPreferenceBundles
-/System/Library/Health /System/Library/Assistant /System/Library/Photos /System/Library/VideoProcessors /System/Library/Isp
-/System/Library/Pearl /System/Library/ImagingNetworks /System/Library/ProductDocuments /System/Library/ScreenReader
-/System/Library/DriverExtensions /System/Library/FlowTools /System/Library/CoreServices/RawCameraSupport.bundle
-/System/Library/CoreServices/RawCamera.bundle /System/Library/CoreServices/RawCameraBundles /System/Library/AppPlaceholders
-/System/Library/CoreServices/BluetoothUIService.app /System/Library/CoreServices/ClarityBoard.app /System/Library/CoreServices/CarPlay.app
-/System/Library/CoreServices/VoiceOverTouch.app /System/Library/CoreServices/GameOverlayUI.app
-/System/Library/Fonts/CoreAddition /System/Library/GeoServicesData'''.split()
-OUT_NAMES = re.compile(r'''(\.mlmodelc|\.weights|\.hwx|\.mov|\.nlembedding|weight\.bin|\.reality|\.ktx|\.scnz|\.usdz|\.caar|\.mps|\.rtlib|\.symbols
-	|\.espresso\.[a-z]+)$'''.replace('\n', '').replace('\t', ''))
+/usr/standalone /.resolve /.nofollow /.b /Library/Audio/Tunings /System/Library/Audio/Tunings /System/Library/NanoTimeKit
+/System/Library/NanoPreferenceBundles /System/Library/VideoProcessors /System/Library/Isp /System/Library/Pearl /System/Library/ImagingNetworks
+/System/Library/ProductDocuments /System/Library/DriverExtensions /System/Library/CoreServices/RawCameraSupport.bundle
+/System/Library/CoreServices/RawCamera.bundle /System/Library/CoreServices/RawCameraBundles /System/Library/CoreServices/ClarityBoard.app
+/System/Library/CoreServices/CarPlay.app'''.split()
+OUT_NAMES = re.compile(r'\.(hwx|symbols)$')
 OUT_ASSETS = re.compile('/PreinstalledAssetsV2/.*(VoiceServices|SharingDeviceAssets|TTSAX|SiriVoice|Trial_Siri|MacinTalk)')
 LINGUISTIC = re.compile('/System/Library/LinguisticData/RequiredAssets_(?!en|it|root)')
-# only their Info.plist stays (a21s-ios27's list: nothing on the way to the home screen reads the rest)
-EMPTY_FRAMEWORKS = set('''
-CoreEmoji MediaAnalysis VoiceServices GPUCompiler CVNLP iWorkImport NanoUniverse TextToSpeechMauiSupport GESS TextRecognition VisionCore SiriSetup
-CoreSceneUnderstanding AvatarKit SpotlightResources CoreHandwriting CoreRE CameraEffectsKit VisualLookUp SiriTTSService HomeUI HeadphoneSettingsUI
-HeadphoneConfigs HeadphoneAssets IntelligenceFlowPlannerSupport Moments PassKitUI WorkoutUI Morpheus AppleCVA AppleCV3D SceneIntelligence
-ImagePlaygroundInternal AltruisticBodyPoseKit Vision MetalPerformanceShaders MetalPerformancePrimitives PHASE CreateML CreateMLComponents
-MusicUnderstanding SoundAnalysis HealthKit TranslationDaemon SiriMessagesUI HomeUICommon MentalHealthUI SILManager DocumentUnderstanding PhotoAnalysis
-VoiceTriggerUI CoreBluetoothUI CoreMLOdie CarPlayUIServices CarPlaySetup PersonalizationPortraitInternals SpeakerRecognition JournalUI
-IntelligencePlatformCore CoreIDVUI GameStoreKit CoreSuggestionsInternals CoreThreadRadio AssistantServices FitnessUI HeartRhythmUI CorePhotogrammetry
-MCCKitCategorization PromotedContentPrediction DigitalTouchShared FinanceKit ImagePlayground MetalFX ClassKit AdAttributionKit
-WirelessInsights SiriInference ResponseKit BridgePreferences SeymourServices EmbeddingCore TextToSpeech ScreenTimeSettingsUI'''.split())
+# only their Info.plist stays. The first volume had 80 such frameworks (a21s-ios27's list, for a phone with 8 GB for iOS): passd and biomed ended
+# at every start for want of FinanceKit's and IntelligencePlatformCore's files, and 25 daemons were not there at all
+EMPTY_FRAMEWORKS = set('NanoUniverse HeadphoneAssets TextToSpeechMauiSupport'.split())
 OUT_APPS = set('''
-Setup HeadphoneProxService DiagnosticsService Diagnostics SOSBuddy ContinuityCaptureShieldUI HDSViewService GameCenterWidgets MomentsUIService
-SupportFlow FTMInternal ShazamEventsApp CompanionSetup CarPlaySettings KaleidoscopePosterApp ClarityCamera ClarityPhotos CheckerBoard Climate
-Vehicle TirePressure Trip Media Closures CheckerBoardRemoteSetup FMDMagSafeSetupRemoteUI SafetyMonitorApp Campo Jellyfish HearingApp RecoverDeviceUI
-Games GameTrampoline WritingToolsUIService'''.split()) | {'Enhanced Logging', 'Device Recovery Assistant', 'Feedback Assistant iOS', 'Text Message Filter'}
-STAGED_APPS = set('''
-MobileNotes Weather MobileMail Reminders MobilePhone InCallService VoiceMemos Shortcuts MobileCal Measure Stocks Camera MobileSafari Calculator Photos
-MobileTimer FaceTime Tips Files Compass Contacts MobileSMS Maps Preview Magnifier MessagesViewService Passwords'''.split())
+Setup DiagnosticsService Diagnostics SOSBuddy ContinuityCaptureShieldUI FTMInternal CompanionSetup CarPlaySettings ClarityCamera ClarityPhotos
+CheckerBoard Climate Vehicle TirePressure Trip Media Closures CheckerBoardRemoteSetup FMDMagSafeSetupRemoteUI RecoverDeviceUI
+Bridge AppleVisionProApp'''.split()) | {'Enhanced Logging', 'Device Recovery Assistant', 'Feedback Assistant iOS', 'Text Message Filter'}
 FRAMEWORK = re.compile(r'/System/Library/(?:Private)?Frameworks/([^/]+)\.framework/([^/]+)')
 CACHE = '/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e'
 
@@ -144,7 +127,7 @@ def main():
     with ThreadPoolExecutor(1) as pool:          # apfs-fuse is not safe with more: an I/O error now and then
         print('system', copy_tree(system, out, pool), flush=True)
         for bundle in sorted(os.listdir(system + '/private/var/staged_system_apps')):
-            if bundle[:-4] in STAGED_APPS:
+            if bundle[:-4] not in OUT_APPS:
                 n = copy_tree(f'{system}/private/var/staged_system_apps/{bundle}', f'{out}/Applications/{bundle}', pool, '/Applications/' + bundle)
                 for d, ds, fs in os.walk(f'{out}/Applications/{bundle}'):
                     for x in [d] + [os.path.join(d, f) for f in fs]:

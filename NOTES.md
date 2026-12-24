@@ -6031,6 +6031,19 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   - What starts: launchd, its boot tasks, 100 programs in the first minute; backboardd opens the display and sends swaps of 828x1844 drawn by the CPU; PosterBoard,
     installd, the data migrator. Ends so far: chronod once (signal 6). No SIGILL seen, no panic.
   - Next: a kernel that takes QEMU's core numbers (SWEET_AFF0_CORES for lamu), 4 cores (qemu-sweet.py --cpus 4: cores start at EL2, PSCI by SMC), run 51650115238.
+- 24/12 21:05: **iOS 27 in QEMU shows its Lock Screen** (observed, 24A446, drawn by the CPU): "Gio 1 gen 01:10", in Italian, with one core (kernel of run 51631443222)
+  and with four (run 51650115238: "4/4 CPUs initialized"). Not on the phone yet.
+  - What it took after the first pictures: no data migration (com.apple.migration.plist's LastSystemVersion: it held the Apple logo for minutes); five words of the
+    shared cache that touch what this phone lacks (scion-kernel's s9/patches-24A446.txt); audiomxd's Bluetooth plug-in off.
+  - It comes at about 9.5 minutes of the guest's clock with one core as with four: something waits for a fixed time. Not found yet; tools/ios27/guestps.py is for that: the
+    stacks of every program out of the guest's memory (structures' layout from the kernel's dSYM), with nothing running in the guest for it.
+  - Programs that end: chronod once (asks for the display before backboardd has it, starts again); passd and biomed at every start, for want of files of FinanceKit and
+    IntelligencePlatformCore that stage.py left out. **stage.py now takes nearly all of iOS** (the phone has 24 GB for it): 10 GB instead of 4.
+  - For the phone: `iosfile get` (the kernel's log and iOS's crash reports out of the volume, from Android, with what the journal still holds) and `iosfile drop` + tools/ios27/drop
+    (new files from Android, put in place by a boot task before the first daemon: no second start, no new volume). get: compared with hfsget.py on a volume left in the middle
+    of a run, 759 files equal. drop: not tried yet.
+  - Kernel with the picture scaled to the panel (828x1844 to 720x1604, bilinear) and the finger for QEMU: compiles (run 51655888547), its artifact was on a host this
+    environment cannot reach; again as run 51657762669.
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
 - 11:15: **CPU time of a frame** (round 80, 1980 samples of the two threads that make it): QuartzCore half; ours 44 %, of which
