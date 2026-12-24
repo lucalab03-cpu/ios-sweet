@@ -2,7 +2,8 @@ name: air-linux
 # libsweet-air.dylib (Mesa + the AIR frontend) built on Linux (tools/air/linux/build.sh), for when GitHub has no Mac free:
 # on 2026-12-23 every air-ios run asked for since noon was dropped in the queue.
 # The Metal side, mtltest and the rest come from an air-ios run (input air_base) built on a Mac: right as long as nothing but
-# the library changed since; the job stops if the Metal side's sources did. The artifacts have air-ios's names and layout, so
+# the library changed since. When the Metal side's sources did change (2026-12-24), it comes from an air-metal run, which any Mac makes in a
+# minute: found by the digest of the sources, waited for up to 20 minutes. The artifacts have air-ios's names and layout, so
 # drop-metal.yml takes this run as its air_run, and tools/air/names.py reads this log.
 on:
   workflow_dispatch:
@@ -50,7 +51,8 @@ jobs:
             userland/src
             LICENSES
           sparse-checkout-cone-mode: true
-      - name: The Metal side is the one of the Mac's run
+      - name: Is the Metal side the one of the Mac's run?
+        id: side
         run: |
           set -e
           BASE=$AIR_BASE_COMMIT
@@ -58,7 +60,8 @@ jobs:
           git worktree add -q base "$BASE"
           python3 -I base/tools/air/patch-air.py plugin "$PWD/hk" "$PWD/plug.base" "$PWD/base/tools/air" > /dev/null
           python3 -I tools/air/patch-air.py plugin "$PWD/hk" "$PWD/plug.now" "$PWD/tools/air" > /dev/null
-          diff -r plug.base plug.now || { echo "::error::the Metal side changed since $BASE: a Mac has to build it (air-ios.yml)"; exit 1; }
+          DIGEST=$(cd plug.now && find . -type f | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -c1-12)
+          diff -rq plug.base plug.now || { echo "::notice::the Metal side changed since $BASE: air-metal's, sources $DIGEST"; echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"; }
           git diff --exit-code "$BASE" HEAD -- tools/metal2/mtltest.m tools/metal2/mtltest.metal tools/sweetdu tools/sweetgrow tools/sweetrecent tools/sweetqc \
             || { echo "::error::a program of the drop changed since $BASE: a Mac has to build it (air-ios.yml)"; exit 1; }
       - uses: actions/download-artifact@v4
@@ -105,6 +108,32 @@ jobs:
           chmod 755 out/usr/local/lib/*.dylib out/usr/local/bin/*
           echo "::notice::libsweet-air.dylib built on Linux, $(stat -c %s lx/libsweet-air.dylib) bytes, $(sha256sum lx/libsweet-air.dylib | cut -c1-16); the rest from air-ios $AIR_BASE"
           find out -type f -exec ls -l {} \;
+      - name: The Metal side of an air-metal run
+        if: steps.side.outputs.digest != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIGEST: ${{ steps.side.outputs.digest }}
+        run: |
+          set -e
+          id=
+          for try in $(seq 60); do
+            for r in macos-26-intel macos-15 macos-15-intel macos-26; do
+              id=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=air-metal-$DIGEST-$r" -q '[.artifacts[] | select(.expired | not)][0].id // empty')
+              [ -z "$id" ] || break 2
+            done
+            sleep 20
+          done
+          [ -n "$id" ] || { echo "::error::no air-metal run has built these sources ($DIGEST)"; exit 1; }
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > metal.zip
+          mkdir metal && unzip -q metal.zip -d metal
+          llvm-nm-18 -gU out/usr/local/lib/libsweet-air-metal.dylib | awk '{ print $NF }' | sort -u > metal.base
+          llvm-nm-18 -gU metal/out/usr/local/lib/libsweet-air-metal.dylib | awk '{ print $NF }' | sort -u > metal.now
+          gone=$(comm -23 metal.base metal.now)
+          [ -z "$gone" ] || { echo "::error::no longer in the Metal side:" $gone; exit 1; }
+          cp metal/out/usr/local/lib/libsweet-air-metal.dylib out/usr/local/lib/
+          cp metal/symbols/libsweet-air-metal.unstripped.dylib symbols/
+          chmod 755 out/usr/local/lib/*.dylib
+          echo "::notice::libsweet-air-metal.dylib from $r's air-metal artifact $id, $(sha256sum out/usr/local/lib/libsweet-air-metal.dylib | cut -c1-16)"
       - name: Function names, for reading the phone's CPU samples (metal19's offsets)
         run: |
           for f in symbols/*.dylib; do

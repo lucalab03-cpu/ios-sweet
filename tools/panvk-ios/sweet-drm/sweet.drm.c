@@ -43,6 +43,7 @@
 #include <sys/sysctl.h>
 
 #include "xf86drm.h"
+#include "sweet_later.h"
 
 /* fix26: what libsweet-gl says is being drawn, written down with each SUBMIT while it is not empty */
 static char chain_tag[160];
@@ -70,6 +71,7 @@ static unsigned long chain_draws, chain_draws_logged;
  * air53: a line a SUBMIT, but written to the file 64 KB at a time. Until now every line was flushed: 24 write()s a frame on
  * the thread that builds it, 6 % of the frame's CPU time in round 80's samples. A hang's report asks for the lines still
  * here first (sweet_drm_chain_flush); a program that dies takes its last second of them along.
+ * 2026-12-24 (air73): and by a thread of its own (sweet_later.h): the drawing thread stood in the volume's locks for it.
  */
 #define CHAIN_BUFFER            (64u << 10)
 static FILE *chain_file;
@@ -78,12 +80,7 @@ static pthread_mutex_t chain_lock = PTHREAD_MUTEX_INITIALIZER;
 static FILE *
 chain_open(const char *name, const char *mode)
 {
-	FILE *f = fopen(name, mode);
-
-	if (f != NULL) {
-		(void)setvbuf(f, NULL, _IOFBF, CHAIN_BUFFER);
-	}
-	return f;
+	return later_stdio(name, mode, CHAIN_BUFFER);
 }
 
 __attribute__((visibility("default"))) void sweet_drm_chain_flush(void);
@@ -95,6 +92,7 @@ sweet_drm_chain_flush(void)
 		fflush(chain_file);
 	}
 	pthread_mutex_unlock(&chain_lock);
+	(void)later_wait(500);
 }
 
 /*
@@ -459,11 +457,19 @@ trace(const char *fmt, ...)
 	}
 	line[n++] = '\n';
 	(void)write(2, line, (size_t)n);
-	int f = open("/var/tmp/sweetdrm.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
-	if (f >= 0) {
-		(void)write(f, line, (size_t)n);
-		close(f);
+	static _Atomic(struct later_file *) log;        /* air73: 600 times an open, a write and a close as a program started */
+	struct later_file *f = atomic_load(&log);
+
+	if (f == NULL) {
+		struct later_file *mine = later_open("/var/tmp/sweetdrm.log", O_WRONLY | O_CREAT | O_APPEND, 0644, NULL);
+
+		if (atomic_compare_exchange_strong(&log, &f, mine)) {
+			f = mine;
+		} else {
+			free(mine);
+		}
 	}
+	later_write(f, line, (size_t)n);
 }
 
 static int
@@ -797,8 +803,11 @@ bo_known_idle(uint32_t handle)
 static void
 time_report(uint64_t now)
 {
-	FILE *f = fopen("/var/tmp/sweetdrm-time.log", "a");
+	static FILE *f;         /* kept open (air73); the caller has time_lock */
 
+	if (f == NULL) {
+		f = later_stdio("/var/tmp/sweetdrm-time.log", "a", 32u << 10);
+	}
 	if (f == NULL) {
 		return;
 	}
@@ -846,7 +855,7 @@ time_report(uint64_t now)
 	}
 	memset(time_calls, 0, sizeof(time_calls));
 	memset(time_stacks, 0, sizeof(time_stacks));
-	fclose(f);
+	(void)fflush(f);
 }
 
 static int

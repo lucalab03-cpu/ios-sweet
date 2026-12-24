@@ -6,7 +6,8 @@
 # MESA: Mesa 25.0.7 patched as air-ios.yml does it (patch-mesa.py, endian.py, patch-air.py mesa). ZIG-LIB: see sdk.sh. OUT
 # gets OUT/libsweet-air.dylib, OUT/libsweet-air.unstripped.dylib and the logs. Needs clang, lld and llvm 18, meson, ninja,
 # bison, flex, python3 with mako, yaml and packaging. The Metal side (libsweet-air-metal.dylib) needs Apple's headers and a Mac.
-# What the library takes from iOS must be what the Mac-built one took (imports.txt, from drop-air58): a call beyond that list
+# What the library takes from iOS must be in imports.txt (what the Mac-built one took, from drop-air58, and since air73 four of
+# libSystem's public calls, as old as iOS: funopen, semaphore_create, _signal, _wait): a call beyond that list
 # stops the build, since nothing here can say whether the phone has it.
 set -eu
 MESA=$(cd "$1" && pwd) ZIG=$(cd "$2" && pwd)

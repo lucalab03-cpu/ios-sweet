@@ -866,6 +866,13 @@ impeller/entity/contents/filters/gaussian_blur_filter_contents.cc).
     the next one's, 29, 16, 8, and none after some 100 ms: from there on each pixel is where it is without a backdrop. It depends on
     nothing but what CoreAnimation asks for, so it does not jump when the finger turns round. At 0.4 % and more: CoreAnimation's own.
   - "air70: ... lays the copy ... back" (24 a boot): vertices, texture matrix, how far the edges are away, how much of that is left.
+- Round 91 on the phone: still seen to shift. Luca's video, frame by frame: for 0.28 s all icons and labels stand 4 pixels of the screen right of and
+  below their place, then jump back. air70 had read CoreAnimation right and the bench had it wrong: the smallest blur (Tsb3) **leaves the copy's
+  border out**, its first pixel is the copy's second. So the texture matrix has no offset behind a blur and one (1/190, 1/420) when the
+  copy itself is drawn back; one layout was taken for both. **air72**: where the blurred copy begins in the copy is read from the blur's own
+  vertices; the draw that lays it back must put the picture's middle within half a pixel of the copy where it was taken, else the other
+  beginnings (0 to 3) are tried, else the frame stays CoreAnimation's; the backdrop's fills and colours in the big picture move along.
+  "air72:" lines. The bench does pass 3 as the phone does (`LAG=1`): with air71's header 68 cases are 4 pixels aside, with air72's none.
 - "air67:" lines in sweetair.log: on or off, each thing it did not know (24 a boot) and the comparison with CoreAnimation's own copy on the
   phone; "air67 10s:" how many frames. Its passes are 760x1680 in sweetdrm-chains.log. air.args `air_grain=0`, token `nograin`: as before.
 - About 1.5 ms of the GPU in those frames.
@@ -880,6 +887,21 @@ impeller/entity/contents/filters/gaussian_blur_filter_contents.cc).
 - `keep` (air65) now compares what a draw reads of its uniforms by halves of a word: a 16-bit number has the last draw's rest beside it,
   and that rest had ended every comparison at the fourth or fifth draw.
 
+## air73 (2026-12-24): the drawing thread writes no files
+
+Kernel 0224 follows a late picture back to what it waited for. In 24 of its lines of round 91 that was `close()` in `sweet_air_line`: a line of our
+log, for up to 46 ms of one picture. Each line was an open, a write and a close, and at each close HFS gives back the blocks a file
+does not need: a change of the volume, which waits for whoever else is changing it.
+
+`tools/panvk-ios/sweet-drm/sweet_later.h`: a line is copied into a list without locks, and a thread of its own (lowest class but one) writes
+what has come together, to files it leaves open. At most 2 MB wait; what is beyond is left out, and the file says how much. At
+exit() the rest is written first. In it now: sweetair.log (window server only; the tests write as before, they want their last line when they fall
+over), and in the shim, for every program, sweetdrm.log, sweetdrm-time.log and the lists of passes. Tried on Linux: eight threads, three
+files, under the address and thread sanitizers (every line there, whole and in order; nothing lost but what the file says).
+
+The Metal side has these lines too, so it changed for the first time since drop-air58: `air-metal.yml` builds it alone, on whichever
+Mac answers first, and `air-linux.yml` takes it by the digest of its sources.
+
 ## Built on Linux (2026-12-23)
 
 `tools/air/linux/build.sh` compiles libsweet-air.dylib with clang and lld 18, no Mac and nothing of Apple's SDK: libc, libc++ headers
@@ -888,4 +910,4 @@ and libSystem's symbol list from the Zig compiler (PyPI ziglang 0.13.0), libc++'
 declared by hand. Against drop-air58's, built by a Mac: Mesa's configuration gives the same 138 answers, the exports are the same,
 what dyld binds is the same but `___chkstk_darwin` (Apple's clang probes large stack frames), the segments and the ad-hoc
 signature have the same form. `air-linux.yml` puts it beside the Metal side of an air-ios run (libsweet-air-metal.dylib needs
-Apple's headers) and stops if that side's sources changed since.
+Apple's headers) or, if that side's sources changed since, of an air-metal run.

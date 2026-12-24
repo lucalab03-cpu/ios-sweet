@@ -890,8 +890,16 @@ int main(int argc, char **argv)
 		if (_NSGetExecutablePath(path, &size) != 0)
 			return 1;
 		setenv("SWEET_MTL3D_CHILD", "1", 1);
-		return posix_spawn(&child, path, NULL, NULL, argv, environ) != 0;
+		/* round 91: it ended with SIGPIPE at its first line. What it says beside its log (the Metal driver does) went into
+		 * the pipe of the tool that runs root.cmd, which is gone by then */
+		posix_spawn_file_actions_t files;
+		posix_spawn_file_actions_init(&files);
+		posix_spawn_file_actions_addopen(&files, 0, "/dev/null", O_RDONLY, 0);
+		posix_spawn_file_actions_addopen(&files, 1, "/var/tmp/sweetmtl3d-err.log", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+		posix_spawn_file_actions_adddup2(&files, 1, 2);
+		return posix_spawn(&child, path, &files, NULL, argv, environ) != 0;
 	}
+	signal(SIGPIPE, SIG_IGN);
 	for (int i = 0; i < 120 && !running("SpringBoard"); i++)
 		sleep(1);
 	sleep(argc < 2 ? 60 : 1);

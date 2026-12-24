@@ -46,6 +46,14 @@
  * given back after two minutes without use. Off with "air_grain=0" in /var/sweet/air.args or the abtest token "nograin". In the window
  * server only. It says "air67" lines in sweetair.log.
  *
+ * air72 (2026-12-24): the blurred copy does not begin where the copy does. Pass 3 leaves the border out: its first pixel is the screen's first
+ * one, the copy's is one pixel of border before it, and the texture matrix of the draw in 4 has the border in it only when the copy itself
+ * is drawn back. air67 to air71 took both for the same, and all that was drawn at full size after a blur stood 4 pixels to the right and
+ * below its place until the animation ended (round 91: 17 frames in Luca's video, and "+ 0.000000,0.000000" in every line of air70 but the
+ * one without a blur). Where it begins is read from pass 3's own vertices, and checked in 4: a backdrop shrinks about its middle, so what
+ * is drawn back stands, on the whole, where it was taken; if it does not, another border is tried, and if none fits the frame is
+ * CoreAnimation's own.
+ *
  * air70 (2026-12-24): the texture matrix. air69 read the way back from the vertices alone, which do not count the copy's border: once the
  * shrinking was over it took the backdrop for one drawn 4 pixels away, and painted the picture 4 pixels aside for the last tenth of a second
  * of the animation, the whole home screen with it (round 90: "lo vedo ancora spostarsi").
@@ -67,6 +75,7 @@
 #ifndef SHARP_SHRUNK
 #define SHARP_SHRUNK 0.004f                   /* how much smaller a backdrop may be drawn before that is left alone */
 #endif
+#define SHARP_BORDER 3                        /* pixels of the widest border of a copy that its blur may leave out */
 #define SHARP_SLOTS 256                       /* texture matrices of ours, one after the other in a buffer (a held draw keeps its own) */
 #define SHARP_SLOT 256                        /* ... bytes each */
 
@@ -83,6 +92,7 @@ static struct {
    unsigned k;                                /* the screen's pixels to one of the copy, each way */
    int from[2];                               /* where the copy's first pixel begins on the screen */
    bool sure;                                 /* ... from its vertices */
+   int lag[2];                                /* where the blurred copy's first pixel is in the copy: its border, left out by pass 3 */
    struct keep_held held[SHARP_HELD];
    unsigned holding, of_copy;                 /* ... how many of them are pass 2's */
 
@@ -113,8 +123,11 @@ static struct {
 
    /* said */
    uint64_t said_at, ns;
-   unsigned n_sharp, n_veiled, n_plain, n_draws, n_refused, n_placed, shown, back_shown, no_said, failed;
-} sharp;
+   unsigned n_sharp, n_veiled, n_plain, n_draws, n_refused, n_placed, shown, back_shown, blur_shown, no_said, failed;
+
+   int border;                                /* the lag that was right last, for vertices that say nothing (air72) */
+   bool wrong;                                /* ... pass 3's vertices said another one */
+} sharp = { .border = 1 };
 
 static bool
 sharp_is_on(struct rwa_device *device)
@@ -134,7 +147,7 @@ sharp_is_on(struct rwa_device *device)
          sharp.on = -1;
 #endif
       sharp.device = device;
-      keep_say("air67 (as of air70): a backdrop whose blur has all but gone is drawn %s", sharp.on > 0 ? "at full size" : "as CoreAnimation asks");
+      keep_say("air67 (as of air72): a backdrop whose blur has all but gone is drawn %s", sharp.on > 0 ? "at full size" : "as CoreAnimation asks");
    }
    return sharp.on > 0 && sharp.device == device;
 }
@@ -230,6 +243,7 @@ sharp_constants(const struct rwa_draw *draw, unsigned index, size_t *left)
 struct sharp_way {
    float scale[2], begin[2];                  /* the picture's pixels to one of the target; where the target's first pixel begins in it */
    float at[2], from[2], each[2];             /* a vertex, its texture coordinate, and that one's to a pixel of the target */
+   float to[2];                               /* the vertex farthest from it */
    bool even;                                 /* all of its vertices say the same */
    bool texmat;                               /* the stage takes a texture matrix */
 };
@@ -351,6 +365,7 @@ sharp_map(const struct rwa_render *render, const struct rwa_draw *draw, const st
       way->scale[i] = each * times;
       way->begin[i] = ta[i] * times + plus - a[i] * way->scale[i];
       way->at[i] = a[i];
+      way->to[i] = b[i];
       way->from[i] = ta[i];
       way->each[i] = each;
    }
@@ -388,14 +403,45 @@ sharp_where(const struct rwa_render *render, const struct rwa_draw *draw, const 
    return true;
 }
 
+/* where the blurred copy begins in the copy, from the draw that makes it; as it was last, if that does not tell (air72) */
+static void
+sharp_blurs(const struct rwa_render *render, const struct rwa_draw *draw)
+{
+   struct sharp_way way;
+   char text[320];
+   bool read = sharp_map(render, draw, sharp.copy, 1.0f, &way, text, sizeof(text)) && !sharp.wrong;
+
+   for (unsigned i = 0; i < 2; i++) {
+      sharp.lag[i] = read ? (int)lrintf(way.begin[i]) : sharp.border;
+      read = read && fabsf(way.begin[i] - (float)sharp.lag[i]) < 0.1f && sharp.lag[i] >= 0 && sharp.lag[i] <= SHARP_BORDER;
+   }
+   if (!read)
+      sharp.lag[0] = sharp.lag[1] = sharp.border;
+   if (sharp.blur_shown < 4) {
+      sharp.blur_shown++;
+      keep_say("air72: %s blurs the copy of %ux%u: %s: begins at %d,%d of the copy%s", render->sweet_label, sharp.copy->shape.width,
+               sharp.copy->shape.height, text, sharp.lag[0], sharp.lag[1], read ? "" : " (as it was last)");
+   }
+}
+
+/* how far from where it was taken the middle of what a draw lays back stands, in pixels of the screen, if the blurred copy lags by `lag` */
+static float
+sharp_aside(const struct sharp_way *way, unsigned i, int lag)
+{
+   const float k = (float)sharp.k, middle = 0.5f * (way->at[i] + way->to[i]);
+
+   return way->begin[i] * k + (way->scale[i] * k - 1.0f) * middle + (float)(sharp.from[i] + sharp.check[sharp.k == 4].nudge[i] + lag * (int)sharp.k);
+}
+
 /*
  * The way back: `with`, which is `draw` and takes the picture in place of the blurred copy, gets a texture matrix of ours, in which each
  * pixel of the screen comes back where it was taken. As far as CoreAnimation draws the backdrop smaller than it took it (away: by how many
  * pixels at the screen's edges), that much of it is left as fits what comes before and after: all of it at SHARP_SHRUNK, where a wider blur
  * has it as well, and less with its square, so that nothing is left to move by when the backdrop goes. It depends on nothing but what
- * CoreAnimation asks for: no jump if the animation stops or turns round.
+ * CoreAnimation asks for: no jump if the animation stops or turns round. False, and nothing changed: it cannot be told where the picture
+ * would stand.
  */
-static void
+static bool
 sharp_back(const struct rwa_render *render, const struct rwa_draw *draw, struct rwa_draw *with, struct rwa_buffer **buffers,
            struct rwa_buffer_bind *table)
 {
@@ -403,20 +449,30 @@ sharp_back(const struct rwa_render *render, const struct rwa_draw *draw, struct 
    const int *nudge = sharp.check[k == 4].nudge;
    struct sharp_way way;
    char text[320], why[200] = "";
-   const char *said = "as CoreAnimation has it, its vertices do not tell";
+   const char *said = NULL;                   /* why not */
    float away[2] = { 0, 0 }, part = 1.0f;
+   int lag[2] = { sharp.lag[0], sharp.lag[1] };
    const uint8_t *own = NULL;
    size_t left = 0;
 
-   if (sharp_map(render, draw, sharp.blurred, 1.0f / (float)k, &way, text, sizeof(text))) {
+   if (!sharp_map(render, draw, sharp.blurred, 1.0f / (float)k, &way, text, sizeof(text))) {
+      said = "its vertices do not tell";
+   } else {
       float scale[2], begin[2], shrunk = 0;
 
+      for (unsigned i = 0; i < 2 && said == NULL; i++) {
+         /* a backdrop is shrunk about its middle, which stays in its place (moved by less than half a pixel of the copy) */
+         for (int l = 0; l <= SHARP_BORDER && fabsf(sharp_aside(&way, i, lag[i])) >= 0.5f * (float)k; l++)
+            lag[i] = l;
+         if (fabsf(sharp_aside(&way, i, lag[i])) >= 0.5f * (float)k)
+            said = "it stands somewhere else";
+      }
       for (unsigned i = 0; i < 2; i++) {
          const float size = (float)(i == 0 ? sharp.source->shape.width : sharp.source->shape.height);
 
          /* what is at x of the screen now was at x * scale + begin when it was taken */
          scale[i] = way.scale[i] * (float)k;
-         begin[i] = way.begin[i] * (float)k + (float)(sharp.from[i] + nudge[i]);
+         begin[i] = way.begin[i] * (float)k + (float)(sharp.from[i] + lag[i] * (int)k + nudge[i]);
          away[i] = begin[i];
 
          const float end = begin[i] + (scale[i] - 1.0f) * size;
@@ -426,27 +482,28 @@ sharp_back(const struct rwa_render *render, const struct rwa_draw *draw, struct 
          shrunk = MAX2(shrunk, 2.0f * fabsf(away[i]) / size);
       }
       own = way.texmat ? sharp_constants(draw, 3, &left) : NULL;
-      if (own == NULL || left < 4 * sizeof(float)) {
-         said = "as CoreAnimation has it: no texture matrix";
+      if (said != NULL) {
+         /* (nowhere) */
+      } else if (own == NULL || left < 4 * sizeof(float)) {
+         said = "no texture matrix";
       } else if (!way.even) {
-         said = "as CoreAnimation has it, its vertices do not agree";
-      } else if (!(shrunk < SHARP_SHRUNK)) {
-         said = "as CoreAnimation has it";
+         said = "its vertices do not agree";
       } else if (draw->vertex.buffer_count > KEEP_SLOTS || draw->vertex_buffer_table_count > KEEP_SLOTS) {
-         said = "as CoreAnimation has it: too many buffers";
+         said = "too many buffers";
       } else {
-         part = shrunk / SHARP_SHRUNK;
-         part *= part;
-         if (part * MAX2(fabsf(away[0]), fabsf(away[1])) < 0.02f)
-            part = 0.0f;                      /* the screen's own pixels, one for one */
+         if (shrunk < SHARP_SHRUNK) {
+            part = shrunk / SHARP_SHRUNK;
+            part *= part;
+            if (part * MAX2(fabsf(away[0]), fabsf(away[1])) < 0.02f)
+               part = 0.0f;                   /* the screen's own pixels, one for one */
+         }
          if (sharp.matrices == NULL) {
             sharp.busy = true;
             sharp.matrices = rwa_buffer_create(sharp.device, (size_t)SHARP_SLOTS * SHARP_SLOT, why, sizeof(why));
             sharp.busy = false;
          }
          if (sharp.matrices == NULL || sharp.matrices->map == NULL) {
-            said = "as CoreAnimation has it: no buffer";
-            part = 1.0f;
+            said = "no buffer for a matrix";
          } else {
             const size_t at = (size_t)(sharp.slot++ % SHARP_SLOTS) * SHARP_SLOT;
             uint8_t block[SHARP_SLOT] = { 0 };
@@ -454,7 +511,8 @@ sharp_back(const struct rwa_render *render, const struct rwa_draw *draw, struct 
 
             memcpy(block, own, MIN2(left, sizeof(block)));
             for (unsigned i = 0; i < 2; i++) {
-               const double whole = (double)k * (i == 0 ? sharp.blurred->shape.width : sharp.blurred->shape.height);
+               /* (the picture is k times the copy, with its border, whatever the blurred copy leaves out) */
+               const double whole = (double)k * (i == 0 ? sharp.copy->shape.width : sharp.copy->shape.height);
                const double s = 1.0 + part * ((double)scale[i] - 1.0), b = part * (double)begin[i] - (sharp.from[i] + nudge[i]);
                const double times = s / (whole * way.each[i]);
 
@@ -479,15 +537,29 @@ sharp_back(const struct rwa_render *render, const struct rwa_draw *draw, struct 
             with->vertex_buffer_table = table;
             with->vertex_buffer_table_count = count;
             sharp.n_placed++;
-            said = part > 0.0f ? "less of that" : "none of that: pixel for pixel";
          }
       }
    }
-   if (sharp.back_shown < 24) {
+
+   const bool moved = lag[0] != sharp.lag[0] || lag[1] != sharp.lag[1];
+
+   if (sharp.back_shown < 24 && (sharp.back_shown < 8 || said != NULL || moved)) {
       sharp.back_shown++;
-      keep_say("air70: %s lays the copy of %ux%u back: %s: %+.2f,%+.2f pixels of the screen away at its edges: %s (%.0f %%)",
-               render->sweet_label, sharp.blurred->shape.width, sharp.blurred->shape.height, text, away[0], away[1], said, 100.0f * part);
+      keep_say("air72: %s lays the copy of %ux%u back: %s: begins at %d,%d of the copy%s: %+.2f,%+.2f pixels of the screen away at its edges: "
+               "%s (%.0f %%)", render->sweet_label, sharp.blurred->shape.width, sharp.blurred->shape.height, text, lag[0], lag[1],
+               moved ? ", not where its own pass said" : "", away[0], away[1],
+               said != NULL ? said : part >= 1.0f ? "as CoreAnimation has it" : part > 0.0f ? "less of that" : "none of that: pixel for pixel",
+               100.0f * part);
    }
+   if (said != NULL)
+      return false;
+   if (sharp.blurred != sharp.copy) {
+      sharp.border = lag[0];                  /* (what pass 3 leaves out, for the next frame) */
+      sharp.wrong |= moved;
+   }
+   sharp.lag[0] = lag[0];
+   sharp.lag[1] = lag[1];
+   return true;
 }
 
 /* ---- the picture ---- */
@@ -886,14 +958,33 @@ sharp_draw(unsigned colors, unsigned count, bool last)
       d.color_level = NULL;
       d.clear_color = NULL;
       d.sweet_clear_mask = 0;
-      if (d.viewport != NULL) {
+      if (i >= sharp.of_copy && (sharp.lag[0] | sharp.lag[1]) != 0) {
+         /* (pass 3's: its pixels begin that much later in the picture) */
+         viewport[0] = d.viewport != NULL ? d.viewport[0] : 0.0f;
+         viewport[1] = d.viewport != NULL ? d.viewport[1] : 0.0f;
+         viewport[2] = d.viewport != NULL ? d.viewport[2] : (float)sharp.blurred->shape.width;
+         viewport[3] = d.viewport != NULL ? d.viewport[3] : (float)sharp.blurred->shape.height;
+         viewport[0] = (viewport[0] + (float)sharp.lag[0]) * (float)sharp.k;
+         viewport[1] = (viewport[1] + (float)sharp.lag[1]) * (float)sharp.k;
+         viewport[2] *= (float)sharp.k;
+         viewport[3] *= (float)sharp.k;
+         d.viewport = viewport;
+      } else if (d.viewport != NULL) {
          for (unsigned c = 0; c < 4; c++)
             viewport[c] = d.viewport[c] * (float)sharp.k;
          d.viewport = viewport;
       }
       if (d.scissor != NULL) {
+         const unsigned wide = sharp.picture->shape.width, high = sharp.picture->shape.height;
+
          for (unsigned c = 0; c < 4; c++)
             scissor[c] = MIN2(d.scissor[c], 65536u) * sharp.k;
+         if (i >= sharp.of_copy) {
+            scissor[0] = MIN2(scissor[0] + (unsigned)sharp.lag[0] * sharp.k, wide);
+            scissor[1] = MIN2(scissor[1] + (unsigned)sharp.lag[1] * sharp.k, high);
+            scissor[2] = MIN2(scissor[2], wide - scissor[0]);
+            scissor[3] = MIN2(scissor[3], high - scissor[1]);
+         }
          d.scissor = scissor;
       }
       fine = rwa_render_draw_now(h->render, &d, why, sizeof(why)) == 0;
@@ -996,6 +1087,7 @@ sharp_look(struct rwa_render *render, const struct rwa_draw *draw)
    if (sharp.step != SHARP_NOTHING && sharp_same(to, sharp.source)) {
       if (sharp.step == SHARP_COPIED && strstr(label, "Xm_Timg") != NULL && sharp_samples(render, draw, sharp.copy)) {
          sharp.blurred = sharp.copy;          /* no pass 3: the copy itself is drawn back, without a blur */
+         sharp.lag[0] = sharp.lag[1] = 0;
          sharp.of_copy = sharp.holding;
          sharp.step = SHARP_BLURRED;
       }
@@ -1022,6 +1114,7 @@ sharp_look(struct rwa_render *render, const struct rwa_draw *draw)
          sharp.blurred = to;
          sharp.of_copy = sharp.holding;
          sharp.step = SHARP_BLURRED;
+         sharp_blurs(render, draw);
       } else if (strstr(label, "Xm_Tn") != NULL || strstr(label, "Xm_Tds") != NULL) {
          sharp.wide_at = os_time_get_nano();  /* a wider blur, whose first pass is a little larger than the copy, or smaller */
          sharp_drop();
@@ -1098,8 +1191,9 @@ sharp_replace(struct rwa_render *render, const struct rwa_draw *draw, struct rwa
 
       pixels |= r->kind == AIR_RESOURCE_SAMPLER && r->inline_sampler && r->sampler.pixel_coord;
    }
-   if (pixels) {
-      sharp_no("%s asks for the copy's pixels by number", render->sweet_label);
+   *with = *draw;
+   if (pixels || !sharp_back(render, draw, with, buffers, table)) {
+      sharp_no("%s %s", render->sweet_label, pixels ? "asks for the copy's pixels by number" : "does not say where it lays the copy");
       if (++sharp.failed >= 8) {              /* (the picture was painted for nothing) */
          keep_say("air67: eight pictures for nothing: off");
          sharp.on = -1;
@@ -1108,9 +1202,7 @@ sharp_replace(struct rwa_render *render, const struct rwa_draw *draw, struct rwa
    }
    for (unsigned i = 0; i < draw->fragment.texture_count; i++)
       textures[i] = sharp_same(draw->fragment.textures[i], sharp.blurred) ? sharp.picture : draw->fragment.textures[i];
-   *with = *draw;
    with->fragment.textures = textures;
-   sharp_back(render, draw, with, buffers, table);
    sharp.n_draws++;
    return true;
 }

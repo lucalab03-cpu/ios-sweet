@@ -1,0 +1,101 @@
+name: air-metal
+# The Metal side of air alone (libsweet-air-metal.dylib: HakiOS-MTK's Metal driver, edited by tools/air/patch-air.py): what air-linux.yml
+# cannot build, since it needs Apple's headers. Any Mac will do, for a minute: asked of several images at once, as mtltest3d.yml, for days
+# when GitHub has few of them free (2026-12-24). The artifact's name carries the digest of the sources; air-linux.yml looks for its own there.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/air-metal.yml'
+      - 'tools/air/sweet_air_say.c'
+      - 'tools/air/sweet_air_log.c'
+      - 'tools/air/sweet_air_glue.h'
+      - 'tools/air/sweet_air_worker.cpp'
+      - 'tools/air/patch-air.py'
+      - 'tools/panvk-ios/sweet-drm/sweet_later.h'
+env:
+  HK_PIN: fa0e15fe6a991a0ec28157a934103c65b8f86038
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel, macos-26, macos-26-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: oosexgang/xnu-kernel-mtk-helio
+          ref: ${{ env.HK_PIN }}
+          path: hk
+          sparse-checkout: |
+            tools/mesa
+            userland/src
+          sparse-checkout-cone-mode: true
+      - name: The Metal driver
+        id: metal
+        run: |
+          set -e
+          XC=$(ls -d /Applications/Xcode_16.app /Applications/Xcode_16*.app /Applications/Xcode_26*.app /Applications/Xcode.app 2>/dev/null | head -1)
+          sudo xcode-select -s "$XC"; xcodebuild -version
+          mkdir -p obj out/usr/local/lib symbols
+          python3 -I tools/air/patch-air.py plugin "$PWD/hk" "$PWD/plug" "$PWD/tools/air"
+          DIGEST=$(cd plug && find . -type f | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256 | cut -c1-12)
+          echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
+          fail() { echo "::error::$1"; [ -f "$2" ] && { tail -60 "$2"; grep -E "error" "$2" | sort -u | head -30 | sed 's/^/::error::/'; }; exit 1; }
+          C="xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0"
+          CXX="xcrun --sdk iphoneos clang++ -arch arm64 -miphoneos-version-min=16.0"
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          INC="-Iplug -Iplug/metal"
+          # the iOS SDK may lack IOKit's headers: the macOS SDK's, which declare the same calls
+          if [ ! -f "$SDK/System/Library/Frameworks/IOKit.framework/Headers/IOKitLib.h" ]; then
+            mkdir -p iokit-hdr && ln -sf "$(xcrun --sdk macosx --show-sdk-path)/System/Library/Frameworks/IOKit.framework/Headers" iokit-hdr/IOKit
+            INC="$INC -Iiokit-hdr"
+            echo "::notice::IOKit headers from the macOS SDK"
+          fi
+          mkdir -p obj/air
+          for f in plug/metal/*.cpp; do
+            o=obj/air/$(basename "$f" .cpp).o
+            $CXX -Os -std=c++20 -fno-exceptions -fno-rtti -Wno-deprecated-declarations -include plug/sweet_air_glue.h $INC \
+              -c "$f" -o "$o" > "obj/air/$(basename "$f").log" 2>&1 || fail "$(basename "$f") did not compile" "obj/air/$(basename "$f").log"
+          done
+          $C -Os -c plug/sweet_air_say.c -o obj/air/sweet_air_say.o > obj/air/say.log 2>&1 || fail "sweet_air_say.c" obj/air/say.log
+          $C -Os -c plug/sweet_air_log.c -o obj/air/sweet_air_log.o > obj/air/log.log 2>&1 || fail "sweet_air_log.c" obj/air/log.log
+          $C -Os -fblocks -c plug/sweet_air_specialize.c -o obj/air/sweet_air_specialize.o > obj/air/specialize.log 2>&1 \
+            || fail "sweet_air_specialize.c" obj/air/specialize.log
+          # their plug-in is manual reference counting (no -fobjc-arc)
+          $C -Os -Wno-deprecated-declarations -include plug/sweet_air_glue.h $INC -c plug/hakiosmetal.m -o obj/air/hakiosmetal.o \
+            > obj/air/hakiosmetal.log 2>&1 || fail "hakiosmetal.m did not compile" obj/air/hakiosmetal.log
+          D=out/usr/local/lib/libsweet-air-metal.dylib
+          link() {
+            $C -dynamiclib -install_name /usr/local/lib/libsweet-air-metal.dylib obj/air/*.o \
+              -framework Foundation -framework IOKit -framework IOSurface -framework Metal -framework CoreFoundation \
+              -lobjc -lc++ -lz "$@" -o "$D"
+          }
+          # Metal's private base classes (_MTLDevice, _MTLResource, ...) and calls are not in the SDK's stubs: looked up at load
+          if ! link > obj/air/link1.log 2>&1; then
+            U=$(grep -oE '"(_OBJC_(METACLASS|CLASS)_\$__MTL[A-Za-z0-9]+|_MTL[A-Za-z0-9]+)"' obj/air/link1.log | tr -d '"' | sort -u | sed 's/^/-Wl,-U,/' | tr '\n' ' ')
+            [ -n "$U" ] || fail "the Metal driver did not link" obj/air/link1.log
+            echo "::notice::looked up at load: $U"
+            link $U > obj/air/link2.log 2>&1 || fail "the Metal driver did not link (second try)" obj/air/link2.log
+          fi
+          nm -gU "$D" | grep -q '_OBJC_CLASS_\$_HakiosMetalDevice' || fail "no HakiosMetalDevice class in the driver" obj/air/link1.log
+          nm -gU "$D" | grep -q ' _sweet_air_specialize$' || fail "no sweet_air_specialize in the driver" obj/air/link1.log
+          # air3: the kept threads and the commit's cleaning (tools/air/sweet_air_worker.cpp), their per-call way beside them
+          for sym in _rwm_on_big_stack _rwm_on_big_stack_percall _sweet_air_commit _sweet_air_ran _sweet_air_completed; do
+            nm -gU "$D" | grep -q " $sym\$" || fail "no $sym in the driver" obj/air/link1.log
+          done
+          cp "$D" symbols/libsweet-air-metal.unstripped.dylib
+          strip -x "$D"
+          codesign -s - --force "$D"
+          otool -l "$D" | grep -A4 LC_BUILD_VERSION
+          shasum -a 256 "$D"
+          echo "::notice::libsweet-air-metal.dylib $(stat -f %z $D) bytes, sources $DIGEST"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: air-metal-${{ steps.metal.outputs.digest }}-${{ matrix.runner }}
+          path: |
+            out
+            symbols

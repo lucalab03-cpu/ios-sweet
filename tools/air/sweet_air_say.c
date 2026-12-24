@@ -16,6 +16,8 @@
 #include <sys/types.h>
 #include <unistd.h>
 
+#include "sweet_later.h"
+
 #define SWEET_AIR_LOG "/var/tmp/sweetair.log"
 #define SWEET_AIR_ARGS "/var/sweet/air.args"
 #define SWEET_AIR_LOG_MAX (16 << 20)
@@ -41,19 +43,40 @@ static void new_log_each_boot(void)
 		rename(SWEET_AIR_LOG, SWEET_AIR_LOG_PREV);
 }
 
+/* air73 (2026-12-24): in the window server a line is written by a thread of its own (sweet_later.h). Kernel 0224 found the display
+ * thread waiting in this function's close() in the late pictures of round 91, for up to 46 ms of one. Everywhere else as it was: the
+ * tests want their last line in the file when they fall over. */
+static struct later_file *the_log;
+static off_t the_length;
+
+static void the_log_begins(void)
+{
+	struct stat st;
+
+	new_log_each_boot();
+	the_length = stat(SWEET_AIR_LOG, &st) == 0 ? st.st_size : 0;
+}
+
+static void the_log_opens(void)
+{
+	if (strncmp(getprogname(), "backboardd", 10) == 0)
+		the_log = later_open(SWEET_AIR_LOG, O_WRONLY | O_CREAT | O_APPEND, 0666, NULL);
+	the_log_begins();
+}
+
 /* one line into the log (also used by rwm_print in sweet_air_log.c) */
 void sweet_air_line(const char *text, size_t len)
 {
-	static int full, checked;
+	static const char last[] = "[sweetair] log full (16 MB): nothing more is written\n";
+	static pthread_once_t once = PTHREAD_ONCE_INIT;
+	static atomic_long written;
+	static atomic_int full;
 	char buf[1024];
 	int fd, n;
 
-	if (full)
+	if (atomic_load(&full))
 		return;
-	if (!checked) {
-		checked = 1;
-		new_log_each_boot();
-	}
+	pthread_once(&once, the_log_opens);
 	while (len > 0 && (text[len - 1] == '\n' || text[len - 1] == '\0'))
 		len--;
 	n = snprintf(buf, sizeof(buf), "[%s %d] %.*s\n", getprogname(), getpid(), (int)(len > 900 ? 900 : len), text);
@@ -61,6 +84,15 @@ void sweet_air_line(const char *text, size_t len)
 		return;
 	if (n > (int)sizeof(buf) - 1)
 		n = (int)sizeof(buf) - 1;
+	if (the_log != NULL) {
+		if (the_length + atomic_fetch_add(&written, n) > SWEET_AIR_LOG_MAX) {
+			if (atomic_exchange(&full, 1) == 0)
+				later_write(the_log, last, sizeof(last) - 1);
+			return;
+		}
+		later_write(the_log, buf, (size_t)n);
+		return;
+	}
 	fd = open(SWEET_AIR_LOG, O_WRONLY | O_CREAT | O_APPEND, 0666);
 	if (fd < 0)
 		return;
@@ -68,8 +100,7 @@ void sweet_air_line(const char *text, size_t len)
 	fchmod(fd, 0666);
 	struct stat st;
 	if (fstat(fd, &st) == 0 && st.st_size > SWEET_AIR_LOG_MAX) {
-		static const char last[] = "[sweetair] log full (16 MB): nothing more is written\n";
-		full = 1;
+		atomic_store(&full, 1);
 		write(fd, last, sizeof(last) - 1);
 	} else {
 		write(fd, buf, (size_t)n);

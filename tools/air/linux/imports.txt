@@ -103,6 +103,7 @@ _frexp
 _frexpf
 _fstat
 _ftell
+_funopen
 _fwrite
 _getc
 _getegid
@@ -201,6 +202,9 @@ _realloc
 _rename
 _rmdir
 _sched_yield
+_semaphore_create
+_semaphore_signal
+_semaphore_wait
 _setjmp
 _setvbuf
 _sin

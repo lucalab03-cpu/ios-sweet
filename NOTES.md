@@ -5916,6 +5916,21 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
     giro91/banco-ritardi. "SWEET END: name[pid]: ..." how each program ends and who ended it. "SWEET EARLY FIRST FAULT" on the screen. Off: `sweetlate=0`.
   - To read: "SWEET GPUCLK: ... (0201)" (950 counted?), errors of the GPU; "air71: frame" beside "SWEET MALI: chain" by their times; "SWEET LATE";
     "SWEET END: MobileSlideShow"; "air70:" lines; sweetmtl3d.log (from drop-air72 or this one).
+- 24/12 12:07: **Round 91's result** (fetch95, log-area95, a video; first boot of the drop). metal48 went back to the phone's start in the first seconds
+  of its first boot, the second went well.
+  - **950 MHz**: "CON1 0x811244ec written, reads 0x821fa762: not taken (0201)". The chip refuses the halved divider as it refused the plain step. 900 MHz
+    it is; `sweetgpupd2=0` again from metal49 on.
+  - 0223 works (the interface waits 1.3 ms in 10 s for the storage; 20 ms at worst). No panic, no GPU fault.
+  - Script: 2,873 pictures, 20 refreshes missed (0.7 %). By hand, short: 9 of 285. Before the script, with first-time work: 52 of 689.
+  - **The home's shift**: air70's belief about the border was wrong, and the bench had the same one. README of tools/air, air72.
+  - **Late pictures**: 24 places in "SWEET LATE" are close() in our own log (air73). Others: pipelines made for the first time (20 to 36 ms).
+  - mtltest3d ended at its first line, signal 13: the driver prints into the pipe of sweetroot, which is gone by then. Its output now goes to
+    /var/tmp/sweetmtl3d-err.log.
+  - **SSPM_reboot** (`getprop ro.boot.bootreason`, Luca): in MediaTek's LK this is wdt_status bit 0x400, which the preloader sets from TOPRGU STATUS bit 16
+    or from bit 0 of NONRST_REG2 (github.com/svoboda18/lk, app/mt_boot; svoboda18/preloader, wdt_v2.c). HW watchdog, SPM and heat are looked at first
+    and were not set. On lamu the low four bits of that register are also the reboot mode (live.dts, reboot-mode, 1 = charger), so the word may
+    say less than it seems: `getprop persist.sys.boot.reason.history` after some normal ends of iOS will tell. **0225** takes the SSPM out of the list
+    of who may ask for a reset (REQ_MODE bit 16; heat stays) and says the unit's registers: "SWEET RGU". Off: `sweetrgu=0`.
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
 - 11:15: **CPU time of a frame** (round 80, 1980 samples of the two threads that make it): QuartzCore half; ours 44 %, of which

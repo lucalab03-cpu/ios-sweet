@@ -1,0 +1,103 @@
+Patch 0225 (2026-12-24): the SSPM may no longer reset the phone, and the reset unit's state is said at the start.
+
+- pexpert/arm/pe_serial.c, iokit/Kernel/arm/SweetCPU.cpp: on 24/12 metal48 went back to the phone's start in its first seconds, once of two
+  boots, and Android said "SSPM_reboot": the reset asked for by the small processor whose firmware changed clocks and voltages for Android.
+  It is left running alone when Android goes, and XNU asks nothing of it. Its line is taken out of the reset unit's list of who may ask
+  (TOPRGU REQ_MODE, bit 16, as MediaTek's own mtk_wdt_request_en_set does), as early as anything can be mapped; the lines for heat stay.
+  "SWEET RGU" says the unit's registers and what the list is now. Off: boot-arg sweetrgu=0.
+
+If the reset was made another way (the SSPM can also write to the unit itself), this does not stop it. Not on the phone yet.
+diff --git a/pexpert/arm/pe_serial.c b/pexpert/arm/pe_serial.c
+--- a/pexpert/arm/pe_serial.c
++++ b/pexpert/arm/pe_serial.c
+@@ -810,6 +810,63 @@
+ 	.device = SERIAL_SWEET_FBCON
+ };
+ 
++/*
++ * 0225 (2026-12-24): the chip's reset unit (TOPRGU, 0x10007000 in lamu's device tree). On 24/12 the phone went back to its start in the
++ * first seconds of a boot and Android then said "ro.boot.bootreason: SSPM_reboot". MediaTek's loader says so for one cause: the reset
++ * asked for by the SSPM, the small processor whose firmware changed the clocks and voltages for Android and is left running on its own
++ * when Android goes. XNU sets what it needs itself and asks nothing of it, so it may stop without taking the phone along: its line is
++ * taken out of the unit's list of who may ask for a reset. The others stay, and with them the ones for heat (bits 0 and 18).
++ * As early as anything can be mapped; said later, when there is a log. Off: boot-arg sweetrgu=0 (then only read).
++ * Offsets, keys and bits: wdt_v2.h and mtk_wdt_request_en_set() in MediaTek's preloader (github.com/svoboda18/preloader).
++ */
++#define SWEET_RGU_PA            0x10007000u
++#define SWEET_RGU_REQ_MODE      0x30u
++#define SWEET_RGU_REQ_KEY       0x33000000u
++#define SWEET_RGU_REQ_SSPM      (1u << 16)
++
++static volatile uint32_t *sweet_rgu_base;
++static uint32_t sweet_rgu_was[8];
++static int sweet_rgu_arg = 1;
++static const uint8_t sweet_rgu_at[8] = { 0x00, 0x04, 0x0c, 0x20, 0x24, 0x30, 0x34, 0x40 };
++
++static void
++sweet_rgu_init(void)
++{
++	(void)PE_parse_boot_argn("sweetrgu", &sweet_rgu_arg, sizeof(sweet_rgu_arg));
++	sweet_rgu_base = (volatile uint32_t *)ml_io_map(SWEET_RGU_PA, 0x1000);
++	if (sweet_rgu_base == NULL) {
++		return;
++	}
++	for (unsigned int i = 0; i < 8; i++) {
++		sweet_rgu_was[i] = sweet_rgu_base[sweet_rgu_at[i] / 4];
++	}
++	if (sweet_rgu_arg != 0 && (sweet_rgu_was[5] & SWEET_RGU_REQ_SSPM) != 0) {
++		sweet_rgu_base[SWEET_RGU_REQ_MODE / 4] =
++		    SWEET_RGU_REQ_KEY | (sweet_rgu_was[5] & 0x00ffffffu & ~SWEET_RGU_REQ_SSPM);
++		__builtin_arm_dsb(DSB_SY);
++	}
++}
++
++/* from SweetCPU.cpp, once there is a log */
++void sweet_rgu_report(void);
++void
++sweet_rgu_report(void)
++{
++	const uint32_t *w = sweet_rgu_was;
++	uint32_t now;
++
++	if (sweet_rgu_base == NULL) {
++		printf("SWEET RGU: the reset unit could not be mapped (0225)\n");
++		return;
++	}
++	now = sweet_rgu_base[SWEET_RGU_REQ_MODE / 4];
++	printf("SWEET RGU: mode %#x length %#x status %#x kept %#x %#x may ask %#x by interrupt %#x debug %#x (0225)\n",
++	    w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
++	printf("SWEET RGU: the SSPM %s ask for a reset (list now %#x, heat: chip %s, SPM %s; sweetrgu=%d) (0225)\n",
++	    (now & SWEET_RGU_REQ_SSPM) != 0 ? "may still" : "can no longer", now, (now & (1u << 18)) != 0 ? "yes" : "no",
++	    (now & 1u) != 0 ? "yes" : "no", sweet_rgu_arg);
++}
++
+ static void
+ fbcon_probe(void)
+ {
+@@ -840,6 +897,7 @@
+ 	if (fbcon_base != NULL) {
+ 		register_serial_functions(&sweet_fbcon_serial_functions);
+ 	}
++	sweet_rgu_init();
+ }
+ 
+ #if HIBERNATION
+diff --git a/iokit/Kernel/arm/SweetCPU.cpp b/iokit/Kernel/arm/SweetCPU.cpp
+--- a/iokit/Kernel/arm/SweetCPU.cpp
++++ b/iokit/Kernel/arm/SweetCPU.cpp
+@@ -21,6 +21,7 @@
+ #include <IOKit/IOPlatformExpert.h>
+ 
+ extern "C" void sweet_secondary_entry(void);
++extern "C" void sweet_rgu_report(void);                       /* pexpert/arm/pe_serial.c, 0225 */
+ extern "C" boolean_t sweet_cpu_signal_is_enabled(unsigned int cpu);
+ extern "C" uint32_t sweet_amp_prefer_p(uint32_t p_cluster);   /* osfmk/kern/thread_group.c, 0192 */
+ 
+@@ -275,6 +276,7 @@
+ 	const ml_topology_info_t *topology = ml_get_topology_info();
+ 	uint32_t requested = 1;
+ 	PE_parse_boot_argn("cpus", &requested, sizeof(requested));
++	sweet_rgu_report();
+ 	IOLog("SWEET CPU: requested=%u selected=%u (limit=%u)\n",
+ 	    requested, topology->num_cpus, SWEET_SMP_MAX_CPUS);
+ 

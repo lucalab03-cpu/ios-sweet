@@ -13,6 +13,8 @@ import shutil
 import subprocess
 import sys
 
+LATER = os.path.join('..', 'panvk-ios', 'sweet-drm', 'sweet_later.h')   # beside AIR-DIR, with the shim that uses it too
+
 
 def rd(p):
     with open(p, encoding='utf-8') as f:
@@ -4179,6 +4181,7 @@ def mesa(tree, hk, air):
     for f in ('sweet_air_glue.h', 'sweet_air_say.c', 'sweet_air_mesa.c', 'sweet_air_cache.c', 'sweet_air_cache.h',
               'sweet_air_keep.h', 'sweet_air_sharp.h', 'sweet_air_frame.h'):
         shutil.copy(os.path.join(air, f), os.path.join(dst, f))
+    shutil.copy(os.path.join(air, LATER), os.path.join(dst, os.path.basename(LATER)))
     run_patch(tree, rd(os.path.join(hk_mesa, 'air-frontend.patch')), 'air-frontend.patch')
 
     # 2. their panfrost changes for Metal's shaders (panfrost-hakios-perf.patch): every UBO pushed, 16-bit UBO loads
@@ -5039,8 +5042,8 @@ def plugin(hk, out, air):
     shutil.rmtree(metal, ignore_errors=True)
     shutil.copytree(os.path.join(src, 'metal'), metal)
     shutil.copy(os.path.join(hk, 'tools', 'mesa', 'air', 'air_metal.h'), os.path.join(out, 'air_metal.h'))
-    for f in ('sweet_air_glue.h', 'sweet_air_say.c', 'sweet_air_log.c'):
-        shutil.copy(os.path.join(air, f), os.path.join(out, f))
+    for f in ('sweet_air_glue.h', 'sweet_air_say.c', 'sweet_air_log.c', LATER):
+        shutil.copy(os.path.join(air, f), os.path.join(out, os.path.basename(f)))
     # their log.cpp printed to standard output; rwm_print is sweet_air_log.c's
     os.remove(os.path.join(metal, 'log.cpp'))
 
