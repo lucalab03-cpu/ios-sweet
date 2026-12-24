@@ -6489,10 +6489,10 @@ index 0000000..7dad6cb
 +#endif /* ARM64_BOARD_CONFIG_SWEET */
 diff --git a/bsd/dev/sweet_ufs.c b/bsd/dev/sweet_ufs.c
 new file mode 100644
-index 0000000..1c2d0ff
+index 0000000..57b6443
 --- /dev/null
 +++ b/bsd/dev/sweet_ufs.c
-@@ -0,0 +1,1726 @@
+@@ -0,0 +1,1792 @@
 +/*
 + * SWEET internal storage root device (MT6768 variant: eMMC on MSDC0).
 + *
@@ -7267,9 +7267,62 @@ index 0000000..1c2d0ff
 +}
 +
 +/* Read nsec 512-byte sectors starting at sector into the bounce buffer. */
++/*
++ * QEMU's virt board has no such controller: there the card is a file of the computer's, reached with Arm's semihosting calls, so that a
++ * whole system can be started before it is on a phone (tools/qemu-sweet.py --card). Only with "semihosting-card" (the file's name) in the
++ * device tree's /sweet-ufs, which no phone's has: hlt 0xf000 is an undefined instruction there.
++ */
++#define SEMI_OPEN       0x01
++#define SEMI_WRITE      0x05
++#define SEMI_READ       0x06
++#define SEMI_SEEK       0x0a
++
++static int64_t semi_card = -1;
++
++static int64_t
++semi_call(uint64_t op, const uint64_t *arg)
++{
++	register uint64_t x0 __asm__("x0") = op;
++	register const uint64_t *x1 __asm__("x1") = arg;
++
++	__asm__ volatile ("hlt #0xf000" : "+r" (x0) : "r" (x1) : "memory", "cc");
++	return (int64_t)x0;
++}
++
++static int
++semi_open(DTEntry node)
++{
++	const char *name = NULL;
++	unsigned int size = 0;
++
++	if (SecureDTGetProperty(node, "semihosting-card", (void const **)&name, &size) != kSuccess || size < 2) {
++		return ENOENT;
++	}
++	uint64_t arg[3] = { (uint64_t)(uintptr_t)name, 3 /* "r+b" */, size - 1 };
++
++	semi_card = semi_call(SEMI_OPEN, arg);
++	printf("SWEET EMMC: the card is the computer's file %s: %s\n", name, semi_card < 0 ? "not opened" : "open");
++	return semi_card < 0 ? ENXIO : 0;
++}
++
++static int
++semi_sectors(uint64_t sector, uint32_t nsec, bool write)
++{
++	uint64_t seek[2] = { (uint64_t)semi_card, sector * EMMC_SECTOR };
++	uint64_t arg[3] = { (uint64_t)semi_card, su.dma + DMA_BOUNCE, (uint64_t)nsec * EMMC_SECTOR };
++
++	if (nsec == 0 || arg[2] > BOUNCE_SIZE) {
++		return EINVAL;
++	}
++	return semi_call(SEMI_SEEK, seek) == 0 && semi_call(write ? SEMI_WRITE : SEMI_READ, arg) == 0 ? 0 : EIO;
++}
++
 +static int
 +emmc_read_sectors(uint64_t sector, uint32_t nsec)
 +{
++	if (semi_card >= 0) {
++		return semi_sectors(sector, nsec, false);
++	}
 +	uint32_t *bounce = (uint32_t *)(su.dma + DMA_BOUNCE);
 +	int error;
 +
@@ -7337,6 +7390,9 @@ index 0000000..1c2d0ff
 +static int
 +emmc_write_sectors(uint64_t sector, uint32_t nsec)
 +{
++	if (semi_card >= 0) {
++		return semi_sectors(sector, nsec, true);
++	}
 +	const uint32_t *bounce = (const uint32_t *)(su.dma + DMA_BOUNCE);
 +	int error;
 +
@@ -7962,9 +8018,16 @@ index 0000000..1c2d0ff
 +	su.cache = (cache == 1);
 +	su.wait = (wait == 1);
 +
-+	su.regs = ml_io_map(reg[0], reg[1]);
 +	uint32_t want_dma = 0;
 +	PE_parse_boot_argn("ufsdma", &want_dma, sizeof(want_dma));
++	error = semi_open(node);
++	if (error == 0) {
++		want_dma = 0;
++	} else if (error == ENOENT) {
++		su.regs = ml_io_map(reg[0], reg[1]);
++	} else {
++		return error;
++	}
 +	kern_return_t kr = KERN_FAILURE;
 +	if (want_dma) {
 +		/* The DMA engine is driven with 32-bit addresses: ask for memory below 4 GiB. */
@@ -8009,7 +8072,7 @@ index 0000000..1c2d0ff
 +	PE_parse_boot_argn("ufsfirst", &ufs_first, sizeof(ufs_first));
 +
 +	lck_mtx_lock(&sweet_ufs_lock);
-+	error = ufs_take_over_host();
++	error = semi_card >= 0 ? 0 : ufs_take_over_host();
 +	if (!error) {
 +		error = ufs_find_partition(want);
 +	}
@@ -8045,6 +8108,9 @@ index 0000000..1c2d0ff
 +	    want, su.lun, su.first_block, su.nblocks * UFS_BLOCK >> 20,
 +	    su.writable ? "read-write" : "read-only", su.dma_pa);
 +	sweet_log_start();
++	if (semi_card >= 0) {
++		return 0;               /* none of the phone's other hardware is there either */
++	}
 +	sweet_sample_start();
 +	/* Keys (bsd/dev/sweet_keys.c) and touch screen (ILITEK on SPI2, sweet_touch.c); USB not ported yet. */
 +	sweet_keys_init();
@@ -11925,11 +11991,35 @@ index 0000000..3e8d3d5
 +    "sweetfast=0xc0";
 +
 +#endif /* _ARM_LAMU_BOOTARGS_H_ */
+diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
+index 58d0c44..54ca691 100644
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -2702,6 +2702,9 @@ pmap_virtual_region(
+ 	if (!TEST_PAGE_SIZE_4K) {
+ 		low_global_vr_mask = 0xFFFFFFFFFE000000;
+ 		low_global_vr_size = 0x2000000;
++#if defined(ARM64_BOARD_CONFIG_SWEET) && !defined(A5XELTE) && !defined(FRANKEL)
++		low_global_vr_size = 0x4000000;         /* the early console's block too: SWEET_EARLY_FB_VA, arm_vm_init.c */
++#endif
+ 	} else {
+ 		low_global_vr_mask = 0xFFFFFFFFFF800000;
+ 		low_global_vr_size = 0x800000;
 diff --git a/osfmk/arm64/arm_vm_init.c b/osfmk/arm64/arm_vm_init.c
-index dd8a692..1e1dc87 100644
+index dd8a692..110921a 100644
 --- a/osfmk/arm64/arm_vm_init.c
 +++ b/osfmk/arm64/arm_vm_init.c
-@@ -2106,7 +2106,7 @@ sweet_early_map_final(void)
+@@ -2094,7 +2094,8 @@ init_ptpages(tt_entry_t *tt, vm_map_address_t start, vm_map_address_t end, bool
+  * Use the otherwise empty 32MB block above low globals and below gVirtBase
+  * for a Normal-NC framebuffer alias that survives bootstrap TTBR0 teardown.
+  */
+-#define SWEET_EARLY_FB_VA (VM_MIN_KERNEL_ADDRESS + ARM_TT_L2_SIZE)
++/* (In xnu-8796 that was VM_MIN_KERNEL_ADDRESS + 32MB; here the kernel lies 64GB above it, and pmap_virtual_region() keeps this block.) */
++#define SWEET_EARLY_FB_VA (LOW_GLOBAL_BASE_ADDRESS + ARM_TT_L2_SIZE)
+ 
+ static void
+ sweet_early_map_final(void)
+@@ -2106,7 +2107,7 @@ sweet_early_map_final(void)
  	tt_entry_t *l2 = (tt_entry_t *)phystokv(l1 & ARM_TTE_TABLE_MASK);
  	tt_entry_t *slot = &l2[(va & ARM_TT_L2_INDEX_MASK) >> ARM_TT_L2_SHIFT];
  	assert(*slot == ARM_TTE_EMPTY);

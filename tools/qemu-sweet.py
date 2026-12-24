@@ -228,7 +228,14 @@ def main():
     ap.add_argument('--fail-on-panic', action='store_true', help='exit 2 for a visible panic, 3 for incomplete/blank decoding; requires --kernel')
     ap.add_argument('--live-serial', action='store_true', help='stream serial console output to stdout in real time')
     ap.add_argument('--check-env', action='store_true', help='check QEMU installation and dependencies without running a payload')
+    ap.add_argument('--card', action='store_true', help='let the kernel read and write the file that the device tree\'s /sweet-ufs "semihosting-card" names (xnu27/mkadt.py --card)')
+    ap.add_argument('--fb', metavar='ADDR,WIDTH,HEIGHT', help='where the kernel draws, when it is not the Redmi\'s screen (Moto G05: 0x78200000,720,1604)')
     a = ap.parse_args()
+
+    if a.fb:
+        global FB_BASE, FB_W, FB_H, FB_STRIDE
+        FB_BASE, FB_W, FB_H = (int(v, 0) for v in a.fb.split(','))
+        FB_STRIDE = FB_W * 4
 
     if a.check_env:
         ok = check_qemu_dependency(a.cpu)
@@ -279,6 +286,8 @@ def main():
            '-device', f'loader,file={out}/ram.bin,addr={phys_base:#x},force-raw=on',
            '-device', f'loader,file={out}/stub.bin,addr={STUB_PA:#x},force-raw=on',
            '-device', f'loader,addr={STUB_PA:#x},cpu-num=0']
+    if a.card:
+        cmd += ['-semihosting-config', 'enable=on,target=native']
     if a.gdb:
         cmd += ['-S', '-gdb', 'tcp::1234']
 
