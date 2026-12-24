@@ -18,6 +18,7 @@
 #import <CoreImage/CoreImage.h>
 #import <Metal/Metal.h>
 #import <objc/runtime.h>
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <mach-o/dyld.h>
 #include <signal.h>
@@ -653,6 +654,66 @@ static void test_indexed_indirect(void)
 		compare(t, 0, ^uint32_t(int x, int y) { return x >= 32 ? 0xff00ff00 : 0xff000000; });
 }
 
+/*
+ * metal52: a draw whose indices are not there yet as it is encoded. Half of them the program writes between the encoding and the commit
+ * (Metal lets it), half a blit of the same command buffer writes into a Private buffer. Six frames each, the other half of the target
+ * every time: the driver measures indices ahead (tools/panvk-ios/patch-panvk.py, 3p), and must see that these change.
+ */
+static void test_moving_indices(void)
+{
+	id<MTLRenderPipelineState> ps = pipeline(@"made_vertex", @"flat_fragment", MTLPixelFormatBGRA8Unorm, MTLPixelFormatInvalid, 1, NO, nil);
+	float v[12][8];
+	const float x[6] = { 0, 1, 0, 1, 1, 0 }, y[6] = { 0, 0, 1, 0, 1, 1 };
+	for (int i = 0; i < 12; i++) {
+		const float all[8] = { x[i % 6] - (i < 6), y[i % 6] * 2 - 1, 0.5f, 1, 0, 1, 0, 1 };
+		memcpy(v[i], all, sizeof(all));
+	}
+	const uint16_t none[6] = { 0 }, half[2][6] = { { 0, 1, 2, 3, 4, 5 }, { 6, 7, 8, 9, 10, 11 } };
+	id<MTLBuffer> vb = [dev newBufferWithBytes:v length:sizeof(v) options:MTLResourceStorageModeShared];
+	for (int gpu = 0; gpu < 2; gpu++) {
+		id<MTLBuffer> ib = [dev newBufferWithLength:sizeof(none) options:gpu ? MTLResourceStorageModePrivate : MTLResourceStorageModeShared];
+		int wrong = 0;
+		uint32_t seen = 0;
+		g_step = gpu ? "indices a blit writes, six frames" : "indices written after the draw is encoded, six frames";
+		if (!ps || !ib) {
+			verdict(NO, @"no pipeline");
+			continue;
+		}
+		for (int n = 0; n < 6; n++) {
+			id<MTLTexture> t = target();
+			id<MTLCommandBuffer> cb = [queue commandBuffer];
+			if (gpu) {
+				id<MTLBuffer> from = [dev newBufferWithBytes:half[n & 1] length:sizeof(none) options:MTLResourceStorageModeShared];
+				id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
+				[b copyFromBuffer:from sourceOffset:0 toBuffer:ib destinationOffset:0 size:sizeof(none)];
+				[b endEncoding];
+			} else {
+				memcpy(ib.contents, none, sizeof(none));
+			}
+			id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:pass_into(t, nil, 0)];
+			[e setRenderPipelineState:ps];
+			[e setVertexBuffer:vb offset:0 atIndex:0];
+			[e drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:6 indexType:MTLIndexTypeUInt16 indexBuffer:ib indexBufferOffset:0];
+			[e endEncoding];
+			if (!gpu)
+				memcpy(ib.contents, half[n & 1], sizeof(none));
+			if (!done(cb)) {
+				wrong = -1;
+				break;
+			}
+			uint32_t p[2];
+			[t getBytes:&p[0] bytesPerRow:4 fromRegion:MTLRegionMake2D(16, 32, 1, 1) mipmapLevel:0];
+			[t getBytes:&p[1] bytesPerRow:4 fromRegion:MTLRegionMake2D(48, 32, 1, 1) mipmapLevel:0];
+			if (p[n & 1] != 0xff00ff00 || p[!(n & 1)] != 0xff000000) {
+				wrong++;
+				seen = p[n & 1];
+			}
+		}
+		if (wrong >= 0)
+			verdict(wrong == 0, wrong ? [NSString stringWithFormat:@"%d of 6 frames drawn with other indices (last %08x)", wrong, seen] : @"");
+	}
+}
+
 static void test_parts(void)
 {
 	g_step = "a pass encoded by two threads";
@@ -1054,6 +1115,14 @@ static void scene(void)
 	verdict(failed == 0, [NSString stringWithFormat:@"%.1f frames a second (%.1f ms each, the worst %.1f); the processor %.1f ms a frame, the GPU "
 			      "%.1f (the worst %.1f); %d frames failed", 1 / each, each * 1000, worst * 1000, cpu * 1000 / (FRAMES - FIRST),
 			      gpu * 1000 / (FRAMES - FIRST), gpu_worst * 1000, failed]);
+	void *driver = dlopen("/usr/local/lib/libvulkan_panfrost.dylib", RTLD_NOLOAD | RTLD_LAZY);
+	void (*counts)(uint64_t[4]) = driver ? (void (*)(uint64_t[4]))dlsym(driver, "sweet_panvk_index_counts") : NULL;
+	if (counts) {
+		uint64_t k[4] = { 0 };
+		counts(k);
+		say(@"draws' indices so far: %llu measured by the processor, %llu remembered, %llu left to the GPU; %llu buffers written late",
+		    k[0], k[1], k[2], k[3]);
+	}
 	picture_out(screen[(FRAMES - 1) % 3]);
 	say(@"RESULT %d ok, %d WRONG; the scene at %.1f frames a second", g_ok, g_wrong, 1 / each);
 }
@@ -1154,7 +1223,7 @@ int main(int argc, char **argv)
 		say(@"%@, %s", dev.name, object_getClassName(dev));
 		void (^const tests[])(void) = { ^{ test_depth(); }, ^{ test_culling(); }, ^{ test_fetch(); }, ^{ test_mipmaps(); }, ^{ test_shapes(); },
 						^{ test_shadow_and_stencil(); }, ^{ test_multisampling(); }, ^{ test_many(); }, ^{ test_blending(); },
-						^{ test_counting(); }, ^{ test_arguments(); }, ^{ test_indexed_indirect(); }, ^{ test_parts(); },
+						^{ test_counting(); }, ^{ test_arguments(); }, ^{ test_indexed_indirect(); }, ^{ test_moving_indices(); }, ^{ test_parts(); },
 						^{ test_swapped(); }, ^{ test_app_screen(); }, ^{ scene(); }, ^{ test_source(); },
 						^{ test_core_image(); } };
 		const size_t all = sizeof(tests) / sizeof(tests[0]);

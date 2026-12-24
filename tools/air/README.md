@@ -935,6 +935,13 @@ no texture, no branch), and when a fill comes the steps are done for each of its
   times an element of the matrix): the same fills left to the clear as with the plain ones, the pictures as before (1 of 255 at the most).
   Address sanitizer clean, nothing lost. Off as air75: `air_wipe=0`.
 
+## air78 (2026-12-24): the shaders as the phone has them
+
+`sweet_air_keep.h`. air77 did not act on the phone either: "PBGRAXm_A2Xhf is not looked at: its fragment stage: store_deref; its vertex stage:
+store_deref" (fetches 97 and 101). panfrost lowers inputs and outputs itself and is handed them as variables, the benches' softpipe is handed
+them lowered; what looks at a shader now lowers them first, in its own copy. The bench handed the variables says the phone's line with
+air77's file; with this one the same fills go to the clear as before (374 of seed 11, 227 of seed 12), 1 of 255 apart at the most.
+
 ## Built on Linux (2026-12-23)
 
 `tools/air/linux/build.sh` compiles libsweet-air.dylib with clang and lld 18, no Mac and nothing of Apple's SDK: libc, libc++ headers

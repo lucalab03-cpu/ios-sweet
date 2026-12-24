@@ -678,6 +678,12 @@ pub extern "C" fn nmb_buffer_gpu_address(buffer: *const NmbBuffer) -> u64 {
     guard(0, || Ok(get(buffer)?.0.gpu_address().0))
 }
 
+/// sweet-ios: where the driver sees the buffer's byte 0, for a buffer whose memory is its own (0: a no-copy one, one in a heap)
+#[unsafe(no_mangle)]
+pub extern "C" fn nmb_buffer_vulkan_address(buffer: *const NmbBuffer) -> u64 {
+    guard(0, || Ok(get(buffer)?.0.own_vulkan_address().unwrap_or(0)))
+}
+
 // ---- heaps ----
 
 pub struct NmbHeap(Heap);
@@ -1276,6 +1282,12 @@ fn render_descriptor(descriptor: *const NmbRenderPipelineDescriptor) -> Result<R
             out.vertex_descriptor = Some(inputs);
         }
         Ok(out)
+}
+
+/// sweet-ios: whether a function of the pipeline writes memory a later command can read
+#[unsafe(no_mangle)]
+pub extern "C" fn nmb_render_pipeline_writes_memory(pipeline: *const NmbRenderPipeline) -> bool {
+    guard(true, || Ok(get(pipeline)?.0.writes_memory()))
 }
 
 #[unsafe(no_mangle)]

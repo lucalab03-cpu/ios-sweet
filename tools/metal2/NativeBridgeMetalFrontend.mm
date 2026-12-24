@@ -75,6 +75,33 @@ static unsigned long long gpuSubmits(void) {
  }();
  return fn?fn():0;
 }
+/*
+ * metal52 (2026-12-24): whose bytes a draw's indices are. PanVK turns each vkCmdDrawIndexed into a compute job that looks for the
+ * smallest and the largest index before the vertices can run (105 ms of GPU a frame for mtltest3d's 1,203 draws, fetch 97); the
+ * processor does it instead where the bytes are there already (tools/panvk-ios/patch-panvk.py, 3p). Only this side knows: each
+ * buffer with memory of its own is named to the driver, and so is each command buffer that may write it, from the call that says so
+ * until it is over. Anything else (no-copy buffers, heaps, the runtime's own) keeps the GPU's way. Off: SWEET_HOST_INDICES=0 in
+ * /var/sweet/panvk.env.
+ */
+struct IndexCalls {
+ void *(*name)(uint64_t address,uint64_t size,bool privateStorage,bool filled)=nullptr;
+ void (*gone)(void *)=nullptr;
+ void (*writes)(void *,bool begins)=nullptr;
+ void (*counts)(uint64_t [4])=nullptr;
+};
+static const IndexCalls &indexCalls(void) {
+ static const IndexCalls calls=[]{
+  IndexCalls c;
+  void *image=dlopen("/usr/local/lib/libvulkan_panfrost.dylib",RTLD_NOLOAD|RTLD_LAZY);
+  c.name=(void *(*)(uint64_t,uint64_t,bool,bool))(image?dlsym(image,"sweet_panvk_buffer"):nullptr);
+  c.gone=(void (*)(void *))(image?dlsym(image,"sweet_panvk_buffer_gone"):nullptr);
+  c.writes=(void (*)(void *,bool))(image?dlsym(image,"sweet_panvk_buffer_writes"):nullptr);
+  c.counts=(void (*)(uint64_t [4]))(image?dlsym(image,"sweet_panvk_index_counts"):nullptr);
+  if(!c.name || !c.gone || !c.writes)c={};   // an older PanVK
+  return c;
+ }();
+ return calls;
+}
 static CommitRecord gCommitRing[32];
 static std::mutex gCommitLock;
 static std::mutex gProblemLock;
@@ -235,7 +262,10 @@ static void waitForResource(id resource);
 - (id<MTLHeap>)heap {return _parentHeap;} \
 - (int)setOwnerWithIdentity:(unsigned)identity {(void)identity;return 46; /* KERN_NOT_SUPPORTED */} \
 - (void)waitUntilComplete {waitForResource(self);}
-@interface NBBuffer : NBObject
+@interface NBBuffer : NBObject {
+@public
+ void *known;   // metal52: its name at the driver (indexCalls), null where it has none
+}
 @property(nonatomic) NmbBuffer *handle;
 @property(nonatomic) MTLResourceOptions options;
 @property(nonatomic,copy) void (^deallocator)(void *,NSUInteger);
@@ -257,7 +287,9 @@ static void waitForResource(id resource);
 @end
 @implementation NBBuffer
 - (void)dealloc {
- const NSUInteger length=_callerLength?_callerLength:nmb_buffer_length(_handle);nmb_buffer_release(_handle);
+ const NSUInteger length=_callerLength?_callerLength:nmb_buffer_length(_handle);
+ if(known)indexCalls().gone(known);   // before its memory goes to another
+ nmb_buffer_release(_handle);
  if(_deallocator)_deallocator(_wrapped,length);
  if(_surfaceOwner)CFRelease(_surfaceOwner);
 }
@@ -278,6 +310,14 @@ static void waitForResource(id resource);
 - (IOSurfaceRef)iosurface {return nullptr;}   // a buffer is never the backing of a surface here (surfaces back textures)
 NB_RESOURCE_SPI
 @end
+// metal52: tells the driver of a buffer with memory of its own, so that the processor may measure the indices in it
+static void named(NBBuffer *buffer,bool filled) {
+ const IndexCalls &calls=indexCalls();
+ const MTLStorageMode mode=buffer.storageMode;
+ if(!calls.name || (mode!=MTLStorageModeShared && mode!=MTLStorageModePrivate))return;
+ const uint64_t address=nmb_buffer_vulkan_address(buffer.handle);
+ if(address)buffer->known=calls.name(address,nmb_buffer_length(buffer.handle),mode==MTLStorageModePrivate,filled);
+}
 // Reuse only an import still held by a texture/view or pending command. Weak
 // values never extend a GPU allocation's lifetime. The strong buffer snapshot
 // and its retained surface prevent object/address reuse during a hit. A new
@@ -559,10 +599,13 @@ static void flushSurfaces(NSSet *surfaces,NSSet *owners,NSSet *written) {
  }
  gTimeSurfaceFlushCommit.add(commitBegan);
 }
+// metal52: a texture over the buffer may be written by any pass or blit that names the texture alone
+static void writtenThroughTexture(NBBuffer *buffer) {if(buffer->known)indexCalls().writes(buffer->known,true);}
 static NBTexture *textureOnBuffer(NBBuffer *buffer,MTLTextureDescriptor *d,NSUInteger offset,NSUInteger row,bool surface) {
  NmbTextureDescriptor descriptor;if(!buffer || !textureDescriptor(d,&descriptor))return nil;
  NmbTexture *handle=nmb_texture_new_on_buffer(buffer.handle,&descriptor,offset,row,surface);
  if(!handle){NBLOG(@"native-metal: texture over buffer refused: %@",lastError());return nil;}
+ writtenThroughTexture(buffer);
  NBTexture *texture=[NBTexture new];texture.handle=handle;nmb_texture_describe(handle,&descriptor);texture.descriptor=descriptor;
  texture.buffer=buffer;texture.offset=offset;texture.rowBytes=row;return texture;
 }
@@ -574,6 +617,7 @@ static NBTexture *textureOnBuffer(NBBuffer *buffer,MTLTextureDescriptor *d,NSUIn
  NmbTextureDescriptor descriptor;if(!textureDescriptor(d,&descriptor))return nil;
  NmbTexture *handle=nmb_texture_new_linear(self.handle,&descriptor,offset,row,image);
  if(!handle){NBLOG(@"native-metal: linear texture refused: %@",lastError());return nil;}
+ writtenThroughTexture(self);
  NBTexture *texture=[NBTexture new];texture.handle=handle;nmb_texture_describe(handle,&descriptor);texture.descriptor=descriptor;
  texture.buffer=self;texture.offset=offset;texture.rowBytes=row;return (id<MTLTexture>)texture;
 }
@@ -725,11 +769,19 @@ static std::string quartzCoreCallers();
 - (NSUInteger)maxTotalThreadsPerThreadgroup {return nmb_compute_pipeline_max_threads(_handle);}
 - (NSUInteger)threadExecutionWidth {return nmb_compute_pipeline_execution_width(_handle);}
 @end
-@interface NBRenderPipeline : NBObject
+@interface NBRenderPipeline : NBObject {
+ std::atomic<int8_t> _writes;   // metal52: 0 not asked yet, 1 no, 2 yes
+}
 @property(nonatomic) NmbRenderPipeline *handle;
+- (bool)writesMemory;
 @end
 @implementation NBRenderPipeline
 - (void)dealloc {nmb_render_pipeline_release(_handle);}
+- (bool)writesMemory {
+ int8_t w=_writes.load(std::memory_order_relaxed);
+ if(!w){w=nmb_render_pipeline_writes_memory(_handle)?2:1;_writes.store(w,std::memory_order_relaxed);}
+ return w==2;
+}
 // The threadgroup size a tile dispatch of this pipeline could use: the device's limit (no tile shaders are offered).
 - (NSUInteger)maxTotalThreadsPerThreadgroup {
  uint64_t s[3]={};if(!nmb_device_max_threads_per_threadgroup(gDevice,s))return 0;
@@ -827,6 +879,7 @@ static void notified(void *context,uint64_t value) {
  // metal50: the last objects put in resourceOwners, by their address. The set keeps each alive until the work is done, so an address
  // here is still that object's: a scene binds the same few buffers and textures at every draw, and each binding cost a set's lookup.
  const void *held[128];
+ std::unordered_set<void *> written;   // metal52: the buffers (NBBuffer's known) this command buffer may write, told to the driver
 }
 @property(nonatomic) NmbCommandBuffer *handle;
 @property(nonatomic,strong) NBQueue *queue;
@@ -850,6 +903,14 @@ static inline void own(NBCommandBuffer *commandBuffer,id object) {
  if(slot==address)return;
  [commandBuffer.resourceOwners addObject:object];slot=address;
 }
+// metal52: `buffer`, held already (own), may be written by this command buffer: from now on its indices are the GPU's to read
+static inline void writes(NBCommandBuffer *commandBuffer,NBBuffer *buffer) {
+ if(buffer && buffer->known && commandBuffer->written.insert(buffer->known).second)indexCalls().writes(buffer->known,true);
+}
+static void writesOver(NBCommandBuffer *commandBuffer) {
+ for(void *known:commandBuffer->written)indexCalls().writes(known,false);
+ commandBuffer->written.clear();
+}
 @interface NBEncoder : NBObject
 @property(nonatomic) NmbEncoder *handle;
 @property(nonatomic,strong) NBCommandBuffer *commandBuffer;
@@ -868,6 +929,13 @@ static void waitForResource(id resource) {
  }
  gTimeResourceWait.add(began);
 }
+@interface NBRenderEncoder : NBEncoder {
+@public
+ uint64_t _cull,_winding,_fill;   // Metal's defaults (none, clockwise, fill) are 0
+ __unsafe_unretained NBBuffer *_bound[2][31];   // metal52: what the stages have bound, held by the command buffer
+ bool _writing;   // a pipeline whose functions write memory is or was set
+}
+@end
 @implementation NBEncoder
 - (void)dealloc {if(_handle)nmb_encoder_discard(_handle);}
 - (bool)check:(bool)ok what:(const char *)what {
@@ -886,6 +954,11 @@ static void waitForResource(id resource) {
 - (void)buffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset index:(NSUInteger)index stage:(uint32_t)stage {
  if(buffer && ![(id)buffer isKindOfClass:[NBBuffer class]]){[_commandBuffer refuse:@"foreign buffer"];return;}
  if(buffer)own(_commandBuffer,buffer);
+ if(stage==0)writes(_commandBuffer,(NBBuffer *)buffer);   // metal52: a kernel's buffers do not say which it writes
+ else if(stage<=2 && index<31) {
+  NBRenderEncoder *render=(NBRenderEncoder *)self;render->_bound[stage-1][index]=(NBBuffer *)buffer;
+  if(render->_writing)writes(_commandBuffer,(NBBuffer *)buffer);
+ }
  [self check:nmb_encoder_set_buffer(_handle,stage,buffer?[(NBBuffer *)buffer handle]:nullptr,offset,(uint32_t)index) what:"setBuffer"];
 }
 - (void)texture:(id<MTLTexture>)texture index:(NSUInteger)index stage:(uint32_t)stage {
@@ -954,15 +1027,14 @@ static void waitForResource(id resource) {
 - (void)memoryBarrierWithScope:(MTLBarrierScope)s {(void)s;}
 @end
 
-@interface NBRenderEncoder : NBEncoder {
-@public
- uint64_t _cull,_winding,_fill;   // Metal's defaults (none, clockwise, fill) are 0
-}
-@end
 @implementation NBRenderEncoder
 - (void)setRenderPipelineState:(id<MTLRenderPipelineState>)state {
  if(![(id)state isKindOfClass:[NBRenderPipeline class]]){[self.commandBuffer refuse:@"foreign render pipeline"];return;}
  [self check:nmb_render_set_pipeline(self.handle,[(NBRenderPipeline *)state handle]) what:"setRenderPipelineState"];
+ if(!_writing && [(NBRenderPipeline *)state writesMemory]) {
+  _writing=true;
+  for(auto &stage:_bound)for(NBBuffer *buffer:stage)writes(self.commandBuffer,buffer);
+ }
 }
 - (void)setVertexBuffer:(id<MTLBuffer>)b offset:(NSUInteger)o atIndex:(NSUInteger)i {[self buffer:b offset:o index:i stage:1];}
 - (void)setFragmentBuffer:(id<MTLBuffer>)b offset:(NSUInteger)o atIndex:(NSUInteger)i {[self buffer:b offset:o index:i stage:2];}
@@ -1079,10 +1151,12 @@ static NSUInteger sliceCount(id<MTLTexture> t) {
 }
 - (void)copyFromBuffer:(id<MTLBuffer>)s sourceOffset:(NSUInteger)so toBuffer:(id<MTLBuffer>)d destinationOffset:(NSUInteger)dO size:(NSUInteger)n {
  if(![self buffers:NB_OBJECTS(s,d) count:2])return;
+ writes(self.commandBuffer,(NBBuffer *)d);
  [self check:nmb_blit_copy_buffer(self.handle,[(NBBuffer *)s handle],so,[(NBBuffer *)d handle],dO,n) what:"copyFromBuffer:toBuffer:"];
 }
 - (void)fillBuffer:(id<MTLBuffer>)b range:(NSRange)r value:(uint8_t)v {
  if(![self buffers:NB_OBJECTS(b) count:1])return;
+ writes(self.commandBuffer,(NBBuffer *)b);
  [self check:nmb_blit_fill_buffer(self.handle,[(NBBuffer *)b handle],r.location,r.location+r.length,v) what:"fillBuffer"];
 }
 - (void)copyFromTexture:(id<MTLTexture>)s sourceSlice:(NSUInteger)ss sourceLevel:(NSUInteger)sl sourceOrigin:(MTLOrigin)so sourceSize:(MTLSize)z
@@ -1122,6 +1196,7 @@ static NSUInteger sliceCount(id<MTLTexture> t) {
                toBuffer:(id<MTLBuffer>)d destinationOffset:(NSUInteger)o destinationBytesPerRow:(NSUInteger)row destinationBytesPerImage:(NSUInteger)image
                 options:(MTLBlitOption)option {
  if(![self textures:NB_OBJECTS(s) count:1] || ![self buffers:NB_OBJECTS(d) count:1])return;
+ writes(self.commandBuffer,(NBBuffer *)d);
  const uint64_t a[3]={so.x,so.y,so.z},size[3]={z.width,z.height,z.depth};
  [self check:nmb_blit_texture_to_buffer(self.handle,[(NBTexture *)s handle],slice,level,a,size,[(NBBuffer *)d handle],o,row,image,(uint64_t)option) what:"copyFromTexture:toBuffer:"];
 }
@@ -1368,7 +1443,7 @@ static bool shadowCandidate(NBTexture *texture,bool *displayFrame) {
  if(self)createdUs=nowUs();
  return self;
 }
-- (void)dealloc {nmb_command_buffer_release(_handle);}
+- (void)dealloc {writesOver(self);nmb_command_buffer_release(_handle);}
 - (id<MTLCommandQueue>)commandQueue {return (id<MTLCommandQueue>)_queue;}
 - (BOOL)retainedReferences {return YES;}
 // Protected content is not supported (the runtime's AppleOnlyCall::SetProtectionOptions takes Metal's default only): any other option fails
@@ -1485,7 +1560,7 @@ static bool shadowCandidate(NBTexture *texture,bool *displayFrame) {
  }
  if(d.visibilityResultBuffer) {
   if(![(id)d.visibilityResultBuffer isKindOfClass:[NBBuffer class]]){[self refuse:@"foreign visibility result buffer"];return nil;}
-  [_resourceOwners addObject:d.visibilityResultBuffer];
+  [_resourceOwners addObject:d.visibilityResultBuffer];writes(self,(NBBuffer *)d.visibilityResultBuffer);
   pass.visibility=[(NBBuffer *)d.visibilityResultBuffer handle];
  }
  return [self encoder:[NBRenderEncoder new] handle:self.committed?nullptr:nmb_render_encoder_new(_handle,&pass) what:@"renderCommandEncoder"];
@@ -1525,6 +1600,7 @@ static bool shadowCandidate(NBTexture *texture,bool *displayFrame) {
 // After completion (or a refusal): invalidate the CPU's view of imported surfaces, then completed handlers, once.
 - (void)finish {
  flushSurfaces(writtenSurfaces,_resourceOwners,writtenSurfaces);   // metal14: what the GPU may have written
+ writesOver(self);   // metal52: before its buffers may go
  // Actual GPU completion (or a local refusal that never submitted) is the
  // release point. A retained completed command must not pin every old frame.
  [_surfaces removeAllObjects];[writtenSurfaces removeAllObjects];memset(held,0,sizeof held);[_resourceOwners removeAllObjects];
@@ -2060,13 +2136,15 @@ static char sweetMemoryOwnerKey;
 - (id<MTLBuffer>)newBufferWithLength:(NSUInteger)length options:(MTLResourceOptions)options {
  NmbBuffer *handle=nmb_buffer_new(gDevice,length,options,nullptr);
  if(!handle){NBLOG(@"native-metal: buffer refused: %@",lastError());return nil;}
- NBBuffer *buffer=[NBBuffer new];buffer.handle=handle;buffer.options=options;return (id<MTLBuffer>)buffer;
+ NBBuffer *buffer=[NBBuffer new];buffer.handle=handle;buffer.options=options;named(buffer,false);return (id<MTLBuffer>)buffer;
 }
 - (id<MTLBuffer>)newBufferWithBytes:(const void *)bytes length:(NSUInteger)length options:(MTLResourceOptions)options {
  if(!bytes)return nil;
  NmbBuffer *handle=nmb_buffer_new(gDevice,length,options,bytes);
  if(!handle){NBLOG(@"native-metal: buffer refused: %@",lastError());return nil;}
- NBBuffer *buffer=[NBBuffer new];buffer.handle=handle;buffer.options=options;return (id<MTLBuffer>)buffer;
+ NBBuffer *buffer=[NBBuffer new];buffer.handle=handle;buffer.options=options;
+ if(buffer.storageMode==MTLStorageModeShared)named(buffer,true);   // a Private one's bytes may reach it by the GPU
+ return (id<MTLBuffer>)buffer;
 }
 - (id<MTLBuffer>)newBufferWithBytesNoCopy:(void *)pointer length:(NSUInteger)length options:(MTLResourceOptions)options deallocator:(void (^)(void *,NSUInteger))deallocator {
  // SweetMTLDriver (2026-11-14, backboardd on the Mali-G52): imported host memory must span whole 16 KiB pages
@@ -2557,6 +2635,11 @@ extern "C" size_t native_bridge_metal_telemetry(char *out,size_t size) {
    (unsigned long long)z[0],(unsigned long long)z[1],(unsigned long long)z[2],(unsigned long long)z[3],(unsigned long long)z[4],
    (unsigned long long)z[5],(unsigned long long)z[6],(unsigned long long)z[7],(unsigned long long)z[8],(unsigned long long)z[9],
    (unsigned long long)z[10]);
+ }
+ if(gDevice && indexCalls().counts) {
+  uint64_t k[4]={};indexCalls().counts(k);
+  row("I indices: measured%llu remembered%llu by the GPU%llu | buffers written late%llu",(unsigned long long)k[0],(unsigned long long)k[1],
+   (unsigned long long)k[2],(unsigned long long)k[3]);
  }
  uint64_t work[10]={};
  if(gDevice && nmb_device_work_stats(gDevice,work)) {

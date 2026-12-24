@@ -628,6 +628,660 @@ sub_once('src/panfrost/vulkan/panvk_image.c',
               image->vk.drm_format_mod == DRM_FORMAT_MOD_LINEAR)) && !is_disjoint(image) &&
 """)
 
+# 3p. (2026-12-24) Indexed draws without the GPU's detour. On Job Manager GPUs PanVK turns each vkCmdDrawIndexed into an
+#     indirect draw: a write-value job, a compute job that looks for the smallest and the largest index, a second one
+#     that writes them into the draw's own jobs, one after the other. mtltest3d's scene (1,203 draws a frame) spent
+#     105 ms of GPU a frame on them (fetch 97, 24/12). Three things:
+#     - The search ran over the whole bound buffer (metal2vulkan binds its 128 MB blocks: 65,536 threads for a draw of
+#       six indices) and not over the draw's indices. Now as many workgroups as the draw needs.
+#     - Where the bytes are already there, the CPU looks, and the draw goes as vkCmdDraw's does. PanVK cannot know
+#       that a chain still running, or one not yet sent, writes them: the Metal side says which buffers are the program's
+#       own and which the GPU may be writing (sweet_panvk_buffer, sweet_panvk_buffer_writes). Any other address
+#       (metal2vulkan's own buffers) keeps the detour. The indices of a buffer the CPU may still write are copied into
+#       the command buffer, so what the GPU reads is what was measured; a Private buffer's are measured once.
+#       Metal lets the program write a Shared buffer until it commits: a buffer's draws take the detour until its bytes
+#       were found the same as the work went to the GPU as when the draw was recorded, one draw in 16 is looked at again
+#       after that, and a buffer found written late takes the detour from then on (counted: sweet_panvk_index_counts).
+#       SWEET_HOST_INDICES=N: the longest list the CPU copies (4096; 0: the detour for all).
+#     - A draw of no indices, its count in a buffer, left the search without a result: smallest 0xffff, largest 0, a
+#       range of 4 billion vertices written past the varyings' memory, a GPU hang of 2 s and a reset (fetch 97:
+#       metal2vulkan draws each indexed indirect draw twice, one of the two with no indices). Mesa 26.3.2 still has it.
+sub_once('src/panfrost/libpan/draw_helper.cl',
+"""   const uint32_t vertex_range = max_vertex - min_vertex + 1;
+""",
+"""   /* sweet-ios 3p: no index at all, or only restarts, leaves the smallest above the largest: nothing to draw */
+   const uint32_t vertex_range =
+      index_count != 0 && min_vertex <= max_vertex ? max_vertex - min_vertex + 1 : 0;
+""")
+sub_once('src/panfrost/vulkan/panvk_buffer.h',
+"""struct panvk_buffer {
+   struct vk_buffer vk;
+};
+""",
+"""struct panvk_device_memory;
+
+struct panvk_buffer {
+   struct vk_buffer vk;
+#if defined(SWEET_IOS) || defined(SWEET_BENCH)
+   struct panvk_device_memory *mem; /* what it is bound to, and where */
+   uint64_t mem_offset;
+#endif
+};
+
+#if defined(SWEET_IOS) || defined(SWEET_BENCH)
+/* 3p: what the Metal side told of the bytes at `address` */
+enum panvk_sweet_bytes {
+   PANVK_SWEET_UNKNOWN, /* nothing, or the GPU may be writing them */
+   PANVK_SWEET_UNPROVEN, /* the program's, not seen yet to be written before the draws and not after */
+   PANVK_SWEET_SHARED,  /* the program's, which its CPU may write at any time */
+   PANVK_SWEET_PRIVATE, /* the program's, which only the GPU writes, and it does not now: `version` until it does */
+};
+/* `check`: look at this draw's bytes again as its command buffer is submitted */
+enum panvk_sweet_bytes panvk_sweet_bytes_at(uint64_t address, uint64_t size, uint64_t *version, bool *check);
+/* A draw's submission: whether its bytes were written since its recording, and are not to be trusted any more */
+void panvk_sweet_bytes_checked(uint64_t address, bool late);
+/* A draw's indices went by the CPU (0), by its memory of a Private buffer (1), by the GPU (2) */
+void panvk_sweet_count_indices(unsigned how);
+
+/* A draw to look at again (panvk_sweet_check_indices) */
+struct panvk_sweet_check {
+   uint64_t address, version;
+   const uint8_t *from;
+   void *copy; /* NULL: a Private buffer's, drawn in place */
+   uint32_t count, size, lo, hi;
+   bool restart, drawn; /* drawn: from the copy */
+};
+#endif
+""")
+sub_once('src/panfrost/vulkan/panvk_buffer.c',
+"""      buffer->vk.device_address = mem->addr.dev + pBindInfos[i].memoryOffset;
+""",
+"""      buffer->vk.device_address = mem->addr.dev + pBindInfos[i].memoryOffset;
+#if defined(SWEET_IOS) || defined(SWEET_BENCH)
+      buffer->mem = mem;
+      buffer->mem_offset = pBindInfos[i].memoryOffset;
+#endif
+""")
+s = rd('src/panfrost/vulkan/panvk_buffer.c')
+s += """
+#if defined(SWEET_IOS) || defined(SWEET_BENCH)
+/*
+ * 3p. The program's Metal buffers by address (patch-panvk.py). The Metal side names each as it makes it and as it lets it
+ * go, and says when a command buffer that may write it was encoded and when that one was over; it holds the buffer until
+ * then, so no address is given again while a write is owed.
+ */
+#include "util/rb_tree.h"
+#include "util/simple_mtx.h"
+
+struct sweet_buffer {
+   struct rb_node node;
+   uint64_t start, end;
+   bool private_storage;
+   bool proven;      /* a draw's indices were there as it was recorded */
+   bool late;        /* or were not: the GPU measures it */
+   uint32_t writers; /* command buffers that may write it, not over yet */
+   uint32_t draws;
+   uint64_t version; /* another after each writer */
+};
+
+static simple_mtx_t sweet_buffers_lock = SIMPLE_MTX_INITIALIZER; /* held for a search of the tree, no more */
+static struct rb_tree sweet_buffers = {0};
+static uint64_t sweet_versions;
+static uint64_t sweet_index_counts[4];
+
+static int
+sweet_buffer_cmp(const struct rb_node *a, const struct rb_node *b)
+{
+   const struct sweet_buffer *x = rb_node_data(struct sweet_buffer, a, node);
+   const struct sweet_buffer *y = rb_node_data(struct sweet_buffer, b, node);
+   return x->start < y->start ? 1 : x->start > y->start ? -1 : 0;
+}
+
+static int
+sweet_buffer_holds(const struct rb_node *n, const void *key)
+{
+   const struct sweet_buffer *b = rb_node_data(struct sweet_buffer, n, node);
+   const uint64_t at = *(const uint64_t *)key;
+   return at < b->start ? -1 : at >= b->end ? 1 : 0;
+}
+
+void *sweet_panvk_buffer(uint64_t address, uint64_t size, bool private_storage, bool filled);
+void sweet_panvk_buffer_gone(void *buffer);
+void sweet_panvk_buffer_writes(void *buffer, bool begins);
+void sweet_panvk_index_counts(uint64_t counts[4]);
+
+/* `filled`: made with its bytes. NULL where the range is empty or meets another's (memory two buffers share: neither says the
+ * whole of it) */
+PUBLIC void *
+sweet_panvk_buffer(uint64_t address, uint64_t size, bool private_storage, bool filled)
+{
+   struct sweet_buffer *b = address && size ? calloc(1, sizeof(*b)) : NULL;
+   if (!b)
+      return NULL;
+   b->start = address;
+   b->end = address + size;
+   b->private_storage = private_storage;
+   b->proven = private_storage || filled;
+   b->version = p_atomic_inc_return(&sweet_versions);
+   simple_mtx_lock(&sweet_buffers_lock);
+   const uint64_t last = b->end - 1;
+   bool free_range = !rb_tree_search(&sweet_buffers, &b->start, sweet_buffer_holds) &&
+                     !rb_tree_search(&sweet_buffers, &last, sweet_buffer_holds);
+   if (free_range)
+      rb_tree_insert(&sweet_buffers, &b->node, sweet_buffer_cmp);
+   simple_mtx_unlock(&sweet_buffers_lock);
+   if (!free_range) {
+      free(b);
+      return NULL;
+   }
+   return b;
+}
+
+PUBLIC void
+sweet_panvk_buffer_gone(void *buffer)
+{
+   struct sweet_buffer *b = buffer;
+   if (!b)
+      return;
+   simple_mtx_lock(&sweet_buffers_lock);
+   rb_tree_remove(&sweet_buffers, &b->node);
+   simple_mtx_unlock(&sweet_buffers_lock);
+   free(b);
+}
+
+/* A command buffer that may write it was encoded (`begins`), or is over: done, refused or dropped */
+PUBLIC void
+sweet_panvk_buffer_writes(void *buffer, bool begins)
+{
+   struct sweet_buffer *b = buffer;
+   if (!b)
+      return;
+   if (begins) {
+      p_atomic_inc(&b->writers);
+   } else {
+      p_atomic_set(&b->version, p_atomic_inc_return(&sweet_versions));
+      p_atomic_dec(&b->writers);
+   }
+}
+
+/* Draws whose indices the CPU measured, those it had measured before, those the GPU did, and buffers written late, since the
+ * process began */
+PUBLIC void
+sweet_panvk_index_counts(uint64_t counts[4])
+{
+   for (unsigned i = 0; i < 4; i++)
+      counts[i] = p_atomic_read(&sweet_index_counts[i]);
+}
+
+void
+panvk_sweet_count_indices(unsigned how)
+{
+   p_atomic_inc(&sweet_index_counts[how]);
+}
+
+void
+panvk_sweet_bytes_checked(uint64_t address, bool late)
+{
+   simple_mtx_lock(&sweet_buffers_lock);
+   struct rb_node *n = rb_tree_search(&sweet_buffers, &address, sweet_buffer_holds);
+   if (n) {
+      struct sweet_buffer *b = rb_node_data(struct sweet_buffer, n, node);
+      if (late && !b->late)
+         p_atomic_inc(&sweet_index_counts[3]);
+      b->late |= late;
+      b->proven = true;
+   }
+   simple_mtx_unlock(&sweet_buffers_lock);
+}
+
+enum panvk_sweet_bytes
+panvk_sweet_bytes_at(uint64_t address, uint64_t size, uint64_t *version, bool *check)
+{
+#ifdef SWEET_BENCH
+   const char *all = getenv("SWEET_ALL_INDICES");
+   if (all) {
+      *version = 1;
+      *check = false;
+      return *all == 'p' ? PANVK_SWEET_PRIVATE : PANVK_SWEET_SHARED;
+   }
+#endif
+   enum panvk_sweet_bytes answer = PANVK_SWEET_UNKNOWN;
+   simple_mtx_lock(&sweet_buffers_lock);
+   struct rb_node *n = rb_tree_search(&sweet_buffers, &address, sweet_buffer_holds);
+   if (n) {
+      struct sweet_buffer *b = rb_node_data(struct sweet_buffer, n, node);
+      if (size <= b->end - address && !b->late && p_atomic_read(&b->writers) == 0) {
+         *version = p_atomic_read(&b->version);
+         *check = b->draws < 8 || b->draws % 16 == 0;
+         b->draws++;
+         answer = b->private_storage ? PANVK_SWEET_PRIVATE : b->proven ? PANVK_SWEET_SHARED : PANVK_SWEET_UNPROVEN;
+      }
+   }
+   simple_mtx_unlock(&sweet_buffers_lock);
+   return answer;
+}
+#endif
+"""
+wr('src/panfrost/vulkan/panvk_buffer.c', s)
+sub_once('src/panfrost/vulkan/panvk_device_memory.h',
+"""   struct {
+      uint64_t dev;
+      void *host;
+   } addr;
+
+""",
+"""   struct {
+      uint64_t dev;
+      void *host;
+   } addr;
+
+#if defined(SWEET_IOS) || defined(SWEET_BENCH)
+   void *peek; /* 3p: this driver's own mapping, made where the program has none */
+#endif
+
+""")
+sub_once('src/panfrost/vulkan/panvk_device_memory.h',
+"""                               VK_OBJECT_TYPE_DEVICE_MEMORY)
+""",
+"""                               VK_OBJECT_TYPE_DEVICE_MEMORY)
+
+#if defined(SWEET_IOS) || defined(SWEET_BENCH)
+/* 3p: its bytes as the CPU reads them, NULL for memory imported or not mappable. With `gpu_wrote`, bytes the GPU may have
+ * written: NULL where the CPU's caches could still hold older ones. */
+const uint8_t *panvk_sweet_peek(struct panvk_device_memory *mem, bool gpu_wrote);
+#endif
+""")
+sub_once('src/panfrost/vulkan/panvk_device_memory.c',
+"""      mem->addr.host = NULL; /* the caller's pages: never unmapped here */
+#endif
+""",
+"""      mem->addr.host = NULL; /* the caller's pages: never unmapped here */
+#endif
+#if defined(SWEET_IOS) || defined(SWEET_BENCH)
+   if (mem->peek)
+      os_munmap(mem->peek, pan_kmod_bo_size(mem->bo));
+#endif
+""")
+s = rd('src/panfrost/vulkan/panvk_device_memory.c')
+s += """
+#if defined(SWEET_IOS) || defined(SWEET_BENCH)
+const uint8_t *
+panvk_sweet_peek(struct panvk_device_memory *mem, bool gpu_wrote)
+{
+   if (!mem || mem->vk.host_ptr || (mem->bo->flags & PAN_KMOD_BO_FLAG_NO_MMAP) ||
+       (gpu_wrote && (mem->bo->flags & PAN_KMOD_BO_FLAG_WB_MMAP)))
+      return NULL;
+
+   void *at = p_atomic_read(&mem->peek);
+   if (at)
+      return at;
+   /* metal2vulkan keeps a block mapped for its whole life */
+   at = p_atomic_read(&mem->addr.host);
+   if (at)
+      return at;
+   at = pan_kmod_bo_mmap(mem->bo, PROT_READ, MAP_SHARED, NULL);
+   if (at == MAP_FAILED)
+      return NULL;
+   void *before = p_atomic_cmpxchg_ptr(&mem->peek, NULL, at);
+   if (before) {
+      os_munmap(at, pan_kmod_bo_size(mem->bo));
+      return before;
+   }
+   return at;
+}
+#endif
+"""
+wr('src/panfrost/vulkan/panvk_device_memory.c', s)
+sub_once('src/panfrost/vulkan/panvk_cmd_draw.h',
+"""      uint64_t dev_addr;
+      uint64_t size;
+      uint8_t index_size;
+   } ib;
+""",
+"""      uint64_t dev_addr;
+      uint64_t size;
+      uint8_t index_size;
+#if defined(SWEET_IOS) || defined(SWEET_BENCH)
+      struct panvk_device_memory *mem; /* 3p: where it lies, NULL: not known */
+      uint64_t mem_offset;
+#endif
+   } ib;
+""")
+sub_once('src/panfrost/vulkan/panvk_cmd_draw.h',
+"""      uint32_t index_size;
+      uint32_t offset;
+      bool restart_enable;
+   } index;
+""",
+"""      uint32_t index_size;
+      uint32_t offset;
+      bool restart_enable;
+      bool measured; /* sweet-ios 3p: vertex.raw_offset and the draw's vertex range are known already */
+   } index;
+""")
+sub_once('src/panfrost/vulkan/panvk_vX_cmd_draw.c',
+"""      cmdbuf->state.gfx.ib.dev_addr = panvk_buffer_gpu_ptr(buf, offset);
+   } else {
+      cmdbuf->state.gfx.ib.size = 0;
+""",
+"""      cmdbuf->state.gfx.ib.dev_addr = panvk_buffer_gpu_ptr(buf, offset);
+#if defined(SWEET_IOS) || defined(SWEET_BENCH)
+      cmdbuf->state.gfx.ib.mem = buf->mem;
+      cmdbuf->state.gfx.ib.mem_offset = buf->mem_offset + offset;
+#endif
+   } else {
+#if defined(SWEET_IOS) || defined(SWEET_BENCH)
+      cmdbuf->state.gfx.ib.mem = NULL;
+#endif
+      cmdbuf->state.gfx.ib.size = 0;
+""")
+sub_once('src/panfrost/vulkan/jm/panvk_cmd_buffer.h',
+"""   struct list_head push_sets;
+   struct panvk_batch *cur_batch;
+""",
+"""   struct list_head push_sets;
+   struct panvk_batch *cur_batch;
+#if defined(SWEET_IOS) || defined(SWEET_BENCH)
+   struct util_dynarray sweet_checks; /* 3p: struct panvk_sweet_check */
+#endif
+""")
+jmcb = 'src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c'
+sub_once(jmcb,
+"""   panvk_cmd_buffer_obj_list_reset(cmdbuf, push_sets);
+""",
+"""   panvk_cmd_buffer_obj_list_reset(cmdbuf, push_sets);
+#if defined(SWEET_IOS) || defined(SWEET_BENCH)
+   util_dynarray_clear(&cmdbuf->sweet_checks);
+#endif
+""")
+sub_once(jmcb,
+"""   panvk_cmd_buffer_obj_list_cleanup(cmdbuf, push_sets);
+""",
+"""   panvk_cmd_buffer_obj_list_cleanup(cmdbuf, push_sets);
+#if defined(SWEET_IOS) || defined(SWEET_BENCH)
+   util_dynarray_fini(&cmdbuf->sweet_checks);
+#endif
+""")
+sub_once(jmcb,
+"""   list_inithead(&cmdbuf->batches);
+   *cmdbuf_out = &cmdbuf->vk;
+""",
+"""   list_inithead(&cmdbuf->batches);
+#if defined(SWEET_IOS) || defined(SWEET_BENCH)
+   util_dynarray_init(&cmdbuf->sweet_checks, NULL);
+#endif
+   *cmdbuf_out = &cmdbuf->vk;
+""")
+sub_once('src/panfrost/vulkan/jm/panvk_cmd_buffer.h',
+"""void panvk_per_arch(cmd_close_batch)(struct panvk_cmd_buffer *cmdbuf);
+""",
+"""void panvk_per_arch(cmd_close_batch)(struct panvk_cmd_buffer *cmdbuf);
+
+#if defined(SWEET_IOS) || defined(SWEET_BENCH)
+/* 3p: as the command buffer goes to the GPU */
+void panvk_per_arch(sweet_check_indices)(struct panvk_cmd_buffer *cmdbuf);
+#endif
+""")
+sub_once('src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c',
+"""         container_of(submit->command_buffers[j], struct panvk_cmd_buffer, vk);
+
+""",
+"""         container_of(submit->command_buffers[j], struct panvk_cmd_buffer, vk);
+
+#if defined(SWEET_IOS) || defined(SWEET_BENCH)
+      panvk_per_arch(sweet_check_indices)(cmdbuf);
+#endif
+""")
+jm = 'src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c'
+sub_once(jm,
+"""#include "panvk_cmd_draw.h"
+""",
+"""#include "panvk_cmd_draw.h"
+#include "panvk_device_memory.h"
+""")
+sub_once(jm,
+"""   return draw->info.indirect.buffer_dev_addr != 0 ||
+          draw->info.index.index_size != 0;
+""",
+"""   return draw->info.indirect.buffer_dev_addr != 0 ||
+          (draw->info.index.index_size != 0 && !draw->info.index.measured);
+""")
+sub_once(jm,
+"""      cfg.index_count = is_indirect_draw(draw) ? 1 : draw->info.vertex.count;
+""",
+"""      cfg.index_count = is_indirect_draw(draw) ? 1 : draw->info.vertex.count;
+      if (draw->info.index.measured) {
+         /* as panlib_patch_draw_tiler_dcd does it */
+         cfg.indices = draw->info.index.buffer_dev_addr;
+         cfg.base_vertex_offset =
+            (int64_t)draw->info.vertex.base - draw->info.vertex.raw_offset;
+      }
+""")
+sub_once(jm,
+"""VKAPI_ATTR void VKAPI_CALL
+panvk_per_arch(CmdDrawIndexed)(VkCommandBuffer commandBuffer,
+""",
+"""#if defined(SWEET_IOS) || defined(SWEET_BENCH)
+#define SWEET_MEASURE(name, type, none)                                        \\
+   /* the smallest and the largest of `n` indices, copied to `to` where there is one */ \\
+   static void name(const type *restrict from, type *restrict to, uint32_t n,  \\
+                    bool restart, uint32_t *lo, uint32_t *hi)                  \\
+   {                                                                           \\
+      type min = none, max = 0;                                                \\
+      if (to && restart) {                                                     \\
+         for (uint32_t i = 0; i < n; i++) {                                    \\
+            const type v = from[i], h = v == none ? 0 : v;                     \\
+            min = MIN2(min, v);                                                \\
+            max = MAX2(max, h);                                                \\
+            to[i] = v;                                                         \\
+         }                                                                     \\
+      } else if (to) {                                                         \\
+         for (uint32_t i = 0; i < n; i++) {                                    \\
+            const type v = from[i];                                            \\
+            min = MIN2(min, v);                                                \\
+            max = MAX2(max, v);                                                \\
+            to[i] = v;                                                         \\
+         }                                                                     \\
+      } else {                                                                 \\
+         for (uint32_t i = 0; i < n; i++) {                                    \\
+            const type v = from[i], h = restart && v == none ? 0 : v;          \\
+            min = MIN2(min, v);                                                \\
+            max = MAX2(max, h);                                                \\
+         }                                                                     \\
+      }                                                                        \\
+      *lo = min;                                                               \\
+      *hi = max;                                                               \\
+   }
+SWEET_MEASURE(sweet_measure8, uint8_t, UINT8_MAX)
+SWEET_MEASURE(sweet_measure16, uint16_t, UINT16_MAX)
+SWEET_MEASURE(sweet_measure32, uint32_t, UINT32_MAX)
+
+static void
+sweet_measure(const uint8_t *from, void *to, uint32_t n, uint32_t size, bool restart, uint32_t *lo, uint32_t *hi)
+{
+   if (size == 4)
+      sweet_measure32((const uint32_t *)from, to, n, restart, lo, hi);
+   else if (size == 2)
+      sweet_measure16((const uint16_t *)from, to, n, restart, lo, hi);
+   else
+      sweet_measure8(from, to, n, restart, lo, hi);
+}
+
+/* What the lists of Private buffers measured: the same mesh is drawn on every frame */
+struct sweet_measure {
+   uint64_t address, version;
+   uint32_t count, kind, lo, hi;
+};
+static struct {
+   simple_mtx_t lock;
+   struct sweet_measure kept[1024];
+} sweet_measures = {.lock = SIMPLE_MTX_INITIALIZER};
+
+void
+panvk_per_arch(sweet_check_indices)(struct panvk_cmd_buffer *cmdbuf)
+{
+   util_dynarray_foreach(&cmdbuf->sweet_checks, struct panvk_sweet_check, c) {
+      if (!c->copy) {
+         uint64_t version = c->version;
+         bool again;
+         if (panvk_sweet_bytes_at(c->address, 1, &version, &again) == PANVK_SWEET_PRIVATE && version != c->version)
+            panvk_sweet_bytes_checked(c->address, true);
+         continue;
+      }
+      const bool late = memcmp(c->from, c->copy, (size_t)c->count * c->size) != 0;
+      panvk_sweet_bytes_checked(c->address, late);
+      if (late && c->drawn) {
+         /* this draw's vertices are laid out already: the new indices, where they stay among them */
+         uint32_t lo, hi;
+         sweet_measure(c->from, NULL, c->count, c->size, c->restart, &lo, &hi);
+         if (lo >= c->lo && hi <= c->hi)
+            memcpy(c->copy, c->from, (size_t)c->count * c->size);
+      }
+   }
+   util_dynarray_clear(&cmdbuf->sweet_checks);
+}
+
+/* 3p (patch-panvk.py): the draw with the CPU's smallest and largest index. False: the GPU has to find them. */
+static bool
+draw_indexed_measured(struct panvk_cmd_buffer *cmdbuf, uint32_t indexCount, uint32_t instanceCount, uint32_t firstIndex,
+                      int32_t vertexOffset, uint32_t firstInstance)
+{
+   static int limit = -1;
+   if (limit < 0) {
+      const char *said = getenv("SWEET_HOST_INDICES");
+      limit = said ? atoi(said) : 4096;
+   }
+   const uint32_t size = cmdbuf->state.gfx.ib.index_size;
+   const uint64_t at = (uint64_t)firstIndex * size, bytes = (uint64_t)indexCount * size;
+   if (limit <= 0 || !size || !cmdbuf->state.gfx.ib.mem || indexCount > (1u << 22) || at + bytes > cmdbuf->state.gfx.ib.size)
+      return false;
+
+   uint64_t version = 0, address = cmdbuf->state.gfx.ib.dev_addr + at;
+   bool check = false;
+   const enum panvk_sweet_bytes bytes_are = panvk_sweet_bytes_at(address, bytes, &version, &check);
+   if (bytes_are == PANVK_SWEET_UNKNOWN || (bytes_are != PANVK_SWEET_PRIVATE && indexCount > limit) ||
+       (bytes_are == PANVK_SWEET_UNPROVEN && !check))
+      return false;
+   const uint8_t *from = panvk_sweet_peek(cmdbuf->state.gfx.ib.mem, bytes_are == PANVK_SWEET_PRIVATE);
+   if (!from)
+      return false;
+   from += cmdbuf->state.gfx.ib.mem_offset + at;
+
+   const bool restart = cmdbuf->vk.dynamic_graphics_state.ia.primitive_restart_enable;
+   struct panvk_sweet_check again = {
+      .address = address, .version = version, .from = from, .count = indexCount, .size = size, .restart = restart,
+   };
+   uint32_t lo, hi;
+   if (bytes_are != PANVK_SWEET_PRIVATE) {
+      struct pan_ptr copy = panvk_cmd_alloc_dev_mem(cmdbuf, desc, bytes, 64);
+      if (!copy.gpu)
+         return false;
+      sweet_measure(from, copy.cpu, indexCount, size, restart, &lo, &hi);
+      again.copy = copy.cpu;
+      again.drawn = bytes_are == PANVK_SWEET_SHARED;
+      if (!again.drawn) {
+         util_dynarray_append(&cmdbuf->sweet_checks, again);
+         return false;
+      }
+      address = copy.gpu;
+      panvk_sweet_count_indices(0);
+   } else {
+      const uint32_t kind = size << 1 | restart;
+      const uint32_t slot = ((address >> 1) * 0x9e3779b97f4a7c15ull ^ (uint64_t)indexCount * 0xff51afd7ed558ccdull) >> 54;
+      simple_mtx_lock(&sweet_measures.lock);
+      struct sweet_measure k = sweet_measures.kept[slot];
+      simple_mtx_unlock(&sweet_measures.lock);
+      const bool known = k.address == address && k.version == version && k.count == indexCount && k.kind == kind;
+      if (known) {
+         lo = k.lo;
+         hi = k.hi;
+      } else {
+         sweet_measure(from, NULL, indexCount, size, restart, &lo, &hi);
+         k.address = address;
+         k.version = version;
+         k.count = indexCount;
+         k.kind = kind;
+         k.lo = lo;
+         k.hi = hi;
+         simple_mtx_lock(&sweet_measures.lock);
+         sweet_measures.kept[slot] = k;
+         simple_mtx_unlock(&sweet_measures.lock);
+      }
+      panvk_sweet_count_indices(known);
+   }
+   again.lo = lo;
+   again.hi = hi;
+   if (check)
+      util_dynarray_append(&cmdbuf->sweet_checks, again);
+   if (lo > hi)
+      return true; /* only restarts */
+
+   struct panvk_draw_data draw = {
+      .info = {
+         .index = panvk_draw_info_index(cmdbuf, 0),
+         .vertex.base = vertexOffset,
+         .vertex.raw_offset = (int32_t)(lo + (uint32_t)vertexOffset),
+         .vertex.count = indexCount,
+         .instance.base = firstInstance,
+         .instance.count = instanceCount,
+         .prim = panvk_get_client_prim(cmdbuf),
+      },
+      .vertex_range = hi - lo + 1,
+      .padded_vertex_count = padded_vertex_count(cmdbuf, hi - lo + 1, instanceCount),
+   };
+   draw.info.index.buffer_dev_addr = address;
+   draw.info.index.measured = true;
+   panvk_cmd_draw(cmdbuf, &draw);
+   return true;
+}
+#endif
+
+VKAPI_ATTR void VKAPI_CALL
+panvk_per_arch(CmdDrawIndexed)(VkCommandBuffer commandBuffer,
+""")
+sub_once(jm,
+"""   struct pan_ptr indirect_index_alloc = panvk_cmd_alloc_dev_mem(
+      cmdbuf, desc, sizeof(struct VkDrawIndexedIndirectCommand), 8);
+""",
+"""#if defined(SWEET_IOS) || defined(SWEET_BENCH)
+   if (draw_indexed_measured(cmdbuf, indexCount, instanceCount, firstIndex, vertexOffset, firstInstance))
+      return;
+   panvk_sweet_count_indices(2);
+#endif
+
+   struct pan_ptr indirect_index_alloc = panvk_cmd_alloc_dev_mem(
+      cmdbuf, desc, sizeof(struct VkDrawIndexedIndirectCommand), 8);
+""")
+s = rd(jm)
+old = """         .indirect.stride = 0,
+         .prim = panvk_get_client_prim(cmdbuf),
+      },
+   };
+
+   panvk_cmd_draw_indirect(cmdbuf, &draw);
+"""
+if s.count(old) != 1:
+    sys.exit("patch-panvk: CmdDrawIndexed's draw anchor")
+s = s.replace(old, """         .indirect.stride = 0,
+         .prim = panvk_get_client_prim(cmdbuf),
+      },
+   };
+   /* sweet-ios 3p: the search for the smallest and the largest index takes its size from here: this draw's, not all of
+    * the bound buffer */
+   draw.info.index.buffer_size = (uint64_t)indexCount * draw.info.index.index_size;
+
+   panvk_cmd_draw_indirect(cmdbuf, &draw);
+""")
+wr(jm, s)
+
+# (iOS's linker has no list of what may be seen, a computer's build for the benches has this one)
+sub_once('src/vulkan/vulkan.sym',
+"""		vk_icdNegotiateLoaderICDInterfaceVersion;
+""",
+"""		vk_icdNegotiateLoaderICDInterfaceVersion;
+		sweet_panvk_*;
+""")
+
 # 4. iOS has no Vulkan loader: the driver itself exports vkGetInstanceProcAddr (the metal2vulkan bridge opens
 #    the driver as its loader, as ios-flame does with Turnip).
 s = rd('src/panfrost/vulkan/panvk_instance.c')

@@ -362,6 +362,7 @@ static id<MTLArgumentEncoder> argumentEncoderOf(const std::vector<NmbArgumentDes
  NBTexture *texture=!buffer && [(id)r isKindOfClass:[NBTexture class]]?(NBTexture *)r:nil;
  if(!buffer && !texture)return;
  NBCommandBuffer *commandBuffer=self.commandBuffer;own(commandBuffer,r);
+ if(usage&MTLResourceUsageWrite)writes(commandBuffer,buffer);
  if(texture.surface){[commandBuffer.surfaces addObject:texture];if(usage&MTLResourceUsageWrite)[commandBuffer->writtenSurfaces addObject:texture];}
  static std::atomic<int> told{0};
  if(!nmb_encoder_use_resource(self.handle,buffer?buffer.handle:nullptr,texture?texture.handle:nullptr,usage&(MTLResourceUsageRead|MTLResourceUsageWrite|4),stages) && told++<16)

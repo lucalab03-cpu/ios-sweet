@@ -1,0 +1,49 @@
+diff --git a/crates/metal2vulkan-runtime/src/buffer.rs b/crates/metal2vulkan-runtime/src/buffer.rs
+index 09a3820..5bc265e 100644
+--- a/crates/metal2vulkan-runtime/src/buffer.rs
++++ b/crates/metal2vulkan-runtime/src/buffer.rs
+@@ -5259,6 +5259,19 @@ impl Buffer {
+         }
+     }
+ 
++    /// sweet-ios: the Vulkan device address of the buffer's byte 0, as the driver sees a bind of it, for a
++    /// buffer whose memory is its own for its whole life: `None` for a no-copy buffer (its pages may be
++    /// imported again elsewhere) and one placed in a heap (which may share its bytes with others).
++    pub fn own_vulkan_address(&self) -> Option<u64> {
++        match &self.s().bytes {
++            Bytes::Own(own) => match &own.lie {
++                Lie::Fixed(fixed) => Some(fixed.pages.memory.device_address? + fixed.pages.base),
++                Lie::Host(_) => None,
++            },
++            Bytes::Heap(_) => None,
++        }
++    }
++
+     /// The buffer's range for a resident set, where the device gives buffers device addresses:
+     /// in its `VkBuffer`'s space, as the residency states a used buffer (`residency.rs`), with
+     /// a hold on its pages that keeps them while a command buffer may reach them. A buffer placed
+diff --git a/crates/metal2vulkan-runtime/src/pipeline/render.rs b/crates/metal2vulkan-runtime/src/pipeline/render.rs
+index 5251f4b..25e46f0 100644
+--- a/crates/metal2vulkan-runtime/src/pipeline/render.rs
++++ b/crates/metal2vulkan-runtime/src/pipeline/render.rs
+@@ -983,6 +983,20 @@ impl RenderPipelineState {
+         }
+     }
+ 
++    /// sweet-ios: whether any function of the state writes memory a later command can read: its vertex or
++    /// mesh function ([`vertex_writes_memory`](Self::vertex_writes_memory)) or its fragment function. A tile
++    /// pipeline's state is taken to.
++    pub fn writes_memory(&self) -> bool {
++        let _held = self.hold();
++        match &self.0 {
++            Kind::Graphics(state) => {
++                let graphics = &state.base().graphics;
++                graphics.vertex_writes_memory || graphics.fragment_writes_memory
++            }
++            Kind::Tile(_) => true,
++        }
++    }
++
+     /// Whether the state's vertex function writes `[[point_size]]`: a runtime extension, with no
+     /// Metal counterpart (`MTLRenderPipelineReflection` does not state it). It is the compiled
+     /// pipeline's `GraphicsState::writes_point_size`, from the translated vertex stage's

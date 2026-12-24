@@ -96,6 +96,8 @@ sweet_keep_lets_go(struct sweet_keep_stage loads[2])
    }
 }
 
+static int type_size_vec4(const struct glsl_type *type, bool bindless);   /* air_metal.c's, further on */
+
 static void
 sweet_keep_look(nir_shader *nir)
 {
@@ -107,6 +109,12 @@ sweet_keep_look(nir_shader *nir)
 
    sweet_fill_free(s->sums);        /* (a stage no pipeline took) */
    memset(s, 0, sizeof(*s));
+   /* (air78: panfrost lowers inputs and outputs itself and is handed them as variables; what looks here wants them lowered, as
+    * the drivers do that the benches run on) */
+   if (copy != NULL) {
+      NIR_PASS(_, copy, nir_lower_vars_to_ssa);
+      NIR_PASS(_, copy, nir_lower_io, nir_var_shader_in | nir_var_shader_out, type_size_vec4, 0);
+   }
    for (unsigned round = 0; progress && round < 4; round++) {
       progress = false;
       NIR_PASS(progress, copy, nir_opt_dead_cf);
