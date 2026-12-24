@@ -5868,6 +5868,10 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
     `_MTLDevice._limits` (field names: the ivar's type in the iOS runtime headers), whose largest 2D texture was 0: metal2's `-initLimits` left it
     empty. `tools/metal2/sweet_limits.h` fills the zero fields with the device's own answers, by the names in the ivar's type; "limits:" lines in
     sweetmtl2.log. sweetexc v4's picture of ours was not the cure.
+  - **No Mac at GitHub this morning** (three metal2 runs, 15 min each in the queue, "not acquired by Runner"): the same is in
+    **sweetexc v5**, built on Linux, for Photos and its poster provider alone: it takes `-[_MTLDevice limits]` and fills the table as it is
+    first asked for. With a metal2 that has the limits itself it finds them there and does nothing. drop-air70 = this + air69, metal2
+    still that of run 51067833106.
   - **mtltest3d** (tools/metal2, drop-metal `air_tests=3d`): no app can be installed on the phone yet, so what a 3D program asks of the apps'
     driver is tried by a program of ours: 18 small pictures with known results (depth, shadows, stencil, mipmaps, ASTC, multisampling, instances,
     indirect draws, argument buffers, ...) and a scene at the screen's size, 1,203 draws a frame. Once for each build, a minute after Metal is up;

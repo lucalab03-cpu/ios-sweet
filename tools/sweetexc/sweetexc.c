@@ -26,6 +26,11 @@
  * has a picture made into a texture and that picture has no size. In Photos that one texture, which is all transparent, is now made
  * from a transparent picture of ours, and what was there before is said.
  *
+ * Version 5 (round 90). Round 89: the picture had a size (1x1) and ours went the same way. What has no size is the largest texture
+ * the device allows: PhotosUICore reads it from the table that -[_MTLDevice limits] hands out, and the apps' driver left that
+ * table empty. In Photos it is filled as it is first asked for, from the device's own answers (tools/metal2/sweet_limits.h, which the
+ * driver itself has too since round 90: then nothing is left to do here). A picture that has no size still gets ours in its place.
+ *
  * Lines begin with "sweetexc: ". They go to /dev/null, where this kernel takes them into its log whoever writes them, and to
  * /var/tmp/sweetexc.log if the program may write there.
  */
@@ -45,6 +50,8 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+#include "../metal2/sweet_limits.h"
 
 #define PLACES 24               /* places that throw, told once each */
 #define FRAMES 24               /* callers told of each */
@@ -588,7 +595,7 @@ permission(void)
 	}
 }
 
-/* ---- the transparent texture of Photos ---- */
+/* ---- the textures of Photos ---- */
 
 #define CLEAR_SIDE 16           /* pixels of ours, each way */
 
@@ -596,11 +603,8 @@ typedef float quad __attribute__((vector_size(16)));
 /* (what follows the picture is not known by type: every register an argument can be in is handed on as it came) */
 typedef id (*texture_fn)(id self, SEL what, CFTypeRef picture, uintptr_t x3, uintptr_t x4, uintptr_t x5, uintptr_t x6, uintptr_t x7,
     quad q0, quad q1, quad q2, quad q3, quad q4, quad q5, quad q6, quad q7);
-typedef id (*clear_fn)(id self, SEL what);
 
 static texture_fn texture_before;
-static clear_fn clear_before;
-static __thread unsigned clearing;
 static unsigned pictures_said;
 
 static struct {
@@ -643,23 +647,14 @@ own_texture(id self, SEL what, CFTypeRef picture, uintptr_t x3, uintptr_t x4, ui
     quad q0, quad q1, quad q2, quad q3, quad q4, quad q5, quad q6, quad q7)
 {
 	const size_t w = picture && cg.width ? cg.width(picture) : 0, h = picture && cg.height ? cg.height(picture) : 0;
-	const bool ours = cg.clear != NULL && cg.width != NULL && cg.height != NULL && (clearing != 0 || w == 0 || h == 0);
+	const bool ours = cg.clear != NULL && cg.width != NULL && cg.height != NULL && (w == 0 || h == 0);
 
 	if (__atomic_load_n(&pictures_said, __ATOMIC_RELAXED) < 8 && __atomic_fetch_add(&pictures_said, 1, __ATOMIC_RELAXED) < 8) {
-		say("a texture %sfrom a picture %p of %zux%zu, %zu bits, info 0x%x; then 0x%lx 0x%lx%s", clearing ? "that is transparent, " : "",
-		    picture, w, h, picture && cg.bits ? cg.bits(picture) : 0, picture && cg.info ? cg.info(picture) : 0, (unsigned long)x3,
-		    (unsigned long)x4, ours ? ": ours in its place" : "");
+		say("a texture from a picture %p of %zux%zu, %zu bits, info 0x%x; then 0x%lx 0x%lx%s", picture, w, h,
+		    picture && cg.bits ? cg.bits(picture) : 0, picture && cg.info ? cg.info(picture) : 0, (unsigned long)x3, (unsigned long)x4,
+		    ours ? ": ours in its place" : "");
 	}
 	return texture_before(self, what, ours ? cg.clear : picture, x3, x4, x5, x6, x7, q0, q1, q2, q3, q4, q5, q6, q7);
-}
-
-static id
-own_clear(id self, SEL what)
-{
-	clearing++;
-	const id texture = clear_before(self, what);    /* (an exception here ends the program) */
-	clearing--;
-	return texture;
 }
 
 /* false: the class is not there (yet) */
@@ -672,32 +667,148 @@ photos_texture(void)
 		return false;
 	}
 	Method texture = class_getInstanceMethod(class, sel_registerName("createTextureFromCGImage:transform:options:"));
-	Method clear = class_getInstanceMethod(class, sel_registerName("_createTransparentTexture"));
-	if (texture == NULL || clear == NULL) {
+	if (texture == NULL) {
 		say("its texture maker has other methods: left alone");
 		return true;
 	}
 	make_clear();
 	texture_before = (texture_fn)method_getImplementation(texture);
-	clear_before = (clear_fn)method_getImplementation(clear);
 	__atomic_thread_fence(__ATOMIC_SEQ_CST);
 	(void)method_setImplementation(texture, (IMP)own_texture);
-	(void)method_setImplementation(clear, (IMP)own_clear);
-	say("its transparent texture is made from %s (%s)", cg.clear ? "a picture of ours" : "what it has: ours was not made",
-	    method_getTypeEncoding(texture) ? method_getTypeEncoding(texture) : "?");
+	say("its texture maker is watched (%s)", method_getTypeEncoding(texture) ? method_getTypeEncoding(texture) : "?");
 	return true;
+}
+
+/* where PhotosUICore of 16.7.16 reads the largest 2D texture, two integers, and what this phone's GPU takes */
+#define LARGEST_AT 132
+#define LARGEST 16384
+
+typedef void *(*limits_fn)(id self, SEL what);
+
+static limits_fn limits_before;
+static pthread_mutex_t limits_lock = PTHREAD_MUTEX_INITIALIZER;
+static __thread bool in_limits;
+
+/* a device's answer to the message of a limit's name; none from _MTLDevice's own methods, which read the table */
+static bool
+limit_of(void *device, const char *name, uint64_t *value)
+{
+	const Class base = (Class)objc_getClass("_MTLDevice"), class = object_getClass((id)device);
+	const SEL sel = sel_registerName(name);
+
+	if (!class_respondsToSelector(class, sel) || class_getMethodImplementation(class, sel) == class_getMethodImplementation(base, sel)) {
+		return false;
+	}
+	*value = ((uint64_t (*)(id, SEL))objc_msgSend)((id)device, sel);
+	return true;
+}
+
+static void
+fill_limits(id device, uint8_t *table)
+{
+	const Class base = (Class)objc_getClass("_MTLDevice");
+	const size_t all = class_getInstanceSize(base), at = (size_t)((uintptr_t)table - (uintptr_t)device);
+	const Ivar ivar = class_getInstanceVariable(base, "_limits");
+	const char *type = ivar != NULL && (size_t)ivar_getOffset(ivar) == at ? ivar_getTypeEncoding(ivar) : NULL;
+	static char left[2048];
+	uint32_t largest[2];
+	size_t size = 0;
+
+	if ((uintptr_t)table < (uintptr_t)device || at >= all || all - at < LARGEST_AT + sizeof(largest)) {
+		say("the table of limits is not in the device (%zu of %zu): left alone", at, all);
+		return;
+	}
+	const int filled = type != NULL ? sweet_limits_fill(table, all - at, type, limit_of, (void *)device, left, sizeof(left), &size) : -1;
+	bool by_hand = false;
+
+	memcpy(largest, table + LARGEST_AT, sizeof(largest));
+	for (unsigned i = 0; i < 2; i++) {
+		uint64_t value = 0;
+
+		if (largest[i] == 0) {
+			if (!limit_of((void *)device, i == 0 ? "maxTextureWidth2D" : "maxTextureHeight2D", &value) || value == 0 || value > LARGEST) {
+				value = LARGEST;
+			}
+			largest[i] = (uint32_t)value;
+			by_hand = true;
+		}
+	}
+	if (by_hand) {
+		memcpy(table + LARGEST_AT, largest, sizeof(largest));
+	}
+	say("the device's table of limits was empty: %d fields filled of %zu bytes; the largest texture is %ux%u%s", filled, size, largest[0],
+	    largest[1], by_hand ? ", by hand" : "");
+	say("   %s: %s", filled < 0 ? "its type" : "still zero", filled >= 0 ? left : type != NULL ? type : "(none)");
+}
+
+static void *
+own_limits(id self, SEL what)
+{
+	static void *seen;      /* the table that needs no more looking at */
+	uint8_t *const table = limits_before(self, what);
+
+	if (table == NULL || in_limits || __atomic_load_n(&seen, __ATOMIC_ACQUIRE) == table) {
+		return table;
+	}
+	in_limits = true;
+	pthread_mutex_lock(&limits_lock);
+	if (seen != table) {
+		uint32_t largest[2];
+
+		memcpy(largest, table + LARGEST_AT, sizeof(largest));
+		if (largest[0] == 0 || largest[1] == 0) {
+			fill_limits(self, table);
+		}
+		__atomic_store_n(&seen, table, __ATOMIC_RELEASE);
+	}
+	pthread_mutex_unlock(&limits_lock);
+	in_limits = false;
+	return table;
+}
+
+/* false: Metal is not there (yet) */
+static bool
+photos_limits(void)
+{
+	const Class class = (Class)objc_getClass("_MTLDevice");
+
+	if (class == NULL) {
+		return false;
+	}
+	Method limits = class_getInstanceMethod(class, sel_registerName("limits"));
+	const char *type = limits != NULL ? method_getTypeEncoding(limits) : NULL;
+	if (type == NULL || (type[0] != '^' && strncmp(type, "r^", 2) != 0)) {
+		say("Metal's table of limits is not handed out as expected (%s): left alone", type != NULL ? type : "no such method");
+		return true;
+	}
+	limits_before = (limits_fn)method_getImplementation(limits);
+	__atomic_thread_fence(__ATOMIC_SEQ_CST);
+	(void)method_setImplementation(limits, (IMP)own_limits);
+	say("the device's table of limits is looked at (%.60s)", type);
+	return true;
+}
+
+/* true: both were found, now or before */
+static bool
+photos(void)
+{
+	static bool limits, texture;
+
+	limits = limits || photos_limits();
+	texture = texture || photos_texture();
+	return limits && texture;
 }
 
 static void *
 wait_for_photos(void *none)
 {
 	for (unsigned i = 0; i < 1000; i++) {
-		if (photos_texture()) {
+		usleep(10000);
+		if (photos()) {
 			return none;
 		}
-		usleep(10000);
 	}
-	say("its texture maker never came");
+	say("Metal or its texture maker never came");
 	return none;
 }
 
@@ -714,14 +825,15 @@ begin(void)
 	*(void **)&image_slide = dlsym(RTLD_DEFAULT, "_dyld_get_image_slide");
 	before = objc_setExceptionPreprocessor(thrown);
 	last_before = objc_setUncaughtExceptionHandler(uncaught);
-	say("listens (v4), %s", file >= 0 ? "also in " FILE_NAME : "in the kernel's log only");
+	say("listens (v5), %s", file >= 0 ? "also in " FILE_NAME : "in the kernel's log only");
 	if (strcmp(getprogname(), "assetsd") == 0) {
 		permission();
 	}
 	if (strcmp(getprogname(), "MobileSlideShow") == 0 || strcmp(getprogname(), "PhotosPosterProvider") == 0) {
 		pthread_t thread;
 
-		if (!photos_texture() && pthread_create(&thread, NULL, wait_for_photos, NULL) == 0) {
+		/* (as a rule both are there at once: the classes of all a program is linked with are known before any library begins) */
+		if (!photos() && pthread_create(&thread, NULL, wait_for_photos, NULL) == 0) {
 			pthread_detach(thread);
 		}
 	}

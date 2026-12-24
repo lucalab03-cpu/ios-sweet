@@ -22,7 +22,7 @@ trap 'rm -rf "$TMP"' EXIT
 
 "$NM" -u "$TMP/$NAME.o" | awk '{ print $NF }' | sort -u > "$TMP/wanted"
 grep -E '^_k?CF' "$TMP/wanted" > "$TMP/CoreFoundation" || true
-grep -E '^__?(objc_|class_|method_|object_|sel_|imp_)' "$TMP/wanted" > "$TMP/objc" || true
+grep -E '^__?(objc_|class_|method_|object_|sel_|imp_|ivar_)' "$TMP/wanted" > "$TMP/objc" || true
 grep -vxF -f "$TMP/CoreFoundation" -f "$TMP/objc" "$TMP/wanted" > "$TMP/System" || true
 # libSystem's: the names must be in Zig's own copy of its stub
 SYSTEM=$(dirname "$HEADERS")/../darwin/libSystem.tbd
