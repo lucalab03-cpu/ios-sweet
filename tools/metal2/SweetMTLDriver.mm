@@ -46,6 +46,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "NativeBridgeMetalFrontend.h"
+#include "sweet_limits.h"
 #include "bridge/NativeMetalObjects.h"
 
 /* the iOS SDK has no IOKitLib.h */
@@ -1010,6 +1011,47 @@ static void answer_gaps(id device)
 		}), types);
 	}
 	sm2_log("answers: gpuCoreCount 2, maxComputeThreadgroupMemory 16384, and 4 more");
+}
+
+/* limits: the table -[_MTLDevice limits] hands out, from the device's own answers (sweet_limits.h) */
+static bool limit_of(void *about, const char *name, uint64_t *value)
+{
+	id device = (__bridge id)about;
+	Class base = objc_getClass("_MTLDevice"), cls = object_getClass(device);
+	SEL sel = sel_registerName(name);
+
+	/* (only what the bridge or answer_gaps answers: _MTLDevice's own reads the empty table) */
+	if (!class_respondsToSelector(cls, sel) || class_getMethodImplementation(cls, sel) == class_getMethodImplementation(base, sel))
+		return false;
+	*value = ((uint64_t (*)(id, SEL))objc_msgSend)(device, sel);
+	return true;
+}
+
+static void fill_limits(id device)
+{
+	Class base = objc_getClass("_MTLDevice");
+	Ivar ivar = base ? class_getInstanceVariable(base, "_limits") : NULL;
+	const char *type = ivar ? ivar_getTypeEncoding(ivar) : NULL;
+	static char left[2048];
+	size_t size = 0;
+
+	if (!type || ![device isKindOfClass:base]) {
+		sm2_log("limits: no table of limits in _MTLDevice");
+		return;
+	}
+	const ptrdiff_t at = ivar_getOffset(ivar);
+	const size_t all = class_getInstanceSize(base);
+	uint8_t *table = (uint8_t *)(__bridge void *)device + at;
+	const int filled = at > 0 && (size_t)at < all ? sweet_limits_fill(table, all - (size_t)at, type, limit_of, (__bridge void *)device, left, sizeof(left), &size) : -1;
+	uint32_t side[2] = {};
+
+	if (size >= 140)
+		memcpy(side, table + 132, sizeof(side));
+	sm2_log("limits: Metal's table of limits: %d fields filled of %zu bytes at %td%s; at 132 (the largest 2D texture, for Photos): %u %u", filled, size, at,
+		filled < 0 ? " (its type does not read as expected)" : "", side[0], side[1]);
+	const char *rest = filled < 0 ? type : left;
+	for (int n = 0; n < 5 && *rest; n++, rest += strnlen(rest, 500))
+		sm2_log("limits: %s: %.500s", filled < 0 ? "its type" : "still zero", rest);
 }
 
 /*
@@ -2131,6 +2173,7 @@ static void install(id device, void *lib)
 		}
 		if (device) {
 			answer_gaps(device);
+			fill_limits(device);   /* round 90: Photos */
 			start_telemetry();
 		}
 	});
