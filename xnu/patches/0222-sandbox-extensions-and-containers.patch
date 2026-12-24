@@ -1,0 +1,288 @@
+Patch 0222 (2026-12-24): the Sandbox stand-in answers the three questions that need an answer.
+
+Round 87 (fetch89, log-area89), what iOS's programs say as they end:
+  assetsd                  "assetsd requires TCCPhotosService access", though its signature has kTCCServicePhotos and TCC runs
+  PhotosFileProvider       "plugin has invalid sandbox or container: error 2 path ?"
+  fileproviderd            "-[NSFileManager createDirectoryAtURL:...]: URL is nil"
+  BatteriesWidgetIntentsExtension, MBPrebuddyFollowUpExtension: the same callers as PhotosFileProvider (PlugInKit)
+Error 2 is ENOENT, and ENOENT is what patch 0050 answers to __mac_syscall("Sandbox", 4 / 5 / 6): the container of a process, an
+extension to be given, an extension received. tccd is the first to ask for number 5 in every boot.
+
+HakiOS answers these with "yes" and the container with the one the program was started in (kernel/overlay/bsd/kern/kern_minimac.c,
+fa0e15f, MIT); permissions and PlugInKit's extensions work there. What the arguments look like: Darling, src/sandbox/sandbox.c and
+tests/src/sandbox_extension_token.c, observed from outside on macOS (facts only, no code taken).
+
+- bsd/kern/sweet_amfi.c: 4 looks CFFIXED_USER_HOME up in the program's environment, as HakiOS; 5 writes a token; 6 gives a handle.
+  "SWEET Sandbox:" lines tell the first 48 of each, and any argument that does not look as expected (then "yes", nothing written).
+  Off: boot-arg sweetsbx=0 (ENOENT, as before).
+
+Not on the phone yet.
+diff --git a/bsd/kern/sweet_amfi.c b/bsd/kern/sweet_amfi.c
+--- a/bsd/kern/sweet_amfi.c
++++ b/bsd/kern/sweet_amfi.c
+@@ -25,16 +25,20 @@
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
+ #include <kern/debug.h>
+ #include <kern/startup.h>
++#include <kern/task.h>
+ #include <libkern/amfi/amfi.h>
+ #include <mach/kern_return.h>
+ #include <sys/codesign.h>
+ #include <sys/mount.h>
+ #include <sys/priv.h>
+ #include <sys/proc.h>
++#include <sys/proc_internal.h>
+ #include <sys/systm.h>
+ #include <sys/ubc_internal.h>
+ #include <sys/vnode.h>
+ #include <security/mac_policy.h>
++#include <vm/vm_kern.h>
++#include <vm/vm_map.h>
+ 
+ /* iokit/Kernel/arm/SweetEntitlements.cpp */
+ void *sweet_entitlements_create(const CS_GenericBlob *blob, size_t blob_len);
+@@ -279,14 +283,228 @@
+  * launchd reports mach lookups as "error = 159: Sandbox restriction"
+  * (backboardd cannot reach mobilegestalt or iohideventsystem; tccd:
+  * "profile not found"). SWEET runs without a sandbox: operations succeed
+- * (checks allow, profile init is accepted); the few that must return
+- * data (container paths, extension tokens) fail with ENOENT. The first
+- * use of each operation number is logged.
++ * (checks allow, profile init is accepted). The first use of each
++ * operation number is logged.
++ *
++ * Patch 0222: the three that must return data do. Until then they failed
++ * with ENOENT, and with them what iOS builds on them: tccd hands a
++ * permission out together with an extension, containermanagerd a container,
++ * and an application extension does not start without a container
++ * ("plugin has invalid sandbox or container: error 2").
+  */
+ static uint64_t sweet_sandbox_seen;
+ 
++/* boot-arg sweetsbx=0: ENOENT for those three, as before 0222 */
++static TUNABLE(uint32_t, sweet_sandbox_answers, "sweetsbx", 1);
++
++/*
++ * Operation 5, "issue an extension". An extension is a right to a file, a
++ * service or just a name (its class), given by one program to another as a
++ * string, the token, that means something to the kernel alone. Nothing is
++ * restricted here, so a token gives nothing; but a program that asked for
++ * one and got none takes it for a refusal. The argument's layout and the
++ * token's are what macOS shows from outside, as Darling writes them down
++ * (src/sandbox/sandbox.c, tests/src/sandbox_extension_token.c):
++ *
++ *   { class, kind, target, flags, token out, pid, version of the pid }
++ *   64 digits of a seal;kind;flags;pid;pid version;length of class;class;...
++ *
++ * What is written here ends after the class and so is never longer than the
++ * shortest of the real ones, which is what the library makes room for. The
++ * seal is 0. The layout is not taken on trust: the class must be a readable
++ * name, and the place for the token empty (the library clears it), or the
++ * answer is "yes" with nothing written.
++ */
++struct sweet_sandbox_issue {
++	user_addr_t name;
++	uint64_t    kind;               /* 0 file, 1 mach service, 2 iokit, 3 just the name */
++	user_addr_t target;
++	uint64_t    flags;
++	user_addr_t token;
++	uint64_t    pid;
++	uint64_t    pidversion;
++};
++
++#define SWEET_SANDBOX_NAME      128
++#define SWEET_SANDBOX_LINES     48
++static uint32_t sweet_sandbox_issued, sweet_sandbox_consumed, sweet_sandbox_contained;
++
++static bool
++sweet_sandbox_string(user_addr_t from, char *to, size_t size, size_t *length)
++{
++	size_t n = 0;
++
++	if (from == 0 || copyinstr(from, to, size, &n) != 0 || n < 2) {
++		return false;
++	}
++	for (size_t i = 0; i < n - 1; i++) {
++		if (to[i] < ' ' || to[i] > '~') {
++			return false;
++		}
++	}
++	*length = n - 1;
++	return true;
++}
++
++static int
++sweet_sandbox_issue_extension(struct proc *p, user_addr_t arg)
++{
++	struct sweet_sandbox_issue a;
++	char name[SWEET_SANDBOX_NAME], token[SWEET_SANDBOX_NAME + 128], who[32];
++	size_t length = 0;
++	char first = 1;
++	const char *what = "written";
++	int error = copyin(arg, &a, sizeof(a));
++
++	if (error != 0) {
++		return error;
++	}
++	if (!sweet_sandbox_string(a.name, name, sizeof(name), &length)) {
++		strlcpy(name, "?", sizeof(name));
++		what = "NOT written: no readable class";
++	} else if (a.kind > 15 || a.token == 0 || copyin(a.token, &first, 1) != 0 || first != 0) {
++		what = "NOT written: not the layout that is known";
++	} else {
++		const int n = snprintf(token, sizeof(token), "%064d;%02x;%08x;%08x;%08x;%016lx;%s", 0, (uint32_t)a.kind,
++		    (uint32_t)a.flags, (uint32_t)a.pid, (uint32_t)a.pidversion, (unsigned long)length, name);
++
++		error = copyout(token, a.token, (size_t)n + 1);
++	}
++	if (os_atomic_inc_orig(&sweet_sandbox_issued, relaxed) < SWEET_SANDBOX_LINES) {
++		proc_name(proc_pid(p), who, sizeof(who));
++		printf("SWEET Sandbox: %s[%d] gives an extension %s, kind %llu, flags 0x%llx, to %llu: %s (%d)\n", who, proc_pid(p), name,
++		    a.kind, a.flags, a.pid, what, error);
++	}
++	return error;
++}
++
++/*
++ * Operation 6, "consume an extension": { token, its size with the 0, handle
++ * out }. The handle is a number to give it back with (operation 7, which
++ * always succeeds); a positive one, as a confined program gets.
++ */
++static int
++sweet_sandbox_consume_extension(struct proc *p, user_addr_t arg)
++{
++	struct {
++		user_addr_t token;
++		uint64_t    size;
++		user_addr_t handle;
++	} a;
++	static int64_t last;
++	char token[SWEET_SANDBOX_NAME + 128], who[32];
++	size_t length = 0;
++	bool known;
++	int error = copyin(arg, &a, sizeof(a));
++
++	if (error != 0) {
++		return error;
++	}
++	/* (only ours are read whole; a size that is the token's says that the third is the handle's place) */
++	known = a.handle != 0 && sweet_sandbox_string(a.token, token, sizeof(token), &length) && a.size == length + 1;
++	if (known) {
++		const int64_t handle = os_atomic_inc(&last, relaxed);
++
++		error = copyout(&handle, a.handle, sizeof(handle));
++	}
++	if (os_atomic_inc_orig(&sweet_sandbox_consumed, relaxed) < SWEET_SANDBOX_LINES) {
++		proc_name(proc_pid(p), who, sizeof(who));
++		printf("SWEET Sandbox: %s[%d] takes an extension of %llu characters%s%s: %s (%d)\n", who, proc_pid(p), a.size,
++		    length > 112 ? ", " : "", length > 112 ? token + 112 : "", known ? "a handle" : "yes, but NOT the layout that is known", error);
++	}
++	return error;
++}
++
++/*
++ * Operation 4, "container path of a process": { pid, version of the pid, buffer,
++ * its size, whether the version is to be compared }. As HakiOS answers it
++ * (kern_minimac.c, minisandbox_container_path): whoever starts a program that
++ * lives in a container has had the path from containermanagerd and passes it in
++ * the environment as CFFIXED_USER_HOME; it is looked up among the strings exec
++ * left at the top of the program's stack. PlugInKit ends an application extension
++ * without a container (-[PKService checkEnvironment:]). A program without the
++ * variable gets ENOENT here, as everybody did before 0222.
++ */
++#define SWEET_SANDBOX_HOME      "CFFIXED_USER_HOME="
++
++static int
++sweet_sandbox_container_path(user_addr_t arg)
++{
++	struct {
++		int64_t     pid;
++		uint64_t    pidversion;
++		user_addr_t buffer;
++		user_size_t size;
++		uint64_t    check_pidversion;
++	} a;
++	const size_t prefix = sizeof(SWEET_SANDBOX_HOME) - 1;
++	vm_map_copy_t copy = NULL;
++	vm_offset_t strings = 0;
++	int error = copyin(arg, &a, sizeof(a));
++
++	if (error != 0) {
++		return error;
++	}
++	proc_t p = proc_find((int)a.pid);
++	if (p == PROC_NULL) {
++		return ESRCH;
++	}
++	if (a.check_pidversion && (uint64_t)proc_pidversion(p) != a.pidversion) {
++		proc_rele(p);
++		return ESRCH;
++	}
++	const user_addr_t stack = p->user_stack;
++	const size_t argslen = p->p_argslen;
++	task_t task = proc_task(p);
++
++	if (stack == 0 || argslen == 0 || argslen > 1024 * 1024 || task == TASK_NULL) {
++		proc_rele(p);
++		return ENOENT;
++	}
++	/* the same way as sysctl_procargsx(): the task keeps the map alive once the process is let go */
++	task_reference(task);
++	proc_rele(p);
++	vm_map_t map = get_task_map_reference(task);
++	task_deallocate(task);
++	if (map == VM_MAP_NULL) {
++		return ENOENT;
++	}
++	const vm_size_t size = vm_map_round_page(argslen, vm_map_page_mask(map));
++	if (kmem_alloc(kernel_map, &strings, size, KMA_DATA | KMA_ZERO, VM_KERN_MEMORY_BSD) != KERN_SUCCESS) {
++		vm_map_deallocate(map);
++		return ENOMEM;
++	}
++	if (vm_map_copyin(map, (vm_map_address_t)(stack - size), size, FALSE, &copy) != KERN_SUCCESS) {
++		copy = NULL;
++	}
++	vm_map_deallocate(map);
++	if (copy == NULL || vm_map_copy_overwrite(kernel_map, strings, copy, size, FALSE) != KERN_SUCCESS) {
++		if (copy != NULL) {
++			vm_map_copy_discard(copy);
++		}
++		kmem_free(kernel_map, strings, size);
++		return ENOENT;                  /* the process is on its way out, or has unmapped its own stack */
++	}
++
++	const char *end = (const char *)(strings + size);
++	size_t n;
++	error = ENOENT;
++	for (const char *s = end - argslen; s < end; s += n + 1) {
++		n = strnlen(s, (size_t)(end - s));
++		if (n > prefix && s + n < end && strncmp(s, SWEET_SANDBOX_HOME, prefix) == 0) {
++			error = n - prefix < a.size ? copyout(s + prefix, a.buffer, n - prefix + 1) : ENAMETOOLONG;
++			if (os_atomic_inc_orig(&sweet_sandbox_contained, relaxed) < SWEET_SANDBOX_LINES) {
++				printf("SWEET Sandbox: the container of %lld is %.120s (%d)\n", a.pid, s + prefix, error);
++			}
++			break;
++		}
++	}
++	kmem_free(kernel_map, strings, size);
++	return error;
++}
++
+ static int
+-sweet_sandbox_syscall(struct proc *p, int call, __unused user_addr_t arg)
++sweet_sandbox_syscall(struct proc *p, int call, user_addr_t arg)
+ {
+ 	if (call >= 0 && call < 64 && !(sweet_sandbox_seen & (1ULL << call))) {
+ 		sweet_sandbox_seen |= 1ULL << call;
+@@ -296,8 +514,11 @@
+ 	}
+ 	switch (call) {
+ 	case 4:         /* container path (audit token / pid) */
++		return sweet_sandbox_answers ? sweet_sandbox_container_path(arg) : ENOENT;
+ 	case 5:         /* extension issue */
++		return sweet_sandbox_answers ? sweet_sandbox_issue_extension(p, arg) : ENOENT;
+ 	case 6:         /* extension consume */
++		return sweet_sandbox_answers ? sweet_sandbox_consume_extension(p, arg) : ENOENT;
+ 	case 0x43:      /* container expected */
+ 		return ENOENT;
+ 	default:

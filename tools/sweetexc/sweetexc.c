@@ -12,11 +12,13 @@
  * It says the exception's name, its reason, what is in its userInfo by kind, and the callers; and once more when one ends the
  * program (objc_setUncaughtExceptionHandler). An exception thrown again from the same place is only counted.
  *
- * Version 2 (round 87). Round 86 had assetsd's text: "assetsd requires TCCPhotosService access", at every connection, all day. On a
- * phone of Apple's that program has the permission by its signature (com.apple.private.tcc.allow). So, in assetsd alone: what its
- * signature says, what TCC answers it, which of TCC's questions the program itself asks; where the program asks for its own
- * permission and is told no, it is told yes, as the phone would be (nothing is changed for anybody else's). And under the callers
- * of an exception now the Objective-C methods they are in, with some of the program's code before the first two.
+ * Under the callers of an exception are the Objective-C methods they are in; in assetsd some of its code before the first three.
+ *
+ * Versions 2 and 3 (rounds 87 and 88). Round 86 had assetsd's text: "assetsd requires TCCPhotosService access", at every connection.
+ * Round 87: its signature has that permission (com.apple.private.tcc.allow), and TCC answers no. The likely cause is the kernel's
+ * (patch 0222: tccd could not give the extension that goes with a permission). In assetsd alone this library says what TCC answers
+ * it; and should that still be no, the program's question about itself is answered yes, once it is found: it does not ask TCC but
+ * an object of the photo library's own framework, in the one place of its code that asks for "7" and throws if the answer is not 0.
  *
  * Lines begin with "sweetexc: ". They go to /dev/null, where this kernel takes them into its log whoever writes them, and to
  * /var/tmp/sweetexc.log if the program may write there.
@@ -35,7 +37,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -258,7 +259,7 @@ method_of(const void *at, char *to, size_t size)
 	return nearest != 0 && (uintptr_t)at - nearest < 0x8000;
 }
 
-/* the methods the first callers are in; and in assetsd the code before two of them, for a disassembler */
+/* the methods the first callers are in; and in assetsd the code before three of them, for a disassembler */
 static void
 tell_methods(void *const *frames, int n)
 {
@@ -350,124 +351,140 @@ uncaught(id exception)
 
 /* ---- assetsd's permission ---- */
 
-typedef struct { uint32_t val[8]; } token_t;            /* (audit_token_t: passed by its address; val[5] is the program's number) */
 typedef int (*preflight_fn)(CFStringRef service, CFDictionaryRef options);            /* 0 yes, 1 no, 2 not known */
-typedef int (*preflight_token_fn)(CFStringRef service, token_t token, CFDictionaryRef options);
-typedef Boolean (*check_token_fn)(CFStringRef service, token_t token, CFDictionaryRef options);
+typedef long (*own_fn)(id self, SEL what, int scope);                                  /* 0 yes */
 
-static struct { const char *name; void *own, *in_place; unsigned used; } questions[] = {
-	{ "TCCAccessPreflight" }, { "TCCAccessPreflightWithAuditToken" }, { "TCCAccessCheckAuditToken" }, { "TCCAccessRequest" },
-	{ "TCCAccessRestricted" }, { "TCCAccessCopyInformation" },
-};
-static CFStringRef photos;                              /* kTCCServicePhotos */
+static own_fn own_answer;
 static unsigned yes_said;
 
+static long
+own_question(id self, SEL what, int scope)
+{
+	const long answer = own_answer(self, what, scope);
+
+	if (answer != 0 && __atomic_fetch_add(&yes_said, 1, __ATOMIC_RELAXED) < 3) {
+		say("its own permission (%d) answered %ld: taken as yes", scope, answer);
+	}
+	return 0;
+}
+
+/* the program in memory: its first and last byte, and its code */
+static struct { uintptr_t from, to; const uint32_t *code, *code_end; } program;
+
 static bool
-own_photos(CFStringRef service, const token_t *token)
+in_it(uintptr_t at, size_t size)
 {
-	return photos != NULL && service != NULL && CFEqual(service, photos) && (token == NULL || token->val[5] == (uint32_t)getpid());
+	return at >= program.from && at < program.to && size <= program.to - at;
 }
 
+static int64_t
+signed_bits(uint32_t word, unsigned at, unsigned bits)
+{
+	return (int64_t)((uint64_t)(word >> at) << (64 - bits)) >> (64 - bits);
+}
+
+/* the function a "bl" goes to; NULL: it is none, or leaves the program */
+static const uint32_t *
+called(const uint32_t *at)
+{
+	const uintptr_t to = (uintptr_t)at + (uintptr_t)(signed_bits(*at, 0, 26) * 4);
+
+	return (*at & 0xfc000000) == 0x94000000 && in_it(to, 4 * sizeof(uint32_t)) ? (const uint32_t *)to : NULL;
+}
+
+/* what two instructions load into a register: "nop, ldr x, there" or "adrp x, page; ldr x, [x, #there]" */
+static void *
+loaded(const uint32_t *at, unsigned reg)
+{
+	uintptr_t from;
+
+	if (at[0] == 0xd503201f && (at[1] & 0xff00001f) == (0x58000000 | reg)) {
+		from = (uintptr_t)&at[1] + (uintptr_t)(signed_bits(at[1], 5, 19) * 4);
+	} else if ((at[0] & 0x9f00001f) == (0x90000000 | reg) && (at[1] & 0xffc003ff) == (0xf9400000 | reg << 5 | reg)) {
+		const int64_t pages = signed_bits(at[0], 5, 19) * 4 + ((at[0] >> 29) & 3);
+
+		from = ((uintptr_t)at & ~(uintptr_t)4095) + (uintptr_t)(pages * 4096) + ((at[1] >> 10) & 0xfff) * 8;
+	} else {
+		return NULL;
+	}
+	return in_it(from, sizeof(void *)) && from % sizeof(void *) == 0 ? *(void **)from : NULL;
+}
+
+/*
+ * The place: [[Class one] ask:7], and on if the answer is 0. ("mov w2, #7; bl; mov x20, x0; bl; cbnz x20", after "ldr x0, class; bl;
+ * bl; mov x19, x0".) Found once in the code, or left alone. The two calls go to stubs that load the message's name into x1.
+ */
 static void
-taken_as_yes(const char *question, int answer)
+find_question(void)
 {
-	if (__atomic_fetch_add(&yes_said, 1, __ATOMIC_RELAXED) < 3) {
-		say("%s for its own Photos permission answered %d: taken as yes", question, answer);
+	const uint32_t *place = NULL;
+	unsigned places_found = 0;
+
+	for (const uint32_t *w = program.code + 5; w != NULL && w + 5 <= program.code_end; w++) {
+		if (w[0] == 0x528000e2 && w[2] == 0xaa0003f4 && (w[4] & 0xff00001f) == 0xb5000014 && w[-1] == 0xaa0003f3 &&
+		    called(&w[1]) != NULL && called(&w[-3]) != NULL) {
+			place = w;
+			places_found++;
+		}
 	}
+	if (places_found != 1) {
+		say("the place that asks for its own permission was found %u times: left alone", places_found);
+		return;
+	}
+	Class class = (Class)loaded(place - 5, 0);
+	const SEL what = (SEL)loaded(called(&place[1]), 1), one = (SEL)loaded(called(&place[-3]), 1);
+	Method method = class != NULL && what != NULL && one != NULL ? class_getInstanceMethod(class, what) : NULL;
+
+	if (method == NULL) {
+		say("the place that asks for its own permission does not read as expected: left alone");
+		return;
+	}
+	own_answer = (own_fn)method_getImplementation(method);
+	__atomic_thread_fence(__ATOMIC_SEQ_CST);
+	(void)method_setImplementation(method, (IMP)own_question);
+	say("asks for its own permission by [[%s %s] %s7]", class_getName(class), sel_getName(one), sel_getName(what));
 }
 
-static int
-preflight(CFStringRef service, CFDictionaryRef options)
-{
-	const int answer = ((preflight_fn)questions[0].own)(service, options);
-
-	if (answer != 0 && own_photos(service, NULL)) {
-		taken_as_yes(questions[0].name, answer);
-		return 0;
-	}
-	return answer;
-}
-
-static int
-preflight_token(CFStringRef service, token_t token, CFDictionaryRef options)
-{
-	const int answer = ((preflight_token_fn)questions[1].own)(service, token, options);
-
-	if (answer != 0 && own_photos(service, &token)) {
-		taken_as_yes(questions[1].name, answer);
-		return 0;
-	}
-	return answer;
-}
-
-static Boolean
-check_token(CFStringRef service, token_t token, CFDictionaryRef options)
-{
-	const Boolean answer = ((check_token_fn)questions[2].own)(service, token, options);
-
-	if (!answer && own_photos(service, &token)) {
-		taken_as_yes(questions[2].name, answer);
-		return true;
-	}
-	return answer;
-}
-
-/* the program's own table of what it calls elsewhere: which of the questions are in it, and ours in the place of three */
 static void
 in_program(void)
 {
-	const struct mach_header_64 *program = NULL;
+	const struct mach_header_64 *head = NULL;
 	const struct mach_header *(*header)(uint32_t) = (const struct mach_header *(*)(uint32_t))dlsym(RTLD_DEFAULT, "_dyld_get_image_header");
 	uint32_t (*count)(void) = (uint32_t (*)(void))dlsym(RTLD_DEFAULT, "_dyld_image_count");
-	const size_t page = (size_t)getpagesize();
 
-	for (uint32_t i = 0; header != NULL && count != NULL && i < count() && program == NULL; i++) {
+	for (uint32_t i = 0; header != NULL && count != NULL && i < count() && head == NULL; i++) {
 		const struct mach_header *h = header(i);
 
 		if (h != NULL && h->filetype == MH_EXECUTE) {
-			program = (const struct mach_header_64 *)h;
+			head = (const struct mach_header_64 *)h;
 		}
 	}
-	if (program == NULL || image_slide == NULL) {
+	if (head == NULL || image_slide == NULL) {
 		say("the program's own image was not found");
 		return;
 	}
-	const intptr_t slide = image_slide((const struct mach_header *)program);
-	const struct load_command *command = (const struct load_command *)(program + 1);
-	for (uint32_t c = 0; c < program->ncmds; c++, command = (const struct load_command *)((const char *)command + command->cmdsize)) {
+	const uintptr_t slide = (uintptr_t)image_slide((const struct mach_header *)head);
+	const struct load_command *command = (const struct load_command *)(head + 1);
+	program.from = (uintptr_t)head;
+	for (uint32_t c = 0; c < head->ncmds; c++, command = (const struct load_command *)((const char *)command + command->cmdsize)) {
 		const struct segment_command_64 *segment = (const struct segment_command_64 *)command;
+		const struct section_64 *section = (const struct section_64 *)(segment + 1);
 
-		if (command->cmd != LC_SEGMENT_64 || strncmp(segment->segname, "__DATA", 6) != 0) {
+		if (command->cmd != LC_SEGMENT_64 || segment->initprot == 0) {
 			continue;
 		}
-		const struct section_64 *section = (const struct section_64 *)(segment + 1);
+		if (segment->vmaddr + segment->filesize + slide > program.to) {
+			program.to = segment->vmaddr + segment->filesize + slide;
+		}
 		for (uint32_t k = 0; k < segment->nsects; k++) {
-			if (strncmp(section[k].sectname, "__got", 16) != 0 && strncmp(section[k].sectname, "__auth_got", 16) != 0 &&
-			    strncmp(section[k].sectname, "__la_symbol_ptr", 16) != 0) {
-				continue;
-			}
-			void **slot = (void **)(section[k].addr + slide);
-			for (size_t n = 0; n < section[k].size / sizeof(void *); n++) {
-				for (unsigned q = 0; q < sizeof(questions) / sizeof(questions[0]); q++) {
-					if (questions[q].own == NULL || slot[n] != questions[q].own) {
-						continue;
-					}
-					questions[q].used++;
-					if (questions[q].in_place == NULL) {
-						continue;
-					}
-					void *base = (void *)((uintptr_t)&slot[n] & ~(page - 1));
-					if (mprotect(base, page, PROT_READ | PROT_WRITE) != 0) {
-						say("its table of calls cannot be written");
-						continue;
-					}
-					slot[n] = questions[q].in_place;
-					if (strcmp(segment->segname, "__DATA") != 0) {
-						(void)mprotect(base, page, PROT_READ);
-					}
-				}
+			if (strncmp(segment->segname, "__TEXT", 16) == 0 && strncmp(section[k].sectname, "__text", 16) == 0) {
+				program.code = (const uint32_t *)(section[k].addr + slide);
+				program.code_end = program.code + section[k].size / sizeof(uint32_t);
 			}
 		}
+	}
+	if (program.code != NULL) {
+		find_question();
 	}
 }
 
@@ -494,15 +511,15 @@ tell_value(const char *what, CFTypeRef value)
 
 /* (a thread of its own: TCC's answer comes from another program) */
 static void *
-ask_permission(void *nothing)
+ask_permission(void *about)
 {
 	static const unsigned after[] = { 0, 1, 3, 8, 20 };
-	const preflight_fn question = (preflight_fn)questions[0].own;
+	const preflight_fn question = (preflight_fn)((void **)about)[0];
+	const CFStringRef photos = (CFStringRef)((void **)about)[1];
 	extern int csops(pid_t pid, unsigned int ops, void *useraddr, size_t usersize);
 	uint32_t flags = 0;
 	const int failed = csops(getpid(), 0, &flags, sizeof(flags));
 
-	(void)nothing;
 	say("its signature's flags are 0x%x%s", flags, failed ? " (not to be had)" : "");
 	void *security = dlopen("/System/Library/Frameworks/Security.framework/Security", RTLD_LAZY);
 	CFTypeRef (*self)(CFAllocatorRef) = security ? (CFTypeRef (*)(CFAllocatorRef))dlsym(security, "SecTaskCreateFromSelf") : NULL;
@@ -550,21 +567,13 @@ permission(void)
 		say("no TCC here");
 		return;
 	}
-	for (unsigned q = 0; q < sizeof(questions) / sizeof(questions[0]); q++) {
-		questions[q].own = dlsym(tcc, questions[q].name);
-	}
-	questions[0].in_place = (void *)preflight;
-	questions[1].in_place = (void *)preflight_token;
-	questions[2].in_place = (void *)check_token;
 	const CFStringRef *service = (const CFStringRef *)dlsym(tcc, "kTCCServicePhotos");
-	photos = service ? *service : NULL;
+	static const void *about[2];
+
+	about[0] = dlsym(tcc, "TCCAccessPreflight");
+	about[1] = service ? *service : NULL;
 	in_program();
-	for (unsigned q = 0; q < sizeof(questions) / sizeof(questions[0]); q++) {
-		if (questions[q].own == NULL || questions[q].used != 0) {
-			say("%s: %s", questions[q].name, questions[q].own ? "asked by the program itself" : "not in TCC");
-		}
-	}
-	if (pthread_create(&thread, NULL, ask_permission, NULL) == 0) {
+	if (pthread_create(&thread, NULL, ask_permission, about) == 0) {
 		pthread_detach(thread);
 	}
 }
@@ -582,7 +591,7 @@ begin(void)
 	*(void **)&image_slide = dlsym(RTLD_DEFAULT, "_dyld_get_image_slide");
 	before = objc_setExceptionPreprocessor(thrown);
 	last_before = objc_setUncaughtExceptionHandler(uncaught);
-	say("listens (v2), %s", file >= 0 ? "also in " FILE_NAME : "in the kernel's log only");
+	say("listens (v3), %s", file >= 0 ? "also in " FILE_NAME : "in the kernel's log only");
 	if (strcmp(getprogname(), "assetsd") == 0) {
 		permission();
 	}

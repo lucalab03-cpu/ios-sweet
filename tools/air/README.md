@@ -840,6 +840,11 @@ impeller/entity/contents/filters/gaussian_blur_filter_contents.cc).
 
 - Sharp at once when an animation begins with it; after a wider blur its first two frames are left as they are. Notification centre: the
   same, two to one.
+- Round 87 on the phone: the picture was right (0.21 of 255 from CoreAnimation's own copy) and hardly ever used, 5 frames in 10 s at best
+  and none after App Library -> home. An encoder keeps its textures from draw to draw, and the draw that puts the colours on the blurred
+  copy still had the copy bound, which its shader does not ask for: it was taken for one that samples the copy once more, and the frame left
+  as it was. **air68** counts only the textures a shader has (`sharp_reads`). The bench binds them as CoreAnimation does now, and shows the fault
+  with the old code (24 cases of 36).
 - "air67:" lines in sweetair.log: on or off, each thing it did not know (24 a boot) and the comparison with CoreAnimation's own copy on the
   phone; "air67 10s:" how many frames. Its passes are 760x1680 in sweetdrm-chains.log. air.args `air_grain=0`, token `nograin`: as before.
 - About 1.5 ms of the GPU in those frames.

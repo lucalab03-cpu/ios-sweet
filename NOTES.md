@@ -5814,6 +5814,25 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   run 51450683053 (dbcda91; library 9f42879e..., 15,311,936 bytes, the one built here first; `keep`'s zeroes are out of the file), sbar
   51450682980 with sweetexc v2 (c85a05e9..., as here), metal2 51067833106, abtest, svcoff and symin as drop-air66. Never booted. Back:
   drop-air66. To read: "air67" and "air65" lines of sweetair.log, "sweetexc:" in the log area; 760x1680 passes in sweetdrm-chains.log.
+- 24/12 01:00 (local): **round 87's result** (metal46 + drop-air67; fetch89 + log-area89, a video, three photos; second boot): the grain is
+  still there, Photos still ends, Settings ends when Storage is opened. The gestures of the script 99.5 % on time, by hand 93 % (late
+  on the processor's side, not the GPU's). No panic, no driver crash.
+- 01:00: **why the grain stayed**: air67 made its picture, found it equal to CoreAnimation's copy, and then refused nearly every frame: "Tc4b
+  takes the copy again". That draw's shader has no texture; the encoder still had the one of the draw before it. **air68**: only what
+  a shader asks for counts (tools/air/README.md). The bench had not bound what CoreAnimation leaves bound; now it does.
+- 01:30: **0222: the kernel refused what iOS's services pass on to each other.** PhotosFileProvider: "plugin has invalid sandbox or container:
+  error 2 path ?"; fileproviderd: a nil URL for its container; assetsd: TCC says no although its signature has the permission. Error 2
+  is what our Sandbox stand-in (0050) answered to "issue an extension", "consume an extension" and "container of a process"; tccd is the first to
+  ask for one in every boot. HakiOS answers yes to all (kern_minimac.c) and reads the container from the program's environment. 0222 does
+  so and writes a token of the right form, with the arguments as Darling documents them (src/sandbox/sandbox.c, observed on macOS).
+  Tried off the phone with made-up programs and memory. Off: boot-arg sweetsbx=0. Likely, not proven, for assetsd; certain for PlugInKit's text.
+- 01:30: Settings -> Storage ends inside PodcastsUI (a Swift trap in a block; the same three addresses in fetch84 and fetch89): Podcasts'
+  page of that list. Perhaps also a container that is nil. Its last words now go to the log ("|Preferences|").
+- 01:30: **sweetexc v3**: assetsd does not ask TCC itself: one place of its code asks an object of PhotoLibraryServicesCore for "7" and throws
+  unless the answer is 0. The library finds that place by its form, says the names, and turns a no into a yes there.
+- 01:30: noted for later, from Luca's photos: (1) Settings -> Display Zoom: both previews black with a coloured edge of one pixel; (2) the
+  search field over the keyboard has dark square corners behind its round ones; (3) with the side button the screen does not go dark: it
+  keeps the last picture until it is woken, then the lock screen comes as it should (known since the display works; "segnamolo e continuiamo").
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
 - 11:15: **CPU time of a frame** (round 80, 1980 samples of the two threads that make it): QuartzCore half; ours 44 %, of which

@@ -34,6 +34,9 @@
  * It costs two draws of the whole screen in those frames, about 1.5 ms of the GPU's 16.7, and a picture and its scratch of 5 MB each,
  * given back after two minutes without use. Off with "air_grain=0" in /var/sweet/air.args or the abtest token "nograin". In the window
  * server only. It says "air67" lines in sweetair.log.
+ *
+ * air68 (2026-12-24): only the textures a shader asks for count (sharp_reads). air67 also looked at those left bound by the draw before,
+ * and so refused nearly every backdrop it was made for (round 87).
  */
 
 #ifndef SHARP_SCREEN
@@ -103,7 +106,7 @@ sharp_is_on(struct rwa_device *device)
          sharp.on = -1;
 #endif
       sharp.device = device;
-      keep_say("air67: a backdrop whose blur has all but gone is drawn %s", sharp.on > 0 ? "at full size" : "as CoreAnimation asks");
+      keep_say("air67 (as of air68): a backdrop whose blur has all but gone is drawn %s", sharp.on > 0 ? "at full size" : "as CoreAnimation asks");
    }
    return sharp.on > 0 && sharp.device == device;
 }
@@ -142,11 +145,22 @@ sharp_same(const struct rwa_texture *a, const struct rwa_texture *b)
    return a != NULL && b != NULL && (a == b || a->res == b->res || (a->sweet_air44_id != 0 && a->sweet_air44_id == b->sweet_air44_id));
 }
 
-static bool
-sharp_samples(const struct rwa_draw *draw, const struct rwa_texture *t)
+/* the i-th thing a draw's fragment stage is made with, if it is a texture. What the shader does not ask for does not count: an
+ * encoder keeps its textures from draw to draw, so that a plain fill still has the picture of the draw before it (round 87: every
+ * backdrop with colours was taken for one that samples its copy once more, and left as it was) */
+static struct rwa_texture *
+sharp_reads(const struct rwa_render *render, const struct rwa_draw *draw, unsigned i)
 {
-   for (unsigned i = 0; i < draw->fragment.texture_count; i++) {
-      if (sharp_same(draw->fragment.textures[i], t))
+   const struct air_resource *r = &render->finfo.resources[i];
+
+   return r->kind == AIR_RESOURCE_TEXTURE && r->index < draw->fragment.texture_count ? draw->fragment.textures[r->index] : NULL;
+}
+
+static bool
+sharp_samples(const struct rwa_render *render, const struct rwa_draw *draw, const struct rwa_texture *t)
+{
+   for (unsigned i = 0; i < render->finfo.num_resources; i++) {
+      if (sharp_same(sharp_reads(render, draw, i), t))
          return true;
    }
    return false;
@@ -644,7 +658,7 @@ sharp_hold(struct rwa_render *render, const struct rwa_draw *draw)
       sharp_no("%s has half an attachment", render->sweet_label);
    else if (keep_clears(draw, 0) || draw->depth != NULL || draw->color_count > 2)
       sharp_no("%s clears what is there, or has a depth", render->sweet_label);
-   else if (sharp_samples(draw, sharp.source) || sharp_samples(draw, sharp.copy) || sharp_samples(draw, sharp.blurred))
+   else if (sharp_samples(render, draw, sharp.source) || sharp_samples(render, draw, sharp.copy) || sharp_samples(render, draw, sharp.blurred))
       sharp_no("%s takes the copy again", render->sweet_label);
    else if (sharp.holding >= SHARP_HELD || !keep_take(&sharp.held[sharp.holding], render, draw))
       sharp_no("%s: more than can be held", render->sweet_label);
@@ -677,7 +691,7 @@ sharp_look(struct rwa_render *render, const struct rwa_draw *draw)
       sharp_hold(render, draw);
       return;
    }
-   if (sharp.step == SHARP_COPIED && to != sharp.copy && sharp_samples(draw, sharp.copy)) {
+   if (sharp.step == SHARP_COPIED && to != sharp.copy && sharp_samples(render, draw, sharp.copy)) {
       if (w != sharp.copy->shape.width || h != sharp.copy->shape.height)
          return;                              /* (something else made from the copy) */
       if (strstr(label, "Xm_Tsb3") != NULL) {
@@ -698,8 +712,8 @@ sharp_look(struct rwa_render *render, const struct rwa_draw *draw)
    struct rwa_texture *screen = NULL;
    unsigned k = 0;
 
-   for (unsigned i = 0; i < draw->fragment.texture_count && screen == NULL; i++) {
-      struct rwa_texture *t = draw->fragment.textures[i];
+   for (unsigned i = 0; i < render->finfo.num_resources && screen == NULL; i++) {
+      struct rwa_texture *t = sharp_reads(render, draw, i);
 
       if (sharp_is_plain(t) && (uint64_t)t->shape.width * t->shape.height >= SHARP_SCREEN && (k = sharp_shrunk(t, w, h)) != 0)
          screen = t;
@@ -805,7 +819,7 @@ sweet_sharp_draw(struct rwa_render *render, const struct rwa_draw *draw, char *w
    sharp_look(render, draw);
    if (sharp.n_sharp != made)
       sharp.ns += os_time_get_nano() - t0;
-   if (sharp.step == SHARP_READY && sharp_same(draw->color[0], sharp.source) && sharp_samples(draw, sharp.blurred)) {
+   if (sharp.step == SHARP_READY && sharp_same(draw->color[0], sharp.source) && sharp_samples(render, draw, sharp.blurred)) {
       struct rwa_texture *textures[KEEP_SLOTS];
       struct rwa_draw with;
 
