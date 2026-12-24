@@ -5972,6 +5972,39 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   - Read, on the second boot: sweetmtl3d.log (24 results with the scene's rate; "an app's screen": ms a frame; the source's own process at the end),
     "native-metal: ...: not supported", "metal50:", "air75: ... is not looked at: its fragment stage: ...", "fills left to the clear"; start-up times of
     the apps with a cold and a warm cache.
+- 24/12 16:02 and 16:08: **round 93 observed** (Luca's air+fetch971/972 + log-area971/972; metal49 + drop-air78):
+  - First boot: the 3D test **24 of 24 ok**, a shader from its source too (436 ms). The scene (1,203 draws, 51,170 triangles) 9.4 frames a second:
+    CPU 37.5 ms, **GPU 105.7 ms** at 900 MHz: the GPU was the limit there. One GPU hang of 2 s, seen as a stop.
+  - Second boot, "meno fluido", the grain again on the way home: **the GPU ran at 364 MHz for the whole boot**. Android had left it at 299 MHz (MFGPLL CON1
+    0x3170000, /8, VGPU 612 mV) although start-ios.sh had asked for the first OPP; 0136 parked it on syspll_d3 and 0195 did not go on. ~140 refreshes missed
+    every 10 s, "GPU late". Seen once before, on 05/12. That the grain came from that is a guess.
+  - air77 did nothing on the phone: panfrost's shaders keep their inputs as variables there (`store_deref`), the bench had them lowered.
+  - MobileSMS ended with `-[NBLibrary externFunctionNames]: unrecognized selector`. tccd (pid 36) ended once by signal 10; contextstored says "optimistic
+    locking failure": not looked into.
+- 24/12 16:09: **tools/start-ios.sh checks the GPU** (8128047): the first OPP asked again every second, up to 12 times, until
+  /proc/gpufreqv2/gpufreq_status says 780 MHz or more three times in a row; otherwise iOS is not started and the reason (limit_table) is printed.
+- 24/12: **why indexed 3D was slow, and the 2 s hang.** metal2vulkan draws a Metal indexed draw as indirect ones, two for one, one of them with no index.
+  PanVK 26.2.7 sends an indexed draw through compute jobs that look for the smallest and largest index, over the whole 8-128 MB block the buffer sits in: 6 GPU jobs a
+  draw. And libpan's helper makes a vertex count of 0xffff0002 out of a draw of no index: the vertex job writes ~4 GB past its buffer, MMU fault, 2 s. Still so
+  in Mesa 26.3.2 (src/panfrost/libpan/draw_helper.cl).
+- 24/12 16:43: **PanVK 3p + metal52 + air78** (cd6e446), and metal51 (84f3b4e):
+  - 3p (tools/panvk-ios/patch-panvk.py): the processor finds the smallest and largest index and the draw is 2 jobs, as in Mesa's GLES. Only of buffers that metal2
+    names (dlsym `sweet_panvk_*`) and for which the bytes are known: a Shared buffer's indices are looked at again at the commit until they were the same (Metal
+    lets a program write until then), a Private one's are measured once and remembered. Everything else goes the GPU's way, with the search cut to the draw and
+    the draw of nothing put right. Off: SWEET_HOST_INDICES=0 in /var/sweet/panvk.env.
+  - metal52 (tools/metal2/README.md): names the buffers, says which ones the GPU writes, two more tests of the 3D program ("indices written after the draw is
+    encoded", "indices a blit writes") and the line "draws' indices so far". metal51: missing calls answered, Core Image's kernels, Messages.
+  - air78: the fills looked at on a copy of the shader with its variables lowered. Bench: 374 and 227 fills made the pass's clear, at most 1 of 255 apart.
+  - On the computer 72,000 draws of the scene, the same pictures; nothing of this has been on the phone.
+- 24/12 16:50: **kernel 0226** (payload-metal50-750sb, sha256 95db4d7c, built on Linux; /mnt/project-files/giro94): Android's own 823 MHz made here when Android left the
+  GPU lower (voltages 38/56 first, the GPU on syspll_d3 meanwhile, CON1 0x21fa762 read back, the clock counted), then 0195-0200 to 900 as always; "(0226)" in the
+  log; off: sweetgpulow=0. And a chain that stands on an MMU fault ends after 3 ms instead of 2 s (sweetmalifault=US, 0 = as before). Boot-args unchanged.
+  Bench of the first part: nine made-up starts, no voltage under what the clock wants, never written with the GPU on the PLL.
+- 24/12: **iOS 27's kernel for lamu, started** (xnu27/, its README.md; workflow xnu27.yml): Scion-Project/xnu (12377) + scion-kernel's files + lamu.patch, on a GitHub
+  Mac without a Kernel Debug Kit. First run that got a Mac: 51613510083, stopped at a patch of darwin-xnu-build's build.sh (corrected in 960f4b1). Nothing compiled yet.
+  - Found on the way: lamu's counter runs at 13 MHz while iOS 27's Swift runtime and audio take 24 MHz for granted (scion-kernel tools/ios27/speed/swift-timebase.py,
+    audio-timebase.py). github.com/oosexgang/xnu-kernel-mtk-helio, branch ios27, is an iOS 27.2 kernel for this very chip (MT6768) with Wi-Fi, Bluetooth, battery and camera drivers.
+  - An idea to look at, not tried: iOS 27's volume as a file in Android's userdata (scion-kernel docs/no-wipe-filevol.md), beside iOS 16.
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
 - 11:15: **CPU time of a frame** (round 80, 1980 samples of the two threads that make it): QuartzCore half; ours 44 %, of which
