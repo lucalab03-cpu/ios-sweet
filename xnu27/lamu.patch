@@ -8496,7 +8496,7 @@ index 3ed5bf5..310d8ea 100644
  	 * mode 000 + an ACL; HFS only honours ACLs with extended security on the mount) */
  	{
 diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
-index 4ada731..2897352 100644
+index 4ada731..e05a261 100644
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
 @@ -5471,7 +5471,7 @@ bad:
@@ -8613,6 +8613,24 @@ index 4ada731..2897352 100644
  	/* Save space for envv[] NULL terminator */
  	if (imgp->ip_argspace < new_ptr_size) {
  		error = E2BIG;
+@@ -7681,7 +7779,17 @@ exec_add_apple_strings(struct image_params *imgp,
+ 	{
+ 		char inject_env[1024];
+ 
++#if defined(ARM64_BOARD_CONFIG_LAMU)
++		/*
++		 * lamu (LAMU): every program is told so. No core of the MT6768 has pointer
++		 * authentication, and the Metal driver (arm64) goes into whatever program asks
++		 * for a Metal device, not only into those with an inserted library.
++		 */
++		(void)inject_env;
++		if (true) {
++#else
+ 		if (sweet_exec_inject_env(imgp, inject_env, sizeof(inject_env))) {
++#endif
+ 			error = exec_add_user_string(imgp, CAST_USER_ADDR_T(PTRAUTH_DISABLED_FLAG), UIO_SYSSPACE, FALSE);
+ 			if (error) {
+ 				goto bad;
 diff --git a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
 index 25b9643..0d2834c 100644
 --- a/bsd/kern/kern_exit.c

@@ -209,6 +209,24 @@ for pid, name, t, ttep, info in tasks:
     found.append((pid, name, ttep, info, threads))
 
 for pid, name, ttep, info, threads in found:
+    # what is loaded from files of its own, not from the shared cache: dyld_all_image_infos' infoArrayCount and infoArray
+    d = user(ttep, info, 16)
+    count, array = (struct.unpack('<Q', d[:8])[0] >> 32, struct.unpack('<Q', d[8:])[0]) if d else (0, 0)
+    own = {}
+    for i in range(min(count, 5000)):
+        d = user(ttep, array + 24 * i, 16)
+        if not d:
+            continue
+        base, path = struct.unpack('<QQ', d)
+        text = b''
+        while len(text) < 1024 and b'\0' not in text:
+            c = user(ttep, path + len(text), 1)
+            if not c:
+                break
+            text += c
+        text = text.split(b'\0')[0].decode('latin1')
+        if not text.startswith(('/System/Library/Frameworks', '/System/Library/PrivateFrameworks', '/usr/lib/')) or (count < 40):
+            own[base] = text
     # the cache's slide: the first address of a stack that is libsystem_kernel's syscall is not known, so read it from dyld's structure
     slide = None
     d = user(ttep, info, 320)
@@ -216,6 +234,7 @@ for pid, name, ttep, info, threads in found:
         w = struct.unpack('<40Q', d)
         slide = next((x for x in w[15:30] if 0 < x < 1 << 32 and not x & 0x3fff and x > 0x4000), 0)
     print(f'\n== {name} [{pid}]  cache slide {slide:#x}' if slide is not None else f'\n== {name} [{pid}]')
+    print(''.join(f'   {b:#x} {n}\n' for b, n in sorted(own.items())), end='')
     inside = lambda a: slide is not None and cache.start <= a - slide < cache.start + cache.size  # noqa: E731
     ask = sorted({a - slide for *_, s in threads for a in s if inside(a)})
     known = {}
