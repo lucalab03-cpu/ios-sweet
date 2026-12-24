@@ -5849,6 +5849,11 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   -[PXGMetalRenderer _setupMetalIfNeeded] through -[PXGMetalTextureConverter _createTransparentTexture]: the picture it makes its transparent
   texture of has no size. Why is not known (nothing on the web about it). **sweetexc v4** makes that texture from a transparent 16x16
   picture of ours, says what the first eight pictures are, and writes the code before an exception's callers to its file.
+- 09:52: **round 89 = the same payload-metal47-750sb + drop-air69**: drop-metal run 51548865528 (zip ad7d5a5a), code bb7333d, air-linux 51469430025
+  (air68, 3424a619), sbar 51548776271 (sweetexc v4, c21c84c3, byte for byte the one built here). 23 files, the same names and sizes
+  as drop-air67 but for sweetexc. Luca, 08:47 UTC: in some earlier drops Photos opened, and crashed after two or three openings; the log
+  areas agree (no crash of Photos up to 23/12 13:28 UTC): its Metal part worked then. Read: "air67 (as of air68)", "air67 10s" (refused),
+  "sweetexc: MobileSlideShow ... a texture". Back: drop-air67.
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
 - 11:15: **CPU time of a frame** (round 80, 1980 samples of the two threads that make it): QuartzCore half; ours 44 %, of which
