@@ -31,6 +31,11 @@
  * table empty. In Photos it is filled as it is first asked for, from the device's own answers (tools/metal2/sweet_limits.h, which the
  * driver itself has too since round 90: then nothing is left to do here). A picture that has no size still gets ours in its place.
  *
+ * Version 6 (round 91). In round 90 assetsd died once as iOS started, and by this library: the thread that asked TCC and read the
+ * signature's permissions (versions 2 to 5) did so while the program was still setting itself up, and it ended inside
+ * SecTaskCopyValueForEntitlement. Both answers are known since round 88 (yes, and there), so nothing is asked any more. What answers
+ * the program's own question stays, in case that TCC ever says no again; it asks nothing and starts no thread.
+ *
  * Lines begin with "sweetexc: ". They go to /dev/null, where this kernel takes them into its log whoever writes them, and to
  * /var/tmp/sweetexc.log if the program may write there.
  */
@@ -368,7 +373,6 @@ uncaught(id exception)
 
 /* ---- assetsd's permission ---- */
 
-typedef int (*preflight_fn)(CFStringRef service, CFDictionaryRef options);            /* 0 yes, 1 no, 2 not known */
 typedef long (*own_fn)(id self, SEL what, int scope);                                  /* 0 yes */
 
 static own_fn own_answer;
@@ -502,96 +506,6 @@ in_program(void)
 	}
 	if (program.code != NULL) {
 		find_question();
-	}
-}
-
-static void
-tell_value(const char *what, CFTypeRef value)
-{
-	char text[200];
-
-	if (value == NULL) {
-		say("%s: not there", what);
-	} else if (CFGetTypeID(value) == CFArrayGetTypeID()) {
-		const CFIndex n = CFArrayGetCount((CFArrayRef)value);
-
-		say("%s: %ld of them", what, (long)n);
-		for (CFIndex i = 0; i < n && i < 16; i++) {
-			text_of((id)CFArrayGetValueAtIndex((CFArrayRef)value, i), text, sizeof(text));
-			say("   %s", text);
-		}
-	} else {
-		text_of((id)value, text, sizeof(text));
-		say("%s: %s", what, text);
-	}
-}
-
-/* (a thread of its own: TCC's answer comes from another program) */
-static void *
-ask_permission(void *about)
-{
-	static const unsigned after[] = { 0, 1, 3, 8, 20 };
-	const preflight_fn question = (preflight_fn)((void **)about)[0];
-	const CFStringRef photos = (CFStringRef)((void **)about)[1];
-	extern int csops(pid_t pid, unsigned int ops, void *useraddr, size_t usersize);
-	uint32_t flags = 0;
-	const int failed = csops(getpid(), 0, &flags, sizeof(flags));
-
-	say("its signature's flags are 0x%x%s", flags, failed ? " (not to be had)" : "");
-	void *security = dlopen("/System/Library/Frameworks/Security.framework/Security", RTLD_LAZY);
-	CFTypeRef (*self)(CFAllocatorRef) = security ? (CFTypeRef (*)(CFAllocatorRef))dlsym(security, "SecTaskCreateFromSelf") : NULL;
-	CFTypeRef (*value)(CFTypeRef, CFStringRef, CFErrorRef *) =
-	    security ? (CFTypeRef (*)(CFTypeRef, CFStringRef, CFErrorRef *))dlsym(security, "SecTaskCopyValueForEntitlement") : NULL;
-	CFTypeRef task = self && value ? self(NULL) : NULL;
-	static const char *const keys[] = { "com.apple.private.tcc.allow", "application-identifier", "platform-application" };
-	for (unsigned i = 0; task != NULL && i < sizeof(keys) / sizeof(keys[0]); i++) {
-		CFStringRef key = CFStringCreateWithCString(NULL, keys[i], kCFStringEncodingUTF8);
-		CFErrorRef error = NULL;
-
-		tell_value(keys[i], value(task, key, &error));
-		if (error != NULL) {
-			char text[200];
-
-			text_of((id)error, text, sizeof(text));
-			say("   %s", text);
-		}
-		CFRelease(key);
-	}
-	if (question == NULL || photos == NULL) {
-		say("TCC cannot be asked");
-		return NULL;
-	}
-	int last = -1;
-	for (unsigned i = 0; i < sizeof(after) / sizeof(after[0]); i++) {
-		sleep(after[i]);
-		const int answer = question(photos, NULL);
-
-		if (answer != last) {
-			say("TCC says of its own Photos permission: %d (%s)", answer, answer == 0 ? "yes" : answer == 1 ? "no" : "not known");
-		}
-		last = answer;
-	}
-	return NULL;
-}
-
-static void
-permission(void)
-{
-	void *tcc = dlopen("/System/Library/PrivateFrameworks/TCC.framework/TCC", RTLD_LAZY);
-	pthread_t thread;
-
-	if (tcc == NULL) {
-		say("no TCC here");
-		return;
-	}
-	const CFStringRef *service = (const CFStringRef *)dlsym(tcc, "kTCCServicePhotos");
-	static const void *about[2];
-
-	about[0] = dlsym(tcc, "TCCAccessPreflight");
-	about[1] = service ? *service : NULL;
-	in_program();
-	if (pthread_create(&thread, NULL, ask_permission, about) == 0) {
-		pthread_detach(thread);
 	}
 }
 
@@ -825,9 +739,9 @@ begin(void)
 	*(void **)&image_slide = dlsym(RTLD_DEFAULT, "_dyld_get_image_slide");
 	before = objc_setExceptionPreprocessor(thrown);
 	last_before = objc_setUncaughtExceptionHandler(uncaught);
-	say("listens (v5), %s", file >= 0 ? "also in " FILE_NAME : "in the kernel's log only");
+	say("listens (v6), %s", file >= 0 ? "also in " FILE_NAME : "in the kernel's log only");
 	if (strcmp(getprogname(), "assetsd") == 0) {
-		permission();
+		in_program();
 	}
 	if (strcmp(getprogname(), "MobileSlideShow") == 0 || strcmp(getprogname(), "PhotosPosterProvider") == 0) {
 		pthread_t thread;
