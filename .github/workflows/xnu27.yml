@@ -1,0 +1,78 @@
+name: xnu27
+# The iOS 27 kernel for the Moto G05: xnu27/README.md. On a Mac with the Mac's own Xcode, no Kernel Debug Kit and no Apple file from
+# elsewhere. The directory it is built in is kept between runs, so that a run compiles only what changed.
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: runner label
+        required: false
+        default: macos-26
+      fresh:
+        description: true = build everything again
+        required: false
+        default: 'false'
+  push:
+    paths:
+      - 'xnu27/**'
+      - '.github/workflows/xnu27.yml'
+concurrency:
+  group: xnu27-${{ inputs.runner || 'macos-26' }}
+jobs:
+  build:
+    runs-on: ${{ inputs.runner || 'macos-26' }}
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          set -e
+          export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1
+          for f in jq cmake ninja; do command -v "$f" >/dev/null || brew install "$f"; done
+          # darwin-xnu-build only looks whether these two exist (as in xnu.yml)
+          for f in xcodes gum; do
+            printf '#!/bin/sh\nexit 0\n' | sudo tee /usr/local/bin/$f >/dev/null
+            sudo chmod +x /usr/local/bin/$f
+          done
+          sw_vers
+          ls -d /Applications/Xcode*.app
+          XC=$(ls -d /Applications/Xcode_*.app | sort -V | head -1)
+          echo "DEVELOPER_DIR=$XC/Contents/Developer" >> "$GITHUB_ENV"
+          sudo xcode-select -s "$XC"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+      - uses: actions/cache/restore@v4
+        if: inputs.fresh != 'true'
+        with:
+          path: work/dxb
+          key: xnu27-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('xnu27/pins') }}-${{ github.run_id }}
+          restore-keys: xnu27-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('xnu27/pins') }}-
+      - name: Build
+        run: |
+          set -o pipefail
+          start=$(date +%s)
+          bash xnu27/build.sh work > build.log 2>&1 && ok=yes || ok=no
+          echo "$ok after $(( $(date +%s) - start )) s"
+          echo "ok=$ok" >> "$GITHUB_ENV"
+      - name: What is wrong
+        if: always()
+        run: python3 xnu27/errors.py build.log
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: work/dxb
+          key: xnu27-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('xnu27/pins') }}-${{ github.run_id }}
+      - name: Collect
+        if: always()
+        run: |
+          mkdir -p out
+          gzip -9 < build.log > out/build.log.gz
+          cp work/dxb/build/xnu-ios.obj/DEVELOPMENT_ARM64_LAMU/mach.development.lamu* out/ || true
+          (cd out && shasum -a 256 *) || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: xnu27-kernel
+          path: out/
+      - name: Linked?
+        run: '[ "$ok" = yes ]'

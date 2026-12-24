@@ -1,0 +1,7 @@
+# The commits this kernel is made from (read by build.sh; README.md says what each is)
+FORK_REPO=https://github.com/Scion-Project/xnu.git
+FORK_SHA=e7fe810373fbbb0b134c571e31643c754459799b
+SCION_REPO=https://github.com/Scion-Project/scion-kernel.git
+SCION_SHA=9b8fa7ad426a97544e8d6f8a0fc34d2b670a6bd4
+DXB_REPO=https://github.com/blacktop/darwin-xnu-build
+DXB_SHA=663906528d1cd5ea8fde7de6f16de73db9511549

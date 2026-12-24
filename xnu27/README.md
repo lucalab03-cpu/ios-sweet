@@ -1,0 +1,17 @@
+# The iOS 27 kernel for the Moto G05 (lamu)
+
+iOS 27's programs on the Moto G05 need a newer kernel than iOS 16's (`xnu/`, xnu-8796). Apple has published no source for iOS 27's own; what
+runs iOS 27 on other phones is xnu-12377.121.6 (iOS 26) with Darwin 27's new system calls. This directory makes that one for this phone.
+
+- **Base**: `Scion-Project/xnu`, branch scion/xnu-12377 (APSL-2.0). Its machine layer for phones that are not Apple's comes from this project
+  (our patches 0003-0081, for the Redmi "sweet"), carried to the new kernel and grown for the Galaxy S9 and the Pixel 10. The files that
+  tree takes from `Scion-Project/scion-kernel` (`profiles/ios-27.copy`) come with it. Commits: `pins`.
+- **Ours**: `lamu.patch` on top of it: the board LAMU (the MT6768's facts, `pexpert/pexpert/arm64/SWEET.h`), and this phone's drivers from
+  the iOS 16 kernel: storage (`bsd/dev/sweet_ufs.c`: the eMMC), keys and power chip, touch, GPU (`sweet_mali.c`, `SweetMali.cpp`,
+  `SweetAccel.cpp`), the counters and switches around them. What is not taken yet, because the new kernel's own version is enough for a
+  first picture: our display hand-over without copies (0204), our scheduler changes (0192, 0215-0217), the profiler, our HFS changes
+  (0220, 0221).
+- **Build**: `.github/workflows/xnu27.yml` (a GitHub Mac; `build.sh`), with blacktop's darwin-xnu-build as `xnu/`. The iOS target of XNU,
+  as scion-kernel's `tools/ios27/build-xnu-ios.sh`. No Kernel Debug Kit: the tree's stand-in headers (`EXTERNAL_HEADERS/scion-vmapple`).
+
+Not taken from scion-kernel: anything about Apple's sign-in, store or DRM.
