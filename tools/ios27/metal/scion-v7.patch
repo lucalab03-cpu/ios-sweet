@@ -57,6 +57,91 @@ index eacf615..2bad631 100644
  
  /* A colour attachment's blending, as mali-metal/tables translates Metal's (fixed function only; set: false is blending
   * off with every channel written). */
+diff --git a/mali-metal/mmtest/pipelines.c b/mali-metal/mmtest/pipelines.c
+index f277c9c..54cb68b 100644
+--- a/mali-metal/mmtest/pipelines.c
++++ b/mali-metal/mmtest/pipelines.c
+@@ -442,6 +442,40 @@ make_function(const struct fn_spec *fs)
+    return fs->count ? mmd_function_new_specialized(lib, name, fs->c, fs->count) : mmd_function_new(lib, name);
+ }
+ 
++/* A pipeline's linked function. The R line does not hold MTLLinkedFunctions, but RenderBox puts its name in the label
++ * ("primitive_image:clampedPlusL_v1"), and the function's own S line says what it is called by and its constants
++ * ("name=clampedPlusL_v1->custom_blend k=#2:33:00000000"). NULL: none. */
++static NmbFunction *
++make_linked(const char *journal, const char *label)
++{
++   const char *colon = strrchr(label, ':');
++   if (!colon || !colon[1])
++      return NULL;
++   char want[128];
++   snprintf(want, sizeof(want), " name=%s->", colon + 1);
++   const char *s = strstr(journal, want);
++   if (!s)
++      return NULL;
++   s += strlen(want);
++   char called[96], seg[4096];
++   snprintf(called, sizeof(called), "%.*s", (int)strcspn(s, " \n"), s);
++   const char *k = strstr(s, " k="), *eol = strchr(s, '\n');
++   const bool constants = k && (!eol || k < eol);
++   k = constants ? k + 3 : "";
++   const char *bar = strstr(k, " | ");
++   size_t n = strcspn(k, "\n");
++   n = bar && (size_t)(bar - k) < n ? (size_t)(bar - k) : n;
++   snprintf(seg, sizeof(seg), "%s %.*s", colon + 1, (int)n, k);
++   struct fn_spec *fs = calloc(1, sizeof(*fs));
++   NmbFunction *f = NULL;
++   for (unsigned i = 0; fs && i < nr_libs && !f; i++) {
++      if (library_has(&libs[i], colon + 1) && parse_function(seg, fs))
++         f = mmd_function_new_with_descriptor(libs[i].lib, fs->name, called, 0, fs->c, fs->count, constants);
++   }
++   free(fs);
++   return f;
++}
++
+ /* ---- texture shapes (the console's "native-metal: texture" lines) ---------------------------------------------- */
+ 
+ static struct {
+@@ -1077,6 +1111,7 @@ replay_journal(NmbDevice *dev, char *text)
+    char **seen = NULL;
+    unsigned nr_seen = 0;
+    read_aliases(text);
++   char *whole = strdup(text); /* strtok_r cuts TEXT */
+    NmbQueue *q = mmd_queue_new(dev);
+    const bool draws = getenv("MM_PIPELINES_DRAW") && *getenv("MM_PIPELINES_DRAW") == '1';
+    for (char *save = NULL, *line = strtok_r(text, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+@@ -1114,6 +1149,9 @@ replay_journal(NmbDevice *dev, char *text)
+       NmbFunction *ff = vf || !strcmp(r->v.name, "-") ? make_function(&r->f) : NULL;
+       r->d.vertex = vf;
+       r->d.fragment = ff;
++      NmbFunction *linked = make_linked(whole ? whole : "", r->label);
++      r->d.fragment_linked.functions = &linked;
++      r->d.fragment_linked.function_count = linked != NULL;
+       NmbRenderPipeline *rp = vf ? mmd_render_pipeline_new(dev, &r->d) : NULL;
+       const double ms = now_ms() - t0;
+       total += ms;
+@@ -1131,6 +1169,10 @@ replay_journal(NmbDevice *dev, char *text)
+          agree += r->journal_ok == 1;
+          if (draws && q)
+             draw_pipeline(dev, q, rp, &r->d, example);
++         mmd_function_release(linked);
++         linked = NULL;
++         r->d.fragment_linked.functions = NULL;
++         r->d.fragment_linked.function_count = 0;
+          if (frame_wanted() && frame_keep(rp, &r->d, vf, ff, example)) {
+             free(r);
+             continue; /* the frame owns the pipeline and its functions now */
+@@ -1147,8 +1189,10 @@ replay_journal(NmbDevice *dev, char *text)
+       mmd_render_pipeline_release(rp);
+       mmd_function_release(vf);
+       mmd_function_release(ff);
++      mmd_function_release(linked);
+       free(r);
+    }
++   free(whole);
+    for (unsigned i = 0; i < nr_seen; i++)
+       free(seen[i]);
+    free(seen);
 diff --git a/mali-metal/src/encoder.c b/mali-metal/src/encoder.c
 index 5b494b7..a9229ca 100644
 --- a/mali-metal/src/encoder.c
@@ -667,7 +752,7 @@ index 0a4d4d3..bcee1df 100755
          break
  else:
 diff --git a/native-metal/include/mm_shader.h b/native-metal/include/mm_shader.h
-index 82497fb..1f1dee1 100644
+index 82497fb..0bbeb9f 100644
 --- a/native-metal/include/mm_shader.h
 +++ b/native-metal/include/mm_shader.h
 @@ -20,7 +20,8 @@ bool mm_cache_only_missed(void);
@@ -680,8 +765,18 @@ index 82497fb..1f1dee1 100644
  
  /* Metal shaders (src/air.c): the functions of a library, a metallib (MTLB, or a universal file with an AIR slice) or
   * one bare AIR module, through the AIR front end (tools/mesa/air) and Mesa's Bifrost compiler. */
+@@ -40,6 +41,9 @@ struct mm_function_constant {
+    uint32_t type;
+    uint8_t bytes[32];
+ };
++/* MTLFunctionDescriptor's specializedName on a visible function: a pipeline it is linked to calls it by that name
++ * (IconRendering's clampedPlusL_v1 as RenderBox's custom_blend) */
++void mm_air_function_set_call_name(struct mm_air_function *, const char *name);
+ struct mm_air_function *mm_air_function_specialize(const struct mm_air_library *, const char *name,
+                                                    const struct mm_function_constant *, unsigned count);
+ /* How many function constants the function declares (the tests). */
 diff --git a/native-metal/src/mesa/air_function.c b/native-metal/src/mesa/air_function.c
-index b9468df..6db460a 100644
+index b9468df..44e4e05 100644
 --- a/native-metal/src/mesa/air_function.c
 +++ b/native-metal/src/mesa/air_function.c
 @@ -69,7 +69,8 @@ mm_air_function_samplers(const struct mm_air_function *fn, uint32_t *api, uint32
@@ -704,6 +799,89 @@ index b9468df..6db460a 100644
           .address = {address[a->address[0]], address[a->address[1]], address[a->address[2]]},
           .compare = compare[a->compare_func], .max_anisotropy = a->max_anisotropy ? a->max_anisotropy : 1,
           .border_color = a->border_color, .lod_min = _mesa_half_to_float(a->lod_min),
+@@ -252,6 +254,13 @@ mm_air_function_specialize(const struct mm_air_library *l, const char *name, con
+    return f;
+ }
+ 
++void
++mm_air_function_set_call_name(struct mm_air_function *f, const char *name)
++{
++   if (f->visible && name && name[0] && strcmp(name, f->entry) != 0)
++      f->call_name = ralloc_strdup(f->ctx, name);
++}
++
+ unsigned
+ mm_air_function_constant_count(const struct mm_air_function *f)
+ {
+diff --git a/native-metal/src/mesa/air_function.h b/native-metal/src/mesa/air_function.h
+index 6d076a0..089e4e9 100644
+--- a/native-metal/src/mesa/air_function.h
++++ b/native-metal/src/mesa/air_function.h
+@@ -20,6 +20,7 @@ struct mm_air_function {
+    const void *bitcode;
+    size_t size;
+    const char *entry;
++   const char *call_name; /* a visible function made with a specializedName: what the calls of it name (NULL: entry) */
+    mesa_shader_stage stage;
+    struct air_shader_info info; /* the interface: stage, varyings, attributes, resources */
+    struct air_constant_value *constants;
+diff --git a/native-metal/src/mesa/air_translate.c b/native-metal/src/mesa/air_translate.c
+index 25b5d9c..4619ac8 100644
+--- a/native-metal/src/mesa/air_translate.c
++++ b/native-metal/src/mesa/air_translate.c
+@@ -34,6 +34,10 @@ mm_air_hash_linked(struct mesa_blake3 *b, const struct mm_air_function *const *l
+    for (unsigned i = 0; i < count; i++) {
+       _mesa_blake3_update(b, "linked", 6);
+       _mesa_blake3_update(b, linked[i]->entry, strlen(linked[i]->entry) + 1);
++      if (linked[i]->call_name)
++         _mesa_blake3_update(b, linked[i]->call_name, strlen(linked[i]->call_name) + 1);
++      if (linked[i]->specialized)
++         _mesa_blake3_update(b, linked[i]->fc_hash, sizeof(linked[i]->fc_hash));
+       _mesa_blake3_update(b, linked[i]->bitcode, linked[i]->size);
+    }
+ }
+@@ -58,7 +62,9 @@ mm_air_translate(void *ctx, const struct mm_air_function *fn, const struct mm_ai
+    struct air_to_nir_options opts = {.fold_through_scratch = true};
+    struct air_stitch_function *lf = count ? rzalloc_array(ctx, struct air_stitch_function, count) : NULL;
+    for (unsigned i = 0; i < count; i++)
+-      lf[i] = (struct air_stitch_function){.name = linked[i]->entry, .bitcode = linked[i]->bitcode, .size = linked[i]->size};
++      lf[i] = (struct air_stitch_function){.name = linked[i]->entry, .bitcode = linked[i]->bitcode, .size = linked[i]->size,
++                                           .call_name = linked[i]->call_name, .specialized = linked[i]->specialized,
++                                           .fc_values = linked[i]->fc_values, .num_fc_values = linked[i]->num_fc_values};
+    opts.linked_functions = lf;
+    opts.num_linked_functions = count;
+    const nir_shader_compiler_options *compiler = mm_air_nir_options(fn->stage);
+diff --git a/native-metal/src/pipeline/library.c b/native-metal/src/pipeline/library.c
+index 737c24b..ff2c0e2 100644
+--- a/native-metal/src/pipeline/library.c
++++ b/native-metal/src/pipeline/library.c
+@@ -99,7 +99,8 @@ mmd_function_new(NmbLibrary *l, const char *name)
+ }
+ 
+ /* newFunctionWithName:constantValues:error: and newFunctionWithDescriptor:error: (its constant values; a specialized
+- * name is only a label, and options ask nothing a render function needs here). */
++ * name is what a visible function is called by where it is linked and only a label elsewhere; options ask nothing a render
++ * function needs here). */
+ NmbFunction *
+ mmd_function_new_specialized(NmbLibrary *l, const char *name, const struct NmbConstant *constants, uint32_t count)
+ {
+@@ -150,12 +151,14 @@ NmbFunction *
+ mmd_function_new_with_descriptor(NmbLibrary *l, const char *name, const char *specialized_name, uint64_t options,
+                                  const struct NmbConstant *constants, uint32_t count, bool has_constants)
+ {
+-   (void)specialized_name;
+    if (options & ~1ull) { /* MTLFunctionOptionCompileToBinary: compiled at pipeline creation anyway */
+       MMD_REFUSE(MM_DRIVER ": not supported: function options 0x%llx", (unsigned long long)options);
+       return NULL;
+    }
+-   return has_constants ? mmd_function_new_specialized(l, name, constants, count) : mmd_function_new(l, name);
++   NmbFunction *f = has_constants ? mmd_function_new_specialized(l, name, constants, count) : mmd_function_new(l, name);
++   if (f && f->air)
++      mm_air_function_set_call_name(f->air, specialized_name);
++   return f;
+ }
+ 
+ void
 diff --git a/native-metal/src/pipeline/render_pipeline.c b/native-metal/src/pipeline/render_pipeline.c
 index 9ff8c6f..99673a1 100644
 --- a/native-metal/src/pipeline/render_pipeline.c
@@ -891,8 +1069,36 @@ index 0000000..696b2ef
 +    }
 + 
 +    /* Now that we've lowered swizzles, clean up the mess */
+diff --git a/tools/ios27/mesa-ios/bifrost-late-alu-width.patch b/tools/ios27/mesa-ios/bifrost-late-alu-width.patch
+new file mode 100644
+index 0000000..5538e18
+--- /dev/null
++++ b/tools/ios27/mesa-ios/bifrost-late-alu-width.patch
+@@ -0,0 +1,22 @@
++Bifrost: a 16-bit source that is halves of two registers (sweet, 24 December 2026)
++
++Found with a colour filter of iOS 27's RenderBox (filter_color_fragment: `fmul half2 m.yz, c.yy`, a row of a half matrix)
++on v7. nir_lower_alu_width splits such an instruction, but the copy propagation after it folds the vec2(m.y, m.z) that
++the split or the shader made into the source's swizzle again, and nothing looks after the last one. An instruction names
++one register and which halves of it. With assertions the compiler stops (bi_alu_src_index: "wrong vectorization");
++without them (a release build) it takes both halves from the last one's register: m.wz for m.yz.
++
++--- a/src/panfrost/compiler/bifrost/bifrost_nir.c
+++++ b/src/panfrost/compiler/bifrost/bifrost_nir.c
++@@ -1284,6 +1284,11 @@
++    uint64_t gpu_id = inputs->gpu_id;
++    NIR_PASS(_, nir, nir_lower_phis_to_scalar, bi_vectorize_filter, &gpu_id);
++    NIR_PASS(_, nir, nir_opt_copy_prop);
+++
+++   /* Copy propagation folds vec2(a.y, a.z) into a source's swizzle, and a
+++    * 16-bit .yz is halves of two registers, which no instruction reads
+++    * (bi_alu_src_index: "wrong vectorization"). Split those again, last. */
+++   NIR_PASS(_, nir, nir_lower_alu_width, bi_vectorize_filter, &gpu_id);
++    NIR_PASS(_, nir, nir_opt_dce);
++ 
++    info->tls_size = nir->scratch_size;
 diff --git a/tools/ios27/metal/mk-panvk27.sh b/tools/ios27/metal/mk-panvk27.sh
-index 3d642a4..77f0a9f 100755
+index 3d642a4..c7a26cb 100755
 --- a/tools/ios27/metal/mk-panvk27.sh
 +++ b/tools/ios27/metal/mk-panvk27.sh
 @@ -13,7 +13,7 @@ SB=${SB:-$(cd "$(dirname "$0")/../../.." && pwd)}
@@ -900,7 +1106,496 @@ index 3d642a4..77f0a9f 100755
  PATCHES="mesa26-panvk-ios mesa26-panvk-null-vs mesa26-panvk-shader-size-cap mesa26-bifrost-ra-multispill mesa26-bifrost-v6-clper-read-invocation mesa26-panvk-host-images mesa26-panvk-spare-slabs
  	mesa26-panvk-tiler-heap-halves mesa26-panvk-batch-stats mesa26-panvk-cpu-desc-copy mesa26-panvk-cpu-minmax mesa26-panvk-cpu-direct
 -	mesa26-panvk-compile-budget mesa26-panvk-fp16-knob mesa26-panvk-cache-id mesa26-panvk-alloc-fail mesa26-bifrost-loop-blocks mesa26-bifrost-ra-livelist"
-+	mesa26-panvk-compile-budget mesa26-panvk-fp16-knob mesa26-panvk-cache-id mesa26-panvk-alloc-fail mesa26-bifrost-loop-blocks mesa26-bifrost-ra-livelist bifrost-atomics-and-swizzles"
++	mesa26-panvk-compile-budget mesa26-panvk-fp16-knob mesa26-panvk-cache-id mesa26-panvk-alloc-fail mesa26-bifrost-loop-blocks mesa26-bifrost-ra-livelist bifrost-atomics-and-swizzles bifrost-late-alu-width"
  # mesa26-bifrost-ra-livelist (17 December, on: a compile-time fix, the same binaries): the register allocator's interference
  # pass walked every node of the shader for every value an instruction writes, to find the live ones. QuartzCore's Liquid Glass
  # fragment shaders (Control Centre, the switcher) are ~40k nodes and ~40k writes: 1.6e9 steps, about 1.2 s of a 1.8 s compile on
+diff --git a/tools/mesa/air/air_private.h b/tools/mesa/air/air_private.h
+index 6c228ab..03327f2 100644
+--- a/tools/mesa/air/air_private.h
++++ b/tools/mesa/air/air_private.h
+@@ -257,6 +257,8 @@ struct air_ctx {
+       struct air_module *m;
+       const struct air_function *f;
+       struct air_global_plan *plan;
++      struct air_fc_resolved *fc;      /* its own function constants */
++      unsigned num_fc;
+    } *linked;
+    unsigned num_linked;
+    /* A call of a visible function the pipeline did not link (RenderBox's custom_blend.MTL_VISIBLE_FN_REF with
+@@ -275,6 +277,10 @@ struct air_ctx {
+       struct air_val *val;
+       const struct air_type *type;      /* what a whole load of it yields */
+       const struct air_value *init;     /* a read-only global's initialiser, or NULL */
++      /* A local whose NUMBERS live in scratch and only its pointers in VAL (slot_needs_memory): scratch_base is
++       * where byte 0 of the whole type is, the pointers' own bytes there staying unused. */
++      bool in_scratch;
++      uint32_t scratch_base;
+    } *slots;
+    unsigned num_slots;
+ 
+diff --git a/tools/mesa/air/air_to_nir.c b/tools/mesa/air/air_to_nir.c
+index e8c2182..763c0f6 100644
+--- a/tools/mesa/air/air_to_nir.c
++++ b/tools/mesa/air/air_to_nir.c
+@@ -365,6 +365,200 @@ slot_cell(struct air_ctx *c, unsigned s, uint64_t off, const struct air_type *wa
+    return NULL;
+ }
+ 
++/* A LOCAL THAT HOLDS A POINTER AND NUMBERS THE TREE CANNOT KEEP.
++ *
++ * RenderBox's glass shaders (iOS 27: glassBackground_v1, glassForeground_v1, displacementMap_v1, distanceGradient_v1,
++ * clampToEdges_v1) rebuild an `RB::Layer`, { texture2d, float2[5] }, in a local: the texture once, the ten floats in a
++ * loop, at `getelementptr %"struct.RB::Layer", ptr %8, i64 0, i32 1, i64 %i`. The texture needs a slot, and %i has no
++ * member to name in one. A slot's tree also holds ONE value per member, the last one translated, which is the member's
++ * value only where every store runs before every load does: true of a store in the block the alloca is in, and not of
++ * one under a branch or in a loop.
++ *
++ * So the numbers of such a local go where every other local's do, in scratch, and the tree keeps the pointers alone. A
++ * byte offset means there what it means in LLVM. Asked of the local's uses before anything is translated, and only the
++ * locals that need it pay: an index chosen at run time, a store of a number outside the alloca's own block, a copy of
++ * bytes, or a call of a function that does one of these (whose stores the caller must see). */
++static bool
++slot_uses_need_memory(struct air_ctx *c, const struct air_function *f, const struct air_value *root,
++                      const struct air_block *home, unsigned depth)
++{
++   if (depth > 8)
++      return true;
++   struct set *from = _mesa_pointer_set_create(NULL);
++   _mesa_set_add(from, root);
++   bool need = false, grew = true;
++   /* the blocks are not in an order that puts every definition first, so until nothing is added */
++   while (grew && !need) {
++      grew = false;
++      for (unsigned bi = 0; bi < f->num_blocks && !need; bi++) {
++         for (unsigned ii = 0; ii < f->blocks[bi].num_insts && !need; ii++) {
++            const struct air_inst *in = f->blocks[bi].insts[ii];
++            switch (in->op) {
++            case AIR_OP_GEP:
++               if (!_mesa_set_search(from, in->operands[0]))
++                  break;
++               for (unsigned i = 1; i < in->num_operands; i++) {
++                  uint64_t k;
++                  need |= !air_const_uint(in->operands[i], &k);
++               }
++               FALLTHROUGH;
++            case AIR_OP_CAST:
++               if (_mesa_set_search(from, in->operands[0]) && !_mesa_set_search(from, &in->base)) {
++                  _mesa_set_add(from, &in->base);
++                  grew = true;
++               }
++               break;
++            case AIR_OP_STORE:
++               if (_mesa_set_search(from, in->operands[1]) && &f->blocks[bi] != home)
++                  need |= !type_has_pointer(in->operands[0]->type, 8);
++               break;
++            case AIR_OP_CALL: {
++               const struct air_value *callee = in->operands[0];
++               for (unsigned i = 1; i < in->num_operands && !need; i++) {
++                  if (!_mesa_set_search(from, in->operands[i]) || callee->kind != AIR_VALUE_FUNCTION)
++                     continue;
++                  const struct air_function *g = (const struct air_function *)callee;
++                  if (callee->name && (!strncmp(callee->name, "llvm.memcpy.", 12) ||
++                                       !strncmp(callee->name, "llvm.memset.", 12)))
++                     need = true;
++                  else if (!g->is_declaration && i - 1 < g->num_args)
++                     need = slot_uses_need_memory(c, g, &g->args[i - 1], NULL, depth + 1);
++               }
++               break;
++            }
++            default:
++               break;
++            }
++         }
++      }
++   }
++   _mesa_set_destroy(from, NULL);
++   return need;
++}
++
++static bool
++slot_needs_memory(struct air_ctx *c, const struct air_inst *alloca)
++{
++   for (unsigned fi = 0; fi < c->m->num_functions; fi++) {
++      const struct air_function *f = c->m->functions[fi];
++      if (f->num_blocks && alloca->parent >= &f->blocks[0] && alloca->parent < &f->blocks[f->num_blocks])
++         return slot_uses_need_memory(c, f, &alloca->base, alloca->parent, 0);
++   }
++   return false;
++}
++
++/* Does [off, off + size) of a T touch the bytes of a pointer? */
++static bool
++type_range_has_pointer(struct air_ctx *c, const struct air_type *t, uint64_t off, uint64_t size)
++{
++   if (!t || !size || off >= air_type_alloc_size(c->m, t) || !type_has_pointer(t, 8))
++      return false;
++   if (t->kind == AIR_TYPE_STRUCT) {
++      for (unsigned i = 0; i < t->num_members; i++) {
++         uint64_t mo = air_struct_member_offset(c->m, t, i), ms = air_type_alloc_size(c->m, t->members[i]);
++         if (off < mo + ms && off + size > mo &&
++             type_range_has_pointer(c, t->members[i], off > mo ? off - mo : 0,
++                                    off + size - MAX2(off, mo)))
++            return true;
++      }
++      return false;
++   }
++   if (t->kind == AIR_TYPE_ARRAY) {
++      uint64_t es = air_type_alloc_size(c->m, t->elem);
++      for (uint64_t i = es ? off / es : 0; es && i < t->count && i * es < off + size; i++)
++         if (type_range_has_pointer(c, t->elem, off > i * es ? off - i * es : 0, off + size - MAX2(off, i * es)))
++            return true;
++      return false;
++   }
++   return true;
++}
++
++/* The scratch behind a pointer into a slot whose numbers live there, for SIZE bytes that are numbers. */
++static bool
++slot_scratch(struct air_ctx *c, const struct air_ptr *p, unsigned size, struct air_ptr *out)
++{
++   if (p->class != AIR_PTR_SLOT || p->binding >= c->num_slots || !c->slots[p->binding].in_scratch)
++      return false;
++   const struct air_slot *s = &c->slots[p->binding];
++   if (!p->offset || nir_src_is_const(nir_src_for_ssa(p->offset))) {
++      uint64_t off = p->offset ? nir_src_as_uint(nir_src_for_ssa(p->offset)) : 0;
++      if (type_range_has_pointer(c, s->type, off, size))
++         return false;
++      *out = (struct air_ptr) { .class = AIR_PTR_SCRATCH, .offset = nir_imm_int(&c->b, s->scratch_base + off),
++                                .pointee = p->pointee };
++      return true;
++   }
++   /* a run-time index: LLVM's getelementptr stays inside the array it indexes, which is one of numbers */
++   *out = (struct air_ptr) { .class = AIR_PTR_SCRATCH, .offset = nir_iadd_imm(&c->b, p->offset, s->scratch_base),
++                             .pointee = p->pointee };
++   return true;
++}
++
++/* A whole aggregate that holds a pointer, into and out of such a local: the pointers by the tree, the numbers by
++ * scratch. */
++static bool
++slot_store_members(struct air_ctx *c, unsigned slot, uint64_t off, const struct air_type *t, struct air_val *v)
++{
++   if (!v)
++      return true;      /* a member nothing gave a value */
++   if (t->kind == AIR_TYPE_STRUCT || t->kind == AIR_TYPE_ARRAY) {
++      unsigned n = t->kind == AIR_TYPE_STRUCT ? t->num_members : (unsigned)MIN2(t->count, UINT_MAX);
++      if (v->kind != AIR_VAL_AGG || v->num_elems != n)
++         return air_error(c, "instruction: a store of an aggregate of another shape into a local that holds a pointer");
++      for (unsigned i = 0; i < n; i++) {
++         const struct air_type *et = t->kind == AIR_TYPE_STRUCT ? t->members[i] : t->elem;
++         uint64_t eo = t->kind == AIR_TYPE_STRUCT ? air_struct_member_offset(c->m, t, i)
++                                                  : i * air_type_alloc_size(c->m, et);
++         if (!slot_store_members(c, slot, off + eo, et, v->elems[i]))
++            return false;
++      }
++      return true;
++   }
++   if (type_has_pointer(t, 8)) {
++      struct air_val **cell = slot_cell(c, slot, off, t);
++      if (!cell)
++         return air_error(c, "instruction: a store of a pointer into a local at byte %u, where it has none",
++                          (unsigned)off);
++      *cell = v;
++      return true;
++   }
++   if (v->kind != AIR_VAL_SSA || !v->def)
++      return v->kind == AIR_VAL_NONE ? true
++                                     : air_error(c, "instruction: a store of something that is not a number into a "
++                                                    "number's place");
++   struct air_ptr p = { .class = AIR_PTR_SCRATCH, .offset = nir_imm_int(&c->b, c->slots[slot].scratch_base + off),
++                        .pointee = t };
++   return air_store_ptr(c, p, v->def, 0);
++}
++
++static struct air_val *
++slot_load_members(struct air_ctx *c, unsigned slot, uint64_t off, const struct air_type *t)
++{
++   if (t->kind == AIR_TYPE_STRUCT || t->kind == AIR_TYPE_ARRAY) {
++      unsigned n = t->kind == AIR_TYPE_STRUCT ? t->num_members : (unsigned)MIN2(t->count, UINT_MAX);
++      struct air_val *v = air_val_agg(c, n);
++      for (unsigned i = 0; i < n; i++) {
++         const struct air_type *et = t->kind == AIR_TYPE_STRUCT ? t->members[i] : t->elem;
++         uint64_t eo = t->kind == AIR_TYPE_STRUCT ? air_struct_member_offset(c->m, t, i)
++                                                  : i * air_type_alloc_size(c->m, et);
++         if (!(v->elems[i] = slot_load_members(c, slot, off + eo, et)))
++            return NULL;
++      }
++      return v;
++   }
++   if (type_has_pointer(t, 8)) {
++      struct air_val **cell = slot_cell(c, slot, off, t);
++      if (!cell || !*cell)
++         return air_error(c, "instruction: a load of a pointer from a local at byte %u, which has not been written",
++                          (unsigned)off), NULL;
++      return *cell;
++   }
++   struct air_ptr p = { .class = AIR_PTR_SCRATCH, .offset = nir_imm_int(&c->b, c->slots[slot].scratch_base + off),
++                        .pointee = t };
++   nir_def *d = air_load_ptr(c, p, t, 0);
++   return d ? air_val_ssa(c, d) : NULL;
++}
++
+ 
+ /* -- values ------------------------------------------------------------- */
+ 
+@@ -941,6 +1135,10 @@ air_load_ptr(struct air_ctx *c, struct air_ptr ptr, const struct air_type *type,
+    if (as_bool)
+       bits = 8;
+ 
++   struct air_ptr behind;
++   if (slot_scratch(c, &ptr, comps * bits / 8, &behind))
++      ptr = behind;
++
+    nir_def *off = ptr_offset(c, ptr);
+    nir_def *res;
+    switch (ptr.class) {
+@@ -1031,6 +1229,10 @@ air_store_ptr(struct air_ctx *c, struct air_ptr ptr, nir_def *value, unsigned al
+    if (!align)
+       align = MAX2(value->bit_size / 8, 1);
+ 
++   struct air_ptr behind;
++   if (slot_scratch(c, &ptr, comps * value->bit_size / 8, &behind))
++      ptr = behind;
++
+    nir_def *off = ptr_offset(c, ptr);
+    switch (ptr.class) {
+    case AIR_PTR_SSBO:
+@@ -3578,6 +3780,18 @@ store_value(struct air_ctx *c, const struct air_value *ptr_op, struct air_val *p
+ {
+    unsigned sslot;
+    uint64_t soff;
++   /* A local whose numbers are in scratch: a number falls through to the bytes (air_store_ptr), and what holds a
++    * pointer goes to the tree and to scratch, each part to its own. */
++   const bool mem = p->kind == AIR_VAL_PTR && p->ptr.class == AIR_PTR_SLOT && p->ptr.binding < c->num_slots &&
++                    c->slots[p->ptr.binding].in_scratch;
++   if (mem && (type_has_pointer(stype, 8) || stype->kind == AIR_TYPE_STRUCT || stype->kind == AIR_TYPE_ARRAY)) {
++      if (!slot_at_const(c, p, &sslot, &soff))
++         return air_error(c, "instruction: a store of a pointer or of an aggregate at an offset computed at run time "
++                             "into a local that holds a pointer");
++      return slot_store_members(c, sslot, soff, stype, sv);
++   }
++   if (mem)
++      goto bytes;
+    if (slot_base(c, p, &sslot) &&
+        stype == c->slots[sslot].type) {
+       if (c->slots[sslot].init)
+@@ -3611,6 +3825,7 @@ store_value(struct air_ctx *c, const struct air_value *ptr_op, struct air_val *p
+       return air_error(c, "instruction: a store at an offset computed at run time "
+                           "into a local that holds a pointer, so which member it "
+                           "names is not decidable here");
++bytes:
+    if (val_is_pointerish(sv))
+       return air_error(c, "instruction: a store of a pointer into memory, which this "
+                           "frontend has no address to write");
+@@ -3965,6 +4180,14 @@ translate_instruction(struct air_ctx *c, const struct air_inst *in)
+             .binding = new_slot(c, in->aux_type, NULL),
+             .pointee = in->aux_type,
+          };
++         if (slot_needs_memory(c, in)) {
++            struct air_slot *sl = &c->slots[sp.binding];
++            c->scratch_size = ALIGN_POT(c->scratch_size,
++                                        MAX3(in->align, air_type_abi_align(c->m, in->aux_type), 1));
++            sl->in_scratch = true;
++            sl->scratch_base = c->scratch_size;
++            c->scratch_size += air_type_alloc_size(c->m, in->aux_type);
++         }
+          air_set(c, &in->base, air_val_ptr(c, sp));
+          return true;
+       }
+@@ -3998,6 +4221,23 @@ translate_instruction(struct air_ctx *c, const struct air_inst *in)
+       if (!p)
+          return false;
+       unsigned slot;
++      if (p->kind == AIR_VAL_PTR && p->ptr.class == AIR_PTR_SLOT && p->ptr.binding < c->num_slots &&
++          c->slots[p->ptr.binding].in_scratch) {
++         uint64_t at;
++         struct air_val *v = NULL;
++         if (slot_at_const(c, p, &slot, &at) &&
++             (type_has_pointer(in->base.type, 8) || in->base.type->kind == AIR_TYPE_STRUCT ||
++              in->base.type->kind == AIR_TYPE_ARRAY)) {
++            v = slot_load_members(c, slot, at, in->base.type);
++         } else {
++            nir_def *d = air_load_ptr(c, p->ptr, in->base.type, in->align);
++            v = d ? air_val_ssa(c, d) : NULL;
++         }
++         if (!v)
++            return false;
++         air_set(c, &in->base, v);
++         return true;
++      }
+       if (slot_base(c, p, &slot)) {
+          struct air_val *v = slot_at_zero(c->slots[slot].val, in->base.type);
+          if (!v)
+@@ -5032,6 +5272,9 @@ translate_callee(struct air_ctx *c, const struct air_function *f,
+                .pointee = argv[i]->ptr.pointee ? argv[i]->ptr.pointee : st,
+             };
+             c->slots[sp.binding].val = inner;
++            /* its numbers are the caller's own bytes: scratch is the shader's, and its place is a number */
++            c->slots[sp.binding].in_scratch = c->slots[argv[i]->ptr.binding].in_scratch;
++            c->slots[sp.binding].scratch_base = c->slots[argv[i]->ptr.binding].scratch_base;
+             air_set(c, &f->args[i], air_val_ptr(c, sp));
+             continue;
+          }
+@@ -5116,7 +5359,8 @@ linked_function(struct air_ctx *c, const char *name, const struct air_linked_mod
+    const struct air_stitch_function *src = NULL;
+    for (unsigned i = 0; i < num; i++) {
+       const struct air_stitch_function *k = &c->options->linked_functions[i];
+-      if (k->name && strlen(k->name) == base && !strncmp(k->name, name, base)) {
++      const char *called = k->call_name ? k->call_name : k->name;
++      if (k->name && strlen(called) == base && !strncmp(called, name, base)) {
+          src = k;
+          break;
+       }
+@@ -5130,7 +5374,7 @@ linked_function(struct air_ctx *c, const char *name, const struct air_linked_mod
+       return true;
+    }
+ 
+-   struct air_linked_module lm = {.name = src->name};
++   struct air_linked_module lm = {.name = src->call_name ? src->call_name : src->name};
+    const char *why = NULL;
+    lm.m = air_module_read(c->mem_ctx, src->bitcode, src->size, &why);
+    if (!lm.m)
+@@ -5140,28 +5384,58 @@ linked_function(struct air_ctx *c, const char *name, const struct air_linked_mod
+    if (!lm.f || !lm.f->base.name || strcmp(lm.f->base.name, src->name))
+       return air_error(c, "intrinsic: the linked function %s is not the air.visible function of its module",
+                        src->name);
+-   /* Its function constants are its own MTLFunctionConstantValues, which the plan below would read as the
+-    * shader's: refused until a linked function is specialised on its own. */
+-   for (unsigned i = 0; i < lm.m->num_globals; i++) {
++   for (unsigned i = 0; i < lm.m->num_globals && !src->specialized; i++) {
+       if (lm.m->globals[i]->externally_initialized)
+-         return air_error(c, "intrinsic: the linked function %s declares function constants", src->name);
+-   }
+-   /* An initializer would have to run before the first call on every path, not at whichever call is translated
+-    * first: refused, as nothing seen yet has one. */
+-   for (unsigned i = 0; i < lm.m->num_functions; i++) {
+-      const struct air_function *g = lm.m->functions[i];
+-      if (!g->is_declaration && g->section && !strcmp(g->section, "air.static_init"))
+-         return air_error(c, "intrinsic: the linked function %s has a static initializer", src->name);
++         return air_error(c, "intrinsic: the linked function %s declares function constants and was given none",
++                          src->name);
+    }
+ 
++   /* Its function constants are its own MTLFunctionConstantValues: resolved, and read by its body, in the place of
++    * the shader's. */
+    const struct air_module *saved_m = c->m;
+    struct air_global_plan *saved_plan = c->global_plan;
++   struct air_fc_resolved *saved_fc = c->fc_resolved;
++   const unsigned saved_num_fc = c->num_fc_resolved;
++   const struct air_to_nir_options *saved_options = c->options;
++   struct air_to_nir_options own = *c->options;
++   own.constants = NULL;
++   own.num_constants = 0;
++   own.fc_values = src->fc_values;
++   own.num_fc_values = src->num_fc_values;
++   own.require_function_constants = true;
+    c->m = lm.m;
+    c->global_plan = NULL;
+-   plan_globals(c);
++   c->options = &own;
++   c->fc_resolved = NULL;
++   c->num_fc_resolved = 0;
++   air_fc_resolve(c);
++   c->options = saved_options;
++   if (!c->error[0])
++      plan_globals(c);
++   /* Its static initializers (a function constant copied into a program-scope variable: RenderBox's
++    * glassBackground_v1) run at the top of the entry point, before the first call on every path; translated before the
++    * body, so that a variable they decide is a constant in it. */
++   for (unsigned i = 0; i < lm.m->num_functions && !c->error[0]; i++) {
++      const struct air_function *g = lm.m->functions[i];
++      if (g->is_declaration || !g->section || strcmp(g->section, "air.static_init"))
++         continue;
++      if (g->num_args) {
++         air_error(c, "interface: a static initializer with arguments");
++         break;
++      }
++      nir_function *init = translate_callee(c, g, NULL, NULL, NULL);
++      if (init) {
++         nir_builder top = nir_builder_at(nir_before_impl(nir_shader_get_entrypoint(c->nir)));
++         nir_builder_instr_insert(&top, &nir_call_instr_create(c->nir, init)->instr);
++      }
++   }
+    lm.plan = c->global_plan;
++   lm.fc = c->fc_resolved;
++   lm.num_fc = c->num_fc_resolved;
+    c->m = saved_m;
+    c->global_plan = saved_plan;
++   c->fc_resolved = saved_fc;
++   c->num_fc_resolved = saved_num_fc;
+    if (c->error[0])
+       return false;
+ 
+@@ -5240,13 +5514,19 @@ air_call_in_module(struct air_ctx *c, const struct air_inst *in, const char *nam
+     * decided, and the functions it calls are its module's */
+    const struct air_module *saved_m = c->m;
+    struct air_global_plan *saved_plan = c->global_plan;
++   struct air_fc_resolved *saved_fc = c->fc_resolved;
++   const unsigned saved_num_fc = c->num_fc_resolved;
+    if (lm) {
+       c->m = lm->m;
+       c->global_plan = lm->plan;
++      c->fc_resolved = lm->fc;
++      c->num_fc_resolved = lm->num_fc;
+    }
+    nir_function *fn = translate_callee(c, f, argv, is_param, &ret_ptrs);
+    c->m = saved_m;
+    c->global_plan = saved_plan;
++   c->fc_resolved = saved_fc;
++   c->num_fc_resolved = saved_num_fc;
+    if (!fn)
+       return false;   /* translate_callee has said why */
+ 
+@@ -6899,11 +7179,6 @@ plan_inline_sampler(struct air_ctx *c, const struct air_global *g, const char *n
+    for (unsigned k = 0; k < c->info->num_resources; k++)
+       if (c->info->resources[k].kind == AIR_RESOURCE_SAMPLER)
+          next = MAX2(next, c->info->resources[k].index + 1);
+-   if (pl) {
+-      pl->class = AIR_PTR_SAMPLER;
+-      pl->binding = next;
+-   }
+-
+    uint64_t word = 0;
+    if (g->init && !air_const_uint(g->init, &word)) {
+       /* newer AIR (macOS 26's CoreAnimation, home_affordance_base) gives the state as an aggregate: its
+@@ -6922,6 +7197,22 @@ plan_inline_sampler(struct air_ctx *c, const struct air_global *g, const char *n
+       }
+    }
+    struct air_shader_info *info = c->info;
++   /* The same state again is the same sampler. A module has one global for each declaration it was linked from, and
++    * RenderBox's uber_fragment (iOS 27) fifteen of six states: past two of the API's, the last one's index was 16. */
++   for (unsigned k = 0; k < info->num_resources; k++) {
++      const struct air_resource *r = &info->resources[k];
++      if (r->kind == AIR_RESOURCE_SAMPLER && r->inline_sampler && r->sampler_state == word) {
++         if (pl) {
++            pl->class = AIR_PTR_SAMPLER;
++            pl->binding = r->index;
++         }
++         return true;
++      }
++   }
++   if (pl) {
++      pl->class = AIR_PTR_SAMPLER;
++      pl->binding = next;
++   }
+    info->resources = reralloc(c->mem_ctx, info->resources, struct air_resource,
+                               info->num_resources + 1);
+    info->resources[info->num_resources++] = (struct air_resource) {
+diff --git a/tools/mesa/air/nir_air.h b/tools/mesa/air/nir_air.h
+index 0e8ccae..cfa45e5 100644
+--- a/tools/mesa/air/nir_air.h
++++ b/tools/mesa/air/nir_air.h
+@@ -507,6 +507,12 @@ struct air_stitch_function {
+    const char *name;
+    const void *bitcode;
+    size_t size;
++   /* a pipeline's linked function made with a specializedName: calls name it so; NULL: by its own name */
++   const char *call_name;
++   /* a linked function specialised with constant values of its own (its MTLFunctionConstantValues) */
++   bool specialized;
++   const struct air_function_constant_value *fc_values;
++   unsigned num_fc_values;
+ };
+ 
+ /* A graph written as text, and the functions it names, for the tools that have

@@ -6083,6 +6083,17 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   sha256 f4992d8e, 29 files): drop-air79 with PanVK 3q (drop-metal run 51676086591, panvk-linux 51675278143, the other runs as before) + usr/local/bin/mmtest and mmcheck,
   put in by hand, and three lines at the end of root.cmd. To read, besides round 94's: malitest-mm.log, "MMCHECK: X of 14 ok". Also offered: payload-ios27-prova.bin
   (iOS 27's kernel of run 51657762669, writes nothing, a photo of where it stops). mali-metal's host checks run again with the corrected Mesa: all pass.
+- 24/12 23:50: **iOS 27's Metal, what the apps asked for and did not get** (QEMU run m7 of 21:02 UTC, home, Settings, Photos, Maps, Safari, Music; journals in /tmp/i27/m5x, Apple's, not for git).
+  Six causes, all corrected in tools/ios27/metal/scion-v7.patch and tried on the host with the same journals (p276: 137 pipelines of iconservicesagent, all made; before 65):
+  - pipelines without a fragment function, bicubic samplers (8941fe2);
+  - a linked function called by its `specializedName`, with function constants and program-scope variables of its own (the icons' `clampedPlusL_v1` as `custom_blend`);
+  - RenderBox's visible functions for Liquid Glass (glassBackground_v1, glassForeground_v1, displacementMap_v1, distanceGradient_v1, clampToEdges_v1): a local that holds a texture and
+    ten floats written at a run-time index. The numbers of such a local now live in scratch, the texture in the translator's slot; the loop unrolls and no scratch is left in the program.
+    All 12 visible functions compile. A slot also kept only the last value translated of a member stored under a branch: such locals take the same road now;
+  - uber_fragment (what RenderBox draws with while a special pipeline compiles): 15 samplers of its own of 6 states, the last at index 16. One index a state now;
+  - **a fourth bug of Mesa's Bifrost compiler**, 26.2.6 and 26.2.7: a 16-bit `m.yz` read as `m.wz` (filter_color_fragment, a half matrix): tools/panvk-ios/bifrost-late-alu-width.patch, in
+    PanVK too (3r). By reading, Mesa 25.0.7 (air, iOS 16's backboardd) makes scalars first and does not get there; metal2's apps on iOS 16 can. No report of it upstream found.
+  Host checks after it: all 20,776 pass. Left: the camera's tile shader and two of its kernels.
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
 - 11:15: **CPU time of a frame** (round 80, 1980 samples of the two threads that make it): QuartzCore half; ours 44 %, of which
