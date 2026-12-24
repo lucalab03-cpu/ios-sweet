@@ -1262,10 +1262,10 @@ index 0000000..6bb5c49
 +#endif /* ARM64_BOARD_CONFIG_SWEET */
 diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
 new file mode 100644
-index 0000000..6ecaed5
+index 0000000..b9d47af
 --- /dev/null
 +++ b/bsd/dev/sweet_mali.c
-@@ -0,0 +1,4435 @@
+@@ -0,0 +1,4436 @@
 +/*
 + * Moto G05 (MT6768 "lamu") Mali-G52 MC2 bring-up from XNU, steps 1 to 6.
 + *
@@ -1305,6 +1305,7 @@ index 0000000..6ecaed5
 +#include <machine/machine_routines.h>
 +#include <pexpert/pexpert.h>
 +#include <vm/vm_kern.h>
++#include <vm/vm_kern_xnu.h>     /* kmem_alloc_contig, KMA_* */
 +#include <arm/caches_internal.h>
 +#include <kern/locks.h>
 +#include <kern/kalloc.h>
@@ -6474,10 +6475,10 @@ index 0000000..7dad6cb
 +#endif /* ARM64_BOARD_CONFIG_SWEET */
 diff --git a/bsd/dev/sweet_ufs.c b/bsd/dev/sweet_ufs.c
 new file mode 100644
-index 0000000..5264684
+index 0000000..1c2d0ff
 --- /dev/null
 +++ b/bsd/dev/sweet_ufs.c
-@@ -0,0 +1,1529 @@
+@@ -0,0 +1,1726 @@
 +/*
 + * SWEET internal storage root device (MT6768 variant: eMMC on MSDC0).
 + *
@@ -6505,11 +6506,13 @@ index 0000000..5264684
 +#include <miscfs/devfs/devfs.h>
 +#include <kern/locks.h>
 +#include <kern/clock.h>
++#include <kern/kalloc.h>
 +#include <kern/sched_prim.h>
 +#include <machine/machine_routines.h>
 +#include <arm/caches_internal.h>
 +#include <vm/pmap.h>
 +#include <vm/vm_kern.h>
++#include <vm/vm_kern_xnu.h>     /* kmem_alloc_contig, KMA_* */
 +#include <pexpert/pexpert.h>
 +#include <pexpert/device_tree.h>
 +#include <libkern/libkern.h>
@@ -6617,6 +6620,78 @@ index 0000000..5264684
 +	dev_t bdev;
 +	bool ready;
 +} su;
++
++/*
++ * The root as a file of Android's (2026-12-24, for iOS 27 beside iOS 16 without a new partitioning).
++ *
++ * Android's userdata has 200 GB, the "ios" partition 24. The volume may be a file in userdata: preallocated and pinned there (f2fs never
++ * moves such a file), its place on the card written down as a list of runs and put into the device tree, /sweet-ufs "map". Android is not
++ * running when this is used and userdata is never mounted here: the driver only knows the runs, and reads and writes nothing else. What
++ * Android would read in the file is noise (its own encryption lies between the file and the card), and nothing it needs to read.
++ * The same idea on other phones: scion-kernel docs/no-wipe-filevol.md (UFS), ElfariaKensington/a21s-ios27 (eMMC); this is our own.
++ *
++ * Taken only when everything agrees: the checksum; the partition named by ufsroot= still where the list says; every run inside it, none
++ * over another, together as long as the file; and the file's last block, which carries the list's checksum (written by the tool that made
++ * the file: a list for a file made again, or gone and overwritten, is refused). Otherwise there is no root and nothing is written.
++ */
++#define SWEET_MAP_MAX           4096u           /* runs */
++#define SWEET_MAP_VERSION       1u
++
++struct sweet_map_run {
++	uint32_t phys, len;                     /* 4 KiB blocks, from the start of the partition */
++};
++
++struct sweet_map {
++	char magic[8];                          /* "SWEETMAP"; the file's last block: "SWEETEND" and crc */
++	uint32_t version, count;
++	uint64_t part_first, part_blocks;       /* the partition, 4 KiB blocks of the card */
++	uint64_t nblocks;                       /* the file, its last block included */
++	uint32_t crc;                           /* crc32 of everything, with this field 0 */
++	uint32_t zero;
++	struct sweet_map_run run[];
++};
++
++static struct {
++	struct sweet_map_run *run;
++	uint64_t *first;                        /* the file's block each run begins with */
++	uint32_t count;
++	uint64_t part_first;
++} ufs_file;
++
++/* A block of the device: where it is on the card, and in *run how many follow it there. */
++static uint64_t
++ufs_place(uint64_t lba, uint64_t *run)
++{
++	if (ufs_file.count == 0) {
++		*run = su.first_block + su.nblocks - lba;
++		return lba;
++	}
++	uint32_t lo = 0, hi = ufs_file.count;
++
++	while (hi - lo > 1) {
++		uint32_t mid = (lo + hi) / 2;
++
++		if (ufs_file.first[mid] <= lba) {
++			lo = mid;
++		} else {
++			hi = mid;
++		}
++	}
++	uint64_t in = lba - ufs_file.first[lo];
++
++	*run = in < ufs_file.run[lo].len ? ufs_file.run[lo].len - in : 0;
++	return ufs_file.part_first + ufs_file.run[lo].phys + in;
++}
++
++/* How many of `blocks` from lba on lie in a row on the card (at least one, for a block of the device). */
++static uint32_t
++ufs_in_a_row(uint64_t lba, uint32_t blocks)
++{
++	uint64_t run;
++
++	(void)ufs_place(lba, &run);
++	return (uint32_t)MIN((uint64_t)blocks, run);
++}
 +
 +static LCK_GRP_DECLARE(sweet_ufs_grp, "sweet_ufs");
 +static LCK_MTX_DECLARE(sweet_ufs_lock, &sweet_ufs_grp);
@@ -7317,7 +7392,13 @@ index 0000000..5264684
 +static int
 +ufs_read_blocks(uint64_t lba, uint32_t count)
 +{
-+	if (count == 0 || count > BOUNCE_SIZE / UFS_BLOCK || lba * (UFS_BLOCK / EMMC_SECTOR) > UINT32_MAX) {
++	if (count == 0 || count > BOUNCE_SIZE / UFS_BLOCK || ufs_in_a_row(lba, count) != count) {
++		return EINVAL;
++	}
++	uint64_t run;
++
++	lba = ufs_place(lba, &run);
++	if (lba * (UFS_BLOCK / EMMC_SECTOR) > UINT32_MAX) {
 +		return EINVAL;
 +	}
 +	return emmc_read_sectors(lba * (UFS_BLOCK / EMMC_SECTOR), count * (UFS_BLOCK / EMMC_SECTOR));
@@ -7332,9 +7413,15 @@ index 0000000..5264684
 +{
 +	if (!su.writable || !su.nblocks || count == 0 || count > BOUNCE_SIZE / UFS_BLOCK ||
 +	    lba < su.first_block || lba - su.first_block >= su.nblocks ||
-+	    count > su.nblocks - (lba - su.first_block) ||
-+	    (lba + count) * (UFS_BLOCK / EMMC_SECTOR) > UINT32_MAX) {
++	    count > su.nblocks - (lba - su.first_block) || ufs_in_a_row(lba, count) != count) {
 +		printf("SWEET EMMC: refusing write of %u blocks at 0x%llx\n", count, lba);
++		return EPERM;
++	}
++	uint64_t run;
++
++	lba = ufs_place(lba, &run);
++	if ((lba + count) * (UFS_BLOCK / EMMC_SECTOR) > UINT32_MAX) {
++		printf("SWEET EMMC: refusing write of %u blocks at 0x%llx on the card\n", count, lba);
 +		return EPERM;
 +	}
 +	return emmc_write_sectors(lba * (UFS_BLOCK / EMMC_SECTOR), count * (UFS_BLOCK / EMMC_SECTOR));
@@ -7406,6 +7493,102 @@ index 0000000..5264684
 +	}
 +	printf("SWEET EMMC: no GPT partition named \"%s\"\n", want);
 +	return ENOENT;
++}
++
++static uint32_t
++ufs_crc32(uint32_t crc, const void *data, size_t size)
++{
++	const uint8_t *b = data;
++
++	crc = ~crc;
++	while (size-- != 0) {
++		crc ^= *b++;
++		for (int i = 0; i < 8; i++) {
++			crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
++		}
++	}
++	return ~crc;
++}
++
++/* The device tree's list of runs, if there is one, over the partition just found: 0 with it in use, ENOENT without one. */
++static int
++ufs_file_map(DTEntry node)
++{
++	const struct sweet_map *m = NULL;
++	unsigned int size = 0;
++	const char *wrong = NULL;
++	static const uint32_t none = 0;
++
++	if (SecureDTGetProperty(node, "map", (void const **)&m, &size) != kSuccess || size < sizeof(*m)) {
++		return ENOENT;
++	}
++	uint32_t at = (uint32_t)offsetof(struct sweet_map, crc), crc;
++	uint64_t total = 0;
++
++	if (memcmp(m->magic, "SWEETMAP", 8) != 0 || m->version != SWEET_MAP_VERSION || m->count == 0 || m->count > SWEET_MAP_MAX ||
++	    size < sizeof(*m) + (size_t)m->count * sizeof(m->run[0])) {
++		wrong = "its head";
++		goto out;
++	}
++	size = (unsigned int)(sizeof(*m) + (size_t)m->count * sizeof(m->run[0]));
++	crc = ufs_crc32(0, m, at);
++	crc = ufs_crc32(crc, &none, sizeof(none));
++	crc = ufs_crc32(crc, (const char *)m + at + sizeof(none), size - at - sizeof(none));
++	if (crc != m->crc) {
++		wrong = "its checksum";
++		goto out;
++	}
++	if (m->part_first != su.first_block || m->part_blocks != su.nblocks) {
++		wrong = "the partition's place";
++		goto out;
++	}
++	ufs_file.first = kalloc_data(m->count * sizeof(uint64_t), Z_WAITOK | Z_ZERO);
++	ufs_file.run = kalloc_data(m->count * sizeof(m->run[0]), Z_WAITOK | Z_ZERO);
++	if (ufs_file.first == NULL || ufs_file.run == NULL) {
++		su.nblocks = 0;
++		return ENOMEM;
++	}
++	for (uint32_t i = 0; i < m->count; i++) {
++		const struct sweet_map_run *r = &m->run[i];
++
++		if (r->len == 0 || (uint64_t)r->phys + r->len > su.nblocks) {
++			wrong = "a run outside the partition";
++			goto out;
++		}
++		for (uint32_t k = 0; k < i; k++) {
++			if (r->phys < (uint64_t)m->run[k].phys + m->run[k].len && m->run[k].phys < (uint64_t)r->phys + r->len) {
++				wrong = "a run over another";
++				goto out;
++			}
++		}
++		ufs_file.first[i] = total;
++		ufs_file.run[i] = *r;
++		total += r->len;
++	}
++	if (total != m->nblocks || total < 2) {
++		wrong = "its length";
++		goto out;
++	}
++	ufs_file.part_first = su.first_block;
++	ufs_file.count = m->count;
++	su.first_block = 0;                     /* from here on a block of the device is a block of the file */
++	su.nblocks = total;
++
++	const char *b = (const char *)(su.dma + DMA_BOUNCE);
++	int error = ufs_read_blocks(total - 1, 1);
++
++	if (error || memcmp(b, "SWEETEND", 8) != 0 || memcmp(b + 8, &m->crc, sizeof(m->crc)) != 0) {
++		wrong = "the file's last block";
++		goto out;
++	}
++	su.nblocks = total - 1;                 /* that block is the tool's */
++	printf("SWEET EMMC: the root is a file: %llu MiB in %u runs of the partition at block 0x%llx\n", su.nblocks * UFS_BLOCK >> 20,
++	    ufs_file.count, ufs_file.part_first);
++	return 0;
++out:
++	printf("SWEET EMMC: the list of the root's runs is refused: %s does not agree\n", wrong);
++	su.nblocks = 0;
++	return EINVAL;
 +}
 +
 +/*
@@ -7499,6 +7682,13 @@ index 0000000..5264684
 +		/* 0223: the card is taken for one piece and given back, so that the interface can come in between */
 +		bool interface = ufs_interface();
 +		uint32_t want = MIN(count - done, ufs_piece(interface) - skip);
++		uint64_t row = (uint64_t)ufs_in_a_row(su.first_block + lba, BOUNCE_SIZE / UFS_BLOCK) * UFS_BLOCK;
++
++		want = row > skip ? (uint32_t)MIN((uint64_t)want, row - skip) : 0;
++		if (want == 0) {
++			error = EIO;            /* no such block: strategy's own check comes first */
++			break;
++		}
 +		uint32_t blocks = (skip + want + UFS_BLOCK - 1) / UFS_BLOCK;
 +		void *bounce = (void *)(su.dma + DMA_BOUNCE);
 +		struct ufs_turn turn;
@@ -7659,7 +7849,8 @@ index 0000000..5264684
 +sweet_dma_selftest(void)
 +{
 +	const uint32_t nsec = sizeof(sw_dma_copy) / EMMC_SECTOR;
-+	const uint32_t sector = (uint32_t)(su.first_block * (UFS_BLOCK / EMMC_SECTOR));
++	uint64_t run;
++	const uint32_t sector = (uint32_t)(ufs_place(su.first_block, &run) * (UFS_BLOCK / EMMC_SECTOR));
 +	uint8_t *bounce = (uint8_t *)(su.dma + DMA_BOUNCE);
 +	uint64_t t0, t1, t2, us_pio, us_dma;
 +	int error;
@@ -7808,6 +7999,12 @@ index 0000000..5264684
 +	if (!error) {
 +		error = ufs_find_partition(want);
 +	}
++	if (!error) {
++		error = ufs_file_map(node);
++		if (error == ENOENT) {
++			error = 0;              /* the partition is the volume, as always */
++		}
++	}
 +	if (!error && want_dma) {
 +		sweet_dma_selftest();
 +	}
@@ -7944,6 +8141,7 @@ index 0000000..5264684
 +			uint64_t need = ((uint64_t)off % UFS_BLOCK + (total - pos) + UFS_BLOCK - 1) / UFS_BLOCK;
 +			uint32_t n = (uint32_t)MIN(MIN(need, (uint64_t)(SWEET_LOG_SIZE / UFS_BLOCK - blk)),
 +			    (uint64_t)(ufs_piece(false) / UFS_BLOCK));
++			n = ufs_in_a_row(base + 1 + blk, n);
 +			ufs_card_take(&turn, false, n * UFS_BLOCK, true);
 +			memcpy(bounce, sweet_log_ring + (uint64_t)blk * UFS_BLOCK, n * UFS_BLOCK);
 +			error = ufs_write_blocks(base + 1 + blk, n);
@@ -11369,7 +11567,7 @@ index e350451..383f60b 100644
          if (result && (_eventCount <= 5 || (_eventCount % 100) == 0)) {
              IOLog("SWEET HID: queued event %u (type %d) for %s, %u dropped so far\n", (unsigned)_eventCount,
 diff --git a/iokit/Kernel/arm/hid/SweetHID.cpp b/iokit/Kernel/arm/hid/SweetHID.cpp
-index 65a7a35..42efd36 100644
+index 65a7a35..54ce0d8 100644
 --- a/iokit/Kernel/arm/hid/SweetHID.cpp
 +++ b/iokit/Kernel/arm/hid/SweetHID.cpp
 @@ -359,12 +359,14 @@ OSDefineMetaClassAndStructors(SweetHIDButtons, IOHIDEventService);
@@ -11452,6 +11650,27 @@ index 65a7a35..42efd36 100644
  #elif defined(ARM64_BOARD_CONFIG_A5XELTE)
  	setProperty("SurfaceHeight", (unsigned long long)(121 << 16), 32);
  #else
+@@ -661,16 +696,16 @@ SweetHIDTouch::touchTestFired(OSObject *owner, IOTimerEventSource *sender)
+ 	int i = self->fTouchTestStep++;
+ 	/* down at 300,600, 40 moves of +15,+20 panel pixels 16 ms apart, up; next drag 60 s later */
+ 	if (i <= 40) {
+-		self->touch(0, true, 300 + 15 * i, 600 + 20 * i);
++		self->touch(0, true, 300 + 15 * i, 600 + 20 * i, 0);
+ 		sender->setTimeoutMS(16);
+ 	} else if (i == 41) {
+-		self->touch(0, false, 300 + 15 * 40, 600 + 20 * 40);
++		self->touch(0, false, 300 + 15 * 40, 600 + 20 * 40, 0);
+ 		sender->setTimeoutMS(1000);
+ 	} else if (i == 42) {
+-		self->touch(0, true, 700, 1800);        /* then a tap (0397: a click where the finger is) */
++		self->touch(0, true, 700, 1800, 0);        /* then a tap (0397: a click where the finger is) */
+ 		sender->setTimeoutMS(80);
+ 	} else {
+-		self->touch(0, false, 700, 1800);
++		self->touch(0, false, 700, 1800, 0);
+ 		self->fTouchTestStep = 0;
+ 		sender->setTimeoutMS(60 * 1000);
+ 	}
 @@ -1027,9 +1062,9 @@ SweetHIDTouch::mouseTouch(int finger, bool down, int x, int y, IOFixed nx, IOFix
  }
  
@@ -11537,6 +11756,21 @@ index 1b93016..d07d69a 100644
      "   {"                                                /* (probe() refuses without boot-arg backlight=1) */
      "     'IOClass'         = AppleARMBacklight;"
      "     'IOProviderClass' = IOResources;"
+diff --git a/iokit/bsddev/IOKitBSDInit.cpp b/iokit/bsddev/IOKitBSDInit.cpp
+index 3a9d79f..b7632c0 100644
+--- a/iokit/bsddev/IOKitBSDInit.cpp
++++ b/iokit/bsddev/IOKitBSDInit.cpp
+@@ -71,8 +71,8 @@ extern "C" {
+ #include <sys/hakios.herolte_gpu.h>
+ #include <sys/hakios.herolte_touch.h>
+ #include <sys/hakios.herolte_ufs.h>
+-#if defined(ARM64_BOARD_CONFIG_FRANKEL)
+-#include <sys/hakios.frankel.h>
++#if defined(ARM64_BOARD_CONFIG_FRANKEL) || defined(ARM64_BOARD_CONFIG_LAMU)
++#include <sys/hakios.frankel.h>      /* sweet_ufs_rootdev() */
+ #endif
+ #include <sys/hakios.starlte_mfc.h>
+ #include <sys/hakios.starlte_sd.h>
 diff --git a/iokit/conf/files.arm64 b/iokit/conf/files.arm64
 index f172a3a..8e51923 100644
 --- a/iokit/conf/files.arm64
@@ -12074,6 +12308,104 @@ index 9c2f9ad..0b1a9c9 100644
 +#endif /* ARM64_BOARD_CONFIG_SWEET */
 +
  #endif
+diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
+index b7af9e3..3247678 100644
+--- a/osfmk/kern/sched_prim.c
++++ b/osfmk/kern/sched_prim.c
+@@ -139,7 +139,7 @@
+ struct sched_statistics PERCPU_DATA(sched_stats);
+ bool sched_stats_active;
+ 
+-#if defined(ARM64_BOARD_CONFIG_HEROLTE)
++#if defined(ARM64_BOARD_CONFIG_HEROLTE) || defined(ARM64_BOARD_CONFIG_LAMU)
+ /*
+  * From syncmodz/ios-s9 (Galaxy S9). Galaxy S7 (Exynos 8890): XNU sees the
+  * eight cores as one homogeneous cluster, but cpus 4-7 are Mongoose M1 at
+@@ -153,7 +153,11 @@ bool sched_stats_active;
+  * an idle slow core first, keeping the fast ones free.
+  */
+ /* Not static: sched_rt.c picks realtime CPUs with it too. */
++#if defined(ARM64_BOARD_CONFIG_LAMU)
++cpumap_t sweet_fast_map = 0xc0;         /* cpus 6 and 7 are the Cortex-A75s, 0-5 the A55s */
++#else
+ cpumap_t sweet_fast_map = 0xf0;
++#endif
+ 
+ static inline bool
+ sweet_wants_fast(thread_t thread)
+@@ -170,7 +174,7 @@ sweet_pick_idle(cpumap_t idle_map, thread_t thread)
+ 	cpumap_t first = sweet_wants_fast(thread) ? fast : slow;
+ 	return lsb_first(first ? first : idle_map);
+ }
+-#endif /* ARM64_BOARD_CONFIG_HEROLTE */
++#endif /* ARM64_BOARD_CONFIG_HEROLTE || ARM64_BOARD_CONFIG_LAMU */
+ 
+ TUNABLE(bool, cpulimit_affects_quantum, "cpulimit_affects_quantum", true);
+ 
+@@ -566,7 +570,7 @@ sched_init(void)
+ 	if (PE_parse_boot_argn("direct_handoff", &direct_handoff, sizeof(direct_handoff))) {
+ 		allow_direct_handoff = direct_handoff;
+ 	}
+-#if defined(ARM64_BOARD_CONFIG_HEROLTE)
++#if defined(ARM64_BOARD_CONFIG_HEROLTE) || defined(ARM64_BOARD_CONFIG_LAMU)
+ 	PE_parse_boot_argn("sweetfast", &sweet_fast_map, sizeof(sweet_fast_map));
+ 	kprintf("Scheduler: SWEET fast cores 0x%llx\n", (unsigned long long)sweet_fast_map);
+ #endif
+@@ -5184,7 +5188,7 @@ choose_processor(
+ 				 * idle processor. The platform layer had an opportunity to provide
+ 				 * the "least cost idle" processor above.
+ 				 */
+-#if defined(ARM64_BOARD_CONFIG_HEROLTE)
++#if defined(ARM64_BOARD_CONFIG_HEROLTE) || defined(ARM64_BOARD_CONFIG_LAMU)
+ 				/* ...unless it is of the wrong speed class and the right one has an idle CPU. */
+ 				if (sweet_fast_map != 0) {
+ 					/* No SMT here: every CPU is primary (primary_map is CONFIG_SCHED_SMT only). */
+@@ -5310,7 +5314,7 @@ choose_processor(
+ 		 * Fall back to any remaining idle cores if none of the preferred ones and non-avoided ones are available.
+ 		 */
+ #if defined(ARM64_BOARD_CONFIG_A5XELTE) || defined(ARM64_BOARD_CONFIG_SWEET)
+-#if defined(ARM64_BOARD_CONFIG_HEROLTE)
++#if defined(ARM64_BOARD_CONFIG_HEROLTE) || defined(ARM64_BOARD_CONFIG_LAMU)
+ 		cpuid = sweet_fast_map != 0 ? sweet_pick_idle(idle_map, thread) : lsb_first(idle_map);
+ 		if (cpuid >= 0 && sweet_fast_map != 0 && sweet_wants_fast(thread) &&
+ 		    !bit_test(sweet_fast_map, cpuid)) {
+diff --git a/osfmk/kern/sched_rt.c b/osfmk/kern/sched_rt.c
+index 9eeb97a..68191ba 100644
+--- a/osfmk/kern/sched_rt.c
++++ b/osfmk/kern/sched_rt.c
+@@ -44,7 +44,7 @@
+ 
+ #include <machine/machine_routines.h>
+ 
+-#if defined(ARM64_BOARD_CONFIG_HEROLTE)
++#if defined(ARM64_BOARD_CONFIG_HEROLTE) || defined(ARM64_BOARD_CONFIG_LAMU)
+ /* Fast cores (boot-arg sweetfast), defined in sched_prim.c. */
+ extern cpumap_t sweet_fast_map;
+ #endif
+@@ -977,10 +977,11 @@ try_again:
+ 	if (avoid_cpu0) {
+ 		primary_map = bit_ror64(primary_map, 1);
+ 	}
+-#if defined(ARM64_BOARD_CONFIG_HEROLTE)
++#if defined(ARM64_BOARD_CONFIG_HEROLTE) || defined(ARM64_BOARD_CONFIG_LAMU)
+ 	/* Realtime threads (touch, audio, CoreAnimation) on a fast core when one is free. */
+-	if ((primary_map & sweet_fast_map) != 0) {
+-		primary_map &= sweet_fast_map;
++	cpumap_t fast_primary_map = primary_map & (avoid_cpu0 ? bit_ror64(sweet_fast_map, 1) : sweet_fast_map);
++	if (fast_primary_map != 0) {
++		primary_map = fast_primary_map;
+ 	}
+ #endif
+ 
+@@ -1097,7 +1098,7 @@ pset_choose_processor_for_realtime_thread(processor_set_t pset, processor_t skip
+ 	}
+ 
+ #if defined(ARM64_BOARD_CONFIG_A5XELTE) || defined(ARM64_BOARD_CONFIG_SWEET)
+-#if defined(ARM64_BOARD_CONFIG_HEROLTE)
++#if defined(ARM64_BOARD_CONFIG_HEROLTE) || defined(ARM64_BOARD_CONFIG_LAMU)
+ 	/* Realtime threads (touch, audio, CoreAnimation) on a fast core when one is free. */
+ 	cpumap_t fast_map = cpu_map & sweet_fast_map;
+ 	int rotid = lsb_first(fast_map != 0 ? fast_map : cpu_map);
 diff --git a/osfmk/kern/task.c b/osfmk/kern/task.c
 index 83c627b..e71a887 100644
 --- a/osfmk/kern/task.c

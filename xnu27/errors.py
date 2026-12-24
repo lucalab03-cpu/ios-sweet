@@ -5,6 +5,7 @@ import sys
 
 text = open(sys.argv[1], errors="replace").read()
 text = re.sub(r"\x1b\[[0-9;]*m", "", text)
+text = text.split("== AGAIN, ONE FILE AT A TIME")[-1]
 lines = text.splitlines()
 seen = set()
 count = 0
@@ -14,7 +15,7 @@ print("== what the compiler and the linker say")
 i = 0
 while i < len(lines):
     line = lines[i]
-    if re.search(r"(fatal )?error:|^Undefined symbols|^duplicate symbol|^ld: |No rule to make|: No such file or directory", line):
+    if re.search(r": (fatal )?error: |^Undefined symbols|^duplicate symbol|^ld: (?!warning)|No rule to make|: No such file or directory", line):
         key = re.sub(r"^.*/(?=(bsd|osfmk|iokit|libkern|pexpert|security|san|libsa|EXTERNAL_HEADERS|EXPORT_HDRS)/)", "", line)
         if key not in seen:
             seen.add(key)

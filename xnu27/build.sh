@@ -68,4 +68,8 @@ OBJ=$DXB/build/xnu-ios.obj/DEVELOPMENT_ARM64_LAMU
 rm -f "$OBJ/mach.development.lamu"
 cd "$DXB"
 bash build.sh || echo "build.sh ended with $?"
+if [ ! -f "$OBJ/mach.development.lamu" ]; then
+	echo "== AGAIN, ONE FILE AT A TIME"        # only what failed is compiled again; several at once write into each other's lines
+	XNU_JOBS=1 bash build.sh || echo "build.sh ended with $?"
+fi
 ls -la "$OBJ"/mach.development.lamu
