@@ -5833,6 +5833,11 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
 - 01:30: noted for later, from Luca's photos: (1) Settings -> Display Zoom: both previews black with a coloured edge of one pixel; (2) the
   search field over the keyboard has dark square corners behind its round ones; (3) with the side button the screen does not go dark: it
   keeps the last picture until it is woken, then the lock screen comes as it should (known since the display works; "segnamolo e continuiamo").
+- 01:08: **round 88 = payload-metal47-750sb + drop-air68**, nothing of it booted yet. drop-air68: drop-metal run 51469862792 (zip a2031c76), code
+  8d7f251, air-linux 51469430025 (3424a619, byte for byte the library built here), sbar 51469430024 (sweetexc 41b48da7, the same),
+  metal2 51067833106. metal47: kernel 7a7de3b4 (0215-0222, linked in the container), payload dd459f75, metal46's boot-args with
+  `sweetnull=AegirPoster,Preferences` and without assetsd's OS_ACTIVITY_DT_MODE. Read: "SWEET Sandbox:" and "sweetexc:" in the log area,
+  "|Preferences|", "air67" lines in sweetair.log (refused: how many, why). Judge on the second boot. Back: metal46 + drop-air67.
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
 - 11:15: **CPU time of a frame** (round 80, 1980 samples of the two threads that make it): QuartzCore half; ours 44 %, of which
