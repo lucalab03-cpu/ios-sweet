@@ -8,7 +8,7 @@
  *   iosfile fill FILE IMAGE        IMAGE (or - for stdin) into the file, straight on the card, read back; then the last block
  *   iosfile fill FILE PART...      the same from the parts that tools/ios27/pack.py makes: compressed, only the volume's blocks in use
  *   iosfile check FILE             is the file still where it was when it was filled?
- *   iosfile put FILE PAYLOAD       check, then the list of runs into the payload's device tree, where the kernel looks for it
+ *   iosfile put FILE PAYLOAD       check, then the list of runs into the payload's device tree, where the kernel looks for it, and the time
  *                                  (/sweet-ufs "map", bsd/dev/sweet_ufs.c; tools/payload-map.py makes the room). Before every start.
  *   iosfile get FILE TAR [PATH...] after a start: the kernel's log and iOS's own logs (or these files and folders) out of the volume, into a tar
  *   iosfile drop FILE PACKAGE      new files for iOS (tools/ios27/drop/mkdrop.py), which it takes at its next start
@@ -431,23 +431,30 @@ static uint64_t parts(int count, char **names, int card) {
 static uint64_t whole_image(const char *image, int card) {
 	int in = strcmp(image, "-") ? open(image, O_RDONLY) : 0;
 	if (in < 0) die("%s: %s", image, strerror(errno));
-	uint64_t block = 0;
+	uint64_t block = 0, written = 0;
 	time_t t = time(NULL);
 	for (;;) {
 		size_t have = 0;
+		off_t data = lseek(in, block * BLOCK, SEEK_DATA); /* the holes of tools/ios27/fromapple's file are blocks that the volume does not use */
+		if (data < 0 && errno == ENXIO) return written;
+		if (data > 0) {
+			block = (uint64_t)data / PIECE * (PIECE / BLOCK);
+			if (lseek(in, block * BLOCK, SEEK_SET) < 0) die("%s: %s", image, strerror(errno));
+		}
 		while (have < PIECE) {
 			ssize_t n = read(in, piece + have, PIECE - have);
 			if (n < 0) die("reading the image: %s", strerror(errno));
 			if (n == 0) break;
 			have += n;
 		}
-		if (!have) return block;
+		if (!have) return written;
 		uint32_t blocks = (have + BLOCK - 1) / BLOCK;
 		memset(piece + have, 0, blocks * (size_t)BLOCK - have);
 		if (block + blocks + LOG_ROOM > map.nblocks) die("the image is larger than the file");
 		write_card(card, block, blocks);
 		block += blocks;
-		if (block % 262144 < blocks) printf("%llu GiB, %ld s\n", (unsigned long long)block >> 18, (long)(time(NULL) - t));
+		written += blocks;
+		if (written % 262144 < blocks) printf("%llu GiB, %ld s\n", (unsigned long long)written >> 18, (long)(time(NULL) - t));
 	}
 }
 
@@ -506,6 +513,14 @@ static void put(const char *path) {
 	memset(tree + found, 0, room);
 	memcpy(tree + found, &map, map_size);
 	whole(pwrite(fd, tree + found, room, at + found), room, path);
+
+	/* iOS cannot read the phone's clock yet: "sweetepoch=0000000000" in the boot-args becomes Android's time, half a minute on */
+	char args[608 + 1] = "", now[16], *epoch;
+	whole(pread(fd, args, 608, 0x48), 608, path);
+	if ((epoch = strstr(args, " sweetepoch=")) && strspn(epoch + 12, "0123456789") == 10) {
+		snprintf(now, sizeof now, "%010lld", (long long)time(NULL) + 30);
+		whole(pwrite(fd, now, 10, 0x48 + (epoch + 12 - args)), 10, path);
+	}
 	if (fsync(fd)) die("fsync: %s", strerror(errno));
 	printf("%s: the list is in it (%zu of %u bytes)\n", path, map_size, room);
 	free(tree);

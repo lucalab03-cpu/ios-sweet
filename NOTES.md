@@ -6044,6 +6044,19 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
     of a run, 759 files equal. drop: not tried yet.
   - Kernel with the picture scaled to the panel (828x1844 to 720x1604, bilinear) and the finger for QEMU: compiles (run 51655888547), its artifact was on a host this
     environment cannot reach; again as run 51657762669.
+- 24/12 21:50: **iOS 27 in QEMU: Home Screen, Settings and most apps open** (observed; kernel run 51657762669, 4 cores, the whole root: 16 GB in use of 24,000 MiB; drawn
+  by the CPU at 828x1844, scaled to 720x1604; the finger from finger.py). Not on the phone yet.
+  - Opened: Settings (General, Battery), Phone, Messages, Mail, Safari (start page), Photos, Calendar, Notes, Clock, Music, Health, Wallet, App Store (loading), pages of the
+    Home Screen. No program of iOS's own ended in 25 minutes but chronod (once, at the start) and the voices' extensions ("extension check-in timeout": too slow in QEMU).
+  - **The slow start is work, not a wait**: guestps.py --cpu says all four cores are busy for ten minutes. lsd registers every app (LaunchServices' database), containermanagerd
+    makes their containers, iconservicesagent draws the icons: once. **Second start: the Lock Screen after 2 minutes** (killed without a shutdown: the journal is played back).
+    The icons are drawn again at the second start (not looked into; the clock went from 1970 to 2026 in between).
+  - The dock, the widgets and the search button are solid white and the icons have no names: the CPU's renderer has no glass (scion-kernel saw the same on the Pixel). For the GPU.
+  - sweet-drop works: three files put in place by the boot task, from a package that `drop` wrote into the volume. launchd panics unless a boot task's signature has the
+    identity com.apple. and its name (fixed in tune.sh).
+  - sweetepoch=SECONDS gives the clock ("Gio 24 dic 21:39"); `iosfile put` writes Android's time into the payload.
+  - The kernel with an empty list of runs stops where it should: "IOFindBSDRoot: SWEET UFS root ufsroot0 unavailable: 22". A payload like that is a first try for the phone that
+    writes nothing: it says whether the cores, the panel and the card work with this kernel.
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
 - 11:15: **CPU time of a frame** (round 80, 1980 samples of the two threads that make it): QuartzCore half; ours 44 %, of which

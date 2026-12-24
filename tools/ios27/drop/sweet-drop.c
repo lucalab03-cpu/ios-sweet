@@ -8,11 +8,13 @@
  * /private/var/sweet/dropbox.bin was made with the volume, empty. `iosfile drop` (tools/iosfile) writes a package into its blocks from
  * Android. A package newer than the one applied last is checked whole, then installed. Its format is iOS 16's (tools/sweetboot):
  * 64 bytes { "SWDROP01", u64 generation, u64 length, u8 sha256[32], 8 bytes zero }, then { u32 path length, u32 mode, u64 size, path, data }
- * for each file; here the mode may carry two more bits: DELETE (the path goes, if it is a file) and RUN (a program to run once, after all).
+ * for each file; here the mode may carry two more bits: DELETE (the path goes; of a directory all the files go, the directories stay, with
+ * their owners) and RUN (a program to run once, after all).
  */
 #include <CommonCrypto/CommonDigest.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <fts.h>
 #include <spawn.h>
 #include <stdarg.h>
 #include <stdbool.h>
@@ -88,6 +90,23 @@ static bool install(int box, uint64_t at, uint64_t size, const char *path, uint3
 	return false;
 }
 
+static bool drop(char *path) {
+	struct stat st;
+	if (lstat(path, &st) != 0) return errno == ENOENT;
+	if (!S_ISDIR(st.st_mode)) return unlink(path) == 0;
+	char *roots[] = {path, NULL};
+	FTS *walk = fts_open(roots, FTS_PHYSICAL | FTS_NOCHDIR | FTS_XDEV, NULL);
+	int gone = 0, stay = 0;
+	for (FTSENT *e; walk && (e = fts_read(walk)) != NULL;) {
+		if (e->fts_info == FTS_D || e->fts_info == FTS_DP) continue;
+		if (unlink(e->fts_path) == 0) gone++;
+		else stay++;
+	}
+	if (walk) fts_close(walk);
+	say("%s: %d files gone, %d stay", path, gone, stay);
+	return walk && stay == 0;
+}
+
 int main(void) {
 	uint8_t head[64], sum[32];
 	uint64_t generation, length, applied = 0, at = 64;
@@ -136,7 +155,7 @@ int main(void) {
 		at += entry[0];
 		bool good = path[0] == '/' && !strstr(path, "/../");
 		if (good && (entry[1] & DELETE)) {
-			good = unlink(path) == 0 || errno == ENOENT;
+			good = drop(path);
 		} else if (good) {
 			parents(path);
 			good = install(box, at, size, path, entry[1]);
