@@ -1276,10 +1276,10 @@ index 0000000..6bb5c49
 +#endif /* ARM64_BOARD_CONFIG_SWEET */
 diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
 new file mode 100644
-index 0000000..b3c7efd
+index 0000000..172e7c1
 --- /dev/null
 +++ b/bsd/dev/sweet_mali.c
-@@ -0,0 +1,4563 @@
+@@ -0,0 +1,4573 @@
 +/*
 + * Moto G05 (MT6768 "lamu") Mali-G52 MC2 bring-up from XNU, steps 1 to 6.
 + *
@@ -1305,7 +1305,9 @@ index 0000000..b3c7efd
 + * panfrost sends) and uses the functions at the end of this file: GPU addresses, buffers entered into the
 + * GPU's page tables, and job chains run to their end.
 + *
-+ * Boot-args: sweetmali=0 (default, off) | 1 (steps 1-4) | 2 (all six steps) | 3 (and the service),
++ * Boot-args: sweetmali=0 (default, off) | 1 (steps 1-4) | 2 (all six steps) | 3 (and the service) |
++ *            4 (no GPU is touched: only the accelerator that names the Metal plug-in, whose driver then makes a GPU up:
++ *            iOS 27 in QEMU, ios-sweet tools/ios27/metal/drm),
 + *            sweetmalidelay=<s> (default 30). sysctl kern.sweetmali (read-only) says how far it got.
 + */
 +#if defined(ARM64_BOARD_CONFIG_SWEET)
@@ -4897,6 +4899,14 @@ index 0000000..b3c7efd
 +	(void)result;
 +	(void)PE_parse_boot_argn("sweetmali", &mode, sizeof(mode));
 +	(void)PE_parse_boot_argn("sweetmalidelay", &delay_s, sizeof(delay_s));
++	if (mode == 4) {
++		extern void SweetAccelStart(void);
++
++		printf("SWEET MALI: mode 4: no GPU; the Metal plug-in's driver makes one up\n");
++		SweetAccelStart();
++		(void)thread_terminate(current_thread());
++		thread_block(THREAD_CONTINUE_NULL);
++	}
 +	printf("SWEET MALI: mode %d, starting in %u s\n", mode, delay_s);
 +	mali_wait(delay_s * 1000u);
 +	mali_up(mode);

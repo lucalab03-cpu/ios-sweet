@@ -8,7 +8,7 @@
  * - Buffers are mapped write-combined, as PanVK's are (the G52 of the MT6768 does not look into the processors' caches).
  * - A mapping lives until GEM_CLOSE. Handles are the kernel's, 1 to 4096: the table is indexed by them.
  *
- * No GPU (the boot in QEMU): with /var/sweet/mali-nothing, or SWEET_MALI_NOTHING=1, no kernel is asked. A Mali-G52 made
+ * No GPU (the boot in QEMU): with boot-arg sweetmali=4 (the kernel then only names the plug-in), or SWEET_MALI_NOTHING=1, no kernel is asked. A Mali-G52 made
  * up here takes buffers and chains and draws nothing, each chain done as soon as it is sent. For the way there (loading,
  * memory, the shaders' compilation, what the driver refuses), not for pictures.
  */
@@ -19,7 +19,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
-#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -29,6 +28,7 @@
 #ifdef __APPLE__
 #include <mach/mach.h>
 #include <sys/ioccom.h>
+#include <sys/sysctl.h>
 
 typedef mach_port_t io_object_t, io_service_t, io_connect_t;
 extern const mach_port_t kIOMasterPortDefault;
@@ -313,12 +313,25 @@ static void kernel_unmap(uint32_t handle) { (void)handle; }
 static pthread_once_t opened = PTHREAD_ONCE_INIT;
 static int open_error;
 
+static int
+boot_arg_nothing(void)
+{
+#ifdef __APPLE__
+	char args[1024] = "";
+	size_t length = sizeof(args) - 1;
+
+	return sysctlbyname("kern.bootargs", args, &length, NULL, 0) == 0 && strstr(args, "sweetmali=4") != NULL;
+#else
+	return 0;
+#endif
+}
+
 static void
 open_once(void)
 {
 	const char *env = getenv("SWEET_MALI_NOTHING");
 
-	nothing = env != NULL ? env[0] == '1' : access("/var/sweet/mali-nothing", F_OK) == 0;
+	nothing = env != NULL ? env[0] == '1' : boot_arg_nothing();
 	if (nothing) {
 		fprintf(stderr, "sweet-mmdrm: a made-up Mali-G52: nothing will be drawn\n");
 		return;
