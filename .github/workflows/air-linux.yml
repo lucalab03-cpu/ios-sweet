@@ -130,6 +130,13 @@ jobs:
           llvm-nm-18 -gU metal/out/usr/local/lib/libsweet-air-metal.dylib | awk '{ print $NF }' | sort -u > metal.now
           gone=$(comm -23 metal.base metal.now)
           [ -z "$gone" ] || { echo "::error::no longer in the Metal side:" $gone; exit 1; }
+          # another Xcode may ask iOS for calls the one before did not: they are written down, and beyond these known ones it stops
+          llvm-nm-18 -u out/usr/local/lib/libsweet-air-metal.dylib | awk '{ print $NF }' | sort -u > asks.base
+          llvm-nm-18 -u metal/out/usr/local/lib/libsweet-air-metal.dylib | awk '{ print $NF }' | sort -u > asks.now
+          new=$(comm -13 asks.base asks.now)
+          echo "asked of iOS now and not before:" $new
+          odd=$(echo "$new" | grep -vxE '_(funopen|semaphore_(create|signal|wait)|pthread_(attr_(init|destroy|setdetachstate|set_qos_class_np)|once|setname_np|create)|atexit|calloc|free|malloc|mach_task_self_|usleep|setvbuf|stat|open|getprogname|strncmp|sysctlbyname|)' || true)
+          [ -z "$odd" ] || { echo "::error::the Metal side asks for more than before:" $odd; exit 1; }
           cp metal/out/usr/local/lib/libsweet-air-metal.dylib out/usr/local/lib/
           cp metal/symbols/libsweet-air-metal.unstripped.dylib symbols/
           chmod 755 out/usr/local/lib/*.dylib
