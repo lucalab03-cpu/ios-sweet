@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: runner label (macos-15-intel when the arm64 Macs are queued)
+        description: runner label (macos-15-intel and macos-26-intel answer when the arm64 Macs do not)
         required: false
-        default: macos-15
+        default: macos-15-intel
   push:
     paths:
       - 'tools/metal2/**'
@@ -17,7 +17,8 @@ on:
       - '.github/workflows/metal2.yml'
 jobs:
   build:
-    runs-on: ${{ inputs.runner || 'macos-15' }}
+    # the arm64 Macs left two runs in the queue until GitHub dropped them (2026-12-24); the Intel image with Xcode 16 answers
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 120
     env:
       M2V_REPO: https://github.com/steelbrain/metal2vulkan
@@ -56,7 +57,10 @@ jobs:
       - name: Bridge for iOS
         run: |
           set -e
-          sudo xcode-select -s /Applications/Xcode_16.app
+          # the macOS 26 images have no Xcode 16 (2026-12-24, run 51577743117); from Xcode 26 on the Metal compiler is a component of its own
+          XC=$(ls -d /Applications/Xcode_16.app /Applications/Xcode_16*.app /Applications/Xcode_26*.app /Applications/Xcode.app 2>/dev/null | head -1)
+          sudo xcode-select -s "$XC"; xcodebuild -version
+          xcrun -sdk iphoneos metal --version || { sudo xcodebuild -downloadComponent MetalToolchain; xcrun -sdk iphoneos metal --version; }
           OUT=$PWD/m2v-bridge
           mkdir -p "$OUT"
           "$LLVM_AS" -o "$OUT/runtime_examples.air" m2v/crates/metal2vulkan-validation/fixtures/public/examples/runtime_examples.ll
