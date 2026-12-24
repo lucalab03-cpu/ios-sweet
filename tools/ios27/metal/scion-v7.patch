@@ -1,0 +1,321 @@
+diff --git a/mali-metal/Makefile b/mali-metal/Makefile
+index 326c352..832eafb 100644
+--- a/mali-metal/Makefile
++++ b/mali-metal/Makefile
+@@ -22,7 +22,7 @@ MESA_LIBS   = $(shell cat $(MESA_OUT)/mali-metal.libs 2>/dev/null)
+ MESA_BIFROST = $(foreach i,$(filter -I%/src/panfrost/compiler,$(shell cat $(MESA_OUT)/mali-metal.cflags 2>/dev/null)),$(i)/bifrost $(i)/bifrost/valhall)
+ # Mesa's headers are not -Wextra clean; our files are held to -Wall -Werror with what Mesa's own build turns off.
+ CFLAGS    ?= -O1 -g
+-override CFLAGS += -std=c11 -Wall -Werror -Wno-unused-function -DPAN_ARCH=6 -Iinclude -Isrc -I$(SHARED)/include -I$(SHARED)/src
++override CFLAGS += -std=c11 -Wall -Werror -Wno-unused-function -DPAN_ARCH=7 -Iinclude -Isrc -I$(SHARED)/include -I$(SHARED)/src
+ SAN       ?= address,undefined
+ ifneq ($(SAN),)
+ override CFLAGS += -fsanitize=$(SAN) -fno-omit-frame-pointer -fno-sanitize-recover=all
+diff --git a/mali-metal/include/mali_metal.h b/mali-metal/include/mali_metal.h
+index 8871b68..a6e317a 100644
+--- a/mali-metal/include/mali_metal.h
++++ b/mali-metal/include/mali_metal.h
+@@ -36,7 +36,7 @@ extern "C" {
+ /* GPU_ID as Mesa 26.2.6 takes it (product id << 16 | revision): Mali-G72, the Exynos 9810's, as the phone's kernel
+  * answers GPU_PROD_ID 0x6221 and GPU_REVISION 0x0010 (r0p1: VERSION_MAJOR 15:12, VERSION_MINOR 11:4, STATUS 3:0).
+  * Mesa looks models up by product id; the revision only gates anisotropic filtering (from r0p3), which is refused. */
+-#define MM_G72_GPU_ID 0x62210010ull
++#define MM_G72_GPU_ID 0x74021000ull
+ /* TILER_FEATURES of the G72: bin size log2 9, max levels 8 (what panfrost reads from the register). */
+ #define MM_G72_TILER_FEATURES 0x809u
+ 
+diff --git a/mali-metal/include/mm_driver.h b/mali-metal/include/mm_driver.h
+index eacf615..f3def40 100644
+--- a/mali-metal/include/mm_driver.h
++++ b/mali-metal/include/mm_driver.h
+@@ -20,7 +20,7 @@
+ #define MM_IMAGES_IN_ROWS 1 /* every image is rows of texels: Mesa's linear layout (an AFBC one the CPU never reads) */
+ #define MM_MAX_TEXTURE_SIDE 16384
+ #define MM_THREADS_PER_GROUP 256 /* compute: Bifrost runs 256 threads a workgroup at any register count */
+-#define MM_EXECUTION_WIDTH 4 /* a Bifrost v6 warp (pan_subgroup_size(6)) */
++#define MM_EXECUTION_WIDTH 8 /* a Bifrost v7 warp (pan_subgroup_size(7)); 4 on v6 */
+ #define MM_THREADGROUP_MEMORY 32768 /* Bifrost's shared memory, as PanVK's maxComputeSharedMemorySize */
+ 
+ /* setTriangleFillMode: lines; without it, why not */
+diff --git a/mali-metal/src/encoder.c b/mali-metal/src/encoder.c
+index 5b494b7..a9229ca 100644
+--- a/mali-metal/src/encoder.c
++++ b/mali-metal/src/encoder.c
+@@ -354,7 +354,7 @@ mm_device_new(struct mm_gpu *gpu)
+    dev->gpu = gpu;
+    mm_switches_read();
+    dev->model = pan_get_model(gpu->gpu_id, 0);
+-   if (!dev->model || pan_arch(gpu->gpu_id) != 6) {
++   if (!dev->model || pan_arch(gpu->gpu_id) != PAN_ARCH) {
+       mm_set_error("mali-metal: GPU 0x%llx is not a Bifrost v6 GPU Mesa knows", (unsigned long long)gpu->gpu_id);
+       free(dev);
+       return NULL;
+@@ -746,7 +746,14 @@ mm_image_emit(struct mm_image *img)
+    if (!payload.cpu)
+       return false;
+    memset(payload.cpu, 0, size);
+-   GENX(pan_sampled_texture_emit)(&img->view, &img->texture, &payload);
++   struct pan_image_view view = img->view;
++#if PAN_ARCH == 7
++   /* v7 has fewer component orders for AFBC: a BGR format is read as RGB with its channels put back (PanVK, Gallium) */
++   if (drm_is_afbc(img->image.props.modifier) && !util_format_is_depth_or_stencil(view.format) &&
++       !pan_format_is_yuv(view.format) && pan_afbc_supports_format(PAN_ARCH, view.format))
++      GENX(pan_texture_afbc_reswizzle)(&view);
++#endif
++   GENX(pan_sampled_texture_emit)(&view, &img->texture, &payload);
+    mm_write_barrier(); /* P8: the descriptors out to the GPU before another thread's pass reads them */
+    img->payload = payload.gpu;
+    img->payload_cpu = payload.cpu;
+@@ -1333,14 +1340,19 @@ mm_varying_index(unsigned present, enum pan_special_varying v)
+ static mali_pixel_format
+ mm_special_format(enum pan_special_varying v)
+ {
+-   /* Gallium's pan_varying_formats[] with the v6 default swizzle (pan_special_format). */
++   /* Gallium's pan_varying_formats[]; v6 with a swizzle, v7 with a component order (PanVK's get_varying_format). */
++#if PAN_ARCH <= 6
++   const unsigned four = pan_get_default_swizzle(4), one = pan_get_default_swizzle(1);
++#else
++   const unsigned four = MALI_RGB_COMPONENT_ORDER_RGBA, one = MALI_RGB_COMPONENT_ORDER_R000;
++#endif
+    switch (v) {
+    case PAN_VARY_POSITION:
+-      return (MALI_SNAP_4 << 12) | pan_get_default_swizzle(4);
++      return (MALI_SNAP_4 << 12) | four;
+    case PAN_VARY_FRAGCOORD:
+-      return (MALI_RGBA32F << 12) | pan_get_default_swizzle(4);
++      return (MALI_RGBA32F << 12) | four;
+    case PAN_VARY_PSIZ:
+-      return (MALI_R16F << 12) | pan_get_default_swizzle(1);
++      return (MALI_R16F << 12) | one;
+    default:
+       UNREACHABLE("special varying");
+    }
+@@ -1364,7 +1376,11 @@ mm_emit_varying(struct mali_attribute_packed *out, gl_varying_slot loc, enum pip
+          cfg.offset = 0;
+       } else if (format == PIPE_FORMAT_NONE) {
+          cfg.buffer_index = 0;
++#if PAN_ARCH <= 6
+          cfg.format = MALI_CONSTANT << 12;
++#else
++         cfg.format = (MALI_CONSTANT << 12) | MALI_RGB_COMPONENT_ORDER_0000;
++#endif
+          cfg.offset = 0;
+       } else {
+          cfg.buffer_index = mm_varying_index(present, PAN_VARY_GENERAL);
+@@ -1668,7 +1684,7 @@ mm_fs_rsd(const struct mm_pipeline *p, const struct mm_draw_zs *zs, bool has_z,
+       cfg.properties.zs_update_operation = earlyzs.update;
+       cfg.properties.allow_forward_pixel_to_kill = fpk;
+       /* early ZS check for FPK is the driver's on v6 (panvk_draw_prepare_fs_rsd) */
+-      cfg.properties.allow_forward_pixel_to_be_killed = !fs->writes_global && earlyzs.kill != MALI_PIXEL_KILL_FORCE_LATE;
++      cfg.properties.allow_forward_pixel_to_be_killed = !fs->writes_global && (PAN_ARCH > 6 || earlyzs.kill != MALI_PIXEL_KILL_FORCE_LATE); /* v7: the hardware looks at early ZS */
+       cfg.multisample_misc.sample_mask = 0xFFFF;
+       /* MM_MSAA: coverage a sample (Gallium's and PanVK's multisample_enable); the function runs once a pixel */
+       cfg.multisample_misc.multisample_enable = p->sample_count > 1;
+@@ -1774,6 +1790,13 @@ mm_pack_fs_state(struct mm_pipeline *p)
+          cfg.internal.fixed_function.alpha_zero_nop = !b->opaque && b->alpha_zero_nop;
+          cfg.internal.fixed_function.alpha_one_store = !b->opaque && b->alpha_one_store;
+          cfg.internal.fixed_function.conversion.memory_format = GENX(pan_dithered_format_from_pipe_format)(format, false);
++#if PAN_ARCH >= 7
++         /* the blend unit does not take RGB1 for an order (PanVK, Gallium) */
++         if (cfg.internal.mode == MALI_BLEND_MODE_FIXED_FUNCTION &&
++             (cfg.internal.fixed_function.conversion.memory_format & 0xff) == MALI_RGB_COMPONENT_ORDER_RGB1)
++            cfg.internal.fixed_function.conversion.memory_format =
++               (cfg.internal.fixed_function.conversion.memory_format & ~0xffu) | MALI_RGB_COMPONENT_ORDER_RGBA;
++#endif
+          cfg.internal.fixed_function.rt = rt;
+          cfg.internal.fixed_function.conversion.register_format =
+             writes ? pan_blend_type_from_nir(fs->bifrost.blend[rt].type) : MALI_REGISTER_FILE_FORMAT_F32;
+diff --git a/mali-metal/src/frame.c b/mali-metal/src/frame.c
+index e71c5d9..2e3213b 100644
+--- a/mali-metal/src/frame.c
++++ b/mali-metal/src/frame.c
+@@ -243,7 +243,8 @@ mm_frame_emit(struct mm_pass *pass, const struct pan_fb_shader_key *keyp, bool z
+          cfg.properties.pixel_kill_operation = MALI_PIXEL_KILL_FORCE_EARLY;
+       }
+       cfg.properties.allow_forward_pixel_to_kill = !zs;
+-      cfg.properties.allow_forward_pixel_to_be_killed = !zs;
++      if (PAN_ARCH == 6)
++         cfg.properties.allow_forward_pixel_to_be_killed = !zs;
+    }
+    struct mali_blend_packed *bds = (void *)((char *)rsd.cpu + pan_size(RENDERER_STATE));
+    for (unsigned i = 0; i < rt_count; i++) {
+@@ -335,6 +336,10 @@ mm_frame_emit(struct mm_pass *pass, const struct pan_fb_shader_key *keyp, bool z
+    out->dcd_pointer = dcds.gpu;
+    /* v6 has no EARLY_ZS_ALWAYS (7.2 on): the Z/S load runs as the colour one, on the tiles a draw touches */
+    out->modes[idx_dcd] = always ? MALI_PRE_POST_FRAME_SHADER_MODE_ALWAYS : MALI_PRE_POST_FRAME_SHADER_MODE_INTERSECT;
++#if PAN_ARCH == 7
++   if (zs && PAN_ARCH_MINOR(pass->dev->gpu->gpu_id) >= 2) /* as PanVK: loaded some tiles ahead of the draws */
++      out->modes[idx_dcd] = MALI_PRE_POST_FRAME_SHADER_MODE_EARLY_ZS_ALWAYS;
++#endif
+    if (zs)
+       pass->zs_frame_shader_code = fs->code;
+    else
+diff --git a/mali-metal/src/mm_private.h b/mali-metal/src/mm_private.h
+index 23d3bb4..eddb0c7 100644
+--- a/mali-metal/src/mm_private.h
++++ b/mali-metal/src/mm_private.h
+@@ -22,7 +22,7 @@
+ #include "lib/pan_fb.h"
+ #include "lib/pan_blend.h"
+ 
+-#if PAN_ARCH != 6
++#if PAN_ARCH != 6 && PAN_ARCH != 7
+ #error "mali-metal is built for Bifrost v6 (Mali-G72) only"
+ #endif
+ 
+diff --git a/mali-metal/tables/src/mmt_format.c b/mali-metal/tables/src/mmt_format.c
+index f81db7e..aac6b90 100644
+--- a/mali-metal/tables/src/mmt_format.c
++++ b/mali-metal/tables/src/mmt_format.c
+@@ -1,7 +1,7 @@
+ /* SPDX-License-Identifier: MIT */
+ /*
+  * Table 1: MTLPixelFormat -> Mali-G72 (Bifrost v6) pixel format, derived from Mesa 26.2.6
+- * Panfrost's pan_pipe_format_v6 and pan_blendable_formats_v6 tables (src/panfrost/lib/pan_format.c).
++ * Panfrost's GENX(pan_pipe_format) and GENX(pan_blendable_formats) tables (src/panfrost/lib/pan_format.c).
+  */
+ #include "mmt_internal.h"
+ 
+@@ -46,7 +46,7 @@ static const struct mmt_format_entry mmt_formats[] = {
+    { MMT_MTL_PIXEL_FORMAT_RG8_SINT, PIPE_FORMAT_R8G8_SINT },
+ 
+    /* Packed 16-bit: Metal B5G6R5 = VK R5G6B5 = Gallium B5G6R5; Metal ABGR4 = Gallium A4B4G4R4;
+-    * Metal BGR5A1 = Gallium B5G5R5A1; Metal A1BGR5 = Gallium A1B5G5R5 (not in pan_pipe_format_v6). */
++    * Metal BGR5A1 = Gallium B5G5R5A1; Metal A1BGR5 = Gallium A1B5G5R5 (not in GENX(pan_pipe_format)). */
+    { MMT_MTL_PIXEL_FORMAT_B5G6R5_UNORM, PIPE_FORMAT_B5G6R5_UNORM },
+    { MMT_MTL_PIXEL_FORMAT_A1BGR5_UNORM, PIPE_FORMAT_A1B5G5R5_UNORM },
+    { MMT_MTL_PIXEL_FORMAT_ABGR4_UNORM, PIPE_FORMAT_A4B4G4R4_UNORM },
+@@ -257,8 +257,8 @@ mmt_fill_from_pipe(enum pipe_format pipe, const struct mmt_format_entry *e,
+       return false;
+    }
+ 
+-   const struct pan_format *fmt = &pan_pipe_format_v6[pipe];
+-   const struct pan_blendable_format *blend = &pan_blendable_formats_v6[pipe];
++   const struct pan_format *fmt = &GENX(pan_pipe_format)[pipe];
++   const struct pan_blendable_format *blend = &GENX(pan_blendable_formats)[pipe];
+    const struct util_format_description *desc = util_format_description(pipe);
+ 
+    out->block_w = desc->block.width;
+@@ -268,7 +268,7 @@ mmt_fill_from_pipe(enum pipe_format pipe, const struct mmt_format_entry *e,
+    if (!fmt->hw) {
+       out->supported = false;
+       out->reason =
+-         "no Bifrost v6 hardware format (pan_pipe_format_v6 has none for this pipe format)";
++         "no Bifrost v6 hardware format (GENX(pan_pipe_format) has none for this pipe format)";
+       return false;
+    }
+    if (util_format_is_compressed(pipe) &&
+diff --git a/mali-metal/tables/src/mmt_internal.h b/mali-metal/tables/src/mmt_internal.h
+index 984aed2..6140df5 100644
+--- a/mali-metal/tables/src/mmt_internal.h
++++ b/mali-metal/tables/src/mmt_internal.h
+@@ -9,7 +9,7 @@
+ #include "lib/pan_format.h"
+ #include "util/format/u_format.h"
+ 
+-#if PAN_ARCH != 6
++#if PAN_ARCH != 6 && PAN_ARCH != 7
+ #error "mali-metal/tables is built for Bifrost v6 (Mali-G72) only"
+ #endif
+ 
+diff --git a/mali-metal/tables/src/mmt_pass.c b/mali-metal/tables/src/mmt_pass.c
+index 7f5eb7f..e2cf678 100644
+--- a/mali-metal/tables/src/mmt_pass.c
++++ b/mali-metal/tables/src/mmt_pass.c
+@@ -53,7 +53,7 @@ static void
+ mmt_pack_color(uint32_t *packed, const float color[4], enum pipe_format format, bool dithered)
+ {
+    enum mali_color_buffer_internal_format internal =
+-      pan_blendable_formats_v6[format].internal;
++      GENX(pan_blendable_formats)[format].internal;
+ 
+    if (util_format_is_float(format) ||
+        internal == MALI_COLOR_BUFFER_INTERNAL_FORMAT_RAW_VALUE) {
+diff --git a/mali-metal/tables/tests/mesa_cross.c b/mali-metal/tables/tests/mesa_cross.c
+index 4c96497..983bbac 100644
+--- a/mali-metal/tables/tests/mesa_cross.c
++++ b/mali-metal/tables/tests/mesa_cross.c
+@@ -26,8 +26,8 @@ check_format_against_mesa(const struct mmt_pixel_format_info *info)
+       return true;
+ 
+    enum pipe_format pipe = (enum pipe_format)info->pipe_format;
+-   const struct pan_format *pf = &pan_pipe_format_v6[pipe];
+-   const struct pan_blendable_format *bf = &pan_blendable_formats_v6[pipe];
++   const struct pan_format *pf = &GENX(pan_pipe_format)[pipe];
++   const struct pan_blendable_format *bf = &GENX(pan_blendable_formats)[pipe];
+    const struct util_format_description *desc = util_format_description(pipe);
+ 
+    if (info->tex_format_word != pf->hw)
+@@ -56,7 +56,7 @@ cross_formats(void)
+    for (unsigned i = 0; i < mmt_all_pixel_formats_count; i++) {
+       struct mmt_pixel_format_info info;
+       mmt_pixel_format(mmt_all_pixel_formats[i], &info);
+-      CHECK(check_format_against_mesa(&info), "format %u diverged from Mesa pan_pipe_format_v6",
++      CHECK(check_format_against_mesa(&info), "format %u diverged from Mesa GENX(pan_pipe_format)",
+             mmt_all_pixel_formats[i]);
+       if (info.supported && info.msaa) {
+          unsigned max_msaa = pan_get_max_msaa(6, 8192, 8, info.tib_size);
+@@ -607,7 +607,7 @@ cross_pass(void)
+       uint32_t mesa_clear[4] = { 0 };
+       union pipe_color_union pcol;
+       memcpy(pcol.f, col, sizeof(col));
+-      pan_pack_color(pan_blendable_formats_v6, mesa_clear, &pcol, pipe, false);
++      pan_pack_color(GENX(pan_blendable_formats), mesa_clear, &pcol, pipe, false);
+       CHECK(memcmp(pa.clear_value, mesa_clear, sizeof(mesa_clear)) == 0,
+             "clear_value mismatch with Mesa pan_pack_color for fmt %u", fmts[i]);
+    }
+@@ -621,7 +621,7 @@ cross_pass(void)
+    uint32_t dithered_clear[4] = { 0 };
+    union pipe_color_union pcol;
+    memcpy(pcol.f, col, sizeof(col));
+-   pan_pack_color(pan_blendable_formats_v6, dithered_clear, &pcol, PIPE_FORMAT_A4B4G4R4_UNORM, true);
++   pan_pack_color(GENX(pan_blendable_formats), dithered_clear, &pcol, PIPE_FORMAT_A4B4G4R4_UNORM, true);
+    CHECK(memcmp(pa4.clear_value, dithered_clear, sizeof(dithered_clear)) != 0,
+          "mutation: dithered clear must differ from undithered pan_fb clear");
+ }
+diff --git a/mali-metal/tests/test_drm.c b/mali-metal/tests/test_drm.c
+index 4931029..9505286 100644
+--- a/mali-metal/tests/test_drm.c
++++ b/mali-metal/tests/test_drm.c
+@@ -158,8 +158,8 @@ drmIoctl(int fd, unsigned long request, void *arg)
+       struct drm_panfrost_get_param *p = arg;
+       K.params++;
+       switch (p->param) {
+-      case DRM_PANFROST_PARAM_GPU_PROD_ID: p->value = 0x6221; return 0;
+-      case DRM_PANFROST_PARAM_GPU_REVISION: p->value = 0x0010; return 0; /* the phone's (N1, 9 December) */
++      case DRM_PANFROST_PARAM_GPU_PROD_ID: p->value = 0x7402; return 0;
++      case DRM_PANFROST_PARAM_GPU_REVISION: p->value = 0x1000; return 0;
+       case DRM_PANFROST_PARAM_TILER_FEATURES: p->value = 0x809; return 0;
+       /* what a kernel's threadgroup memory is sized by: the stand-in's own values, not read off the phone */
+       case DRM_PANFROST_PARAM_SHADER_PRESENT: p->value = 0x3f3f3f; return 0;
+@@ -338,7 +338,7 @@ test_failures(void)
+ 
+    k_reset();
+    struct mm_gpu *g = mm_drm_gpu_open();
+-   CHECK(g && g->gpu_id == 0x62210010 && g->tiler_features == 0x809, "the G72's id and tiler features");
++   CHECK(g && g->gpu_id == 0x74021000 && g->tiler_features == 0x809, "the G72's id and tiler features");
+    if (!g)
+       return;
+    struct mm_bo bo;
+diff --git a/mali-metal/tools/mesa-host.sh b/mali-metal/tools/mesa-host.sh
+index 0a4d4d3..bcee1df 100755
+--- a/mali-metal/tools/mesa-host.sh
++++ b/mali-metal/tools/mesa-host.sh
+@@ -80,7 +80,7 @@ if [ ! -f "$B/build.ninja" ]; then
+ 		-Dshader-cache=disabled -Dlmsensors=disabled $DARWIN_ARGS >"$OUT/meson.log" 2>&1 || { tail -20 "$OUT/meson.log"; exit 1; }
+ fi
+ 
+-LIBS="src/compiler/air/libair.a src/panfrost/lib/libpan-arch-v6.a src/panfrost/lib/libpan-format-v6.a src/panfrost/lib/libpanfrost_lib.a
++LIBS="src/compiler/air/libair.a src/panfrost/lib/libpan-arch-v7.a src/panfrost/lib/libpan-format-v7.a src/panfrost/lib/libpanfrost_lib.a
+ src/panfrost/compiler/bifrost/libpanfrost_bifrost.a src/panfrost/compiler/midgard/libpanfrost_midgard.a src/panfrost/compiler/libpanfrost_compiler.a
+ src/panfrost/compiler/bifrost/libpanfrost_bifrost_disasm.a src/panfrost/compiler/bifrost/valhall/libpanfrost_valhall_disasm.a
+ src/panfrost/compiler/midgard/libpanfrost_midgard_disasm.a
+@@ -98,7 +98,7 @@ python3 - "$B" "$OUT/mali-metal.cflags" "$here/tools/mesa/air" <<'EOF'
+ import json, os, shlex, sys
+ build, out = sys.argv[1], sys.argv[2]
+ for e in json.load(open(os.path.join(build, "compile_commands.json"))):
+-    if e["file"].endswith("src/panfrost/lib/pan_desc.c") and "libpan-arch-v6" in e["command"]:
++    if e["file"].endswith("src/panfrost/lib/pan_desc.c") and "libpan-arch-v7" in e["command"]:
+         args = shlex.split(e["command"])
+         break
+ else:

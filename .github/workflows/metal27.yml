@@ -1,0 +1,43 @@
+# The Metal frontend of iOS 27's driver (tools/ios27/metal/frontend-mac.sh): the part that needs Apple's SDK and Metal's compiler.
+# libmali_metal.dylib, the driver itself, is made on Linux (mali-dylib.sh).
+name: metal27
+on:
+  workflow_dispatch:
+    inputs:
+      runners:
+        description: 'runner images, as JSON'
+        default: '["macos-26", "macos-26-intel"]'
+  push:
+    paths:
+      - '.github/workflows/metal27.yml'
+      - 'tools/ios27/metal/frontend-mac.sh'
+permissions:
+  contents: read
+jobs:
+  frontend:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(inputs.runners || '["macos-26", "macos-26-intel"]') }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Xcode
+        run: |
+          set -e
+          XC=$(ls -d /Applications/Xcode_16.4.app /Applications/Xcode_16*.app /Applications/Xcode_26*.app /Applications/Xcode.app 2>/dev/null | head -1)
+          sudo xcode-select -s "$XC"; xcodebuild -version
+          xcrun -sdk iphoneos metal --version || { sudo xcodebuild -downloadComponent MetalToolchain; xcrun -sdk iphoneos metal --version; }
+      - name: scion-kernel
+        run: tools/ios27/metal/scion.sh "$RUNNER_TEMP/scion"
+      - name: Frontend
+        run: tools/ios27/metal/frontend-mac.sh "$RUNNER_TEMP/scion" out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: metal27-${{ matrix.runner }}
+          path: out/stage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: metal27-symbols-${{ matrix.runner }}
+          path: out/symbols
