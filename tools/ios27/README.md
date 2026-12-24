@@ -1,0 +1,17 @@
+# iOS 27's volume for the Moto G05, made on Linux
+
+Apple's files are the builder's own: from the restore image of iOS 27.0.1 (24A446, iPhone12,1), never in this repository, never in CI. What is here only reads and
+changes them. `TOOLS` below is scion-kernel's `tools/ios27` (MIT-0), which found nearly everything that iOS 27 needs on a core without pointer
+authentication; ElfariaKensington/a21s-ios27 did the same for another phone with Cortex-A55 cores. Here: what the MT6768 needs, and a way without a Mac.
+
+| Step | What |
+| --- | --- |
+| `stage.py OS SYSTEM APP ROOT` | the files that this phone needs out of the three mounted images (apfs-fuse), 4.2 GB; at the top: what stays out and why |
+| `cache.sh STOCK OUT TOOLS PRIVATE` | the shared cache for Cortex-A55/A75 and a 13 MHz counter; must end in `FAILS 0` |
+| `tune.sh ROOT TOOLS` | programs without pointer authentication, launchd's jobs, settings (`tune.py`: Italian, no data migration, CoreAnimation by the CPU for now) |
+| `mkhfs.py ROOT IMAGE --size MIB [--card] --also-dir CACHE=/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld,/System/Library/Caches/com.apple.dyld` | a journaled, case-sensitive HFS+ volume, 17 s; `--card`: inside a GPT, for QEMU |
+| `pack.py IMAGE PARTS` | the volume in compressed parts, only the blocks in use, for `iosfile fill` on the phone (tools/iosfile) |
+
+In QEMU, before any phone (`xnu27/mkadt.py --qemu --card CARD --cpus 4`, `tools/mkpayload.py`, `tools/qemu-sweet.py --card --quiet --cpus 4 --cpu cortex-a55,cntfrq=13000000
+--fb 0x78200000,720,1604`): boot-args `rd=ufsroot0 ufsroot=ios27 ufsrw=1 sweetfb_noconsole=1`. `finger.py CARD new` before the start, then `finger.py CARD "swipe 360 1590
+360 600 300"`. `hfsget.py CARD PATH` reads the volume meanwhile: `/private/var/mobile/Library/Logs/CrashReporter`. The kernel's log is in the last 4100 KiB of the partition.
