@@ -34,6 +34,7 @@ text = path.read_text()
 old = 'ARCHS="x86_64 arm64e" VALID_ARCHS="x86_64 arm64e"'
 assert text.count(old) == 1, 'darwin-xnu-build firehose line changed'
 text = text.replace(old, 'ARCHS="arm64" VALID_ARCHS="arm64" OTHER_CFLAGS="-mkernel -nostdinc -Wno-packed -mcpu=cortex-a55"')
+text = text.replace('make install -j8 ', 'make install -j4 ')   # what dxb-ios.patch expects; XNU_JOBS says how many
 assert text.count('\n    patches\n') == 1
 path.write_text(text.replace('\n    patches\n', '\n'))
 PY
