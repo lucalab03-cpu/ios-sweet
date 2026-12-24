@@ -2862,9 +2862,9 @@ def air65_mesa(tree):
     sub_once(a, "   if (info)\n      note_constant_reads(clone, info);\n",
              "   if (info)\n      note_constant_reads(clone, info);\n   sweet_keep_look(clone);   /* ios-sweet air65 */\n")
     sub_once(a, "   if (!render->fs_cso)\n      goto fail;\n",
-             "   if (!render->fs_cso)\n      goto fail;\n   render->sweet_loads[0] = sweet_keep_last;   /* ios-sweet air65 */\n")
+             "   if (!render->fs_cso)\n      goto fail;\n   sweet_keep_takes(render->sweet_loads, 0);   /* ios-sweet air65 */\n")
     sub_once(a, "   if (render->generated_vertex || nocompact)\n      for (unsigned i = 0; i < 16; i++)\n",
-             "   render->sweet_loads[1] = sweet_keep_last;   /* ios-sweet air65 */\n"
+             "   sweet_keep_takes(render->sweet_loads, 1);   /* ios-sweet air65 */\n"
              "   if (render->generated_vertex || nocompact)\n      for (unsigned i = 0; i < 16; i++)\n")
 
     # what writes a texture or a buffer, and what lets go of something a held draw may use
@@ -2908,7 +2908,7 @@ def air65_mesa(tree):
     sub_once(a, "   argbuf_scrub(sampler->device, NULL, NULL, sampler);\n",
              "   sweet_keep_touches(sampler);   /* ios-sweet air65 */\n   argbuf_scrub(sampler->device, NULL, NULL, sampler);\n")
     sub_once(a, "   if (!render)\n      return;\n   struct pipe_context *pipe = render->device->pipe;\n",
-             "   if (!render)\n      return;\n   sweet_keep_touches(render);   /* ios-sweet air65 */\n"
+             "   if (!render)\n      return;\n   sweet_keep_touches(render);   /* ios-sweet air65 */\n   sweet_keep_lets_go(render->sweet_loads);\n"
              "   struct pipe_context *pipe = render->device->pipe;\n")
     sub_once(a, "         if (r->write)\n            writable |= 1u << r->index;\n         break;\n",
              "         if (r->write) {\n            writable |= 1u << r->index;\n"
@@ -4179,7 +4179,7 @@ def mesa(tree, hk, air):
     shutil.rmtree(dst, ignore_errors=True)
     shutil.copytree(os.path.join(hk_mesa, 'air'), dst)
     for f in ('sweet_air_glue.h', 'sweet_air_say.c', 'sweet_air_mesa.c', 'sweet_air_cache.c', 'sweet_air_cache.h',
-              'sweet_air_keep.h', 'sweet_air_sharp.h', 'sweet_air_frame.h'):
+              'sweet_air_fill.h', 'sweet_air_keep.h', 'sweet_air_sharp.h', 'sweet_air_frame.h'):
         shutil.copy(os.path.join(air, f), os.path.join(dst, f))
     shutil.copy(os.path.join(air, LATER), os.path.join(dst, os.path.basename(LATER)))
     run_patch(tree, rd(os.path.join(hk_mesa, 'air-frontend.patch')), 'air-frontend.patch')

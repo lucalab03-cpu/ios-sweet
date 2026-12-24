@@ -39,13 +39,15 @@
  * frames begin with five fills one over the other, each of the whole screen and opaque (black behind black: iOS's layers behind the
  * home screen); of the ten to twelve screens such a frame draws, up to five. A picture that hides nothing the GPU can see it draws
  * in full, at blending's price, since CoreAnimation asks for source-over; a clear costs a tile nothing. So: a draw at the start of
- * the pass that is a plain fill (its shaders hand the vertices' colour through as it is, looked up in their code), of one colour,
+ * the pass that is a plain fill (its shaders are run by the processor to know its colour: sweet_air_fill.h, air77), of one colour,
  * opaque, over every pixel of the target, is not drawn; the next draw begins the pass, cleared to that colour. If nothing follows,
  * the fill is drawn after all. Off: "air_wipe=0", or the token "nowipe".
  *
  * Off with "air_keep=0" in /var/sweet/air.args or the abtest token "nokeep"; "air_keepcheck=0": no checks. In the window server
  * only. It says "air65" lines in sweetair.log.
  */
+
+#include "sweet_air_fill.h"
 
 #if SWEET_KEEP_PART == 1
 
@@ -56,8 +58,8 @@ struct sweet_keep_stage {
    bool leaves_out;         /* it may leave pixels out, or write their depth (a vertex stage: clip away what it draws) */
    bool reads_target, writes_target, vertex_id;
    bool texels;             /* it asks for a picture's size, or its texels by number (air67) */
-   uint32_t hands_on;       /* a vertex stage: which of its outputs are attribute 3, CoreAnimation's colour, as it is (air75) */
-   uint32_t shows;          /* a fragment stage: the one input that is all it writes, as it is (a bit), or 0 */
+   struct sweet_fill_stage *sums;   /* what it works out, for the processor to do the same; NULL: more than sums (air77) */
+   const char *why;         /* ... why NULL */
 };
 
 static struct sweet_keep_stage sweet_keep_last;
@@ -71,96 +73,26 @@ sweet_keep_next(void)
    return __atomic_add_fetch(&sweet_keep_counter, 1, __ATOMIC_RELAXED);
 }
 
-/* the input that component c of an output is, as it is; -1: something is done with it */
-static int
-sweet_keep_origin(nir_scalar s, unsigned c)
+/* the stage looked at last is this pipeline's; the lists of a pipeline are of use only together */
+static void
+sweet_keep_takes(struct sweet_keep_stage loads[2], unsigned which)
 {
-   for (unsigned step = 0; step < 8; step++) {
-      s = nir_scalar_chase_movs(s);
-      if (!nir_scalar_is_alu(s))
-         break;
-
-      const nir_op op = nir_scalar_alu_op(s);
-
-      if (op == nir_op_f2f16 || op == nir_op_f2f32 || op == nir_op_f2fmp || op == nir_op_fsat) {
-         s = nir_scalar_chase_alu_src(s, 0);
-      } else if (op == nir_op_fmul) {
-         const nir_scalar a = nir_scalar_chase_alu_src(s, 0), b = nir_scalar_chase_alu_src(s, 1);
-
-         if (nir_scalar_is_const(b) && nir_scalar_as_float(b) == 1.0)
-            s = a;
-         else if (nir_scalar_is_const(a) && nir_scalar_as_float(a) == 1.0)
-            s = b;
-         else
-            return -1;
-      } else {
-         return -1;
+   loads[which] = sweet_keep_last;
+   sweet_keep_last.sums = NULL;
+   if (which == 1 && (loads[0].sums == NULL || loads[1].sums == NULL)) {
+      for (unsigned i = 0; i < 2; i++) {
+         sweet_fill_free(loads[i].sums);
+         loads[i].sums = NULL;
       }
    }
-   if (!nir_scalar_is_intrinsic(s))
-      return -1;
-
-   nir_intrinsic_instr *in = nir_instr_as_intrinsic(s.def->parent_instr);
-
-   if (in->intrinsic != nir_intrinsic_load_input && in->intrinsic != nir_intrinsic_load_interpolated_input)
-      return -1;
-
-   const nir_src *offset = nir_get_io_offset_src(in);
-
-   if (offset == NULL || !nir_src_is_const(*offset) || nir_src_as_uint(*offset) != 0 || nir_intrinsic_component(in) + s.comp != c)
-      return -1;
-   return (int)nir_intrinsic_io_semantics(in).location;
 }
 
-/* what a stage hands on as it is (air75) */
 static void
-sweet_keep_hands_on(struct sweet_keep_stage *s, nir_shader *nir)
+sweet_keep_lets_go(struct sweet_keep_stage loads[2])
 {
-   unsigned writes = 0;
-
-   s->hands_on = s->shows = 0;
-   nir_foreach_function_impl(impl, nir) {
-      nir_foreach_block(block, impl) {
-         nir_foreach_instr(instr, block) {
-            if (instr->type != nir_instr_type_intrinsic)
-               continue;
-
-            nir_intrinsic_instr *out = nir_instr_as_intrinsic(instr);
-
-            if (out->intrinsic != nir_intrinsic_store_output)
-               continue;
-
-            const unsigned to = nir_intrinsic_io_semantics(out).location;
-            const bool whole = nir_intrinsic_write_mask(out) == 0xf && nir_intrinsic_component(out) == 0 && out->src[0].ssa->num_components == 4;
-            int from = -1;
-
-            for (unsigned c = 0; whole && c < 4; c++) {
-               const int one = sweet_keep_origin(nir_get_scalar(out->src[0].ssa, c), c);
-
-               if (one < 0 || (c > 0 && one != from)) {
-                  from = -1;
-                  break;
-               }
-               from = one;
-            }
-            if (nir->info.stage == MESA_SHADER_VERTEX) {
-               if (to < VARYING_SLOT_VAR0 || to >= VARYING_SLOT_VAR0 + 32)
-                  continue;
-               if (from == VERT_ATTRIB_GENERIC0 + 3 && !(writes & (1u << (to - VARYING_SLOT_VAR0))))
-                  s->hands_on |= 1u << (to - VARYING_SLOT_VAR0);
-               else
-                  s->hands_on &= ~(1u << (to - VARYING_SLOT_VAR0));
-               writes |= 1u << (to - VARYING_SLOT_VAR0);
-            } else {
-               if (from >= VARYING_SLOT_VAR0 && from < VARYING_SLOT_VAR0 + 32 && writes == 0 &&
-                   (to == FRAG_RESULT_DATA0 || to == FRAG_RESULT_COLOR))
-                  s->shows = 1u << (from - VARYING_SLOT_VAR0);
-               else
-                  s->shows = 0;
-               writes = 1;
-            }
-         }
-      }
+   for (unsigned i = 0; i < 2; i++) {
+      sweet_fill_free(loads[i].sums);
+      loads[i].sums = NULL;
    }
 }
 
@@ -173,9 +105,11 @@ sweet_keep_look(nir_shader *nir)
    nir_shader *copy = nir_shader_clone(NULL, nir);
    bool progress = copy != NULL;
 
+   sweet_fill_free(s->sums);        /* (a stage no pipeline took) */
    memset(s, 0, sizeof(*s));
    for (unsigned round = 0; progress && round < 4; round++) {
       progress = false;
+      NIR_PASS(progress, copy, nir_opt_dead_cf);
       NIR_PASS(progress, copy, nir_opt_constant_folding);
       NIR_PASS(progress, copy, nir_copy_prop);
       NIR_PASS(progress, copy, nir_opt_dce);
@@ -256,7 +190,10 @@ sweet_keep_look(nir_shader *nir)
       }
    }
    s->exact = (uint16_t)~unknown;
-   sweet_keep_hands_on(s, copy != NULL ? copy : nir);
+   if (copy != NULL && (nir->info.stage == MESA_SHADER_VERTEX || nir->info.stage == MESA_SHADER_FRAGMENT)) {
+      s->sums = sweet_fill_write_down(copy);
+      s->why = sweet_fill_why;
+   }
    ralloc_free(copy);
    if (nir->info.stage == MESA_SHADER_VERTEX) {
       s->leaves_out |= (nir->info.outputs_written & (VARYING_BIT_CLIP_DIST0 | VARYING_BIT_CLIP_DIST1 | VARYING_BIT_CULL_DIST0 |
@@ -1347,27 +1284,23 @@ keep_hides_all(const struct rwa_render *render, const struct rwa_draw *draw, flo
 
    if (!keep.wipes || !keep_is_fill(render->sweet_label) || draw->vertex_count == 0)
       return false;
-   if (!(render->sweet_loads[0].shows & render->sweet_loads[1].hands_on)) {
+   if (render->sweet_loads[0].sums == NULL || render->sweet_loads[1].sums == NULL) {
       static unsigned said;
 
       if (said++ < 4)
-         keep_say("air75: %s is not looked at: its fragment stage shows input %#x, its vertex stage hands on the colour in %#x",
-                  render->sweet_label, render->sweet_loads[0].shows, render->sweet_loads[1].hands_on);
+         keep_say("air75: %s is not looked at: its fragment stage: %s; its vertex stage: %s", render->sweet_label,
+                  render->sweet_loads[0].why ? render->sweet_loads[0].why : "known", render->sweet_loads[1].why ? render->sweet_loads[1].why : "known");
       return false;
    }
 
    bool all = keep_note(&keep.now, render, draw, &shape) == NULL && shape.colour >= 0 && shape.vertices != NULL && keep_is_opaque(render, &shape);
 
-   for (unsigned v = 1; all && v < shape.vertex_count; v++)
-      all = memcmp(shape.vertices + shape.colour, shape.vertices + (size_t)v * shape.each + shape.colour, 8) == 0;
    if (all) {
-      uint16_t half[4];
-
-      memcpy(half, shape.vertices + shape.colour, sizeof(half));
-      for (unsigned c = 0; c < 4; c++) {
-         colour[c] = _mesa_half_to_float(half[c]);
-         all = all && colour[c] >= 0.0f && colour[c] <= 1.0f;   /* (no NaN either) */
-      }
+      all = fill_colour(render, draw, colour);
+      for (unsigned c = 0; all && c < 4; c++)
+         all = colour[c] >= 0.0f && colour[c] <= 1.0f;          /* (no NaN either) */
+      if (all && render->shape.color_blend[0].blending_enabled)
+         all = colour[3] == 1.0f;
 
       const unsigned open = keep.open_rects;
 

@@ -921,6 +921,20 @@ to that colour, which costs a tile of the Mali nothing and loads nothing.
   apart at the most with others (the renderer there keeps a clear's colour unrounded). Address and undefined-behaviour sanitizers clean; the
   scenes of air67 to air72 as before.
 
+## air77 (2026-12-24): what colour a fill gives is worked out by the processor
+
+`sweet_air_fill.h`, `sweet_air_keep.h`. On the phone air75 never acted: "PBGRAXm_A2Xhf is not looked at: its fragment stage shows input 0, its
+vertex stage hands on the colour in 0". It wanted shaders that hand the vertices' colour through untouched, and CoreAnimation's do sums with
+it. Now both stages of a fill's shader are written down once, step by step, from their NIR (constants, vertex data, buffers, uniforms, sums;
+no texture, no branch), and when a fill comes the steps are done for each of its vertices with the same function Mesa folds constants with
+(`nir_eval_const_opcode`). If all vertices give one position-independent colour with alpha 1, that is the clear's colour.
+
+- Refused, with the reason in the log once for each shader ("air75: ... is not looked at: its fragment stage: ..."): a texture, a branch that
+  is left after Mesa's own clean-up, an input other than colours, more than 6 vertices, a colour outside 0 to 1.
+- Bench: the scenes of air75 with its own shaders and with harder ones (halves, a sum there and back, a comparison and a choice, the colour
+  times an element of the matrix): the same fills left to the clear as with the plain ones, the pictures as before (1 of 255 at the most).
+  Address sanitizer clean, nothing lost. Off as air75: `air_wipe=0`.
+
 ## Built on Linux (2026-12-23)
 
 `tools/air/linux/build.sh` compiles libsweet-air.dylib with clang and lld 18, no Mac and nothing of Apple's SDK: libc, libc++ headers
