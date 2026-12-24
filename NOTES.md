@@ -6020,6 +6020,17 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
 - 24/12 17:45: **iOS 27's volume as a file in Android's userdata**: tools/iosfile (README.md), tools/payload-map.py, sweet_ufs.c in xnu27/lamu.patch. Tried only on a computer:
   f2fs on dm-crypt in QEMU, and the kernel's part against made-up cards. Raw writes to userdata need the user's yes first (asked: not yet). To ask for on the phone, harmless:
   `iosfile look`, `iosfile test`.
+- 24/12 20:20: **iOS 27 starts in QEMU** (observed; the kernel of xnu27 run 51631443222, 5 minutes on one emulated Cortex-A55):
+  - First linked kernel: run 51628825982. Its first start found one bug: the early console's block was mapped in another L1 entry than the kernel
+    (sweet_early_map_final's assertion); it lies above the low globals now (0a1bc57).
+  - The card can be a file of the computer (sweet_ufs.c over Arm semihosting; mkadt.py --qemu --card FILE, qemu-sweet.py --card): GPT, partition "ios27", HFS+, the log at its end.
+  - The root, made whole on Linux from Apple's 24A446 for the iPhone12,1 (nothing of it in git): images decrypted and mounted with apfs-fuse; tools/ios27/stage.py
+    (files, 4.2 GB; apfs-fuse gives an I/O error now and then: tried again, and every copy compared once more with a new mount); scion-kernel's cache pipeline for the A55
+    (MIT-0; every word that the A55 doesn't know, by an oracle of LLVM's assembler over 40,301 words; counter 13 MHz; no LSE step: the A55 has them), "FAILS 0";
+    tools/ios27/tune.sh (arm64e programs as arm64, launchd's jobs, Italian); tools/ios27/mkhfs.py (own writer of journaled HFS+ with a GPT; fsck.hfsplus: OK) in 17 s.
+  - What starts: launchd, its boot tasks, 100 programs in the first minute; backboardd opens the display and sends swaps of 828x1844 drawn by the CPU; PosterBoard,
+    installd, the data migrator. Ends so far: chronod once (signal 6). No SIGILL seen, no panic.
+  - Next: a kernel that takes QEMU's core numbers (SWEET_AFF0_CORES for lamu), 4 cores (qemu-sweet.py --cpus 4: cores start at EL2, PSCI by SMC), run 51650115238.
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
 - 11:15: **CPU time of a frame** (round 80, 1980 samples of the two threads that make it): QuartzCore half; ours 44 %, of which
