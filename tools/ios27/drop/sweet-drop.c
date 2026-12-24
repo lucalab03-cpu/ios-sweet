@@ -33,6 +33,7 @@
 #define RUN 0x40000000u
 #define CHUNK (1u << 20)
 #define RUNS 16
+#define LOG_SIZE (8 << 20)
 
 extern char **environ;
 static uint8_t chunk[CHUNK];
@@ -107,6 +108,16 @@ static bool drop(char *path) {
 	return walk && stay == 0;
 }
 
+/* The Metal driver's log grows by about a megabyte a start: past LOG_SIZE it becomes the old one, and a new one begins. */
+static void turn_log(const char *path, const char *old) {
+	struct stat st;
+	if (stat(path, &st) != 0 || st.st_size < LOG_SIZE || rename(path, old) != 0) return;
+	int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0666);
+	if (fd < 0) return;
+	fchmod(fd, 0666); /* every program that draws writes it */
+	close(fd);
+}
+
 int main(void) {
 	uint8_t head[64], sum[32];
 	uint64_t generation, length, applied = 0, at = 64;
@@ -115,6 +126,7 @@ int main(void) {
 	char path[1024], *run[RUNS];
 	int box = open(BOX, O_RDONLY), files = 0, bad = 0, runs = 0;
 
+	turn_log("/private/var/local/mtl2.log", "/private/var/local/mtl2.old.log");
 	if (box < 0 || fstat(box, &st) != 0 || !whole(box, head, sizeof head, 0) || memcmp(head, "SWDROP01", 8) != 0) return 0; /* empty */
 	memcpy(&generation, head + 8, 8);
 	memcpy(&length, head + 16, 8);

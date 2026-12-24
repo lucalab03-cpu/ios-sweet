@@ -6103,6 +6103,16 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
     proof is mtltest3d's new test ("data by instance, a later first vertex", two results), on the phone. Affects metal2's apps on iOS 16.
   - PanVK 3r + earlier: panvk-linux run 51680069130 (4f6dcb4) is good; 3s needs a new run.
   - QEMU run m8 (22:40 UTC, dylib of 22:39): the icons' pipelines that m7 refused are made; refused so far only the camera's tile shader.
+- 25/12 00:20: **run m8 read** (QEMU, k5 = xnu27 run 51672705722, dylib of 22:39 with the six corrections of 23:50): 13 apps opened (Photos, Maps, Safari, Music, Settings, App Store,
+  Health, Wallet, Calendar, Notes, Clock, Phone, Messages). In the Metal driver's log nothing is refused any more but the camera's tile shader. What the log and the kernel's ends show:
+  - the wallpaper (MercuryPosterExtension) was ended by our driver's own watchdog (exit 70): iOS had suspended it in the middle of a wait, and the time of the pause was counted as a hang.
+    The same would have happened to any app put in the background, or with the phone asleep. The watchdog counts now only the time the process runs in (slices of 0.1 s); test: a process
+    stopped for 1.5 s with a bound of 0.7 s ends 3 times of 3 with the old code, never with the new; 20,818 checks pass;
+  - iconservicesagent, which draws the icons, was ended by jetsam at 15 MB each time it had nothing left to do (JETSAM_REASON_MEMORY_PERPROCESSLIMIT): Apple's limit, but with our driver
+    the shader compiler and the buffers are inside the process. tune.py now adds 128 MB to each limit of com.apple.jetsamproperties.N104.plist (the phone has 8 GB, the iPhone 11 4);
+  - chronod ends once at the start (CADisplay finds no display yet) and is started again: the slow QEMU, nothing to correct for now;
+  - the driver's log grew without end: sweet-drop starts a new one past 8 MB, before anything draws.
+  PanVK 3s built: panvk-linux run 51681834867, metal2 run 51681834987 (530a0ca).
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
 - 11:15: **CPU time of a frame** (round 80, 1980 samples of the two threads that make it): QuartzCore half; ours 44 %, of which

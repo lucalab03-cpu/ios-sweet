@@ -1081,6 +1081,79 @@ index af70034..a0d8eb5 100644
     CHECK(mmd_device_linear_bytes_per_row(dev, 80, 100) == 448, "linear row of 100 BGRA8 pixels");
  
     const float v[] = {-1, -1, 0, 1, 1, -1, 1, 1, -1, 1, 0, 0, 1, 1, 1, 0};
+diff --git a/mali-metal/tests/test_queue.c b/mali-metal/tests/test_queue.c
+index b71dfba..6c58960 100644
+--- a/mali-metal/tests/test_queue.c
++++ b/mali-metal/tests/test_queue.c
+@@ -535,6 +535,49 @@ case_watchdog_stays(void)
+    return ok && qt_queues_gone() ? 0 : 1;
+ }
+ 
++/* The watchdog counts only the time the process runs: iOS suspends a program that is not in front, and the clock goes on.
++ * Another process stops this one 0.15 s into a wait of 0.4 s (0.1 s at a time) and lets it go on 1.5 s later. */
++static int
++wp_wait(void *impl, uint64_t seqno, uint64_t timeout_ns)
++{
++   (void)impl;
++   for (int i = 0; i < 4; i++)
++      qt_sleep_ms(100);
++   return wd_real->wait(wd_real_impl, seqno, timeout_ns);
++}
++
++static int
++case_watchdog_suspended(void)
++{
++   struct qctx c;
++   if (!qt_open(&c))
++      return 1;
++   struct mm_gpu *gpu = mm_objects_gpu(c.dev);
++   static struct mm_gpu_ops ops;
++   ops = *gpu->ops;
++   wd_real = gpu->ops;
++   wd_real_impl = gpu->impl;
++   ops.wait = wp_wait;
++   gpu->ops = &ops;
++   const pid_t me = getpid(), helper = fork();
++   if (helper == 0) {
++      qt_sleep_ms(150);
++      kill(me, SIGSTOP);
++      qt_sleep_ms(1500);
++      kill(me, SIGCONT);
++      _exit(0);
++   }
++   NmbCommandBuffer *cb = qt_cb(&c, c.q, 1, false);
++   const bool ok = mmd_command_buffer_commit(cb) && mmd_command_buffer_wait(cb, 0) == 0;
++   waitpid(helper, NULL, 0);
++   mmd_command_buffer_release(cb);
++   qt_close_objects(&c);
++   mmd_queue_release(c.q);
++   gpu->ops = wd_real;
++   mmd_device_release(c.dev);
++   return ok && qt_queues_gone() ? 0 : 1;
++}
++
+ static void
+ qt_refused(const char *call, const char *reason)
+ {
+@@ -561,6 +604,7 @@ mm_test_queue_child(int argc, char **argv)
+       {"handler-commits", case_handler_commits},     {"handler-waits", case_handler_waits},
+       {"two-producers", case_two_producers},         {"queue-release", case_queue_release},
+       {"watchdog-progress", case_watchdog_progress}, {"watchdog-stays", case_watchdog_stays},
++      {"watchdog-suspended", case_watchdog_suspended},
+    };
+    for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+       if (!strcmp(cases[i].name, name))
+@@ -663,6 +707,10 @@ mm_test_queue(void)
+    qt_run("watchdog-progress", 0, "0.1", 60, false, &r);
+    CHECK(r.status == 70 && strstr(r.out, "waiting for the GPU"),
+          "a 0.1 s bound under 120 ms GPU waits fires: exit %d:\n%s", r.status, r.out);
++   /* suspended for 1.5 s in the middle of a wait, with a 0.7 s bound: no watchdog */
++   qt_run("watchdog-suspended", 0, "0.7", 60, false, &r);
++   CHECK(r.status == 0 && r.seconds > 1.5 && !strstr(r.out, "watchdog"),
++         "a process suspended while it waits: no watchdog: exit %d in %.1f s:\n%s", r.status, r.seconds, r.out);
+    /* MTL2_NATIVE_FAILED_EXIT=0: said once, and the wait goes on */
+    qt_run("watchdog-stays", 0, "0.3", 60, true, &r);
+    CHECK(r.status == 0 && strstr(r.out, "scheduled handlers") && strstr(r.out, "stays and waits on"),
 diff --git a/mali-metal/tests/test_visible.c b/mali-metal/tests/test_visible.c
 index eeee93b..b811748 100644
 --- a/mali-metal/tests/test_visible.c
@@ -1406,6 +1479,66 @@ index 9ff8c6f..6501c88 100644
     mm_pipeline_vs_counts(rp->p, &rp->stages[0].tex_count, &rp->stages[0].samp_count);
     mm_pipeline_counts(rp->p, &rp->stages[1].tex_count, &rp->stages[1].samp_count);
     for (unsigned s = 0; s < 2; s++) {
+diff --git a/native-metal/src/queue/wait.c b/native-metal/src/queue/wait.c
+index 55d4c61..a7770ac 100644
+--- a/native-metal/src/queue/wait.c
++++ b/native-metal/src/queue/wait.c
+@@ -180,29 +180,46 @@ mo_watchdog_fire(NmbCommandBuffer *cb, int what, uint64_t quiet_ns)
+    _exit(70);
+ }
+ 
++/* How long the watchdog sleeps before it looks at the clock again. */
++#define MO_WATCH_SLICE_NS 100000000ull
++
++static uint64_t
++mo_less(uint64_t a, uint64_t b)
++{
++   return a < b ? a : b;
++}
++
+ /* A wait from any thread but the queue's own (backboardd's render thread): for as long as it takes while the queue
+- * makes progress; once it has made none for MM_WATCHDOG_S (5 s; 0: never), the watchdog. */
++ * makes progress; once it has made none for MM_WATCHDOG_S (5 s; 0: never), the watchdog. Only time the process runs in
++ * counts: iOS suspends the programs that are not in front, and the phone sleeps, with the clock going on. So the wait
++ * is cut into slices, and one that took far longer than asked counts as two. */
+ void
+ mo_wait_watched(NmbCommandBuffer *cb, int what)
+ {
+    NmbQueue *q = cb->queue;
+-   uint64_t bound = mo_watchdog_ns();
+-   const uint64_t start = mo_now_ns();
++   uint64_t bound = mo_watchdog_ns(), quiet = 0;
++   uint64_t seen = __atomic_load_n(&q->progress, __ATOMIC_ACQUIRE);
+    pthread_mutex_lock(&cb->lock);
+    while (!mo_reached(cb, what)) {
+       if (!bound) {
+          pthread_cond_wait(&cb->done, &cb->lock);
+          continue;
+       }
+-      const uint64_t p = __atomic_load_n(&q->progress, __ATOMIC_ACQUIRE);
+-      const uint64_t from = p > start ? p : start;
+-      const uint64_t now = mo_now_ns();
+-      if (now < from + bound) {
+-         mo_cond_wait_ns(&cb->done, &cb->lock, from + bound - now);
++      if (quiet < bound) {
++         const uint64_t before = mo_now_ns();
++         mo_cond_wait_ns(&cb->done, &cb->lock, mo_less(bound - quiet, MO_WATCH_SLICE_NS));
++         const uint64_t took = mo_now_ns() - before;
++         const uint64_t p = __atomic_load_n(&q->progress, __ATOMIC_ACQUIRE);
++         if (p != seen) {
++            seen = p;
++            quiet = 0;
++         } else {
++            quiet += mo_less(took, 2 * MO_WATCH_SLICE_NS);
++         }
+          continue;
+       }
+       pthread_mutex_unlock(&cb->lock);
+-      mo_watchdog_fire(cb, what, now - from);
++      mo_watchdog_fire(cb, what, quiet);
+       bound = 0; /* it stayed (MTL2_NATIVE_FAILED_EXIT=0), or another wait fired it: wait on */
+       pthread_mutex_lock(&cb->lock);
+    }
 diff --git a/native-metal/src/texture/sampler.c b/native-metal/src/texture/sampler.c
 index 55f0d38..c6b9517 100644
 --- a/native-metal/src/texture/sampler.c

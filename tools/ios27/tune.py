@@ -4,6 +4,9 @@
   - Italian first, English behind it; Italy's region and time zone
   - no data migration: nothing to bring over, the apps it would install are staged, and it takes minutes before the first picture
   - the media library's directory
+  - more memory for every program with a limit: the Metal driver compiles shaders and keeps its buffers inside the program that draws (Apple's
+    does it in a service and in the kernel), and this phone has 8 GB, the iPhone 11 4. With Apple's 15 MB iconservicesagent, which draws the
+    icons, was ended each time it had nothing left to do (JETSAM_REASON_MEMORY_PERPROCESSLIMIT)
   - until the GPU has its Metal driver: CoreAnimation draws with the CPU. Its asynchronous layers end backboardd there
     (CA_DISABLE_ASYNCHRONOUS) and it has no Liquid Glass (the feature flag Solarium off): scion-kernel's 84-ca-software.sh
 """
@@ -13,6 +16,7 @@ import sys
 
 ROOT = sys.argv[1]
 SOFTWARE = os.environ.get('CA_SOFTWARE', '1') == '1'
+MORE_MEMORY = 128       # MB, on top of each of Apple's limits
 
 
 def edit(path, change, owner=(0, 0), mode=0o644):
@@ -53,6 +57,20 @@ def main():
         if SOFTWARE:
             d['Solarium'] = {'Enabled': False}
     edit('/private/var/preferences/FeatureFlags/Domain/SwiftUI.plist', flag)
+
+    def limits(d):
+        """Apple's values are kept beside the new ones, so a second run does not add twice."""
+        apple = d.setdefault('SweetAppleLimits', {})
+
+        def walk(x, path):
+            for k, v in list(x.items()):
+                if isinstance(v, dict) and k != 'SweetAppleLimits':
+                    walk(v, path + '/' + k)
+                elif k.endswith('MemoryLimit') and isinstance(v, int):
+                    v = apple.setdefault(path + '/' + k, v)
+                    x[k] = v + MORE_MEMORY if v > 0 else v
+        walk(d, '')
+    edit('/System/Library/LaunchDaemons/com.apple.jetsamproperties.N104.plist', limits)
 
     # the media library's directory, which a restore makes: without it Settings and atc end in MusicLibrary (scion-kernel's 45-media-library.sh)
     for d in ('', '/iTunes', '/Music'):
