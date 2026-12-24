@@ -5941,15 +5941,15 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
     (air64_v25) differ. drop-metal prints it as text from now on.
   - Read: "SWEET RGU"; "SWEET LATE" (close() gone from the drawing thread?); "air72:"; "air65 10s: ... fills ... (air75)" and "air75: ... is not looked at";
     "air71:" ("#": hides what is below); sweetmtl3d.log and sweetmtl3d-err.log; "SWEET END: MobileSlideShow".
-- 24/12 12:59: **Round 92's result** (fetch96, log-area96): the home no longer shifts, Photos opens and closes, no lag seen; it lagged for the 30 s of our
+- 24/12 13:59: **Round 92's result** (fetch96, log-area96): the home no longer shifts, Photos opens and closes, no lag seen; it lagged for the 30 s of our
   3D test. Script 4 of 11,511 refreshes missed (0.03 %); by hand 2,100 of ~20,900 without a new picture (CPU late 1,451, GPU late 649), most in
   Settings. No panic, no GPU fault, no SSPM reset. air75 never acted (CoreAnimation's fills do sums with the vertices' colour).
   - **3D test**: 17 ok, 3 WRONG (four samples never resolved, `drawPrimitives:indirectBuffer:` missing, no argument buffer encoder); the scene of 1,203
     draws at 7.4 frames a second, the processor 126.7 ms a frame (~105 us a draw), GPU time 0.0 (PanVK has no timestamps on the G52).
-- 24/12 13:06: **the user's choice (card): "Prima il 3D, poi iOS 27"**: the apps' 3D on iOS 16 first, then iOS 27, then the hardware (Wi-Fi, audio, battery) there,
-  once. This takes the place of the order of 23/11. 13:20: Android and the partitions stay as they are for now; a new partitioning (it wipes Android's
+- 24/12 14:06: **the user's choice (card): "Prima il 3D, poi iOS 27"**: the apps' 3D on iOS 16 first, then iOS 27, then the hardware (Wi-Fi, audio, battery) there,
+  once. This takes the place of the order of 23/11. 14:20: Android and the partitions stay as they are for now; a new partitioning (it wipes Android's
   data) only with the user's yes.
-- 24/12 14:30: **metal50, for the 3D test's results** (tools/metal2, its README):
+- 24/12 15:30: **metal50, for the 3D test's results** (tools/metal2, its README):
   - **metal2vulkan moved from 720ef1ce to 779eb522b (20/11)**, the last commit with the runtime that adapts itself to the GPU (after it: features PanVK has
     not got on the G52). On a computer (llvmpipe, 1,200 draws): 26.7 ms a frame to 2.1 ms, the same picture; over PanVK 26.2.7 on a make-believe G52 1.4 us
     of PanVK a draw. Patches 0002, 0006, 0100 moved, 0103 new (without it the runtime does not compile for iOS).
@@ -5963,13 +5963,13 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   - **Built on Linux**: PanVK (panvk-linux.yml, 5 minutes, same bytes twice) and metal2's bridge (metal2-bridge.sh, a job of metal2.yml, kept while it does
     not change). The Mac only compiles the Objective-C++ and the shaders. The first metal50 by a Mac alone: run 51600992962 (fa307b3).
   - The PanVK on the phone until now is panvk-ios run 47640371109 (6/12, drop-air8 to drop-air11). To go back: a drop with that run and metal2 51579134162.
-- 24/12 14:30: **air77** (air-linux run 51603153074): what colour a fill gives is worked out by the processor from both stages' code, so CoreAnimation's own
+- 24/12 15:30: **air77** (air-linux run 51603153074): what colour a fill gives is worked out by the processor from both stages' code, so CoreAnimation's own
   full-screen fills can become the pass's clear. Bench as air75's, with harder shaders too: same pictures. The phone has to say.
 - 24/12 15:50: **Round 93 handed over = drop-air78** (drop-metal run 51607370198, zip e6da7d09, 27 files) with the payload already on the phone
   (metal49). air77, metal50 (metal2 run 51605866835, macos-26, the bridge from Linux), PanVK from Linux (panvk-linux run 51601769730), the same sbar. Its shadow
   shader is byte for byte the one of drop-air76. drop-air77 (51607127724) had the 3D test under a name metal.allow does not know: not handed over.
   - **Way back = drop-air76b** (run 51607401868, zip 1400eb77): drop-air76 with the PanVK of 6/12 beside it, so that both libraries go back.
-  - Read, on the second boot: sweetmtl3d.log (23 results and the scene's rate; "an app's screen": ms a frame; the source's own process at the end),
+  - Read, on the second boot: sweetmtl3d.log (24 results with the scene's rate; "an app's screen": ms a frame; the source's own process at the end),
     "native-metal: ...: not supported", "metal50:", "air75: ... is not looked at: its fragment stage: ...", "fills left to the clear"; start-up times of
     the apps with a cold and a warm cache.
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
