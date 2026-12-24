@@ -12653,10 +12653,10 @@ index 88720b2..07d92a2 100644
  
  /*
 diff --git a/pexpert/pexpert/arm64/SWEET.h b/pexpert/pexpert/arm64/SWEET.h
-index c56869b..f41cddc 100644
+index c56869b..a18df37 100644
 --- a/pexpert/pexpert/arm64/SWEET.h
 +++ b/pexpert/pexpert/arm64/SWEET.h
-@@ -70,6 +70,17 @@
+@@ -70,6 +70,19 @@
   * 32-bit), or QEMU virt's PL011 for the QEMU run. The framebuffer console ("sweet-fbcon") as on the S9 besides. */
  #define PL011_UART                1
  #define SCION_NS16550_UART        1
@@ -12671,6 +12671,8 @@ index c56869b..f41cddc 100644
 +#define SWEET_IPI_SGI             1       // SGI used for cross-CPU signals
 +#define GIC_SPURIOUS_IRQ          1023    // IRQ no. for GIC spurious interrupt
 +#define GICR_PE_SIZE              0x20000 // Size of each redistributor region
++/* QEMU virt numbers its cores in Aff0, the phone in Aff1 */
++#define SWEET_AFF0_CORES          1
  #else
  #define SWEET_VTIMER_INTID        19
  #define SWEET_IPI_SGI             1       // SGI used for cross-CPU signals

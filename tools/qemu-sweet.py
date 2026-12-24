@@ -99,7 +99,17 @@ def build_image(payload):
     return phys_base, bytes(img), ba_pa, entry_va + delta
 
 
-def stub(ba_pa, entry_pa):
+def stub(ba_pa, entry_pa, el2=False):
+    if el2:  # more than one core: PSCI by SMC as the phones' firmware has it, which QEMU offers when the cores start at EL2
+        code = (0xd2b00001, 0xd51c1101,                 # mov x1, #0x80000000 ; msr hcr_el2, x1
+                0xd51ce07f, 0xd2800061, 0xd51ce101,     # msr cntvoff_el2, xzr ; mov x1, #3 ; msr cnthctl_el2, x1
+                0xd51c115f, 0xd51c113f, 0xd51c211f,     # msr cptr_el2, xzr ; msr mdcr_el2, xzr ; msr vttbr_el2, xzr
+                0xd28001e1, 0xd51cc9a1,                 # mov x1, #15 ; msr icc_sre_el2, x1
+                0xd2810001, 0xf2a61a01, 0xd5181001,     # mov x1, #0x800 ; movk x1, #0x30d0, lsl #16 ; msr sctlr_el1, x1
+                0xd28078a1, 0xd51c4001,                 # mov x1, #0x3c5 ; msr spsr_el2, x1
+                0x580000a0, 0x580000c1, 0xd51c4021,     # ldr x0, =ba ; ldr x1, =entry ; msr elr_el2, x1
+                0xd5033fdf, 0xd69f03e0)                 # isb ; eret
+        return struct.pack('<%dI2Q' % len(code), *code, ba_pa, entry_pa)
     # ldr x0, =ba ; ldr x1, =entry ; br x1 ; nop ; .quad ba ; .quad entry
     return struct.pack('<4I2Q', 0x58000080, 0x580000a1, 0xd61f0020, 0xd503201f, ba_pa, entry_pa)
 
@@ -229,6 +239,8 @@ def main():
     ap.add_argument('--live-serial', action='store_true', help='stream serial console output to stdout in real time')
     ap.add_argument('--check-env', action='store_true', help='check QEMU installation and dependencies without running a payload')
     ap.add_argument('--card', action='store_true', help='let the kernel read and write the file that the device tree\'s /sweet-ufs "semihosting-card" names (xnu27/mkadt.py --card)')
+    ap.add_argument('--cpus', type=int, default=1, help='cores (the device tree has to name as many: xnu27/mkadt.py --cpus)')
+    ap.add_argument('--quiet', action='store_true', help='no log of every interrupt (qemu.log grows by a megabyte a second)')
     ap.add_argument('--fb', metavar='ADDR,WIDTH,HEIGHT', help='where the kernel draws, when it is not the Redmi\'s screen (Moto G05: 0x78200000,720,1604)')
     a = ap.parse_args()
 
@@ -271,7 +283,7 @@ def main():
 
     phys_base, img, ba_pa, entry_pa = build_image(payload)
     open(f'{out}/ram.bin', 'wb').write(img)
-    open(f'{out}/stub.bin', 'wb').write(stub(ba_pa, entry_pa))
+    open(f'{out}/stub.bin', 'wb').write(stub(ba_pa, entry_pa, a.cpus > 1))
     print(f'phys_base={phys_base:#x} boot_args={ba_pa:#x} entry={entry_pa:#x}', file=sys.stderr)
 
     mon = f'{out}/mon.sock'
@@ -280,9 +292,10 @@ def main():
     # virt RAM starts at 0x40000000: cover the payload's RAM (mkadt.py --highmem needs 8G).
     mem_size = struct.unpack_from('<Q', payload, 0x40)[0]
     ram_gib = max(4, -(-(phys_base + mem_size - 0x40000000) // (1 << 30)))
-    cmd = ['qemu-system-aarch64', '-M', 'virt,gic-version=3', '-cpu', a.cpu, '-smp', '1', '-m', f'{ram_gib}G',
+    cmd = ['qemu-system-aarch64', '-M', 'virt,gic-version=3' + (',virtualization=on' if a.cpus > 1 else ''), '-cpu', a.cpu,
+           '-smp', str(a.cpus), '-m', f'{ram_gib}G',
            '-nographic', '-serial', f'file:{out}/serial.txt', '-qmp', f'unix:{mon},server,nowait',
-           '-d', 'int,guest_errors,unimp', '-D', f'{out}/qemu.log', '-no-reboot',
+           '-d', 'guest_errors,unimp' if a.quiet else 'int,guest_errors,unimp', '-D', f'{out}/qemu.log', '-no-reboot',
            '-device', f'loader,file={out}/ram.bin,addr={phys_base:#x},force-raw=on',
            '-device', f'loader,file={out}/stub.bin,addr={STUB_PA:#x},force-raw=on',
            '-device', f'loader,addr={STUB_PA:#x},cpu-num=0']

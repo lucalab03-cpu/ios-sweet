@@ -5,7 +5,8 @@
 
 N104_DEVICETREE is Firmware/all_flash/DeviceTree.n104ap.im4p of iOS 27's restore image (Apple's: not in this repository); its /product
 says what iOS asks MobileGestalt about, as the iPhone X's does for iOS 16. After scion-kernel's tools/ios27/mkadt_starlte.py --iphone11.
---map: room for the list of a root in a file (tools/iosfile). --qemu: QEMU's virt board instead of the phone (one core, no storage, no panel).
+--map: room for the list of a root in a file (tools/iosfile). --qemu: QEMU's virt board instead of the phone (no storage, no panel),
+with the phone's 13 MHz counter: qemu-sweet.py --cpu cortex-a55,cntfrq=13000000.
 """
 import argparse
 import os
@@ -52,6 +53,7 @@ def main():
     ap.add_argument('donor')
     ap.add_argument('out')
     ap.add_argument('--qemu', action='store_true')
+    ap.add_argument('--cpus', type=int, default=1, help='with --qemu: how many cores (qemu-sweet.py --cpus)')
     ap.add_argument('--card', metavar='FILE', help='with --qemu: the card is this file of the computer (whole path; it has a GPT with the partition of ufsroot=)')
     ap.add_argument('--log-screen', action='store_true', help='with --qemu: a console of 400 lines of 100 letters at 0x90000000 (qemu-sweet.py --fb 0x90000000,1600,12800)')
     ap.add_argument('--map', type=int, default=0, metavar='RUNS')
@@ -92,10 +94,9 @@ def main():
     if a.map:
         put(child(root, 'sweet-ufs'), 'map', bytes(48 + 8 * a.map))
     if a.qemu:
-        cpus.children = cpus.children[:1]
-        put(cpus.children[0], 'timebase-frequency', u32(62500000))
-        put(cpus.children[0], 'fixed-frequency', u32(62500000))
-        put(cpus.children[0], 'peripheral-frequency', u32(62500000))
+        cpus.children = cpus.children[:a.cpus]
+        for i, c in enumerate(cpus.children):
+            put(c, 'reg', u32(i))                # QEMU numbers its cores in MPIDR's Aff0, the phone in Aff1
         if a.card:
             put(child(root, 'sweet-ufs'), 'semihosting-card', cstr(os.path.abspath(a.card)))
         else:
