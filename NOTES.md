@@ -6057,6 +6057,16 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   - sweetepoch=SECONDS gives the clock ("Gio 24 dic 21:39"); `iosfile put` writes Android's time into the payload.
   - The kernel with an empty list of runs stops where it should: "IOFindBSDRoot: SWEET UFS root ufsroot0 unavailable: 22". A payload like that is a first try for the phone that
     writes nothing: it says whether the cores, the panel and the card work with this kernel.
+- 24/12 22:25: **iOS 27's volume without carrying it about** (observed on the computer): tools/ios27/fromapple. The phone downloads Apple's restore image itself and follows a
+  recipe of 99 MB: 15,310 MiB put together in 75 s, all sums right. The recipe is of a *cold* volume (never started: 207 MB in none of Apple's disks, half of it the catalog);
+  one that had started twice needed 393 MB. Cause of a first 1.4 GB: the shared cache's linkedit (676 MB) is stored compressed in the system cryptex, LZBITMAP (decmpfs type
+  14), and the reader did not see it, since a sealed volume's tree counts its nodes from the root (apfs-fuse's BTree.cpp says so). The arm64 program reads the image under
+  qemu-aarch64; not tried in Android. A connection that stalls is given up after 20 s and asked again. The recipe holds some of Apple's bytes and the disks' keys: not for git.
+- 24/12 22:25: 0226 is in xnu27/lamu.patch; run 51667125406 dispatched.
+- 24/12 22:25: **Metal on iOS 27: mali-metal** (Scion-Project/scion-kernel, MIT: a native Metal driver over Mesa 26.2.6's Panfrost libraries, no metal2vulkan, no PanVK; on by
+  default for every process on the Galaxy S9's iOS 27). Written for Bifrost v6 (G72); ours is v7 (G52 r1, GPU_ID 0x74021000). Built here for v7 in /tmp/ios27/mm: what differs
+  between the two in PanVK and Gallium was gone through one by one (varyings' formats, forward pixel kill, RGB1 in the blend unit, AFBC's channel order, the depth load's
+  mode, warps of 8). Of its 20,723 host checks (every chain through Mesa's pandecode) 23 fail, all where the test expects v6's own values. Nothing has run on a GPU yet.
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
 - 11:15: **CPU time of a frame** (round 80, 1980 samples of the two threads that make it): QuartzCore half; ours 44 %, of which
