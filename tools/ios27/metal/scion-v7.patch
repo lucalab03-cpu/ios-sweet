@@ -183,6 +183,23 @@ index 23d3bb4..eddb0c7 100644
  #error "mali-metal is built for Bifrost v6 (Mali-G72) only"
  #endif
  
+diff --git a/mali-metal/src/shaders.c b/mali-metal/src/shaders.c
+index 8b7b355..50ca263 100644
+--- a/mali-metal/src/shaders.c
++++ b/mali-metal/src/shaders.c
+@@ -248,6 +248,12 @@ mm_compile_builtin(struct mm_device *dev, enum mm_builtin_shader which, const st
+    case MM_FS_SOLID:
+       nir = build_fs_solid(options, solid);
+       break;
++   case MM_FS_NONE: {
++      /* a pipeline without a fragment function: the fragments update depth and stencil and write no colour */
++      nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_FRAGMENT, options, "mm_fs_none");
++      nir = b.shader;
++      break;
++   }
+    default:
+       mm_set_error("mali-metal: no builtin shader %d", (int)which);
+       return false;
 diff --git a/mali-metal/tables/src/mmt_format.c b/mali-metal/tables/src/mmt_format.c
 index f81db7e..aac6b90 100644
 --- a/mali-metal/tables/src/mmt_format.c
@@ -293,8 +310,21 @@ index 4c96497..983bbac 100644
     CHECK(memcmp(pa4.clear_value, dithered_clear, sizeof(dithered_clear)) != 0,
           "mutation: dithered clear must differ from undithered pan_fb clear");
  }
+diff --git a/mali-metal/tests/test_compute.c b/mali-metal/tests/test_compute.c
+index 9e6133e..d27c71b 100644
+--- a/mali-metal/tests/test_compute.c
++++ b/mali-metal/tests/test_compute.c
+@@ -242,7 +242,7 @@ test_compute_abi(void)
+ 
+    NmbComputePipeline *cp = pipeline_of(dev, mm_tg_cs_bc, mm_tg_cs_bc_size, "mm_tg_cs");
+    uint64_t req[3] = {1, 1, 1};
+-   CHECK(cp && mmd_compute_pipeline_max_threads(cp) == 256 && mmd_compute_pipeline_execution_width(cp) == 4 &&
++   CHECK(cp && mmd_compute_pipeline_max_threads(cp) == 256 && mmd_compute_pipeline_execution_width(cp) == (PAN_ARCH >= 7 ? 8 : 4) &&
+             mmd_compute_pipeline_static_threadgroup_memory(cp) == 256 && mmd_compute_pipeline_required_threads(cp, req) &&
+             !req[0] && !req[1] && !req[2] && cs_refusal.calls == 0,
+          "mm_tg_cs's pipeline and its answers: %s", mmd_last_error());
 diff --git a/mali-metal/tests/test_depth.c b/mali-metal/tests/test_depth.c
-index c627574..9ce52d6 100644
+index c627574..e63d60b 100644
 --- a/mali-metal/tests/test_depth.c
 +++ b/mali-metal/tests/test_depth.c
 @@ -210,7 +210,7 @@ check_zs_fbd(struct zchecker *c, uint64_t frag, const struct mm_pass_stats *st,
@@ -324,7 +354,97 @@ index c627574..9ce52d6 100644
  LOAD_MUT(mut_load_keep, r.stencil_front.depth_pass = MALI_STENCIL_OP_KEEP)
  LOAD_MUT(mut_load_textures, r.shader.texture_count = 1)
  LOAD_MUT(mut_load_shader, r.shader.shader = st->fbd)
-@@ -922,7 +922,8 @@ test_depth_load(void)
+@@ -617,16 +617,22 @@ zs_state(uint32_t compare, bool write, bool stencil)
+ }
+ 
+ static struct mm_pipeline *
+-zpipeline(struct zfix *x, uint64_t color, uint64_t depth, uint64_t stencil)
++zpipeline_fs(struct zfix *x, enum mm_builtin_shader fs, uint64_t color, uint64_t depth, uint64_t stencil)
+ {
+    struct mm_pipeline_desc pdesc = {
+-      .vs = MM_VS_POS_UV, .fs = MM_FS_SOLID, .color_formats = {color}, .attribute_count = 2,
++      .vs = MM_VS_POS_UV, .fs = fs, .color_formats = {color}, .attribute_count = 2,
+       .attributes = {{29, 0, 0}, {29, 8, 0}}, .buffer_stride = {16}, .solid_color = {1, 0, 0, 1},
+       .depth_format = depth, .stencil_format = stencil,
+    };
+    return mm_pipeline_new(x->dev, &pdesc);
+ }
+ 
++static struct mm_pipeline *
++zpipeline(struct zfix *x, uint64_t color, uint64_t depth, uint64_t stencil)
++{
++   return zpipeline_fs(x, MM_FS_SOLID, color, depth, stencil);
++}
++
+ static struct mm_draw
+ zdraw(struct zfix *x, struct mm_pipeline *pipe)
+ {
+@@ -745,14 +751,15 @@ test_depth_stencil(void)
+    zfix_finish(&x);
+ }
+ 
+-/* A depth-only pass (a shadow map): Depth16Unorm, no colour; the bias in a fixed-point buffer's units */
++/* A depth-only pass (a shadow map): Depth16Unorm, no colour; the bias in a fixed-point buffer's units; with a fragment
++ * function and with none */
+ static void
+-test_depth_only(void)
++test_depth_only(enum mm_builtin_shader fs)
+ {
+    struct zfix x;
+    if (!zfix_init(&x))
+       return;
+-   struct mm_pipeline *pipe = zpipeline(&x, 0, FMT_D16, 0);
++   struct mm_pipeline *pipe = zpipeline_fs(&x, fs, 0, FMT_D16, 0);
+    CHECK(pipe, "depth-only pipeline: %s", mm_last_error());
+    struct mm_pass_desc pd = {.depth = {.image = x.d16, .load = MM_LOAD_CLEAR, .store = MM_STORE_STORE, .clear_depth = 1.0f}};
+    struct mm_pass *pass = pipe ? mm_pass_begin(x.dev, &pd) : NULL;
+@@ -793,6 +800,45 @@ test_depth_only(void)
+    zfix_finish(&x);
+ }
+ 
++/* A pipeline without a fragment function in a pass with a colour target: its fragments are the GPU's, the colour's
++ * blend unit is off */
++static void
++test_no_fragment_function(void)
++{
++   struct zfix x;
++   if (!zfix_init(&x))
++      return;
++   struct mm_pipeline *pipe = zpipeline_fs(&x, MM_FS_NONE, MM_FMT_BGRA8_UNORM, FMT_D32F, FMT_S8);
++   CHECK(pipe, "pipeline without a fragment function: %s", mm_last_error());
++   struct mm_pass_desc pd = {
++      .colors = {{.image = x.color, .load = MM_LOAD_CLEAR, .store = MM_STORE_STORE}},
++      .depth = {.image = x.d32, .load = MM_LOAD_CLEAR, .store = MM_STORE_STORE, .clear_depth = 0.75f},
++      .stencil = {.image = x.s8, .load = MM_LOAD_CLEAR, .store = MM_STORE_STORE, .clear_stencil = 0x5a},
++   };
++   struct mm_pass *pass = pipe ? mm_pass_begin(x.dev, &pd) : NULL;
++   CHECK(pass, "pass: %s", mm_last_error());
++   if (pass) {
++      struct mm_draw d = zdraw(&x, pipe);
++      d.zs = zs_state(1 /* Less */, true, true);
++      CHECK(mm_pass_draw(pass, &d), "draw: %s", mm_last_error());
++      uint64_t vtc = 0, frag = 0;
++      CHECK(mm_pass_end(pass, &vtc, &frag), "end: %s", mm_last_error());
++      decode_ok(&x, vtc, "a draw without a fragment function", NULL, 0);
++      struct zchecker c = {.f = x.f};
++      const uint64_t state = draw_state(&c, vtc, 0);
++      const uint8_t *rsd = state ? zat(&c, state, pan_size(RENDERER_STATE) + pan_size(BLEND), "renderer state") : NULL;
++      CHECK(rsd, "no renderer state");
++      if (rsd) {
++         pan_unpack((const struct mali_blend_packed *)(rsd + pan_size(RENDERER_STATE)), BLEND, blend);
++         CHECK(!blend.enable && blend.internal.mode == MALI_BLEND_MODE_OFF, "the colour target is written (%d, mode %d)",
++               blend.enable, blend.internal.mode);
++      }
++      mm_pass_destroy(pass);
++   }
++   mm_pipeline_destroy(pipe);
++   zfix_finish(&x);
++}
++
+ /* A pass of no attachments (MapKit's SnapshotService): sized by renderTargetWidth/Height, one colour slot with no
+  * memory and no write, no Z/S extension; the pipeline of no attachments draws into it */
+ static unsigned
+@@ -922,7 +968,8 @@ test_depth_load(void)
              (unsigned long long)st.frame_shader);
        CHECK(!st.zs_frame_shader || st.zs_frame_shader != st.frame_shader, "one shader for the colour and the Z/S load");
        decode_ok(&x, frag, "Z/S load fragment job",
@@ -334,6 +454,17 @@ index c627574..9ce52d6 100644
                  k == 2 ? 2 : 0 /* neither written back: the depth is memoryless, there is no stencil */);
        const struct zexpect fe = {
           .has_z = true, .has_s = k != 2, .z_internal = MALI_Z_INTERNAL_FORMAT_D32,
+@@ -1142,7 +1189,9 @@ mm_test_depth(void)
+    mm_switches_reread();
+    CHECK(mm_switch_depth(), "MM_DEPTH=1 does not turn the switch on");
+    test_depth_stencil();
+-   test_depth_only();
++   test_depth_only(MM_FS_SOLID);
++   test_depth_only(MM_FS_NONE);
++   test_no_fragment_function();
+    test_no_attachments();
+    test_depth_load();
+    test_depth_sampled();
 diff --git a/mali-metal/tests/test_drm.c b/mali-metal/tests/test_drm.c
 index 4931029..9505286 100644
 --- a/mali-metal/tests/test_drm.c
@@ -358,6 +489,31 @@ index 4931029..9505286 100644
     if (!g)
        return;
     struct mm_bo bo;
+diff --git a/mali-metal/tests/test_m3.c b/mali-metal/tests/test_m3.c
+index 8d44f6b..3082947 100644
+--- a/mali-metal/tests/test_m3.c
++++ b/mali-metal/tests/test_m3.c
+@@ -121,7 +121,7 @@ test_device_queries(void)
+    CHECK(answer(dev, "maxVertexTextures", 0) == MM_MAX_TEXTURES, "maxVertexTextures");
+    CHECK(answer(dev, "maxVertexSamplers", 0) == MM_MAX_TEXTURES, "maxVertexSamplers");
+    CHECK(answer(dev, "maxTextureWidth2D", 0) == 16384, "maxTextureWidth2D");
+-   CHECK(answer(dev, "gpuCoreCount", 0) == 18, "18 cores");
++   CHECK(answer(dev, "gpuCoreCount", 0) == MM_GPU_CORES, "the cores");
+    CHECK(answer(dev, "isFramebufferReadSupported", 0) == 1, "framebuffer fetch");
+    CHECK(answer(dev, "supportsTileShaders", 0) == 0 && answer(dev, "supportsExtendedXR10Formats", 0) == 0,
+          "no tile shaders, no XR10");
+@@ -318,9 +318,9 @@ test_samplers(void)
+    /* what the tables cannot say refuses by name */
+    m3_refusal.calls = 0;
+    mm_set_refusal_hook(m3_on_refusal);
+-   const struct NmbSamplerDescriptor bad = {.min_filter = 2, .mag_filter = 1, .normalized = 1};
++   const struct NmbSamplerDescriptor bad = {.min_filter = 3, .mag_filter = 1, .normalized = 1};
+    CHECK(!mmd_sampler_new(dev, &bad) && m3_refusal.calls == 1 && !strcmp(m3_refusal.call, "sampler_new"),
+-         "a min filter of 2 refuses by name: %s", mmd_last_error());
++         "a min filter of 3 refuses by name: %s", mmd_last_error());
+    mm_set_refusal_hook(NULL);
+    mmd_device_release(dev);
+ }
 diff --git a/mali-metal/tests/test_n11_xr.c b/mali-metal/tests/test_n11_xr.c
 index f6f007c..ba38fd1 100644
 --- a/mali-metal/tests/test_n11_xr.c
@@ -455,6 +611,19 @@ index 93b59f4..84c8cd0 100644
        struct NmbTextureDescriptor td = {.type = 2, .format = unrendered[i], .width = 32, .height = 32, .depth = 1,
                                          .levels = 1, .samples = 1, .usage = 5};
        NmbTexture *t = mmd_texture_new(dev, &td);
+diff --git a/mali-metal/tests/test_objects.c b/mali-metal/tests/test_objects.c
+index af70034..a0d8eb5 100644
+--- a/mali-metal/tests/test_objects.c
++++ b/mali-metal/tests/test_objects.c
+@@ -40,7 +40,7 @@ mm_test_frame(const char *loader, struct mm_fake_gpu *(*memory)(NmbDevice *))
+    if (!dev)
+       return;
+    char name[64];
+-   CHECK(mmd_device_name(dev, name, sizeof(name)) && strstr(name, "G72"), "name %s", name);
++   CHECK(mmd_device_name(dev, name, sizeof(name)) && strstr(name, "G52"), "name %s", name);
+    CHECK(mmd_device_linear_bytes_per_row(dev, 80, 100) == 448, "linear row of 100 BGRA8 pixels");
+ 
+    const float v[] = {-1, -1, 0, 1, 1, -1, 1, 1, -1, 1, 0, 0, 1, 1, 1, 0};
 diff --git a/mali-metal/tests/test_visible.c b/mali-metal/tests/test_visible.c
 index eeee93b..b811748 100644
 --- a/mali-metal/tests/test_visible.c
@@ -497,6 +666,122 @@ index 0a4d4d3..bcee1df 100755
          args = shlex.split(e["command"])
          break
  else:
+diff --git a/native-metal/include/mm_shader.h b/native-metal/include/mm_shader.h
+index 82497fb..1f1dee1 100644
+--- a/native-metal/include/mm_shader.h
++++ b/native-metal/include/mm_shader.h
+@@ -20,7 +20,8 @@ bool mm_cache_only_missed(void);
+ 
+ /* Shaders: M0 builds its two test programs with nir_builder (src/shaders.c); M0.5 brings AIR -> NIR. */
+ /* MM_FS_CONVERT (G1): a held format's conversion, its key in mm_pipeline_desc.conv (held/conv.h) */
+-enum mm_builtin_shader { MM_VS_POS_UV = 1, MM_FS_TEXTURED = 2, MM_FS_SOLID = 3, MM_FS_CONVERT = 4 };
++enum mm_builtin_shader { MM_VS_POS_UV = 1, MM_FS_TEXTURED = 2, MM_FS_SOLID = 3, MM_FS_CONVERT = 4,
++                         MM_FS_NONE = 5 /* no fragment function: depth and stencil only */ };
+ 
+ /* Metal shaders (src/air.c): the functions of a library, a metallib (MTLB, or a universal file with an AIR slice) or
+  * one bare AIR module, through the AIR front end (tools/mesa/air) and Mesa's Bifrost compiler. */
+diff --git a/native-metal/src/mesa/air_function.c b/native-metal/src/mesa/air_function.c
+index b9468df..6db460a 100644
+--- a/native-metal/src/mesa/air_function.c
++++ b/native-metal/src/mesa/air_function.c
+@@ -69,7 +69,8 @@ mm_air_function_samplers(const struct mm_air_function *fn, uint32_t *api, uint32
+          continue;
+       }
+       const struct air_sampler_state *a = &r->sampler;
+-      bool ok = a->mag_filter <= AIR_SAMPLER_LINEAR && a->min_filter <= AIR_SAMPLER_LINEAR &&
++      /* filter::bicubic is read as linear, as a sampler of the API with it (texture/sampler.c) */
++      bool ok = a->mag_filter <= AIR_SAMPLER_BICUBIC && a->min_filter <= AIR_SAMPLER_BICUBIC &&
+                 a->mip_filter <= AIR_SAMPLER_MIP_LINEAR && a->compare_func < ARRAY_SIZE(compare) &&
+                 a->border_color <= 2;
+       for (unsigned c = 0; c < 3; c++)
+@@ -82,7 +83,8 @@ mm_air_function_samplers(const struct mm_air_function *fn, uint32_t *api, uint32
+       }
+       *own |= 1u << r->index;
+       states[r->index] = (struct mm_own_sampler){
+-         .min_filter = a->min_filter, .mag_filter = a->mag_filter, .mip_filter = a->mip_filter,
++         .min_filter = MIN2(a->min_filter, AIR_SAMPLER_LINEAR), .mag_filter = MIN2(a->mag_filter, AIR_SAMPLER_LINEAR),
++         .mip_filter = a->mip_filter,
+          .address = {address[a->address[0]], address[a->address[1]], address[a->address[2]]},
+          .compare = compare[a->compare_func], .max_anisotropy = a->max_anisotropy ? a->max_anisotropy : 1,
+          .border_color = a->border_color, .lod_min = _mesa_half_to_float(a->lod_min),
+diff --git a/native-metal/src/pipeline/render_pipeline.c b/native-metal/src/pipeline/render_pipeline.c
+index 9ff8c6f..99673a1 100644
+--- a/native-metal/src/pipeline/render_pipeline.c
++++ b/native-metal/src/pipeline/render_pipeline.c
+@@ -49,10 +49,13 @@ mo_linked(const struct NmbLinkedFunctions *l, const struct mm_air_function **out
+ static NmbRenderPipeline *
+ mo_render_pipeline(NmbDevice *d, const struct NmbRenderPipelineDescriptor *desc)
+ {
+-   if (!desc->vertex || !desc->fragment) {
+-      MO_REFUSE("render_pipeline_new", MM_DRIVER ": not supported: a render pipeline without a vertex and a fragment function");
++   if (!desc->vertex) {
++      MO_REFUSE("render_pipeline_new", MM_DRIVER ": not supported: a render pipeline without a vertex function");
+       return NULL;
+    }
++   /* no fragment function: depth and stencil only (RenderBox's icons in iconservicesagent, shadow maps) */
++   static NmbFunction none = {.kind = MM_FS_NONE, .type = 2};
++   NmbFunction *const fragment = desc->fragment ? desc->fragment : &none;
+    for (unsigned i = MM_MAX_COLORS; i < 8; i++) {
+       if (desc->colors[i].format) {
+          MO_REFUSE("render_pipeline_new", MM_DRIVER ": not supported: colour attachment %u (M2: 0..%u)", i, MM_MAX_COLORS - 1);
+@@ -105,15 +108,15 @@ mo_render_pipeline(NmbDevice *d, const struct NmbRenderPipelineDescriptor *desc)
+    }
+    struct mm_pipeline_desc pd = {
+       .vs = desc->vertex->kind,
+-      .fs = desc->fragment->kind,
++      .fs = fragment->kind,
+       .vs_air = desc->vertex->air,
+-      .fs_air = desc->fragment->air,
++      .fs_air = fragment->air,
+       .vs_linked = vs_linked,
+       .fs_linked = fs_linked,
+       .vs_linked_count = vs_linked_count,
+       .fs_linked_count = fs_linked_count,
+       .solid_color = {1, 1, 1, 1},
+-      .conv = desc->fragment->conv,
++      .conv = fragment->conv,
+       .depth_format = z_format,
+       .stencil_format = s_format,
+       .sample_count = desc->samples > 1 ? (desc->samples > UINT32_MAX ? UINT32_MAX : (uint32_t)desc->samples) : 1,
+@@ -181,7 +184,7 @@ mo_render_pipeline(NmbDevice *d, const struct NmbRenderPipelineDescriptor *desc)
+    mm_set_call("render_pipeline_new");
+    if (!(rp->p = mm_pipeline_new(d->dev, &pd)))
+       goto fail;
+-   const struct mm_air_function *stage_fn[2] = {desc->vertex->air, desc->fragment->air};
++   const struct mm_air_function *stage_fn[2] = {desc->vertex->air, fragment->air};
+    mm_pipeline_vs_counts(rp->p, &rp->stages[0].tex_count, &rp->stages[0].samp_count);
+    mm_pipeline_counts(rp->p, &rp->stages[1].tex_count, &rp->stages[1].samp_count);
+    for (unsigned s = 0; s < 2; s++) {
+diff --git a/native-metal/src/texture/sampler.c b/native-metal/src/texture/sampler.c
+index 55f0d38..c6b9517 100644
+--- a/native-metal/src/texture/sampler.c
++++ b/native-metal/src/texture/sampler.c
+@@ -4,6 +4,13 @@
+ #include "texture/texture.h"
+ #include "mm_state.h"
+ 
++/* Metal's private bicubic filter (2; IconRendering's highlights) as linear: these GPUs' samplers have no wider one. */
++static uint32_t
++mo_filter(uint64_t filter)
++{
++   return filter == 2 ? 1 : (uint32_t)filter;
++}
++
+ /* Filters, mipmaps (nearest or linear between levels, the descriptor's LOD clamps), every address mode with its border
+  * colour, compare functions, pixel coordinates. Anisotropy is a ceiling Metal lets a device lower: samplers of the API
+  * are isotropic here. lodAverage is a quality hint for the quad's LOD; it is not honoured. */
+@@ -11,9 +18,9 @@ NmbSampler *
+ mmd_sampler_new(NmbDevice *d, const struct NmbSamplerDescriptor *desc)
+ {
+    uint32_t words[8];
+-   if (!desc || desc->min_filter > 1 || desc->mag_filter > 1 || desc->mip_filter > 2 || desc->compare > 7 ||
++   if (!desc || desc->min_filter > 2 || desc->mag_filter > 2 || desc->mip_filter > 2 || desc->compare > 7 ||
+        !mm_sampler_pack(&(struct mm_own_sampler){
+-                           .min_filter = (uint32_t)desc->min_filter, .mag_filter = (uint32_t)desc->mag_filter,
++                           .min_filter = mo_filter(desc->min_filter), .mag_filter = mo_filter(desc->mag_filter),
+                            .mip_filter = (uint32_t)desc->mip_filter,
+                            .address = {(uint32_t)desc->s_address, (uint32_t)desc->t_address, (uint32_t)desc->r_address},
+                            .compare = (uint32_t)desc->compare, .max_anisotropy = 1,
 diff --git a/tools/ios27/mesa-ios/bifrost-atomics-and-swizzles.patch b/tools/ios27/mesa-ios/bifrost-atomics-and-swizzles.patch
 new file mode 100644
 index 0000000..696b2ef
