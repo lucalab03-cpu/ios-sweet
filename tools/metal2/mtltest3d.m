@@ -5,13 +5,15 @@
  * draws, half floats, visibility counts, argument buffers), each compared pixel by pixel; then a scene at the size of the
  * screen for 240 frames: a shadow map, 600 crates with a draw call each, a ground of 32768 triangles, 2000 sparks.
  *
- * Log: /var/tmp/sweetmtl3d.log, one line a test, "ok" or "WRONG", and at the end "mtltest3d: RESULT ...". The last frame,
- * a quarter of its size: /var/tmp/sweetmtl3d.ppm. Runs from root.cmd once for each build of it, a minute after Metal is
- * up (/var/tmp/sweetmtl3d.done holds the build it was done for).
+ * Log: /var/tmp/sweetmtl3d.log and the kernel's log, one line a test, "ok" or "WRONG", and at the end "mtltest3d: RESULT ...".
+ * The last frame, a quarter of its size, as a PPM in base64: /var/tmp/sweetmtl3d-picture.txt. Runs from root.cmd once for each
+ * build of it, a minute after SpringBoard is there (/var/tmp/sweetmtl3d.done holds the build it was done for). (Round 90's waited
+ * for sweetaccel-d, which this phone has not had since the kernel does its work: five minutes, and the boot was over before.)
  */
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <objc/runtime.h>
+#include <fcntl.h>
 #include <mach-o/dyld.h>
 #include <signal.h>
 #include <simd/simd.h>
@@ -36,6 +38,18 @@ static id<MTLDevice> dev;
 static id<MTLCommandQueue> queue;
 static id<MTLLibrary> lib;
 
+/* into the file, and into the kernel's log: that takes a line written to /dev/null if it begins with "sweetexc: " (patch 0221) */
+static void line_out(const char *text)
+{
+	char line[256];
+	const int n = snprintf(line, sizeof(line), "sweetexc: mtltest3d: %s\n", text), fd = open("/dev/null", O_WRONLY);
+	if (fd >= 0) {
+		write(fd, line, n < (int)sizeof(line) ? n : sizeof(line) - 1);
+		close(fd);
+	}
+	dprintf(fileno(out), "[%s %d] mtltest3d: %s\n", getprogname(), getpid(), text);
+}
+
 static void say(NSString *fmt, ...) NS_FORMAT_FUNCTION(1, 2);
 static void say(NSString *fmt, ...)
 {
@@ -43,8 +57,7 @@ static void say(NSString *fmt, ...)
 	va_start(ap, fmt);
 	NSString *s = [[NSString alloc] initWithFormat:fmt arguments:ap];
 	va_end(ap);
-	fprintf(out, "[%s %d] mtltest3d: %s\n", getprogname(), getpid(), s.UTF8String);
-	fflush(out);
+	line_out(s.UTF8String);
 }
 
 static double now(void)
@@ -56,9 +69,10 @@ static double now(void)
 
 static void on_signal(int sig)
 {
-	fprintf(out, "[%s %d] mtltest3d: RESULT %s (signal %d) during \"%s\"; before it %d ok, %d WRONG\n", getprogname(), getpid(),
-		sig == SIGALRM ? "timeout" : "crashed", sig, g_step, g_ok, g_wrong);
-	fflush(out);
+	char line[300];
+	snprintf(line, sizeof(line), "RESULT %s (signal %d) during \"%s\"; before it %d ok, %d WRONG",
+		 sig == SIGALRM ? "timeout" : "crashed", sig, g_step, g_ok, g_wrong);
+	line_out(line);
 	_exit(3);
 }
 
@@ -649,11 +663,9 @@ static void picture_out(id<MTLTexture> t)
 {
 	uint8_t *p = malloc(WIDE * HIGH * 4);
 	const int w = WIDE / 4, h = HIGH / 4;
-	FILE *f = fopen("/var/tmp/sweetmtl3d.ppm", "wb");
+	NSMutableData *ppm = [[NSString stringWithFormat:@"P6\n%d %d\n255\n", w, h] dataUsingEncoding:NSASCIIStringEncoding].mutableCopy;
 	long sky = 0, dark = 0;
 	[t getBytes:p bytesPerRow:WIDE * 4 fromRegion:MTLRegionMake2D(0, 0, WIDE, HIGH) mipmapLevel:0];
-	if (f)
-		fprintf(f, "P6\n%d %d\n255\n", w, h);
 	for (int y = 0; y < h; y++)
 		for (int x = 0; x < w; x++) {
 			int sum[3] = { 0 };
@@ -663,11 +675,10 @@ static void picture_out(id<MTLTexture> t)
 			const uint8_t rgb[3] = { sum[0] / 16, sum[1] / 16, sum[2] / 16 };
 			sky += rgb[2] > rgb[0] + 30;
 			dark += rgb[0] + rgb[1] + rgb[2] < 12;
-			if (f)
-				fwrite(rgb, 1, 3, f);
+			[ppm appendBytes:rgb length:3];
 		}
-	if (f)
-		fclose(f);
+	[[ppm base64EncodedDataWithOptions:NSDataBase64Encoding76CharacterLineLength | NSDataBase64EncodingEndLineWithLineFeed]
+		writeToFile:@"/var/tmp/sweetmtl3d-picture.txt" atomically:NO];
 	free(p);
 	const double all = w * h;
 	verdict(sky > all * 0.05 && sky < all * 0.9 && dark < all * 0.05,
@@ -871,7 +882,7 @@ int main(int argc, char **argv)
 	}
 	if (argc < 2 && strcmp(was, BUILD) == 0)             /* (any argument: again) */
 		return 0;
-	/* started by root.cmd, before Metal's accelerator is up: a copy waits in the background and the boot goes on */
+	/* started by root.cmd, before the interface is up: a copy waits in the background and the boot goes on */
 	if (getenv("SWEET_MTL3D_CHILD") == NULL) {
 		char path[1024];
 		uint32_t size = sizeof(path);
@@ -881,7 +892,7 @@ int main(int argc, char **argv)
 		setenv("SWEET_MTL3D_CHILD", "1", 1);
 		return posix_spawn(&child, path, NULL, NULL, argv, environ) != 0;
 	}
-	for (int i = 0; i < 240 && !running("sweetaccel-d"); i++)
+	for (int i = 0; i < 120 && !running("SpringBoard"); i++)
 		sleep(1);
 	sleep(argc < 2 ? 60 : 1);
 	@autoreleasepool {

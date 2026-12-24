@@ -11,6 +11,7 @@ on:
   push:
     paths:
       - '.github/workflows/mtltest3d.yml'
+      - 'tools/metal2/mtltest3d.*'
 jobs:
   build:
     strategy:
