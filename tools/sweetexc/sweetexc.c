@@ -12,13 +12,19 @@
  * It says the exception's name, its reason, what is in its userInfo by kind, and the callers; and once more when one ends the
  * program (objc_setUncaughtExceptionHandler). An exception thrown again from the same place is only counted.
  *
- * Under the callers of an exception are the Objective-C methods they are in; in assetsd some of its code before the first three.
+ * Under the callers of an exception are the Objective-C methods they are in, and some of the code before the first of them (in the
+ * file only, but for assetsd).
  *
  * Versions 2 and 3 (rounds 87 and 88). Round 86 had assetsd's text: "assetsd requires TCCPhotosService access", at every connection.
  * Round 87: its signature has that permission (com.apple.private.tcc.allow), and TCC answers no. The likely cause is the kernel's
  * (patch 0222: tccd could not give the extension that goes with a permission). In assetsd alone this library says what TCC answers
  * it; and should that still be no, the program's question about itself is answered yes, once it is found: it does not ask TCC but
  * an object of the photo library's own framework, in the one place of its code that asks for "7" and throws if the answer is not 0.
+ *
+ * Version 4 (round 89). Round 88: with 0222 TCC answers yes, assetsd stays, and Photos comes as far as its own Metal part, where it
+ * ends: "Invalid parameter not satisfying: !PXPixelSizeAreaIsZero(roundedSize)", as -[PXGMetalTextureConverter _createTransparentTexture]
+ * has a picture made into a texture and that picture has no size. In Photos that one texture, which is all transparent, is now made
+ * from a transparent picture of ours, and what was there before is said.
  *
  * Lines begin with "sweetexc: ". They go to /dev/null, where this kernel takes them into its log whoever writes them, and to
  * /var/tmp/sweetexc.log if the program may write there.
@@ -59,6 +65,7 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static struct { uint64_t hash; unsigned times; } places[PLACES];
 static unsigned nplaces;
 static __thread bool busy;      /* an exception thrown while one is being told */
+static __thread bool to_file;   /* what is said now goes to the file only */
 static intptr_t (*image_slide)(const struct mach_header *);
 
 /* one line, or as many as its text needs */
@@ -88,7 +95,7 @@ say(const char *format, ...)
 		if ((size_t)n >= sizeof(line)) {
 			n = sizeof(line) - 1;
 		}
-		if (out >= 0) {
+		if (out >= 0 && (!to_file || file < 0)) {
 			(void)write(out, line, (size_t)n);
 		}
 		if (file >= 0) {
@@ -259,7 +266,7 @@ method_of(const void *at, char *to, size_t size)
 	return nearest != 0 && (uintptr_t)at - nearest < 0x8000;
 }
 
-/* the methods the first callers are in; and in assetsd the code before three of them, for a disassembler */
+/* the methods the first callers are in, and the code before some of them, for a disassembler */
 static void
 tell_methods(void *const *frames, int n)
 {
@@ -270,10 +277,12 @@ tell_methods(void *const *frames, int n)
 			say("   caller %d in %s", i, name);
 		}
 	}
-	if (strcmp(getprogname(), "assetsd") != 0) {
+	if (strcmp(getprogname(), "contextstored") == 0) {      /* (it goes on, and throws a lot) */
 		return;
 	}
-	for (int i = 0; i < n && i < 3; i++) {
+	const bool in_service = strcmp(getprogname(), "assetsd") == 0;
+	to_file = !in_service;
+	for (int i = 0; i < n && i < (in_service ? 3 : 6); i++) {
 		const uint8_t *end = (const uint8_t *)((uintptr_t)frames[i] & ~UINT64_C(3)) + 32, *at = end - (i == 0 ? 640 : 384);
 
 		/* (its text is there to be read: these are return addresses, far inside a function's image) */
@@ -286,6 +295,7 @@ tell_methods(void *const *frames, int n)
 			say("   code %d %+ld %s", i, (long)(at - (const uint8_t *)frames[i]), hex);
 		}
 	}
+	to_file = false;
 }
 
 /* every exception, as it is thrown */
@@ -578,6 +588,119 @@ permission(void)
 	}
 }
 
+/* ---- the transparent texture of Photos ---- */
+
+#define CLEAR_SIDE 16           /* pixels of ours, each way */
+
+typedef float quad __attribute__((vector_size(16)));
+/* (what follows the picture is not known by type: every register an argument can be in is handed on as it came) */
+typedef id (*texture_fn)(id self, SEL what, CFTypeRef picture, uintptr_t x3, uintptr_t x4, uintptr_t x5, uintptr_t x6, uintptr_t x7,
+    quad q0, quad q1, quad q2, quad q3, quad q4, quad q5, quad q6, quad q7);
+typedef id (*clear_fn)(id self, SEL what);
+
+static texture_fn texture_before;
+static clear_fn clear_before;
+static __thread unsigned clearing;
+static unsigned pictures_said;
+
+static struct {
+	size_t (*width)(CFTypeRef), (*height)(CFTypeRef), (*bits)(CFTypeRef);
+	uint32_t (*info)(CFTypeRef);
+	CFTypeRef clear;        /* our picture */
+} cg;
+
+static void
+make_clear(void)
+{
+	CFTypeRef (*named)(CFStringRef) = (CFTypeRef (*)(CFStringRef))dlsym(RTLD_DEFAULT, "CGColorSpaceCreateWithName");
+	CFTypeRef (*context)(void *, size_t, size_t, size_t, size_t, CFTypeRef, uint32_t) =
+	    (CFTypeRef (*)(void *, size_t, size_t, size_t, size_t, CFTypeRef, uint32_t))dlsym(RTLD_DEFAULT, "CGBitmapContextCreate");
+	CFTypeRef (*picture)(CFTypeRef) = (CFTypeRef (*)(CFTypeRef))dlsym(RTLD_DEFAULT, "CGBitmapContextCreateImage");
+	const CFStringRef *srgb = (const CFStringRef *)dlsym(RTLD_DEFAULT, "kCGColorSpaceSRGB");
+
+	*(void **)&cg.width = dlsym(RTLD_DEFAULT, "CGImageGetWidth");
+	*(void **)&cg.height = dlsym(RTLD_DEFAULT, "CGImageGetHeight");
+	*(void **)&cg.bits = dlsym(RTLD_DEFAULT, "CGImageGetBitsPerPixel");
+	*(void **)&cg.info = dlsym(RTLD_DEFAULT, "CGImageGetBitmapInfo");
+	if (named == NULL || context == NULL || picture == NULL || srgb == NULL) {
+		return;
+	}
+	const CFTypeRef space = named(*srgb);
+	/* 8 bits a channel, alpha first and multiplied in, little-endian words: BGRA in memory; made of zeros */
+	const CFTypeRef drawn = space ? context(NULL, CLEAR_SIDE, CLEAR_SIDE, 8, 0, space, 2 | 2 << 12) : NULL;
+
+	cg.clear = drawn ? picture(drawn) : NULL;
+	if (drawn != NULL) {
+		CFRelease(drawn);
+	}
+	if (space != NULL) {
+		CFRelease(space);
+	}
+}
+
+static id
+own_texture(id self, SEL what, CFTypeRef picture, uintptr_t x3, uintptr_t x4, uintptr_t x5, uintptr_t x6, uintptr_t x7,
+    quad q0, quad q1, quad q2, quad q3, quad q4, quad q5, quad q6, quad q7)
+{
+	const size_t w = picture && cg.width ? cg.width(picture) : 0, h = picture && cg.height ? cg.height(picture) : 0;
+	const bool ours = cg.clear != NULL && cg.width != NULL && cg.height != NULL && (clearing != 0 || w == 0 || h == 0);
+
+	if (__atomic_load_n(&pictures_said, __ATOMIC_RELAXED) < 8 && __atomic_fetch_add(&pictures_said, 1, __ATOMIC_RELAXED) < 8) {
+		say("a texture %sfrom a picture %p of %zux%zu, %zu bits, info 0x%x; then 0x%lx 0x%lx%s", clearing ? "that is transparent, " : "",
+		    picture, w, h, picture && cg.bits ? cg.bits(picture) : 0, picture && cg.info ? cg.info(picture) : 0, (unsigned long)x3,
+		    (unsigned long)x4, ours ? ": ours in its place" : "");
+	}
+	return texture_before(self, what, ours ? cg.clear : picture, x3, x4, x5, x6, x7, q0, q1, q2, q3, q4, q5, q6, q7);
+}
+
+static id
+own_clear(id self, SEL what)
+{
+	clearing++;
+	const id texture = clear_before(self, what);    /* (an exception here ends the program) */
+	clearing--;
+	return texture;
+}
+
+/* false: the class is not there (yet) */
+static bool
+photos_texture(void)
+{
+	const Class class = (Class)objc_getClass("PXGMetalTextureConverter");
+
+	if (class == NULL) {
+		return false;
+	}
+	Method texture = class_getInstanceMethod(class, sel_registerName("createTextureFromCGImage:transform:options:"));
+	Method clear = class_getInstanceMethod(class, sel_registerName("_createTransparentTexture"));
+	if (texture == NULL || clear == NULL) {
+		say("its texture maker has other methods: left alone");
+		return true;
+	}
+	make_clear();
+	texture_before = (texture_fn)method_getImplementation(texture);
+	clear_before = (clear_fn)method_getImplementation(clear);
+	__atomic_thread_fence(__ATOMIC_SEQ_CST);
+	(void)method_setImplementation(texture, (IMP)own_texture);
+	(void)method_setImplementation(clear, (IMP)own_clear);
+	say("its transparent texture is made from %s (%s)", cg.clear ? "a picture of ours" : "what it has: ours was not made",
+	    method_getTypeEncoding(texture) ? method_getTypeEncoding(texture) : "?");
+	return true;
+}
+
+static void *
+wait_for_photos(void *none)
+{
+	for (unsigned i = 0; i < 1000; i++) {
+		if (photos_texture()) {
+			return none;
+		}
+		usleep(10000);
+	}
+	say("its texture maker never came");
+	return none;
+}
+
 static void __attribute__((constructor))
 begin(void)
 {
@@ -591,8 +714,15 @@ begin(void)
 	*(void **)&image_slide = dlsym(RTLD_DEFAULT, "_dyld_get_image_slide");
 	before = objc_setExceptionPreprocessor(thrown);
 	last_before = objc_setUncaughtExceptionHandler(uncaught);
-	say("listens (v3), %s", file >= 0 ? "also in " FILE_NAME : "in the kernel's log only");
+	say("listens (v4), %s", file >= 0 ? "also in " FILE_NAME : "in the kernel's log only");
 	if (strcmp(getprogname(), "assetsd") == 0) {
 		permission();
+	}
+	if (strcmp(getprogname(), "MobileSlideShow") == 0 || strcmp(getprogname(), "PhotosPosterProvider") == 0) {
+		pthread_t thread;
+
+		if (!photos_texture() && pthread_create(&thread, NULL, wait_for_photos, NULL) == 0) {
+			pthread_detach(thread);
+		}
 	}
 }

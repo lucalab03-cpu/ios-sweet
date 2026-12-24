@@ -5838,6 +5838,17 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   metal2 51067833106. metal47: kernel 7a7de3b4 (0215-0222, linked in the container), payload dd459f75, metal46's boot-args with
   `sweetnull=AegirPoster,Preferences` and without assetsd's OS_ACTIVITY_DT_MODE. Read: "SWEET Sandbox:" and "sweetexc:" in the log area,
   "|Preferences|", "air67" lines in sweetair.log (refused: how many, why). Judge on the second boot. Back: metal46 + drop-air67.
+- 24/12 09:50: **round 88's result** (fetch90 + log-area90, second boot of metal47): Settings -> Storage opens; the grain and Photos as before.
+  **drop-air68 was not whole**: it had 5 files instead of 23, neither the driver nor sweetexc. The dispatch was sent without the runs of
+  air-linux and sbar, and an empty run is allowed. So the phone still had air67 and sweetexc v2, and air68 has not been tried yet.
+  From now on: compare the drop's list of files ("runner runner" lines of its log) with the last whole one before it is handed over.
+- 09:50: **0222 works**: tccd, cloudd and mobileassetd give extensions, passd, healthd, securityd and others take them, PhotosFileProvider has its
+  container. TCC says yes to assetsd ("0 (yes)"), and assetsd, PhotosFileProvider and fileproviderd do not end any more: the only crash of
+  this boot is Photos' own. tccd's address book extension is not of the known layout 3 times of 13 (yes, nothing written).
+- 09:50: **Photos ends later now**, in its Metal part: "!PXPixelSizeAreaIsZero(roundedSize)" (PXGTextureUtilities.m:290), from
+  -[PXGMetalRenderer _setupMetalIfNeeded] through -[PXGMetalTextureConverter _createTransparentTexture]: the picture it makes its transparent
+  texture of has no size. Why is not known (nothing on the web about it). **sweetexc v4** makes that texture from a transparent 16x16
+  picture of ours, says what the first eight pictures are, and writes the code before an exception's callers to its file.
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
 - 11:15: **CPU time of a frame** (round 80, 1980 samples of the two threads that make it): QuartzCore half; ours 44 %, of which
