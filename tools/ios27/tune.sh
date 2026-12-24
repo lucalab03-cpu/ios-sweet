@@ -18,7 +18,9 @@ python3 "$HERE/tune.py" "$R"
 if [ -n "${3:-}" ]; then
 	# in the place of a boot task for Apple's updates; the box is made here, whole, so that Android finds it in one piece
 	[ -e "$R/usr/libexec/MSUEarlyBootTask.apple" ] || mv "$R/usr/libexec/MSUEarlyBootTask" "$R/usr/libexec/MSUEarlyBootTask.apple"
-	PROGRAM=1 LD64=${LD64:-ld64.lld-18} NM=${NM:-llvm-nm-18} sh "$HERE/../sweetsbar/linux/build.sh" "$3" "$R/usr/libexec/MSUEarlyBootTask" "$HERE/drop/sweet-drop.c"
+	PROGRAM=1 LD64=${LD64:-ld64.lld-18} NM=${NM:-llvm-nm-18} sh "$HERE/../sweetsbar/linux/build.sh" "$3" "$R/usr/libexec/com.apple.MSUEarlyBootTask" "$HERE/drop/sweet-drop.c"
+	# the linker signs with the file's name, and launchd panics unless a boot task's identity is com.apple. and its name
+	mv "$R/usr/libexec/com.apple.MSUEarlyBootTask" "$R/usr/libexec/MSUEarlyBootTask"
 	chmod 755 "$R/usr/libexec/MSUEarlyBootTask"
 	mkdir -p "$R/private/var/sweet"
 	truncate -s 256M "$R/private/var/sweet/dropbox.bin"

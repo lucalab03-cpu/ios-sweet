@@ -3,6 +3,7 @@
 
 RAM: the guest's memory (qemu-sweet.py --ram FILE keeps it in a file; or QMP's pmemsave of 0x40000000, 4 GiB). KERNEL_DIR: xnu27.yml's artifact (the
 structures' layout comes from its dSYM). SYMC: the shared cache, with csym.py's index beside it. Without a name: the list of the programs.
+With --cpu SECONDS in place of a name: which programs used the processors in that time (in per cent of one core).
 Nothing runs in the guest for it, so it also shows a program that hangs.
 """
 import bisect
@@ -13,6 +14,7 @@ import re
 import struct
 import subprocess
 import sys
+import time
 
 RAM, KERNEL, SYMC = sys.argv[1:4]
 WANT = sys.argv[4:]
@@ -40,6 +42,7 @@ def layout():
                 elif at:
                     union = int(at[1], 16) or union
             break
+    assert len(out) == 7, 'the layout is not in the dSYM: copy layout.json from an earlier build with the same structures'
     json.dump(out, open(kept, 'w'))
     return out
 
@@ -164,6 +167,13 @@ def stack(ttep, state):
     return out
 
 
+def used(t):
+    """recount's per-core tracks of a task: {sync, user, kernel}, 24 bytes each"""
+    d = kread(k64(t + L['task']['tk_recount']), 24 * CORES)
+    return sum(sum(struct.unpack_from('<QQ', d, 24 * i + 8)) for i in range(CORES)) if d else 0
+
+
+CORES = k32(ksym['_processor_count'])
 tasks = []
 for t in queue(ksym['_tasks'], L['task']['tasks']):
     pmap = k64(k64(t + L['task']['map']) + L['_vm_map']['pmap'])
@@ -172,6 +182,15 @@ for t in queue(ksym['_tasks'], L['task']['tasks']):
     proc = t - k64(ksym['_proc_struct_size'])
     name = (kread(proc + L['proc']['p_forkcopy'] + L['proc_forkcopy_data']['p_name'], 33) or b'').split(b'\0')[0].decode('latin1')
     tasks.append((k32(proc + L['proc']['p_pid']), name, t, k64(pmap + L['pmap']['ttep']), k64(t + L['task']['all_image_info_addr'])))
+if WANT[:1] == ['--cpu']:
+    everyone = [(p, n, t) for p, n, t, *_ in tasks]
+    before, start = {t: used(t) for _, _, t in everyone}, time.time()
+    time.sleep(float(WANT[1]))
+    ticks = (time.time() - start) * k64(ksym['_gPEClockFrequencyInfo'] + 72)      # timebase_frequency_hz
+    rows = sorted(((100 * (used(t) - before[t]) / ticks, p, n) for p, n, t in everyone), reverse=True)
+    print('%d %% in all' % sum(r[0] for r in rows))
+    print('\n'.join('%6.1f  %d:%s' % r for r in rows if r[0] >= 1))
+    sys.exit()
 if not WANT:
     print(' '.join(f'{p}:{n}' for p, n, *_ in tasks))
     sys.exit()
