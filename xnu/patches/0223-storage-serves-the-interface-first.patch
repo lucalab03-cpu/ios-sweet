@@ -1,0 +1,395 @@
+Patch 0223 (2026-12-24): the storage serves the interface first.
+
+Of the refreshes missed by hand in round 90 (metal47 + drop-air71, fetch93-2), 305 of 762 were late on the processor's side. The storage
+driver took requests one after the other under one mutex, whole (up to 1 MiB), and spun with that mutex held until the card
+had answered: a page the window server or the app in front needs waited behind someone else's megabytes, on a core that did nothing but look.
+
+- A thread at the interface's priority (46 and more, not one of the kernel's own) is counted while it waits (ufs_urgent). Others let it
+  pass between two pieces and before they begin, 10 ms at most for each piece: none of them starves.
+- Transfers are made in pieces of 256 KiB, so that there is a "between".
+- How long the card takes is learned for each kind and size, and the driver sleeps for the most of it instead of spinning.
+- Two lines every 10 s: "SWEET EMMC: ... (0223)": requests, longest waits for the interface and for the others, what was slept and spun.
+- Boot-arg ufsfirst: bit 0 the order and the pieces, bit 1 the sleep; 3 unless said otherwise; 0 as before.
+
+As Linux's mq-deadline with I/O priorities (block/mq-deadline.c: higher classes first, an age after which the others are served) and its
+hybrid polling (block/blk-mq.c before 6.x: sleep for half of the mean, then poll), written for this driver.
+
+Tried off the phone against a made-up card (the driver's own source, eight threads, four sizes): the interface's reads beside heavy I/O
+19.9 -> 3.7 ms on average, 60.5 -> 15.9 ms at the worst, the processor's share 104 -> 23 %, the others' throughput 132 -> 98 MB/s; every
+byte where it belongs. Not on the phone yet.
+diff --git a/bsd/dev/sweet_ufs.c b/bsd/dev/sweet_ufs.c
+--- a/bsd/dev/sweet_ufs.c
++++ b/bsd/dev/sweet_ufs.c
+@@ -40,6 +40,9 @@
+ extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
+ /* osfmk/arm/cpu_data.h, not exported to the BSD layer */
+ extern int get_preemption_level(void);
++extern boolean_t ml_get_interrupts_enabled(void);
++/* osfmk/kern/sched_prim.c */
++extern int sweet_thread_pri(void);
+ extern kern_return_t kernel_thread_start(thread_continue_t, void *, thread_t *);
+ extern void thread_deallocate(thread_t);
+ extern int hz;
+@@ -138,6 +141,171 @@
+ static LCK_GRP_DECLARE(sweet_ufs_grp, "sweet_ufs");
+ static LCK_MTX_DECLARE(sweet_ufs_lock, &sweet_ufs_grp);
+ 
++/*
++ * Patch 0223: the interface first.
++ *
++ * One card, one bounce buffer, one lock, and whoever had it kept it for its whole request: up to 1 MiB, with a write until the card
++ * had programmed it. A thread that draws and needs a page of its program stood behind a daemon's log that long, and the holder watched
++ * the controller all the while with a CPU of its own. How the data move is as before, in the caller's context and under the same lock
++ * (a mutex that lends the waiter's priority to its holder). New are:
++ *  - the interface's threads (priority 46 and more, not the kernel's own) are counted from when they ask until they are served, and the
++ *    others let them go first, UFS_ASIDE_MS at most for each piece, so that nobody waits without end;
++ *  - the others give the card back after every UFS_PIECE;
++ *  - a transfer known to be long is slept through for the most part, and so is the card's programming (ufs_doze).
++ * Every 10 s "SWEET EMMC: ... (0223)" says how long the interface waited for the card, and behind whom.
++ * Boot-arg ufsfirst: bit 0 = order and pieces, bit 1 = sleep; 0 = as before.
++ */
++#define UFS_PIECE               (256u << 10)
++#define UFS_ASIDE_MS            10
++#define UFS_INTERFACE_PRI       46
++#define UFS_DOZE_MIN_US         100
++
++static unsigned ufs_first = 3;
++static uint32_t _Atomic ufs_urgent;             /* the interface's requests that wait or are being served */
++static uint64_t _Atomic ufs_holder;             /* who has the card: pid, bit 63 a write, KiB from bit 32 on */
++
++struct ufs_turn {
++	uint64_t asked, got;
++	bool urgent;
++};
++
++/* the card's lock protects them */
++static struct ufs_stats {
++	uint64_t requests, bytes, wait, held;           /* of one kind: [0] others, [1] the interface */
++	uint64_t wait_max, held_max, behind;
++} ufs_stats[2];
++static uint32_t ufs_dozes, ufs_dozed_over, ufs_asides, ufs_aside_timeouts;
++
++/* The card's lock held: sleep that long, if one may here. Not before the disk is there: the first transfers come early in the boot. */
++static bool
++ufs_doze(uint32_t us)
++{
++	static int never;
++
++	if (!(ufs_first & 2) || !su.ready || us < UFS_DOZE_MIN_US || get_preemption_level() != 0 || !ml_get_interrupts_enabled()) {
++		return false;
++	}
++	assert_wait_timeout_with_leeway(&never, THREAD_UNINT, TIMEOUT_URGENCY_SYS_CRITICAL, us, 0, NSEC_PER_USEC);
++	(void)thread_block(THREAD_CONTINUE_NULL);
++	ufs_dozes++;
++	return true;
++}
++
++/* Is this a thread the screen waits for? Asked anew for every piece: one of them may have come to wait for what this thread holds. */
++static bool
++ufs_interface(void)
++{
++	return sweet_thread_pri() >= UFS_INTERFACE_PRI && current_proc() != kernproc;
++}
++
++static uint32_t
++ufs_piece(bool interface)
++{
++	return (ufs_first & 1) && !interface ? UFS_PIECE : BOUNCE_SIZE;
++}
++
++static void
++ufs_card_take(struct ufs_turn *t, bool interface, uint32_t bytes, bool write)
++{
++	uint64_t behind = 0, enough;
++
++	nanoseconds_to_absolutetime(UFS_ASIDE_MS * NSEC_PER_MSEC, &enough);
++	t->asked = mach_absolute_time();
++	t->urgent = interface;
++	enough += t->asked;
++	if (t->urgent) {
++		os_atomic_inc(&ufs_urgent, seq_cst);
++		behind = os_atomic_load(&ufs_holder, relaxed);
++	}
++	for (;;) {
++		lck_mtx_lock(&sweet_ufs_lock);
++		if (t->urgent || !(ufs_first & 1) || os_atomic_load(&ufs_urgent, seq_cst) == 0) {
++			break;
++		}
++		if (mach_absolute_time() >= enough) {
++			ufs_aside_timeouts++;
++			break;
++		}
++		ufs_asides++;
++		lck_mtx_unlock(&sweet_ufs_lock);
++		assert_wait_deadline(&ufs_urgent, THREAD_UNINT, enough);
++		if (os_atomic_load(&ufs_urgent, seq_cst) == 0) {
++			clear_wait(current_thread(), THREAD_AWAKENED);          /* (gone meanwhile: its wakeup came before us) */
++		}
++		(void)thread_block(THREAD_CONTINUE_NULL);
++	}
++	t->got = mach_absolute_time();
++	os_atomic_store(&ufs_holder, (uint64_t)(uint32_t)proc_selfpid() | (uint64_t)(bytes >> 10) << 32 | (write ? 1ull << 63 : 0), relaxed);
++
++	struct ufs_stats *k = &ufs_stats[t->urgent];
++	k->requests++;
++	k->bytes += bytes;
++	k->wait += t->got - t->asked;
++	if (t->got - t->asked > k->wait_max) {
++		k->wait_max = t->got - t->asked;
++		k->behind = behind;
++	}
++}
++
++static void
++ufs_card_give(struct ufs_turn *t)
++{
++	struct ufs_stats *k = &ufs_stats[t->urgent];
++	uint64_t held = mach_absolute_time() - t->got;
++
++	k->held += held;
++	k->held_max = MAX(k->held_max, held);
++	os_atomic_store(&ufs_holder, 0, relaxed);
++	lck_mtx_unlock(&sweet_ufs_lock);
++	if (t->urgent && os_atomic_dec(&ufs_urgent, seq_cst) == 0) {
++		thread_wakeup(&ufs_urgent);
++	}
++}
++
++static uint32_t
++ufs_us(uint64_t abs)
++{
++	uint64_t ns;
++
++	absolutetime_to_nanoseconds(abs, &ns);
++	return (uint32_t)MIN(ns / 1000, UINT32_MAX);
++}
++
++/* every 10 s from the log's thread */
++static void
++ufs_say(void)
++{
++	struct ufs_stats k[2];
++	uint32_t dozes, over, asides, timeouts;
++	char name[33] = "nobody";
++
++	lck_mtx_lock(&sweet_ufs_lock);
++	memcpy(k, ufs_stats, sizeof(k));
++	bzero(ufs_stats, sizeof(ufs_stats));
++	dozes = ufs_dozes;
++	over = ufs_dozed_over;
++	asides = ufs_asides;
++	timeouts = ufs_aside_timeouts;
++	ufs_dozes = ufs_dozed_over = ufs_asides = ufs_aside_timeouts = 0;
++	lck_mtx_unlock(&sweet_ufs_lock);
++	if (k[0].requests + k[1].requests == 0) {
++		return;
++	}
++	if ((uint32_t)k[1].behind != 0) {
++		proc_name((int)(uint32_t)k[1].behind, name, sizeof(name));
++	} else if (k[1].behind != 0) {
++		strlcpy(name, "the kernel", sizeof(name));
++	}
++	printf("SWEET EMMC: the interface: %llu requests, %llu KB, waited for the card %u us, %u at most (behind %s[%d], %u KB %s), had it "
++	    "%u us, %u at most (0223)\n", k[1].requests, k[1].bytes >> 10, ufs_us(k[1].wait), ufs_us(k[1].wait_max), name,
++	    (int)(uint32_t)k[1].behind, (uint32_t)(k[1].behind >> 32) & INT32_MAX, k[1].behind >> 63 ? "written" : "read",
++	    ufs_us(k[1].held), ufs_us(k[1].held_max));
++	printf("SWEET EMMC: the others: %llu pieces, %llu KB, waited %u us, %u at most, had it %u us, %u at most; let the interface go "
++	    "first %u times (%u for as long as may be); slept %u times, %u too long (ufsfirst=%u, 0223)\n", k[0].requests,
++	    k[0].bytes >> 10, ufs_us(k[0].wait), ufs_us(k[0].wait_max), ufs_us(k[0].held), ufs_us(k[0].held_max),
++	    asides, timeouts, dozes, over, ufs_first);
++}
++
+ static inline uint32_t
+ ufs_rd(uint32_t off)
+ {
+@@ -166,6 +334,26 @@
+ 	return true;
+ }
+ 
++/* 0223: the same for what may take the card milliseconds (its programming after a write): watched for a moment, then slept */
++static bool
++msdc_poll_long(uint32_t off, uint32_t mask, uint32_t want, uint64_t ns)
++{
++	uint64_t deadline;
++
++	if (msdc_poll(off, mask, want, 50ull * NSEC_PER_USEC)) {
++		return true;
++	}
++	nanoseconds_to_absolutetime(ns, &deadline);
++	deadline += mach_absolute_time();
++	while ((ufs_rd(off) & mask) != want) {
++		if (mach_absolute_time() > deadline) {
++			return false;
++		}
++		(void)ufs_doze(UFS_DOZE_MIN_US);
++	}
++	return true;
++}
++
+ static void
+ msdc_clear_fifo_and_int(void)
+ {
+@@ -262,6 +450,7 @@
+ 		if (mach_absolute_time() > deadline) {
+ 			return ETIMEDOUT;
+ 		}
++		(void)ufs_doze(UFS_DOZE_MIN_US);        /* 0223 */
+ 	}
+ }
+ 
+@@ -392,6 +581,10 @@
+ 	uint64_t deadline;
+ 	uint32_t st = 0;
+ 	int error;
++	/* 0223: what a transfer of 2^k sectors took so far (us), one for each k, and with it how long this one may be slept through */
++	static uint32_t took[2][12];
++	unsigned k = MIN(31u - (unsigned)__builtin_clz(nsec | 1), 11u);
++	uint32_t *usual = &took[write][k];
+ 
+ 	if (!su.dma_mem || n == 0 || n > 32) {
+ 		return EINVAL;
+@@ -445,11 +638,22 @@
+ 		ufs_wr(M_DMA_H4, (ufs_rd(M_DMA_H4) & ~0xfu) | H4(gpd_pa));
+ 		ufs_wr(M_DMA_SA, (uint32_t)gpd_pa);
+ 		ufs_wr(M_DMA_CTRL, ufs_rd(M_DMA_CTRL) | DMA_CTRL_START);
++		uint64_t began = mach_absolute_time();
+ 		nanoseconds_to_absolutetime(CMD_TIMEOUT_NS, &deadline);
+-		deadline += mach_absolute_time();
+-		for (;;) {
++		deadline += began;
++		/* (all but an eighth and 100 us of it: a sleep ends some 20 to 60 us late) */
++		uint32_t expected = (uint32_t)(((uint64_t)*usual * nsec) >> k);
++		bool slept = expected > 2 * UFS_DOZE_MIN_US && ufs_doze(expected - expected / 8 - UFS_DOZE_MIN_US);
++		for (bool first = true;; first = false) {
+ 			st = ufs_rd(M_INT);
+ 			if (st & (INT_XFER_COMPL | INT_DATTMO | INT_DATCRC | INT_DMA_ERR)) {
++				if (slept && first) {   /* it was over before: how much before is not known, so less next time */
++					ufs_dozed_over++;
++					*usual -= *usual / 8;
++				} else {
++					uint32_t us = (uint32_t)(((uint64_t)ufs_us(mach_absolute_time() - began) << k) / nsec);
++					*usual = *usual == 0 ? us : (*usual * 7 + us) / 8;
++				}
+ 				break;
+ 			}
+ 			if (mach_absolute_time() > deadline) {
+@@ -474,7 +678,7 @@
+ 			flush_dcache64(buf_pa, len, 1);         /* drop stale lines */
+ 		}
+ 	}
+-	if (!msdc_poll(M_SDC_STS, STS_CMDBUSY | STS_SDCBUSY, 0, CMD_TIMEOUT_NS)) {
++	if (!msdc_poll_long(M_SDC_STS, STS_CMDBUSY | STS_SDCBUSY, 0, CMD_TIMEOUT_NS)) {
+ 		printf("SWEET EMMC: controller still busy after DMA (sts %#x int %#x dma_cfg %#x), resetting\n",
+ 		    ufs_rd(M_SDC_STS), ufs_rd(M_INT), ufs_rd(M_DMA_CFG));
+ 		if (!error) {
+@@ -808,14 +1012,18 @@
+ 		goto done;
+ 	}
+ 
+-	lck_mtx_lock(&sweet_ufs_lock);
+ 	for (uint32_t done = 0; done < count;) {
+ 		uint64_t pos = off + done;
+ 		uint64_t lba = pos / UFS_BLOCK;
+ 		uint32_t skip = (uint32_t)(pos % UFS_BLOCK);
+-		uint32_t want = MIN(count - done, BOUNCE_SIZE - skip);
++		/* 0223: the card is taken for one piece and given back, so that the interface can come in between */
++		bool interface = ufs_interface();
++		uint32_t want = MIN(count - done, ufs_piece(interface) - skip);
+ 		uint32_t blocks = (skip + want + UFS_BLOCK - 1) / UFS_BLOCK;
+ 		void *bounce = (void *)(su.dma + DMA_BOUNCE);
++		struct ufs_turn turn;
++
++		ufs_card_take(&turn, interface, want, !rd);
+ 		if (rd) {
+ 			error = ufs_read_blocks(su.first_block + lba, blocks);
+ 			if (!error) {
+@@ -831,13 +1039,13 @@
+ 				error = ufs_write_blocks(su.first_block + lba, blocks);
+ 			}
+ 		}
++		ufs_card_give(&turn);
+ 		if (error) {
+ 			break;
+ 		}
+ 		done += want;
+ 		buf_setresid(bp, count - done);
+ 	}
+-	lck_mtx_unlock(&sweet_ufs_lock);
+ 	buf_unmap(bp);
+ 
+ done:
+@@ -1113,6 +1321,7 @@
+ 	}
+ 	su.lun = 0;
+ 	su.secsize = DEV_BSIZE;
++	PE_parse_boot_argn("ufsfirst", &ufs_first, sizeof(ufs_first));
+ 
+ 	lck_mtx_lock(&sweet_ufs_lock);
+ 	error = ufs_take_over_host();
+@@ -1240,22 +1449,25 @@
+ 	    SWEET_LOG_BLOCKS * UFS_BLOCK >> 10, base);
+ 	for (;;) {
+ 		(void)tsleep(&sweet_log_chan, PZERO, "sweetlog", hz * (int)sweet_log_secs);
++		ufs_say();
+ 		uint64_t total = os_atomic_load(&sweet_log_total, relaxed);
+ 		if (total == flushed) {
+ 			continue;
+ 		}
+ 		uint64_t pos = total - flushed >= SWEET_LOG_SIZE ? total - SWEET_LOG_SIZE : flushed;
+ 		int error = 0;
++		struct ufs_turn turn;
+ 
+-		lck_mtx_lock(&sweet_ufs_lock);
+ 		while (pos < total && !error) {
+ 			uint32_t off = (uint32_t)(pos % SWEET_LOG_SIZE);
+ 			uint32_t blk = off / UFS_BLOCK;
+ 			uint64_t need = ((uint64_t)off % UFS_BLOCK + (total - pos) + UFS_BLOCK - 1) / UFS_BLOCK;
+ 			uint32_t n = (uint32_t)MIN(MIN(need, (uint64_t)(SWEET_LOG_SIZE / UFS_BLOCK - blk)),
+-			    (uint64_t)(BOUNCE_SIZE / UFS_BLOCK));
++			    (uint64_t)(ufs_piece(false) / UFS_BLOCK));
++			ufs_card_take(&turn, false, n * UFS_BLOCK, true);
+ 			memcpy(bounce, sweet_log_ring + (uint64_t)blk * UFS_BLOCK, n * UFS_BLOCK);
+ 			error = ufs_write_blocks(base + 1 + blk, n);
++			ufs_card_give(&turn);
+ 			pos += (uint64_t)(blk + n) * UFS_BLOCK - off;
+ 		}
+ 		if (!error) {
+@@ -1263,14 +1475,15 @@
+ 				.magic = { 'S', 'W', 'E', 'E', 'T', 'L', 'O', 'G' },
+ 				.version = 1, .size = SWEET_LOG_SIZE, .total = total, .seq = ++seq,
+ 			};
++			ufs_card_take(&turn, false, UFS_BLOCK, true);
+ 			bzero(bounce, UFS_BLOCK);
+ 			memcpy(bounce, &h, sizeof(h));
+ 			error = ufs_write_blocks(base, 1);
++			if (!error) {
++				error = ufs_sync_cache();
++			}
++			ufs_card_give(&turn);
+ 		}
+-		if (!error) {
+-			error = ufs_sync_cache();
+-		}
+-		lck_mtx_unlock(&sweet_ufs_lock);
+ 		if (error) {
+ 			printf("SWEET LOG: write failed (%d), stopping\n", error);
+ 			return;
+diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
+--- a/osfmk/kern/sched_prim.c
++++ b/osfmk/kern/sched_prim.c
+@@ -3965,6 +3965,15 @@
+ 	os_atomic_store(&busy, 0, release);
+ 	enable_preemption();
+ }
++
++/* 0223: for bsd/dev/sweet_ufs.c, which lets the interface's threads go first: the priority the caller runs at now, lent ones included */
++int sweet_thread_pri(void);
++
++int
++sweet_thread_pri(void)
++{
++	return current_thread()->sched_pri;
++}
+ #endif /* ARM64_BOARD_CONFIG_SWEET */
+ 
+ /*

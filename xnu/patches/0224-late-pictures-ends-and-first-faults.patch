@@ -1,0 +1,840 @@
+Patch 0224 (2026-12-24): who a late picture was waited for, how programs end, and the first fault of an early panic.
+
+- osfmk/kern/sweet_late.h, osfmk/kern/sched_prim.c, iokit/Kernel/arm/SweetFramebuffer.cpp: 305 of the 762 refreshes missed by hand in round 90
+  were late on the processor's side, and no line said whose time it was. The scheduler's events go into a ring of 16,384 (1 MB); when a
+  swap comes after the refresh it was for, the way is followed back from it to the swap before: each thread on it, how long it ran,
+  waited for a CPU and behind whom, waited for an interrupt and where in its program, and who woke it. "SWEET LATE" lines, at most every
+  250 ms and for 240 swaps a boot. Off: boot-arg sweetlate=0. The idea is the critical path of Linux's "perf sched" and of Windows'
+  wait analysis.
+- bsd/kern/kern_exit.c, bsd/kern/kern_sig.c: "SWEET END: name[pid]: ..." for each program that ends: what it returned, or the signal, who sent
+  it, and the reason given (in round 90 Photos was gone two seconds after its start and no line said why).
+- osfmk/arm64/sleh.c, osfmk/arm64/sweet_early.c: on 24/12 metal47 stopped once right after "arm_init entered", with a fault of the fault handler
+  itself, which needs a thread. The first fault is now told before anything else is done with it: "SWEET EARLY FIRST FAULT".
+
+The way back tried off the phone against made-up threads whose times are known. Not on the phone yet.
+diff --git a/osfmk/kern/sweet_late.h b/osfmk/kern/sweet_late.h
+new file mode 100644
+--- /dev/null
++++ b/osfmk/kern/sweet_late.h
+@@ -0,0 +1,444 @@
++/*
++ * ios-sweet 0224: who a late picture was waited for. Included by sched_prim.c alone.
++ *
++ * Of the refreshes missed by hand (round 90) 305 were CoreAnimation's: the swap came after the refresh it was for. Which program was
++ * slow, and at what, no line said: the profiler (sweet_prof.c) sees what runs, not what is waited for.
++ *
++ * The scheduler's events go into a ring: a thread is put on a CPU, taken off it, waits (with the place in its program that asked), is
++ * woken (by whom). When a swap is late (SweetFramebuffer.cpp, cadence()), the way is followed back from it to the swap before: the thread
++ * that swapped ran, waited for a CPU, or was woken by another thread, and then that one is followed. What comes out is the one chain
++ * of work and waits that the picture's time went into (a critical path, as Linux's "perf sched" or Windows' wait analysis have it).
++ *
++ * "SWEET LATE": one line for the swap, then one for each thread on the way back, the last first; the first letters of each: how long it ran,
++ * how long it waited for a CPU and behind whom, how long for an interrupt (a timer, the GPU, the storage) and where it asked for that.
++ * At most every 250 ms, 240 a boot. Boot-arg sweetlate=0: off, and no ring.
++ */
++#include <kern/thread_call.h>
++#include <arm64/proc_reg.h>
++
++#define SWEET_LATE_EVENTS       16384u          /* a power of two; a third of a second when all are busy */
++#define SWEET_LATE_STEPS        10
++#define SWEET_LATE_EVERY_MS     250
++#define SWEET_LATE_MOST         240
++#define SWEET_LATE_BOOT_MOST    30              /* ... of them in the first 90 s */
++
++enum { SWEET_LATE_ON = 1, SWEET_LATE_OFF, SWEET_LATE_WAIT, SWEET_LATE_WAKE };
++
++struct sweet_late_event {
++	uint32_t _Atomic turn;                  /* its number + 1, when it is whole */
++	int32_t         pid;
++	uint64_t        at, tid;
++	uint64_t        other;                  /* ON: who had the CPU before; WAKE: who woke it, 0 an interrupt */
++	uint64_t        pc, lr;                 /* WAIT: where the program asked; ON: pc is since when it could have run */
++	int32_t         other_pid;
++	int32_t         call;                   /* WAIT: the system call, or 0x10000 + the exception's class */
++	uint8_t         kind, cpu, hint, pri;
++	bool            main;
++};
++
++struct sweet_late_place {
++	uint64_t        pc, lr;
++	int32_t         call;
++	uint8_t         hint;
++	bool            known;
++};
++
++struct sweet_late_step {
++	uint64_t        tid, ran, queued, queued_max, waited, waited_max, from, to;
++	int32_t         pid, behind;
++	uint32_t        cpus, offs;
++	uint8_t         pri;
++	bool            main;
++	struct sweet_late_place wait;           /* its longest wait for an interrupt */
++	struct sweet_late_place woke;           /* where the one it woke (the step before) was waiting */
++};
++
++static struct sweet_late_event *sweet_late_ring;        /* NULL: off */
++static uint32_t _Atomic sweet_late_next;
++static thread_call_t sweet_late_call;
++static struct { uint64_t swap, before, by, tid; } sweet_late_ask;
++static uint32_t _Atomic sweet_late_asked;
++static uint32_t sweet_late_said;
++
++extern void proc_name(int pid, char *buf, int size);
++extern void *proc_find(int pid);
++extern int proc_rele(void *p);
++extern task_t proc_task(void *p);
++extern int sweet_prof_thread_name(void *task, uint64_t tid, char *buf, size_t size);
++
++void sweet_late_start(void);
++void sweet_late_frame(uint64_t swap, uint64_t before, uint64_t by, uint64_t tid);
++
++/* (at splsched) */
++static struct sweet_late_event *
++sweet_late_new(thread_t thread, uint64_t at, uint8_t kind, uint32_t *turn)
++{
++	struct sweet_late_event *ring = os_atomic_load(&sweet_late_ring, relaxed);
++
++	if (__improbable(ring == NULL)) {
++		return NULL;
++	}
++	*turn = os_atomic_inc_orig(&sweet_late_next, relaxed);
++	struct sweet_late_event *e = &ring[*turn % SWEET_LATE_EVENTS];
++	task_t task = get_threadtask(thread);
++
++	os_atomic_store(&e->turn, 0, relaxed);
++	os_atomic_thread_fence(release);
++	e->at = at;
++	e->tid = thread_tid(thread);
++	e->pid = task_pid(task);
++	e->kind = kind;
++	e->pri = (uint8_t)thread->sched_pri;
++	e->cpu = (uint8_t)cpu_number();
++	e->main = task != kernel_task && queue_first(&task->threads) == (queue_entry_t)thread;
++	return e;
++}
++
++static void
++sweet_late_whole(struct sweet_late_event *e, uint32_t turn)
++{
++	os_atomic_store(&e->turn, turn + 1, release);
++}
++
++/* "thread" is put on this CPU, after "other" */
++static inline void
++sweet_late_on(thread_t thread, uint64_t at, uint64_t since, uint64_t other, int other_pid)
++{
++	uint32_t turn;
++	struct sweet_late_event *e = sweet_late_new(thread, at, SWEET_LATE_ON, &turn);
++
++	if (e != NULL) {
++		e->pc = since;
++		e->other = other;
++		e->other_pid = other_pid;
++		sweet_late_whole(e, turn);
++	}
++}
++
++/* taken off it, though it could go on */
++static inline void
++sweet_late_off(thread_t thread, uint64_t at)
++{
++	uint32_t turn;
++	struct sweet_late_event *e = sweet_late_new(thread, at, SWEET_LATE_OFF, &turn);
++
++	if (e != NULL) {
++		sweet_late_whole(e, turn);
++	}
++}
++
++/* it waits (thread locked) */
++static inline void
++sweet_late_wait(thread_t thread, uint64_t at)
++{
++	uint32_t turn;
++	struct sweet_late_event *e = sweet_late_new(thread, at, SWEET_LATE_WAIT, &turn);
++
++	if (e != NULL) {
++		struct arm_saved_state *user = get_threadtask(thread) != kernel_task ? find_user_regs(thread) : NULL;
++
++		e->pc = e->lr = 0;
++		e->call = 0;
++		e->hint = (uint8_t)thread->block_hint;
++		if (user != NULL && is_saved_state64(user)) {
++			uint32_t class = ESR_EC(get_saved_state_esr(user));
++
++			e->pc = get_saved_state_pc(user);
++			e->lr = get_saved_state_lr(user);
++			e->call = class == ESR_EC_SVC_64 ? (int32_t)get_saved_state_reg(user, 16) : (int32_t)(0x10000 + class);
++		}
++		sweet_late_whole(e, turn);
++	}
++}
++
++/* it may go on (thread locked) */
++static inline void
++sweet_late_wake(thread_t thread, uint64_t at, thread_t by, bool interrupt)
++{
++	uint32_t turn;
++	struct sweet_late_event *e = sweet_late_new(thread, at, SWEET_LATE_WAKE, &turn);
++
++	if (e != NULL) {
++		e->other = interrupt ? 0 : thread_tid(by);
++		e->other_pid = interrupt ? -1 : task_pid(get_threadtask(by));
++		sweet_late_whole(e, turn);
++	}
++}
++
++/* 1: read; 0: not whole; -1: gone, and all before it */
++static int
++sweet_late_read(uint32_t turn, struct sweet_late_event *to)
++{
++	struct sweet_late_event *e = &sweet_late_ring[turn % SWEET_LATE_EVENTS];
++	uint32_t is = os_atomic_load(&e->turn, acquire);
++
++	if (is != turn + 1) {
++		return is == 0 || (int32_t)(is - turn) <= 0 ? 0 : -1;
++	}
++	memcpy(to, e, sizeof(*to));
++	os_atomic_thread_fence(acquire);
++	return os_atomic_load(&e->turn, relaxed) == turn + 1 ? 1 : -1;
++}
++
++static uint32_t
++sweet_late_us(uint64_t abs)
++{
++	uint64_t ns;
++
++	absolutetime_to_nanoseconds(abs, &ns);
++	return (uint32_t)MIN(ns / NSEC_PER_USEC, UINT32_MAX);
++}
++
++/* where "tid" had begun to wait, back from event "turn" */
++static void
++sweet_late_waited_at(uint32_t turn, uint32_t oldest, uint64_t tid, struct sweet_late_place *to)
++{
++	struct sweet_late_event e;
++
++	bzero(to, sizeof(*to));
++	for (; turn != oldest; turn--) {
++		int got = sweet_late_read(turn, &e);
++
++		if (got < 0) {
++			return;
++		}
++		if (got > 0 && e.tid == tid && e.kind == SWEET_LATE_WAIT) {
++			*to = (struct sweet_late_place){ .pc = e.pc, .lr = e.lr, .call = e.call, .hint = e.hint, .known = true };
++			return;
++		}
++	}
++}
++
++/*
++ * The way back from "end", where thread "tid" ran, to "begin". Returns how many steps; those too short to be told are left out and
++ * counted in *small (us in *small_us). The first step is the thread that swapped.
++ */
++static unsigned
++sweet_late_walk(uint64_t end, uint64_t begin, uint64_t tid, struct sweet_late_step *steps, unsigned max, unsigned *small,
++    uint64_t *small_abs)
++{
++	const uint32_t newest = os_atomic_load(&sweet_late_next, acquire), oldest = newest - SWEET_LATE_EVENTS;
++	enum { RUNS, QUEUED, WAITS } mode = RUNS;
++	struct sweet_late_event e;
++	struct sweet_late_step *s = steps;
++	uint64_t t = end, worth, margin;
++	unsigned n = 1;
++
++	nanoseconds_to_absolutetime(150 * NSEC_PER_USEC, &worth);
++	nanoseconds_to_absolutetime(2 * NSEC_PER_MSEC, &margin);
++	bzero(s, sizeof(*s));
++	s->tid = tid;
++	s->to = end;
++	s->pid = s->behind = -1;
++	*small = 0;
++	*small_abs = 0;
++	for (uint32_t turn = newest - 1; turn != oldest && t > begin; turn--) {
++		int got = sweet_late_read(turn, &e);
++
++		if (got < 0) {
++			break;
++		}
++		if (got == 0 || e.at > t || e.tid != s->tid) {
++			if (got > 0 && e.at + margin < begin) {
++				break;
++			}
++			continue;
++		}
++		const uint64_t at = MAX(e.at, begin);
++
++		if (s->pid < 0) {
++			s->pid = e.pid;
++			s->main = e.main;
++			s->pri = e.pri;
++		}
++		switch (mode) {
++		case RUNS:
++			s->ran += t - at;
++			t = at;
++			if (e.kind == SWEET_LATE_ON) {
++				const uint64_t since = MAX(MIN(e.pc, at), begin);
++
++				s->cpus |= 1u << (e.cpu & 31);
++				s->queued += at - since;
++				if (at - since > s->queued_max) {
++					s->queued_max = at - since;
++					s->behind = e.other_pid;
++				}
++				t = since;
++				mode = QUEUED;
++			}
++			break;
++		case QUEUED:
++			if (e.kind == SWEET_LATE_OFF) {
++				s->queued += t - at;
++				s->offs++;
++				t = at;
++				mode = RUNS;
++			} else if (e.kind == SWEET_LATE_WAKE && e.other == 0) {
++				s->queued += t - at;
++				t = at;
++				mode = WAITS;
++			} else if (e.kind == SWEET_LATE_WAKE) {
++				struct sweet_late_place place;
++
++				s->queued += t - at;
++				t = at;
++				s->from = at;
++				sweet_late_waited_at(turn - 1, oldest, e.tid, &place);
++				if (s != steps && s->to - s->from < worth) {
++					++*small;       /* its place is taken by the next one */
++					*small_abs += s->to - s->from;
++				} else if (n == max) {
++					return n;
++				} else {
++					s = &steps[n++];
++				}
++				bzero(s, sizeof(*s));
++				s->tid = e.other;
++				s->pid = s->behind = -1;
++				s->to = at;
++				s->woke = place;
++				mode = RUNS;
++			}
++			break;
++		case WAITS:
++			if (e.kind == SWEET_LATE_WAIT) {
++				s->waited += t - at;
++				if (t - at > s->waited_max) {
++					s->waited_max = t - at;
++					s->wait = (struct sweet_late_place){ .pc = e.pc, .lr = e.lr, .call = e.call, .hint = e.hint, .known = true };
++				}
++				t = at;
++				mode = RUNS;
++			}
++			break;
++		}
++	}
++	/* what is left of the time belongs to what the last one did then */
++	if (t > begin) {
++		if (mode == RUNS) {
++			s->ran += t - begin;
++		} else if (mode == QUEUED) {
++			s->queued += t - begin;
++		} else {
++			s->waited += t - begin;
++			if (t - begin > s->waited_max) {
++				s->waited_max = t - begin;
++				s->wait.known = false;
++			}
++		}
++	}
++	s->from = begin;
++	return n;
++}
++
++static void
++sweet_late_place_text(const struct sweet_late_place *place, char *to, size_t size)
++{
++	static const char *const hints[] = { "", "mutex ", "port ", "portset ", "send ", "transit ", "semaphore ", "rwlock ", "rwlock ",
++		                             "rwlock ", "ulock ", "pmutex ", "prwlock ", "prwlock ", "pcond ", "parked ", "workloop ", "process ", "inheritor ",
++		                             "eventlink ", "compressor " };
++
++	if (!place->known) {
++		strlcpy(to, "before", size);
++	} else if (place->pc == 0) {
++		snprintf(to, size, "%skernel", place->hint < sizeof(hints) / sizeof(hints[0]) ? hints[place->hint] : "? ");
++	} else {
++		snprintf(to, size, "%s%s%d %llx<%llx", place->hint < sizeof(hints) / sizeof(hints[0]) ? hints[place->hint] : "? ",
++		    place->call >= 0x10000 ? "fault" : "call", place->call >= 0x10000 ? place->call - 0x10000 : place->call, place->pc, place->lr);
++	}
++}
++
++static void
++sweet_late_who(int pid, uint64_t tid, char *program, size_t size, char *name, size_t name_size)
++{
++	name[0] = 0;
++	if (pid == 0) {
++		strlcpy(program, "kernel", size);
++		(void)sweet_prof_thread_name(kernel_task, tid, name, name_size);
++		return;
++	}
++	strlcpy(program, "?", size);
++	if (pid > 0) {
++		void *p = proc_find(pid);
++
++		if (p != NULL) {
++			proc_name(pid, program, (int)size);
++			if (proc_task(p) != TASK_NULL) {
++				(void)sweet_prof_thread_name(proc_task(p), tid, name, name_size);
++			}
++			proc_rele(p);
++		}
++	}
++}
++
++/* (a thread call) */
++static void
++sweet_late_say(__unused thread_call_param_t a, __unused thread_call_param_t b)
++{
++	static struct sweet_late_step steps[SWEET_LATE_STEPS];
++	unsigned small = 0;
++	uint64_t small_abs = 0;
++	const uint64_t end = sweet_late_ask.swap, begin = sweet_late_ask.before;
++	const unsigned n = sweet_late_walk(end, begin, sweet_late_ask.tid, steps, SWEET_LATE_STEPS, &small, &small_abs);
++
++	printf("SWEET LATE %u: a swap %u us after its refresh, %u us after the swap before; back from it (0224), and %u short steps of %u us:\n",
++	    sweet_late_said, sweet_late_us(sweet_late_ask.by), sweet_late_us(end - begin), small, sweet_late_us(small_abs));
++	for (unsigned i = 0; i < n; i++) {
++		const struct sweet_late_step *s = &steps[i];
++		char program[20], name[24], behind[20], other[4], place[64], woke[64];
++
++		sweet_late_who(s->pid, s->tid, program, sizeof(program), name, sizeof(name));
++		sweet_late_who(s->behind, 0, behind, sizeof(behind), other, sizeof(other));
++		sweet_late_place_text(&s->wait, place, sizeof(place));
++		sweet_late_place_text(&s->woke, woke, sizeof(woke));
++		printf("SWEET LATE %u.%u: %s[%d]%s %s p%u: ran %u c%x, queued %u (%u %s), waited %u (%u %s)%s%s\n", sweet_late_said, i,
++		    program, s->pid, s->main ? " main" : "", name, s->pri, sweet_late_us(s->ran), s->cpus, sweet_late_us(s->queued),
++		    sweet_late_us(s->queued_max), s->queued_max != 0 ? behind : "-", sweet_late_us(s->waited), sweet_late_us(s->waited_max),
++		    s->waited_max != 0 ? place : "-", i > 0 ? "; woke it in " : "", i > 0 ? woke : "");
++	}
++	sweet_late_said++;
++	os_atomic_store(&sweet_late_asked, 0, release);
++}
++
++/* The framebuffer's presenter: the swap made at "swap" by thread "tid" came "by" too late; the one before it was at "before". */
++void
++sweet_late_frame(uint64_t swap, uint64_t before, uint64_t by, uint64_t tid)
++{
++	static uint64_t last;
++	uint64_t now = mach_absolute_time(), every, most, up;
++
++	absolutetime_to_nanoseconds(now, &up);
++	nanoseconds_to_absolutetime(SWEET_LATE_EVERY_MS * NSEC_PER_MSEC, &every);
++	nanoseconds_to_absolutetime(100 * NSEC_PER_MSEC, &most);
++	if (sweet_late_ring == NULL || tid == 0 || swap <= before || now - last < every ||
++	    sweet_late_said >= (up < 90 * NSEC_PER_SEC ? SWEET_LATE_BOOT_MOST : SWEET_LATE_MOST) ||
++	    !os_atomic_cmpxchg(&sweet_late_asked, 0, 1, acquire)) {
++		return;
++	}
++	last = now;
++	sweet_late_ask.swap = swap;
++	sweet_late_ask.before = swap - before > most ? swap - most : before;
++	sweet_late_ask.by = by;
++	sweet_late_ask.tid = tid;
++	thread_call_enter(sweet_late_call);
++}
++
++/* The framebuffer, as it starts. */
++void
++sweet_late_start(void)
++{
++	unsigned on = 1;
++	struct sweet_late_event *ring;
++
++	(void)PE_parse_boot_argn("sweetlate", &on, sizeof(on));
++	if (on == 0 || sweet_late_ring != NULL) {
++		return;
++	}
++	sweet_late_call = thread_call_allocate_with_priority(sweet_late_say, NULL, THREAD_CALL_PRIORITY_LOW);
++	ring = kalloc_data(SWEET_LATE_EVENTS * sizeof(*ring), Z_WAITOK | Z_ZERO);
++	if (ring != NULL && sweet_late_call != NULL) {
++		os_atomic_store(&sweet_late_ring, ring, release);
++	}
++	printf("SWEET LATE: a late swap's way back is told: %s (sweetlate=%u, 0224)\n", sweet_late_ring != NULL ? "yes" : "no", on);
++}
+diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
+--- a/osfmk/kern/sched_prim.c
++++ b/osfmk/kern/sched_prim.c
+@@ -374,6 +374,10 @@
+ 	ast_t           check_reason);
+ 
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++#include <kern/sweet_late.h>    /* ios-sweet 0224 */
++#endif
++
+ /* ios-sweet 0216, below */
+ static processor_t sweet_fast_pull(
+ 	processor_t                    processor,
+@@ -891,6 +895,9 @@
+ 		timer_start(&thread->runnable_timer, ctime);
+ 
+ 		ready_for_runq = TRUE;
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++		sweet_late_wake(thread, ctime, cthread, aticontext);    /* 0224 */
++#endif /* ARM64_BOARD_CONFIG_SWEET */
+ 
+ 		if (old_thread_state & TH_WAIT_REPORT) {
+ 			(*thread->sched_call)(SCHED_CALL_UNBLOCK, thread);
+@@ -4003,7 +4010,7 @@
+ 	int sweet_prev_pid = -1, sweet_prev_pri = -1;
+ 	uint64_t sweet_prev_tid = 0;
+ 
+-	if (__improbable(sweet_slot >= 0) && thread != THREAD_NULL && !(thread->state & TH_IDLE)) {
++	if ((sweet_slot >= 0 || sweet_late_ring != NULL) && thread != THREAD_NULL && !(thread->state & TH_IDLE)) {
+ 		sweet_prev_pid = task_pid(get_threadtask(thread));
+ 		sweet_prev_tid = thread_tid(thread);
+ 		sweet_prev_pri = thread->sched_pri;
+@@ -4212,6 +4219,9 @@
+ 
+ 				machine_thread_going_off_core(thread, FALSE, processor->last_dispatch, TRUE);
+ 
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++				sweet_late_off(thread, processor->last_dispatch);       /* 0224 */
++#endif /* ARM64_BOARD_CONFIG_SWEET */
+ 				ast_t reason = thread->reason;
+ 				sched_options_t options = SCHED_NONE;
+ 
+@@ -4271,6 +4281,9 @@
+ 					thread_state |= TH_TERMINATE2;
+ 				}
+ 
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++				sweet_late_wait(thread, processor->last_dispatch);      /* 0224 */
++#endif /* ARM64_BOARD_CONFIG_SWEET */
+ 				timer_stop(&thread->runnable_timer, processor->last_dispatch);
+ 
+ 				thread_state &= ~TH_RUN;
+@@ -4359,6 +4372,7 @@
+ 			sweet_wait_note(sweet_slot, processor->last_dispatch, latency, sweet_prev_pid, sweet_prev_tid,
+ 			    sweet_prev_pri, self->sched_pri);       /* 0194 */
+ 		}
++		sweet_late_on(self, processor->last_dispatch, self->last_made_runnable_time, sweet_prev_tid, sweet_prev_pid);   /* 0224 */
+ #endif /* ARM64_BOARD_CONFIG_SWEET */
+ 
+ 		urgency = thread_get_urgency(self, &arg1, &arg2);
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -53,6 +53,9 @@
+ extern "C" void sweet_fb_shadow_dims(uint32_t pw, uint32_t ph, uint32_t lw, uint32_t lh);
+ extern "C" uint32_t sweet_fb_shadow_take(uint32_t src, uint32_t bound);
+ extern "C" uint32_t sweet_fb_shadow_bind(uint32_t src, uint64_t seq);   /* 0206 */
++/* osfmk/kern/sweet_late.h, 0224 */
++extern "C" void sweet_late_start(void);
++extern "C" void sweet_late_frame(uint64_t swap, uint64_t before, uint64_t by, uint64_t tid);
+ extern "C" void sweet_fb_shadow_bind_stats(uint64_t out[3]);
+ extern "C" void sweet_fb_scanout_settle(uint64_t seq);
+ extern "C" int sweet_fb_early_on;               /* 0208: sysctl sweetmali.fbearly */
+@@ -388,7 +391,7 @@
+ 	 */
+ 	bool          scanoutEarly(uint64_t arrived);
+ 	void          scanoutResync(void);
+-	void          cadence(uint64_t arrived, uint64_t drawn);
++	void          cadence(uint64_t arrived, uint64_t drawn, uint64_t before, uint64_t tid);
+ 	uint64_t      fEarlyAbs;        /* how long after a frame done a frame may still be shown (0: off) */
+ 	uint32_t      fBlankUs;         /* frame done -> the next frame's start, as measured at start */
+ 	uint64_t      fPanelAbs;        /* the panel's refresh in absolute time, refined over long stretches */
+@@ -398,6 +401,7 @@
+ 	uint64_t      fDoneAt;          /* the frame done whose blanking the last frame was shown in (seen or worked out) */
+ 	uint64_t      fCadDone;         /* fDoneAt of the frame shown before */
+ 	uint64_t      fSwapAt[SWEET_FB_HIST];                   /* when swap seq came, at seq % SWEET_FB_HIST */
++	uint64_t      fSwapBy[SWEET_FB_HIST];                   /* 0224: the thread that made it */
+ 	uint64_t      fStatEarly, fStatCad[4], fStatMissSwap, fStatMissGPU, fStatMissOther;
+ 	/* 0171: the vsync CoreAnimation is paced by, from the panel's own refresh */
+ 	uint64_t      fPanelUs;         /* the panel's refresh as 0169 measured it (0: not known) */
+@@ -742,6 +746,7 @@
+ 	sweet_ovl_layers(fPhys, (uint64_t)fRowBytes * fHeight, fWidth, fHeight, fRowBytes);
+ 	sweet_disp_dump();       /* 0188 */
+ 	tearFreeStart();
++	sweet_late_start();     /* 0224 */
+ 	scanoutStart();          /* 0204 */
+ 	frameInfoStart();        /* 0210 */
+ 	{
+@@ -1231,7 +1236,7 @@
+  * after it, or neither (the presenter, or an earlier frame in the way).
+  */
+ void
+-AppleCLCD::cadence(uint64_t arrived, uint64_t drawn)
++AppleCLCD::cadence(uint64_t arrived, uint64_t drawn, uint64_t swapBefore, uint64_t tid)
+ {
+ 	uint64_t before = fCadDone, k;
+ 
+@@ -1252,6 +1257,7 @@
+ 		if (arrived > missed) {
+ 			fStatMissSwap += k - 1;
+ 			sweet_fb_tally.swap += k - 1;   /* 0215 */
++			sweet_late_frame(arrived, swapBefore, arrived - missed, tid);   /* 0224 */
+ 		} else if (drawn > missed) {
+ 			fStatMissGPU += k - 1;
+ 			sweet_fb_tally.gpu += k - 1;
+@@ -1674,13 +1680,14 @@
+ 		if (fStage == 0) {
+ 			markShown(seq, rec);    /* 0190 (the stats) */
+ 			uint64_t arrived = fSwapAt[seq % SWEET_FB_HIST];       /* 0208 */
++			uint64_t swapBefore = fSwapAt[(seq - 1) % SWEET_FB_HIST], swapBy = fSwapBy[seq % SWEET_FB_HIST];        /* 0224 */
+ 			IOLockUnlock(fLock);
+ 			if (!scanoutEarly(arrived)) {   /* 0208 */
+ 				waitScanout();          /* 0169 */
+ 			}
+ 			t15 = mach_absolute_time();
+ 			present(rec);
+-			cadence(arrived, t1);           /* 0208 */
++			cadence(arrived, t1, swapBefore, swapBy);       /* 0208, 0224 */
+ 			frameInfo(rec);                 /* 0210 */
+ 		} else {
+ 			/* 0190: out of the surface now, into the panel after the frame done */
+@@ -1914,6 +1921,7 @@
+ 	fDirty = true;
+ 	fPendingSeq = ++fSeq;
+ 	fSwapAt[fSeq % SWEET_FB_HIST] = mach_absolute_time();   /* 0208 */
++	fSwapBy[fSeq % SWEET_FB_HIST] = thread_tid(current_thread());   /* 0224 */
+ 	/*
+ 	 * 0206: the shadows this swap shows, taken now. They were looked up at the present: by then the window server may
+ 	 * have drawn the surface's next frame, and that one's shadow -- a later frame, maybe not drawn yet -- was shown in
+diff --git a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -1454,6 +1454,63 @@
+ 	return exit1_internal(p, rv, retval, FALSE, TRUE, 0);
+ }
+ 
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++/*
++ * ios-sweet 0224: how each program ends. A crash is told below (sweet_crash_log()), but a program that ends by itself, or is ended by
++ * another (launchd, for RunningBoard), left no line: round 90's Photos was there for two seconds and then not, and nothing said why.
++ * "SWEET END: name[pid] ...": what it returned or the signal, who sent that (the last 32 SIGKILLs and SIGTERMs are remembered), and
++ * the reason given with it. 600 a boot.
++ */
++static struct { int pid, signal, by; } sweet_signals[32];
++static uint32_t sweet_nsignals, sweet_nends;
++
++void sweet_signal_sent(proc_t p, int signum);
++
++void
++sweet_signal_sent(proc_t p, int signum)
++{
++	uint32_t n = os_atomic_inc_orig(&sweet_nsignals, relaxed) % (uint32_t)(sizeof(sweet_signals) / sizeof(sweet_signals[0]));
++
++	sweet_signals[n].pid = 0;
++	sweet_signals[n].signal = signum;
++	sweet_signals[n].by = proc_selfpid();
++	os_atomic_store(&sweet_signals[n].pid, proc_getpid(p), release);
++}
++
++static void
++sweet_say_end(proc_t p, int rv)
++{
++	const int pid = proc_getpid(p);
++	char by[32] = "", how[32], reason[128] = "";
++
++	if (os_atomic_inc_orig(&sweet_nends, relaxed) >= 600) {
++		return;
++	}
++	for (size_t i = 0; i < sizeof(sweet_signals) / sizeof(sweet_signals[0]); i++) {
++		if (sweet_signals[i].pid == pid && sweet_signals[i].signal == WTERMSIG(rv)) {
++			char name[MAXCOMLEN + 1] = "the kernel";
++
++			if (sweet_signals[i].by != 0) {
++				proc_name(sweet_signals[i].by, name, sizeof(name));
++			}
++			snprintf(by, sizeof(by), " by %s[%d]", name, sweet_signals[i].by);
++		}
++	}
++	if (WTERMSIG(rv) != 0) {
++		snprintf(how, sizeof(how), "signal %d", WTERMSIG(rv));
++	} else {
++		snprintf(how, sizeof(how), "it returned %d", WEXITSTATUS(rv));
++	}
++	if (PROC_HAS_EXITREASON(p)) {
++		const char *text = exit_reason_get_string_desc(p->p_exit_reason);
++
++		snprintf(reason, sizeof(reason), ", reason %u:0x%llx %.90s", p->p_exit_reason->osr_namespace, p->p_exit_reason->osr_code,
++		    text != NULL ? text : "");
++	}
++	printf("SWEET END: %s[%d]: %s%s%s (0224)\n", proc_best_name(p), pid, how, by, reason);
++}
++#endif /* ARM64_BOARD_CONFIG_SWEET */
++
+ int
+ exit1_internal(proc_t p, int rv, int *retval, boolean_t thread_can_terminate, boolean_t perf_notify,
+     int jetsam_flags)
+@@ -1845,6 +1902,10 @@
+ 	int kr = 0;
+ 	int create_corpse = FALSE;
+ 
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	sweet_say_end(p, rv);   /* 0224 */
++#endif /* ARM64_BOARD_CONFIG_SWEET */
++
+ 	if (p->p_crash_behavior != 0 || p == initproc) {
+ 		proc_handle_critical_exit(p, rv);
+ 	}
+diff --git a/bsd/kern/kern_sig.c b/bsd/kern/kern_sig.c
+--- a/bsd/kern/kern_sig.c
++++ b/bsd/kern/kern_sig.c
+@@ -2058,6 +2058,13 @@
+ 	}
+ #endif /* SIGNAL_DEBUG */
+ 
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	if ((signum == SIGKILL || signum == SIGTERM) && p != PROC_NULL) {
++		extern void sweet_signal_sent(proc_t, int);
++		sweet_signal_sent(p, signum);   /* 0224, bsd/kern/kern_exit.c */
++	}
++#endif /* ARM64_BOARD_CONFIG_SWEET */
++
+ 	/* catch unexpected initproc kills early for easier debuggging */
+ 	if (signum == SIGKILL && p == initproc) {
+ 		if (signal_reason == NULL) {
+diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -38,6 +38,7 @@
+ #include <arm64/machine_machdep.h>
+ #include <arm64/monotonic.h>
+ #include <arm64/instructions.h>
++#include <arm64/sweet_early.h>
+ 
+ #include <kern/debug.h>
+ #include <kern/restartable.h>
+@@ -510,6 +511,12 @@
+ 	esr_exception_class_t  class = ESR_EC(esr);
+ 	arm_saved_state_t    * state = &context->ss;
+ 
++#if defined(SWEET)
++	if (current_thread() == NULL) {
++		sweet_early_fault("on SP1", get_saved_state_pc(state), get_saved_state_lr(state), get_saved_state_sp(state),
++		    get_saved_state_fp(state), esr, get_saved_state_far(state));    /* 0224 */
++	}
++#endif /* SWEET */
+ 	switch (class) {
+ 	case ESR_EC_UNCATEGORIZED:
+ 	{
+@@ -562,6 +569,19 @@
+ 	}
+ }
+ 
++#if defined(SWEET)
++/* 0224: before there is a thread, the handlers below cannot do anything with an exception, not even panic: told first */
++__attribute__((__always_inline__))
++static inline void
++sweet_early_exception(const char *what, arm_saved_state_t *state, uint32_t esr, vm_offset_t far)
++{
++	if (__improbable(current_thread() == NULL)) {
++		sweet_early_fault(what, get_saved_state_pc(state), get_saved_state_lr(state), get_saved_state_sp(state),
++		    get_saved_state_fp(state), esr, far);
++	}
++}
++#endif /* SWEET */
++
+ #if MACH_ASSERT
+ /**
+  * A version of get_preemption_level() that works in early boot.
+@@ -613,6 +633,10 @@
+ 	uintptr_t saved_expected_fault_addr = 0;
+ #endif /* CONFIG_XNUPOST */
+ 
++#if defined(SWEET)
++	sweet_early_exception("synchronous", state, esr, far);
++#endif /* SWEET */
++
+ 	ASSERT_CONTEXT_SANITY(context);
+ 
+ 	task_vtimer_check(thread);
+@@ -2022,6 +2046,9 @@
+ void
+ sleh_serror(arm_context_t *context, uint32_t esr, vm_offset_t far)
+ {
++#if defined(SWEET)
++	sweet_early_exception("SError", &context->ss, esr, far);
++#endif /* SWEET */
+ 	task_vtimer_check(current_thread());
+ 
+ 	KDBG_RELEASE(MACHDBG_CODE(DBG_MACH_EXCP_SERR_ARM, 0) | DBG_FUNC_START,
+diff --git a/osfmk/arm64/sweet_early.c b/osfmk/arm64/sweet_early.c
+--- a/osfmk/arm64/sweet_early.c
++++ b/osfmk/arm64/sweet_early.c
+@@ -86,6 +86,16 @@
+ 	}
+ }
+ 
++static void
++sweet_early_hex(uint64_t value)
++{
++	for (int shift = 60; shift >= 0; shift -= 4) {
++		if (shift == 0 || value >> shift != 0) {
++			sweet_early_putc("0123456789abcdef"[(value >> shift) & 15]);
++		}
++	}
++}
++
+ void
+ sweet_early_mark(unsigned int stage, const char *label)
+ {
+@@ -124,6 +134,45 @@
+ 	sweet_early_putc('\n');
+ 	__asm__ volatile("dsb sy" ::: "memory");
+ }
++
++/*
++ * 0224: a fault before there is a thread. The handler itself needs one and faults again, and only that second fault was on the
++ * screen (24/12, metal47, right after "arm_init entered"). So the first is told before anything else is done with it, once, with
++ * the return addresses on its stack.
++ */
++void
++sweet_early_fault(const char *what, uint64_t pc, uint64_t lr, uint64_t sp, uint64_t fp, uint64_t esr, uint64_t far)
++{
++	/* (characters, no pointers: it may be before arm_slide_rebase_and_sign_image() has made those usable) */
++	static const char names[6][8] = { " pc ", " lr ", " sp ", " fp ", "\nesr ", " far " };
++	const uint64_t values[] = { pc, lr, sp, fp, esr, far };
++	static unsigned int told;
++
++	if (early_disabled || told) {
++		return;
++	}
++	told = 1;
++	sweet_early_string("\nSWEET EARLY FIRST FAULT, ");
++	sweet_early_string(what);
++	sweet_early_string(":\n");
++	for (unsigned int i = 0; i < 6; i++) {
++		sweet_early_string(names[i]);
++		sweet_early_hex(values[i]);
++	}
++	sweet_early_string("\nfrom");
++	for (unsigned int i = 0; i < 8 && fp >= sp && fp - sp < 0x4000 && (fp & 15) == 0; i++) {
++		const uint64_t *frame = (const uint64_t *)fp;
++
++		sweet_early_putc(' ');
++		sweet_early_hex(frame[1]);
++		if (frame[0] <= fp) {
++			break;
++		}
++		fp = frame[0];
++	}
++	sweet_early_putc('\n');
++	__asm__ volatile("dsb sy" ::: "memory");
++}
+ 
+ void
+ sweet_early_relocate(uint64_t base)
+diff --git a/osfmk/arm64/sweet_early.h b/osfmk/arm64/sweet_early.h
+--- a/osfmk/arm64/sweet_early.h
++++ b/osfmk/arm64/sweet_early.h
+@@ -10,6 +10,7 @@
+ void sweet_early_mark(unsigned int stage, const char *label);
+ void sweet_early_putc(char c);
+ void sweet_early_panic(const char *fmt, va_list *args);
++void sweet_early_fault(const char *what, uint64_t pc, uint64_t lr, uint64_t sp, uint64_t fp, uint64_t esr, uint64_t far);
+ void sweet_early_relocate(uint64_t base);
+ void sweet_early_disable(void);
+ #else

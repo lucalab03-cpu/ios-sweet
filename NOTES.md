@@ -5903,6 +5903,19 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
     for by Luca) has been switched off since round 60 (`sweetgpupd2=0`) and never tried: next payload.
   - mtltest3d waited for sweetaccel-d, which the phone does not start any more: it waits for SpringBoard now (drop-air72, drop-metal 51562297158,
     26 files; 26 is the new measure of a whole drop).
+- 24/12 12:00: **Round 91 = payload-metal48-750sb + drop-air73** (/mnt/project-files/giro91; drop-metal 51567970750, zip d54c4f53, 26 files as
+  drop-air72; air-linux 51567074959, library 29b1ac98 as built here; sweetexc v6 59b2c291).
+  - **metal48** (sha 0dc82560, kernel a8bae6df, built in the container; boot-args as metal47 without `sweetgpupd2=0`): 0223 + 0224 + 950 MHz.
+    **metal48b** (f6bf414a) = the same kernel at 900 MHz, the first way back; then metal47.
+  - **0223, the storage serves the interface first** (bsd/dev/sweet_ufs.c): the interface's threads (priority 46 and more) go before the others,
+    who give the card back after each 256 KB and step aside for 10 ms at most; the driver sleeps for most of the time the card is known to take
+    (it spun, lock held). As mq-deadline with priorities and blk-mq's hybrid polling in Linux. Bench with a made-up card (giro91/banco-memoria):
+    reads of the interface beside heavy I/O 19.9 -> 3.7 ms, 60.5 -> 15.9 at worst. "SWEET EMMC: ... (0223)" every 10 s. Off: `ufsfirst=0`.
+  - **0224**: "SWEET LATE N.M:" the way back from a late swap (osfmk/kern/sweet_late.h: a ring of the scheduler's events, followed from the thread that
+    swapped to who woke it, and so on; times in us, "cN" the CPUs as a mask, places as pc<lr of the program); bench with known schedules in
+    giro91/banco-ritardi. "SWEET END: name[pid]: ..." how each program ends and who ended it. "SWEET EARLY FIRST FAULT" on the screen. Off: `sweetlate=0`.
+  - To read: "SWEET GPUCLK: ... (0201)" (950 counted?), errors of the GPU; "air71: frame" beside "SWEET MALI: chain" by their times; "SWEET LATE";
+    "SWEET END: MobileSlideShow"; "air70:" lines; sweetmtl3d.log (from drop-air72 or this one).
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
 - 11:15: **CPU time of a frame** (round 80, 1980 samples of the two threads that make it): QuartzCore half; ours 44 %, of which
