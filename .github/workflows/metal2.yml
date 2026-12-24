@@ -1,7 +1,7 @@
 name: metal2
 # Phase 2 of docs/METAL-PANVK.md: the native Metal bridge (tools/metal2/bridge, NativeMetal from ios-flame, MIT) over the
 # metal2vulkan runtime (steelbrain/metal2vulkan at UniXNU's/ios-flame's pin + tools/metal2/bridge/patches; GPL-2.0+ OR
-# LGPL-3.0+), built as a static library for iOS 16 arm64, and m2vtest, its self-test, which drives PanVK
+# LGPL-3.0+), built as a static library for iOS 16 arm64 (on Linux, metal2-bridge.sh), and m2vtest, its self-test, which drives PanVK
 # (/usr/local/lib/libvulkan_panfrost.dylib from the panvk-ios drop). Runs on every push to these paths.
 on:
   workflow_dispatch:
@@ -15,11 +15,13 @@ on:
       - 'tools/metal2/**'
       - 'tools/sweetsvc/**'
       - '.github/workflows/metal2.yml'
+      - '.github/workflows/metal2-bridge.sh'
 jobs:
-  build:
-    # the arm64 Macs and macos-15-intel left their runs in the queue until GitHub dropped them (2026-12-24); macos-26-intel answers
-    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
-    timeout-minutes: 120
+  # The bridge is Rust alone, and Rust makes a library for iOS on any computer: no Mac for the twenty minutes of it (2026-12-24), and
+  # none of it again while neither the bridge nor the pin changes.
+  bridge:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
     env:
       M2V_REPO: https://github.com/steelbrain/metal2vulkan
       # 20 November 2026, the last commit with the runtime that adapts itself to the GPU: the one after it asks for Vulkan
@@ -28,13 +30,38 @@ jobs:
       RUST: 1.98.0
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        id: made
+        with:
+          path: bridge-ios
+          key: bridge-ios-${{ env.M2V_PIN }}-${{ env.RUST }}-${{ hashFiles('tools/metal2/bridge/**', '.github/workflows/metal2-bridge.sh') }}
+      - name: Build
+        if: steps.made.outputs.cache-hit != 'true'
+        run: sh .github/workflows/metal2-bridge.sh
+      - run: cat bridge-ios/made; ls -l bridge-ios
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bridge-ios
+          path: bridge-ios
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bridge-logs
+          path: '*.log'
+          if-no-files-found: ignore
+  # the errors of what is not Rust, in a minute and beside the bridge
+  check:
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
       - name: Xcode
         run: |
           set -e
           # the macOS 26 images have no Xcode 16 (2026-12-24, run 51577743117); from Xcode 26 on the Metal compiler is a component of its own
           XC=$(ls -d /Applications/Xcode_16.app /Applications/Xcode_16*.app /Applications/Xcode_26*.app /Applications/Xcode.app 2>/dev/null | head -1)
           sudo xcode-select -s "$XC"; xcodebuild -version
-      - name: Driver's Objective-C++ (its errors first, in a minute instead of twenty)
+      - name: Driver's Objective-C++
         run: |
           set -e
           C="xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0"
@@ -43,77 +70,34 @@ jobs:
               || { grep -E "error:" $f.log | sort -u | head -40 | sed 's/^/::error::/'; grep -E "error:" -A4 $f.log | head -200; exit 1; }
             grep -E "warning:" $f.log | sort -u | head -30 || true
           done
-      - name: Tools
+      - name: The 3D test
+        run: |
+          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0 -fsyntax-only -Wall -fobjc-arc tools/metal2/mtltest3d.m \
+            || { echo "::error::mtltest3d.m does not compile"; exit 1; }
+  build:
+    needs: [bridge, check]
+    # the arm64 Macs and macos-15-intel left their runs in the queue until GitHub dropped them (2026-12-24); macos-26-intel answers
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Xcode
         run: |
           set -e
-          # Homebrew builds no bottles for Intel macOS any more (Tier 3 since 2026-09, see air-ios.yml): on macos-15-intel
-          # "brew install llvm" compiled LLVM from source (2026-12-22, run 51028564068: 35 min in this step, cancelled).
-          # There llvm-as comes from rustup's llvm-tools component, which ships it (rust bootstrap dist.rs LLVM_TOOLS).
-          # It only assembles the self-test fixtures (selftest in NativeMetalBridge.rs, mtltest), not CoreAnimation's code.
-          if [ "$(uname -m)" = x86_64 ]; then
-            rustup toolchain install "$RUST" --profile minimal --component llvm-tools --target aarch64-apple-ios
-            LLVM_AS=$(rustup run "$RUST" rustc --print sysroot)/lib/rustlib/x86_64-apple-darwin/bin/llvm-as
-          else
-            brew install llvm
-            rustup toolchain install "$RUST" --profile minimal --target aarch64-apple-ios
-            LLVM_AS=$(brew --prefix)/opt/llvm/bin/llvm-as
-          fi
-          "$LLVM_AS" --version
-          echo "LLVM_AS=$LLVM_AS" >> "$GITHUB_ENV"
-          rustup run "$RUST" rustc --version
-      - name: metal2vulkan at the pin, with the bridge's patches
-        run: |
-          set -e
-          git clone -q --filter=blob:none "$M2V_REPO" m2v
-          git -C m2v checkout -q "$M2V_PIN" || { echo "::error::metal2vulkan pin $M2V_PIN not found"; exit 1; }
-          git -C m2v log --oneline -1
-          for p in tools/metal2/bridge/patches/*.patch; do
-            git -C m2v apply --whitespace=nowarn "$PWD/$p" || { echo "::error::patch $(basename $p) does not apply"; exit 1; }
-            echo "applied $(basename $p)"
-          done
-      - name: Bridge for iOS
-        run: |
-          set -e
-          xcrun -sdk iphoneos metal --version || { sudo xcodebuild -downloadComponent MetalToolchain; xcrun -sdk iphoneos metal --version; }
-          OUT=$PWD/m2v-bridge
-          mkdir -p "$OUT"
-          "$LLVM_AS" -o "$OUT/runtime_examples.air" m2v/crates/metal2vulkan-validation/fixtures/public/examples/runtime_examples.ll
-          "$LLVM_AS" -o "$OUT/function_constant.air" m2v/crates/metal2vulkan-validation/fixtures/public/kernel_function_constant_gate_fold.ll
-          cat > "$OUT/Cargo.toml" <<EOF
-          [package]
-          name = "native-metal-bridge"
-          version = "0.1.0"
-          edition = "2024"
-          rust-version = "1.98"
-          [workspace]
-          [lib]
-          crate-type = ["staticlib"]
-          path = "$PWD/tools/metal2/bridge/NativeMetalBridge.rs"
-          [dependencies]
-          metal2vulkan = { path = "$PWD/m2v/crates/metal2vulkan", features = ["ash"] }
-          metal2vulkan-runtime = { path = "$PWD/m2v/crates/metal2vulkan-runtime" }
-          libc = "0.2"
-          sha2 = { version = "0.10", features = ["asm"] }
-          [profile.release]
-          panic = "unwind"
-          debug = 1
-          # metal19 (fps, fetchult68: this library's own code is ~60 % of CoreAnimation's display thread): ThinLTO across
-          # the bridge, the runtime and metal2vulkan, so calls between the crates can be inlined
-          lto = "thin"
-          EOF
-          # metal19: ARMv8.1 atomics (LSE), which the phone's Cortex-A75 and A55 both have: Arc and Mutex without
-          # load/store-exclusive loops. The iOS target's default CPU (apple-a7) has none. Target code only, not build scripts.
-          NMB_FIXTURE_AIR=$OUT/runtime_examples.air NMB_FC_AIR=$OUT/function_constant.air IPHONEOS_DEPLOYMENT_TARGET=16.0 \
-            CARGO_TARGET_AARCH64_APPLE_IOS_RUSTFLAGS="-C target-feature=+lse" \
-            cargo +"$RUST" build --release --manifest-path "$OUT/Cargo.toml" --target aarch64-apple-ios \
-            --target-dir "$OUT/target" > bridge-build.log 2>&1 \
-            || { grep -E "^error" -A8 bridge-build.log | head -80; grep -E "^error" bridge-build.log | sort -u | head -20 | sed 's/^/::error::bridge: /'; exit 1; }
-          ls -la "$OUT/target/aarch64-apple-ios/release/libnative_metal_bridge.a"
+          # the macOS 26 images have no Xcode 16 (2026-12-24, run 51577743117); from Xcode 26 on the Metal compiler is a component of its own
+          XC=$(ls -d /Applications/Xcode_16.app /Applications/Xcode_16*.app /Applications/Xcode_26*.app /Applications/Xcode.app 2>/dev/null | head -1)
+          sudo xcode-select -s "$XC"; xcodebuild -version
+      - uses: actions/download-artifact@v4
+        with:
+          name: bridge-ios
+          path: bridge-ios
+      - name: Metal's compiler
+        run: xcrun -sdk iphoneos metal --version || { sudo xcodebuild -downloadComponent MetalToolchain; xcrun -sdk iphoneos metal --version; }
       - name: m2vtest and package
         run: |
           set -e
           C="xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0 -O2"
-          $C -Itools/metal2 tools/metal2/m2vtest.c m2v-bridge/target/aarch64-apple-ios/release/libnative_metal_bridge.a \
+          $C -Itools/metal2 tools/metal2/m2vtest.c bridge-ios/libnative_metal_bridge.a \
             -Wl,-dead_strip -o m2vtest > link.log 2>&1 || { cat link.log | head -60; grep -E "error|Undefined|\"_" link.log | head -30 | sed 's/^/::error::link: /'; exit 1; }
           grep -v "was built for newer" link.log || true
           echo "m2vtest before strip: $(stat -f %z m2vtest) bytes"
@@ -125,7 +109,7 @@ jobs:
         run: |
           set -e
           C="xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0"
-          BRIDGE=m2v-bridge/target/aarch64-apple-ios/release/libnative_metal_bridge.a
+          BRIDGE=bridge-ios/libnative_metal_bridge.a
           B=SweetMTLDriver.bundle
           mkdir -p "$B"
           # metal10: the shadow shader (GPU-scaled panel frames) goes into the driver's __DATA,__sweetshadow section
@@ -149,7 +133,7 @@ jobs:
           $C -O1 -fobjc-arc tools/metal2/mtltest.m -framework Foundation -framework Metal -framework IOSurface -o mtltest
           $C -O1 tools/sweetsvc/sweetsvc.c -framework CoreFoundation -o sweetsvc
           # what a 3D program asks of the apps' driver: small pictures with known results and a scene (round 90)
-          $C -O2 -fobjc-arc tools/metal2/mtltest3d.m -framework Foundation -framework Metal -o mtltest3d
+          $C -O2 -fobjc-arc tools/metal2/mtltest3d.m -framework Foundation -framework CoreFoundation -framework IOSurface -framework Metal -o mtltest3d
           codesign -s - --force mtltest mtltest3d sweetsvc
           xcrun -sdk iphoneos metal -std=ios-metal2.4 -mios-version-min=16.0 -c tools/metal2/mtltest.metal -o mtltest.air
           xcrun -sdk iphoneos metallib mtltest.air -o mtltest.metallib

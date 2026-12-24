@@ -5,7 +5,7 @@
  * buffer raised an exception, and a function with an argument buffer had no encoder. Here, over the bridge's NativeMetalMore.rs:
  * argument encoders and the resources they name, indirect draws and dispatches, arrays of viewports, scissors and samplers, the depth
  * clip mode, tessellation, store actions said late, swizzled views, a pipeline's reflection, functions' constants and attributes,
- * Metal source compiled by the system's own compiler, and the device's sizes.
+ * Metal source compiled by the system's own compiler, passes encoded in parts by several threads, and the device's sizes.
  *
  * Included by NativeBridgeMetalFrontend.mm after its classes (categories of them; the two compile as one file). The reflection classes, the
  * patch draws, the compiler's request and the copies by slices and levels are AdrenoMetal's (github.com/UniXNU/AdrenoMetal c9ebd2f,
@@ -548,10 +548,203 @@ static id<MTLArgumentEncoder> argumentEncoderOf(const std::vector<NmbArgumentDes
 - (void)optimizeContentsForCPUAccess:(id<MTLTexture>)t slice:(NSUInteger)slice level:(NSUInteger)level {(void)t;(void)slice;(void)level;}
 @end
 
+// ---- a pass encoded in parts ----
+// A parallel encoder's parts are open together, each on a thread of its own; the runtime takes one open encoder a command buffer. So a part
+// keeps its calls, and when the pass ends they are made in the parts' order on one encoder: one pass on the GPU, as on Apple's.
+typedef void (^NBCall)(NBRenderEncoder *);
+@interface NBPart : NBObject {
+@public
+ NSMutableArray *calls;   // NBCall, or an NSInvocation
+ BOOL ended;
+}
+@end
+@implementation NBPart
+- (instancetype)init {if((self=[super init]))calls=[NSMutableArray array];return self;}
+- (void)later:(NBCall)call {[calls addObject:[call copy]];}
+- (void)endEncoding {ended=YES;}
+- (void)insertDebugSignpost:(NSString *)s {(void)s;}
+- (void)pushDebugGroup:(NSString *)s {(void)s;}
+- (void)popDebugGroup {}
+- (NSUInteger)tileWidth {return 0;}
+- (NSUInteger)tileHeight {return 0;}
+// what a scene calls for each of its draws
+- (void)setRenderPipelineState:(id<MTLRenderPipelineState>)p {[self later:^(NBRenderEncoder *e){[e setRenderPipelineState:p];}];}
+- (void)setDepthStencilState:(id<MTLDepthStencilState>)s {[self later:^(NBRenderEncoder *e){[e setDepthStencilState:s];}];}
+- (void)setVertexBuffer:(id<MTLBuffer>)b offset:(NSUInteger)o atIndex:(NSUInteger)i {[self later:^(NBRenderEncoder *e){[e setVertexBuffer:b offset:o atIndex:i];}];}
+- (void)setFragmentBuffer:(id<MTLBuffer>)b offset:(NSUInteger)o atIndex:(NSUInteger)i {[self later:^(NBRenderEncoder *e){[e setFragmentBuffer:b offset:o atIndex:i];}];}
+- (void)setVertexBufferOffset:(NSUInteger)o atIndex:(NSUInteger)i {[self later:^(NBRenderEncoder *e){[e setVertexBufferOffset:o atIndex:i];}];}
+- (void)setFragmentBufferOffset:(NSUInteger)o atIndex:(NSUInteger)i {[self later:^(NBRenderEncoder *e){[e setFragmentBufferOffset:o atIndex:i];}];}
+- (void)setVertexTexture:(id<MTLTexture>)t atIndex:(NSUInteger)i {[self later:^(NBRenderEncoder *e){[e setVertexTexture:t atIndex:i];}];}
+- (void)setFragmentTexture:(id<MTLTexture>)t atIndex:(NSUInteger)i {[self later:^(NBRenderEncoder *e){[e setFragmentTexture:t atIndex:i];}];}
+- (void)setVertexSamplerState:(id<MTLSamplerState>)s atIndex:(NSUInteger)i {[self later:^(NBRenderEncoder *e){[e setVertexSamplerState:s atIndex:i];}];}
+- (void)setFragmentSamplerState:(id<MTLSamplerState>)s atIndex:(NSUInteger)i {[self later:^(NBRenderEncoder *e){[e setFragmentSamplerState:s atIndex:i];}];}
+- (void)drawPrimitives:(MTLPrimitiveType)t vertexStart:(NSUInteger)s vertexCount:(NSUInteger)n instanceCount:(NSUInteger)i baseInstance:(NSUInteger)b {
+ [self later:^(NBRenderEncoder *e){[e drawPrimitives:t vertexStart:s vertexCount:n instanceCount:i baseInstance:b];}];
+}
+- (void)drawPrimitives:(MTLPrimitiveType)t vertexStart:(NSUInteger)s vertexCount:(NSUInteger)n instanceCount:(NSUInteger)i {
+ [self drawPrimitives:t vertexStart:s vertexCount:n instanceCount:i baseInstance:0];
+}
+- (void)drawPrimitives:(MTLPrimitiveType)t vertexStart:(NSUInteger)s vertexCount:(NSUInteger)n {
+ [self drawPrimitives:t vertexStart:s vertexCount:n instanceCount:1 baseInstance:0];
+}
+- (void)drawIndexedPrimitives:(MTLPrimitiveType)t indexCount:(NSUInteger)n indexType:(MTLIndexType)k indexBuffer:(id<MTLBuffer>)b indexBufferOffset:(NSUInteger)o
+                instanceCount:(NSUInteger)i baseVertex:(NSInteger)v baseInstance:(NSUInteger)bi {
+ [self later:^(NBRenderEncoder *e){
+  [e drawIndexedPrimitives:t indexCount:n indexType:k indexBuffer:b indexBufferOffset:o instanceCount:i baseVertex:v baseInstance:bi];
+ }];
+}
+- (void)drawIndexedPrimitives:(MTLPrimitiveType)t indexCount:(NSUInteger)n indexType:(MTLIndexType)k indexBuffer:(id<MTLBuffer>)b indexBufferOffset:(NSUInteger)o
+                instanceCount:(NSUInteger)i {
+ [self drawIndexedPrimitives:t indexCount:n indexType:k indexBuffer:b indexBufferOffset:o instanceCount:i baseVertex:0 baseInstance:0];
+}
+- (void)drawIndexedPrimitives:(MTLPrimitiveType)t indexCount:(NSUInteger)n indexType:(MTLIndexType)k indexBuffer:(id<MTLBuffer>)b indexBufferOffset:(NSUInteger)o {
+ [self drawIndexedPrimitives:t indexCount:n indexType:k indexBuffer:b indexBufferOffset:o instanceCount:1 baseVertex:0 baseInstance:0];
+}
+// what is handed over by address is the caller's again when the call returns: copied, or taken one by one
+- (void)setVertexBytes:(const void *)p length:(NSUInteger)n atIndex:(NSUInteger)i {
+ NSData *bytes=[NSData dataWithBytes:p length:n];[self later:^(NBRenderEncoder *e){[e setVertexBytes:bytes.bytes length:n atIndex:i];}];
+}
+- (void)setFragmentBytes:(const void *)p length:(NSUInteger)n atIndex:(NSUInteger)i {
+ NSData *bytes=[NSData dataWithBytes:p length:n];[self later:^(NBRenderEncoder *e){[e setFragmentBytes:bytes.bytes length:n atIndex:i];}];
+}
+- (void)setVertexBuffers:(const id<MTLBuffer> __unsafe_unretained [])b offsets:(const NSUInteger [])o withRange:(NSRange)r {
+ for(NSUInteger k=0;k<r.length;k++)[self setVertexBuffer:b[k] offset:o[k] atIndex:r.location+k];
+}
+- (void)setFragmentBuffers:(const id<MTLBuffer> __unsafe_unretained [])b offsets:(const NSUInteger [])o withRange:(NSRange)r {
+ for(NSUInteger k=0;k<r.length;k++)[self setFragmentBuffer:b[k] offset:o[k] atIndex:r.location+k];
+}
+- (void)setVertexTextures:(const id<MTLTexture> __unsafe_unretained [])t withRange:(NSRange)r {
+ for(NSUInteger k=0;k<r.length;k++)[self setVertexTexture:t[k] atIndex:r.location+k];
+}
+- (void)setFragmentTextures:(const id<MTLTexture> __unsafe_unretained [])t withRange:(NSRange)r {
+ for(NSUInteger k=0;k<r.length;k++)[self setFragmentTexture:t[k] atIndex:r.location+k];
+}
+- (void)setVertexSamplerStates:(const id<MTLSamplerState> __unsafe_unretained [])s withRange:(NSRange)r {
+ for(NSUInteger k=0;k<r.length;k++)[self setVertexSamplerState:s[k] atIndex:r.location+k];
+}
+- (void)setFragmentSamplerStates:(const id<MTLSamplerState> __unsafe_unretained [])s withRange:(NSRange)r {
+ for(NSUInteger k=0;k<r.length;k++)[self setFragmentSamplerState:s[k] atIndex:r.location+k];
+}
+- (void)setVertexSamplerStates:(const id<MTLSamplerState> __unsafe_unretained [])s lodMinClamps:(const float [])a lodMaxClamps:(const float [])b withRange:(NSRange)r {
+ for(NSUInteger k=0;k<r.length;k++) {
+  id<MTLSamplerState> one=s[k];const float low=a[k],high=b[k];const NSUInteger at=r.location+k;
+  [self later:^(NBRenderEncoder *e){[e setVertexSamplerState:one lodMinClamp:low lodMaxClamp:high atIndex:at];}];
+ }
+}
+- (void)setFragmentSamplerStates:(const id<MTLSamplerState> __unsafe_unretained [])s lodMinClamps:(const float [])a lodMaxClamps:(const float [])b withRange:(NSRange)r {
+ for(NSUInteger k=0;k<r.length;k++) {
+  id<MTLSamplerState> one=s[k];const float low=a[k],high=b[k];const NSUInteger at=r.location+k;
+  [self later:^(NBRenderEncoder *e){[e setFragmentSamplerState:one lodMinClamp:low lodMaxClamp:high atIndex:at];}];
+ }
+}
+- (void)setViewports:(const MTLViewport *)v count:(NSUInteger)count {
+ NSData *bytes=[NSData dataWithBytes:v length:v?count*sizeof *v:0];
+ [self later:^(NBRenderEncoder *e){[e setViewports:(const MTLViewport *)bytes.bytes count:count];}];
+}
+- (void)setScissorRects:(const MTLScissorRect *)r count:(NSUInteger)count {
+ NSData *bytes=[NSData dataWithBytes:r length:r?count*sizeof *r:0];
+ [self later:^(NBRenderEncoder *e){[e setScissorRects:(const MTLScissorRect *)bytes.bytes count:count];}];
+}
+- (void)useResource:(id<MTLResource>)r usage:(MTLResourceUsage)u {[self useResource:r usage:u stages:(MTLRenderStages)0];}
+- (void)useResource:(id<MTLResource>)r usage:(MTLResourceUsage)u stages:(MTLRenderStages)s {[self later:^(NBRenderEncoder *e){[e use:r usage:u stages:s];}];}
+- (void)useResources:(const id<MTLResource> __unsafe_unretained [])r count:(NSUInteger)n usage:(MTLResourceUsage)u {
+ for(NSUInteger k=0;k<n;k++)[self useResource:r[k] usage:u];
+}
+- (void)useResources:(const id<MTLResource> __unsafe_unretained [])r count:(NSUInteger)n usage:(MTLResourceUsage)u stages:(MTLRenderStages)s {
+ for(NSUInteger k=0;k<n;k++)[self useResource:r[k] usage:u stages:s];
+}
+- (void)useHeap:(id<MTLHeap>)h stages:(MTLRenderStages)s {[self later:^(NBRenderEncoder *e){[e heap:h stages:s];}];}
+- (void)useHeap:(id<MTLHeap>)h {[self useHeap:h stages:(MTLRenderStages)0];}
+- (void)useHeaps:(const id<MTLHeap> __unsafe_unretained [])h count:(NSUInteger)n {for(NSUInteger k=0;k<n;k++)[self useHeap:h[k]];}
+- (void)useHeaps:(const id<MTLHeap> __unsafe_unretained [])h count:(NSUInteger)n stages:(MTLRenderStages)s {for(NSUInteger k=0;k<n;k++)[self useHeap:h[k] stages:s];}
+- (void)memoryBarrierWithResources:(const id<MTLResource> __unsafe_unretained [])r count:(NSUInteger)n afterStages:(MTLRenderStages)a beforeStages:(MTLRenderStages)b {
+ (void)r;(void)n;(void)a;(void)b;
+}
+// every other call the encoder answers, as it is: numbers, objects and structures, nothing by address
+- (BOOL)respondsToSelector:(SEL)selector {return [super respondsToSelector:selector] || [NBRenderEncoder instancesRespondToSelector:selector];}
+- (NSMethodSignature *)methodSignatureForSelector:(SEL)selector {
+ return [NBRenderEncoder instanceMethodSignatureForSelector:selector]?:[super methodSignatureForSelector:selector];
+}
+- (void)forwardInvocation:(NSInvocation *)invocation {
+ if(![NBRenderEncoder instancesRespondToSelector:invocation.selector]){[super forwardInvocation:invocation];return;}
+ NSMethodSignature *signature=invocation.methodSignature;
+ bool plain=signature.methodReturnType[0]=='v';
+ for(NSUInteger k=2;k<signature.numberOfArguments;k++) {
+  const char *type=[signature getArgumentTypeAtIndex:k];
+  while(*type && strchr("rnNoORV",*type))type++;
+  if(*type=='^' || *type=='*')plain=false;
+ }
+ if(!plain) {
+  if(signature.methodReturnLength){NSMutableData *zeros=[NSMutableData dataWithLength:signature.methodReturnLength];[invocation setReturnValue:zeros.mutableBytes];}
+  unanswered(sel_getName(invocation.selector));return;
+ }
+ invocation.target=nil;[invocation retainArguments];[calls addObject:invocation];
+}
+@end
+
+@interface NBParallelEncoder : NBObject {
+@public
+ NBCommandBuffer *owner;
+ MTLRenderPassDescriptor *pass;
+ NSMutableArray *parts,*stores;
+ BOOL ended;
+}
+@end
+@implementation NBParallelEncoder
+- (instancetype)init {if((self=[super init])){parts=[NSMutableArray array];stores=[NSMutableArray array];}return self;}
+- (id<MTLRenderCommandEncoder>)renderCommandEncoder {
+ NBPart *part=[NBPart new];
+ @synchronized(parts){if(ended)return nil;[parts addObject:part];}
+ return (id<MTLRenderCommandEncoder>)(id)part;
+}
+- (void)insertDebugSignpost:(NSString *)s {(void)s;}
+- (void)pushDebugGroup:(NSString *)s {(void)s;}
+- (void)popDebugGroup {}
+- (void)store:(NBCall)call {@synchronized(parts){[stores addObject:[call copy]];}}
+- (void)setColorStoreAction:(MTLStoreAction)a atIndex:(NSUInteger)i {[self store:^(NBRenderEncoder *e){[e setColorStoreAction:a atIndex:i];}];}
+- (void)setDepthStoreAction:(MTLStoreAction)a {[self store:^(NBRenderEncoder *e){[e setDepthStoreAction:a];}];}
+- (void)setStencilStoreAction:(MTLStoreAction)a {[self store:^(NBRenderEncoder *e){[e setStencilStoreAction:a];}];}
+- (void)setColorStoreActionOptions:(MTLStoreActionOptions)o atIndex:(NSUInteger)i {(void)o;(void)i;}
+- (void)setDepthStoreActionOptions:(MTLStoreActionOptions)o {(void)o;}
+- (void)setStencilStoreActionOptions:(MTLStoreActionOptions)o {(void)o;}
+// Each part begins with an encoder's own state, not with what the part before it left. (What that bound may stay: a draw binds what it reads.)
+- (void)begin:(NBRenderEncoder *)e {
+ NSUInteger w=pass.renderTargetWidth,h=pass.renderTargetHeight;
+ for(unsigned i=0;i<10 && !(w && h);i++) {
+  MTLRenderPassAttachmentDescriptor *a=i<8?(MTLRenderPassAttachmentDescriptor *)pass.colorAttachments[i]:i==8?(MTLRenderPassAttachmentDescriptor *)pass.depthAttachment
+                                                                                                   :(MTLRenderPassAttachmentDescriptor *)pass.stencilAttachment;
+  if(a.texture){w=MAX(a.texture.width>>a.level,(NSUInteger)1);h=MAX(a.texture.height>>a.level,(NSUInteger)1);}
+ }
+ if(w && h){[e setViewport:(MTLViewport){0,0,(double)w,(double)h,0,1}];[e setScissorRect:(MTLScissorRect){0,0,w,h}];}
+ [e setCullMode:MTLCullModeNone];[e setFrontFacingWinding:MTLWindingClockwise];[e setTriangleFillMode:MTLTriangleFillModeFill];
+ [e setDepthStencilState:nil];[e setDepthBias:0 slopeScale:0 clamp:0];[e setDepthClipMode:MTLDepthClipModeClip];[e setStencilReferenceValue:0];
+ [e setBlendColorRed:0 green:0 blue:0 alpha:0];
+ if(pass.visibilityResultBuffer)[e setVisibilityResultMode:MTLVisibilityResultModeDisabled offset:0];
+}
+- (void)endEncoding {
+ @synchronized(parts){if(ended){[owner refuse:@"endEncoding twice"];return;}ended=YES;}
+ NBRenderEncoder *encoder=(NBRenderEncoder *)(id)[owner renderCommandEncoderWithDescriptor:pass];
+ if(!encoder)return;
+ encoder.label=self.label;
+ BOOL first=YES;
+ for(NBPart *part in parts) {
+  if(!part->ended){[owner refuse:@"a parallel pass ended before one of its encoders"];break;}
+  if(!first)[self begin:encoder];
+  first=NO;
+  for(id call in part->calls){if([call isKindOfClass:[NSInvocation class]])[(NSInvocation *)call invokeWithTarget:encoder];else ((NBCall)call)(encoder);}
+  [part->calls removeAllObjects];
+ }
+ for(NBCall call in stores)call(encoder);
+ [encoder endEncoding];
+}
+@end
+
 // ---- command buffers ----
 @implementation NBCommandBuffer (Metal3D)
 - (id<MTLParallelRenderCommandEncoder>)parallelRenderCommandEncoderWithDescriptor:(MTLRenderPassDescriptor *)d {
- (void)d;unanswered("parallelRenderCommandEncoderWithDescriptor:");return nil;
+ if(self.committed){[self refuse:@"parallelRenderCommandEncoder after commit"];return nil;}
+ NBParallelEncoder *encoder=[NBParallelEncoder new];encoder->owner=self;encoder->pass=[d copy];
+ return (id<MTLParallelRenderCommandEncoder>)(id)encoder;
 }
 @end
 

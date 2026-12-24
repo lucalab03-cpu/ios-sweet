@@ -2,8 +2,10 @@
  * mtltest3d: what a 3D program asks of Metal, through the apps' driver (metal2), without an app: this phone has no way to
  * install one yet. First small pictures with known results (depth, culling, vertex descriptors, mipmaps, cube, array and
  * volume textures, ASTC, shadow comparison, stencil, multisampling, instances, compute into vertices, blending, indirect
- * draws, half floats, visibility counts, argument buffers), each compared pixel by pixel; then a scene at the size of the
- * screen for 240 frames: a shadow map, 600 crates with a draw call each, a ground of 32768 triangles, 2000 sparks.
+ * draws, half floats, visibility counts, argument buffers, a pass encoded by two threads, a view with its channels swapped,
+ * an app's screen), each compared pixel by pixel; then a scene at the size of the screen for 240 frames: a shadow map, 600
+ * crates with a draw call each, a ground of 32768 triangles, 2000 sparks. Last, in a process of its own because the driver
+ * asks Apple's compiler for it and that is new, a shader from its source.
  *
  * Log: /var/tmp/sweetmtl3d.log and the kernel's log, one line a test, "ok" or "WRONG", and at the end "mtltest3d: RESULT ...".
  * The last frame, a quarter of its size, as a PPM in base64: /var/tmp/sweetmtl3d-picture.txt. Runs from root.cmd once for each
@@ -11,6 +13,7 @@
  * for sweetaccel-d, which this phone has not had since the kernel does its work: five minutes, and the boot was over before.)
  */
 #import <Foundation/Foundation.h>
+#import <IOSurface/IOSurfaceRef.h>
 #import <Metal/Metal.h>
 #import <objc/runtime.h>
 #include <fcntl.h>
@@ -22,6 +25,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/sysctl.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -616,6 +620,173 @@ static void test_arguments(void)
 		compare(t, 1, ^uint32_t(int x, int y) { return x < 32 ? 0xffff8000 : 0xff804000; });
 }
 
+static void test_indexed_indirect(void)
+{
+	g_step = "indexed triangles, their count in a buffer";
+	id<MTLRenderPipelineState> ps = pipeline(@"made_vertex", @"flat_fragment", MTLPixelFormatBGRA8Unorm, MTLPixelFormatInvalid, 1, NO, nil);
+	if (!ps)
+		return verdict(NO, @"no pipeline");
+	/* two halves of the target; the draw's first index and base vertex choose the right one, in green */
+	float v[12][8];
+	const float x[6] = { 0, 1, 0, 1, 1, 0 }, y[6] = { 0, 0, 1, 0, 1, 1 };
+	for (int i = 0; i < 12; i++) {
+		const float all[8] = { x[i % 6] - (i < 6), y[i % 6] * 2 - 1, 0.5f, 1, i < 6, i >= 6, 0, 1 };
+		memcpy(v[i], all, sizeof(all));
+	}
+	const uint16_t index[9] = { 9, 9, 9, 0, 1, 2, 3, 4, 5 };
+	/* from word 3 on: indices, instances, the first index, what is added to each, the first instance */
+	const uint32_t draw[8] = { 0, 0, 0, 6, 1, 3, 6, 0 };
+	id<MTLBuffer> vb = [dev newBufferWithBytes:v length:sizeof(v) options:MTLResourceStorageModeShared];
+	id<MTLBuffer> ib = [dev newBufferWithBytes:index length:sizeof(index) options:MTLResourceStorageModeShared];
+	id<MTLBuffer> db = [dev newBufferWithBytes:draw length:sizeof(draw) options:MTLResourceStorageModeShared];
+	id<MTLTexture> t = target();
+	id<MTLCommandBuffer> cb = [queue commandBuffer];
+	id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:pass_into(t, nil, 0)];
+	[e setRenderPipelineState:ps];
+	[e setVertexBuffer:vb offset:0 atIndex:0];
+	[e drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexType:MTLIndexTypeUInt16 indexBuffer:ib indexBufferOffset:0
+		  indirectBuffer:db indirectBufferOffset:12];
+	[e endEncoding];
+	if (done(cb))
+		compare(t, 0, ^uint32_t(int x, int y) { return x >= 32 ? 0xff00ff00 : 0xff000000; });
+}
+
+static void test_parts(void)
+{
+	g_step = "a pass encoded by two threads";
+	id<MTLRenderPipelineState> ps = flat(@"flat_fragment");
+	if (!ps)
+		return verdict(NO, @"no pipeline");
+	id<MTLTexture> t = target();
+	id<MTLCommandBuffer> cb = [queue commandBuffer];
+	id<MTLParallelRenderCommandEncoder> all = [cb parallelRenderCommandEncoderWithDescriptor:pass_into(t, nil, 0)];
+	if (!all)
+		return verdict(NO, @"no encoder for it");
+	id<MTLRenderCommandEncoder> one = [all renderCommandEncoder], two = [all renderCommandEncoder];
+	/* the first one's scissors are not the second one's; the second one's draw goes over the first one's, whichever is encoded first */
+	dispatch_apply(2, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t n) {
+		id<MTLRenderCommandEncoder> e = n ? one : two;
+		if (n)
+			usleep(20000);
+		[e setRenderPipelineState:ps];
+		if (n)
+			[e setScissorRect:(MTLScissorRect){ 0, 0, 32, 64 }];
+		if (n)
+			quad(e, -1, -1, 1, 1, 0.5f, RED);
+		else
+			quad(e, -1, -1, 1, 0, 0.5f, GREEN);
+		[e endEncoding];
+	});
+	[all endEncoding];
+	if (done(cb))
+		compare(t, 0, ^uint32_t(int x, int y) { return y >= 32 ? 0xff00ff00 : x < 32 ? 0xffff0000 : 0xff000000; });
+}
+
+static void test_swapped(void)
+{
+	g_step = "a view of a texture with its channels swapped";
+	id<MTLTexture> pic = texture(MTLPixelFormatBGRA8Unorm, MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView, NO, 1);
+	uint32_t *p = malloc(SIZE * SIZE * 4);
+	for (int i = 0; i < SIZE * SIZE; i++)
+		p[i] = 0xff204080;
+	[pic replaceRegion:MTLRegionMake2D(0, 0, SIZE, SIZE) mipmapLevel:0 withBytes:p bytesPerRow:SIZE * 4];
+	free(p);
+	const MTLTextureSwizzleChannels how = MTLTextureSwizzleChannelsMake(MTLTextureSwizzleBlue, MTLTextureSwizzleRed, MTLTextureSwizzleGreen,
+									    MTLTextureSwizzleOne);
+	id<MTLTexture> view = [pic newTextureViewWithPixelFormat:MTLPixelFormatBGRA8Unorm textureType:MTLTextureType2D levels:NSMakeRange(0, 1)
+							  slices:NSMakeRange(0, 1) swizzle:how];
+	if (!view)
+		return verdict(NO, @"no view");
+	id<MTLSamplerState> plain = sampler(MTLSamplerMinMagFilterNearest, NO, NO, NO);
+	id<MTLTexture> t = drawn(flat(@"texture_fragment"), ^(id<MTLRenderCommandEncoder> e) {
+		[e setFragmentTexture:view atIndex:0];
+		[e setFragmentSamplerState:plain atIndex:0];
+	});
+	if (t)
+		compare(t, 1, ^uint32_t(int x, int y) { return 0xff802040; });
+}
+
+/* an app's screen: a surface of 750 x 1624 in rows of 3072 bytes, drawn on and read by its address, then 60 times over for the time */
+static void test_app_screen(void)
+{
+	g_step = "an app's screen (rows of 3072 bytes)";
+	const int wide = 750, high = 1624, row = 3072;
+	NSDictionary *how = @{ (id)kIOSurfaceWidth: @(wide), (id)kIOSurfaceHeight: @(high), (id)kIOSurfaceBytesPerElement: @4,
+			       (id)kIOSurfaceBytesPerRow: @(row), (id)kIOSurfacePixelFormat: @((uint32_t)'BGRA') };
+	IOSurfaceRef screen = IOSurfaceCreate((__bridge CFDictionaryRef)how);
+	if (!screen)
+		return verdict(NO, @"no surface");
+	MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:wide height:high mipmapped:NO];
+	d.usage = MTLTextureUsageRenderTarget;
+	d.storageMode = MTLStorageModeShared;
+	id<MTLTexture> t = [dev newTextureWithDescriptor:d iosurface:screen plane:0];
+	id<MTLRenderPipelineState> ps = flat(@"flat_fragment");
+	if (!t || !ps) {
+		CFRelease(screen);
+		return verdict(NO, @"no texture over it, or no pipeline");
+	}
+	double begun = 0;
+	for (int n = 0; n < 61; n++) @autoreleasepool {
+		if (n == 1)
+			begun = now();
+		id<MTLCommandBuffer> cb = [queue commandBuffer];
+		id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:pass_into(t, nil, 0)];
+		[e setRenderPipelineState:ps];
+		quad(e, -1, -1, 0, 1, 0.5f, RED);
+		quad(e, 0, -1, 1, 0, 0.5f, GREEN);
+		[e endEncoding];
+		if (!done(cb))
+			break;
+	}
+	const double each = (now() - begun) / 60;
+	int bad = 0;
+	IOSurfaceLock(screen, kIOSurfaceLockReadOnly, NULL);
+	const uint8_t *base = IOSurfaceGetBaseAddress(screen);
+	const size_t rows = IOSurfaceGetBytesPerRow(screen);
+	for (int y = 0; y < high; y++)
+		for (int x = 0; x < wide; x++)
+			bad += *(const uint32_t *)(base + y * rows + x * 4) != (x < wide / 2 ? 0xffff0000 : y >= high / 2 ? 0xff00ff00 : 0xff000000);
+	IOSurfaceUnlock(screen, kIOSurfaceLockReadOnly, NULL);
+	CFRelease(screen);
+	verdict(bad == 0, [NSString stringWithFormat:@"%d pixels differ; rows of %zu bytes; a frame of two draws, begun and waited for, %.2f ms", bad,
+			   rows, each * 1000]);
+}
+
+/* in a process of its own (child_with_source) */
+static void test_source(void)
+{
+	g_step = "a shader from its source";
+	NSString *text = @"#include <metal_stdlib>\nusing namespace metal;\n"
+			  "struct Out { float4 position [[position]]; };\n"
+			  "vertex Out source_vertex(uint vid [[vertex_id]]) {\n"
+			  "  Out o; o.position = float4(vid & 1 ? 3 : -1, vid & 2 ? 3 : -1, 0.5, 1); return o; }\n"
+			  "fragment float4 source_fragment(Out in [[stage_in]]) {\n"
+			  "  return in.position.x < SPLIT ? float4(1, 0.5, 0, 1) : float4(0, 0, 1, 1); }\n";
+	MTLCompileOptions *o = [MTLCompileOptions new];
+	o.preprocessorMacros = @{ @"SPLIT": @16 };
+	NSError *err = nil;
+	const double t0 = now();
+	id<MTLLibrary> made = [dev newLibraryWithSource:text options:o error:&err];
+	const double ms = (now() - t0) * 1000;
+	if (!made)
+		return verdict(NO, [NSString stringWithFormat:@"no library after %.0f ms: %@", ms, err.localizedDescription]);
+	say(@"compiled in %.0f ms: %@", ms, [made.functionNames componentsJoinedByString:@", "]);
+	id<MTLLibrary> was = lib;
+	lib = made;
+	id<MTLRenderPipelineState> ps = pipeline(@"source_vertex", @"source_fragment", MTLPixelFormatBGRA8Unorm, MTLPixelFormatInvalid, 1, NO, nil);
+	lib = was;
+	if (!ps)
+		return verdict(NO, @"no pipeline of it");
+	id<MTLTexture> t = target();
+	id<MTLCommandBuffer> cb = [queue commandBuffer];
+	id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:pass_into(t, nil, 0)];
+	[e setRenderPipelineState:ps];
+	[e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+	[e endEncoding];
+	if (done(cb))
+		compare(t, 1, ^uint32_t(int x, int y) { return x < 16 ? 0xffff8000 : 0xff0000ff; });
+}
+
 /* ---- the scene ---- */
 
 #define WIDE 750
@@ -872,6 +1043,25 @@ static BOOL running(const char *name)
 	return found;
 }
 
+/* the test of a shader from its source: a crash there is not this process's, and it is waited for */
+static void child_with_source(void)
+{
+	char path[1024];
+	uint32_t size = sizeof(path);
+	char *const args[] = { path, NULL };
+	pid_t child;
+	int status = 0;
+	if (_NSGetExecutablePath(path, &size) != 0)
+		return;
+	setenv("SWEET_MTL3D_SOURCE", "1", 1);
+	if (posix_spawn(&child, path, NULL, NULL, args, environ) != 0)
+		return say(@"a shader from its source: no process for it");
+	alarm(90);
+	waitpid(child, &status, 0);
+	if (WIFSIGNALED(status))
+		say(@"a shader from its source: that process ended by signal %d", WTERMSIG(status));
+}
+
 int main(int argc, char **argv)
 {
 	char was[64] = "";
@@ -880,7 +1070,7 @@ int main(int argc, char **argv)
 		fgets(was, sizeof(was), f);
 		fclose(f);
 	}
-	if (argc < 2 && strcmp(was, BUILD) == 0)             /* (any argument: again) */
+	if (argc < 2 && strcmp(was, BUILD) == 0 && !getenv("SWEET_MTL3D_SOURCE"))   /* (any argument: again) */
 		return 0;
 	/* started by root.cmd, before the interface is up: a copy waits in the background and the boot goes on */
 	if (getenv("SWEET_MTL3D_CHILD") == NULL) {
@@ -899,10 +1089,11 @@ int main(int argc, char **argv)
 		posix_spawn_file_actions_adddup2(&files, 1, 2);
 		return posix_spawn(&child, path, &files, NULL, argv, environ) != 0;
 	}
+	const BOOL only_source = getenv("SWEET_MTL3D_SOURCE") != NULL;
 	signal(SIGPIPE, SIG_IGN);
 	for (int i = 0; i < 120 && !running("SpringBoard"); i++)
 		sleep(1);
-	sleep(argc < 2 ? 60 : 1);
+	sleep(argc < 2 && !only_source ? 60 : 1);
 	@autoreleasepool {
 		out = fopen("/var/tmp/sweetmtl3d.log", "a");
 		if (!out)
@@ -910,8 +1101,9 @@ int main(int argc, char **argv)
 		const int signals[] = { SIGALRM, SIGSEGV, SIGBUS, SIGILL, SIGABRT, SIGTRAP };
 		for (int i = 0; i < 6; i++)
 			signal(signals[i], on_signal);
-		alarm(150);
-		f = fopen(DONE, "w");                        /* (written first: a test that brings the phone down is not made at every boot) */
+		alarm(only_source ? 60 : 150);
+		/* (written first: a test that brings the phone down is not made at every boot) */
+		f = only_source ? NULL : fopen(DONE, "w");
 		if (f) {
 			fputs(BUILD, f);
 			fclose(f);
@@ -929,15 +1121,19 @@ int main(int argc, char **argv)
 		say(@"%@, %s", dev.name, object_getClassName(dev));
 		void (^const tests[])(void) = { ^{ test_depth(); }, ^{ test_culling(); }, ^{ test_fetch(); }, ^{ test_mipmaps(); }, ^{ test_shapes(); },
 						^{ test_shadow_and_stencil(); }, ^{ test_multisampling(); }, ^{ test_many(); }, ^{ test_blending(); },
-						^{ test_counting(); }, ^{ test_arguments(); }, ^{ scene(); } };
-		for (size_t i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) @autoreleasepool {
+						^{ test_counting(); }, ^{ test_arguments(); }, ^{ test_indexed_indirect(); }, ^{ test_parts(); },
+						^{ test_swapped(); }, ^{ test_app_screen(); }, ^{ scene(); }, ^{ test_source(); } };
+		const size_t all = sizeof(tests) / sizeof(tests[0]);
+		for (size_t i = only_source ? all - 1 : 0; i < (only_source ? all : all - 1); i++) @autoreleasepool {
 			@try {
 				tests[i]();
 			} @catch (NSException *x) {
 				verdict(NO, [NSString stringWithFormat:@"%@: %@", x.name, x.reason]);
 			}
 		}
-		say(@"end: %d ok, %d WRONG", g_ok, g_wrong);
+		say(@"end%s: %d ok, %d WRONG", only_source ? " of the source's process" : "", g_ok, g_wrong);
+		if (!only_source)
+			child_with_source();
 	}
 	return 0;
 }
