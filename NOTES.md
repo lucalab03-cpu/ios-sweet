@@ -6005,6 +6005,14 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   - Found on the way: lamu's counter runs at 13 MHz while iOS 27's Swift runtime and audio take 24 MHz for granted (scion-kernel tools/ios27/speed/swift-timebase.py,
     audio-timebase.py). github.com/oosexgang/xnu-kernel-mtk-helio, branch ios27, is an iOS 27.2 kernel for this very chip (MT6768) with Wi-Fi, Bluetooth, battery and camera drivers.
   - An idea to look at, not tried: iOS 27's volume as a file in Android's userdata (scion-kernel docs/no-wipe-filevol.md), beside iOS 16.
+- 24/12 16:58: **Round 94 handed over = payload-metal50-750sb + drop-air79** (drop-metal run 51619157035, zip d7264edf, 27 files as drop-air78): air78 (air-linux
+  51617472862), metal51 + metal52 (metal2 51617472906, macos-26), PanVK 3p (panvk-linux 51617472844), the same sbar (51567074978); the shadow shader and root.cmd as
+  drop-air78's. start-ios.sh starts metal50 and newer even when Android keeps the GPU low, so that 0226 is seen at work.
+  - **Way back**: payload-metal49-750sb with the same drop, or drop-air78 (51607370198), drop-air76b (51607401868).
+  - Read, on the second boot: "(0226)"; sweetmtl3d.log (first boot): the scene's rate against 9.4, "draws' indices so far", "indices written after the draw is encoded",
+    "indices a blit writes", the Core Image results; "I indices:" in metal2's log; "fills ... left to the clear" (air78); MobileSMS in "SWEET END"; no "did not end in".
+  - tccd's end in fetch972: "Data/Stack execution not permitted: tccd[pid 36] at virtual address 0x226cbc000", a page of the shared cache's data; only that once in all
+    the logs kept. Not looked into.
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
 - 11:15: **CPU time of a frame** (round 80, 1980 samples of the two threads that make it): QuartzCore half; ours 44 %, of which
