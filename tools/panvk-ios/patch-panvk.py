@@ -1284,8 +1284,10 @@ sub_once('src/vulkan/vulkan.sym',
 
 # 3q. The Bifrost compiler: three cases it packs wrongly (atomics, 16-bit pairs), found with iOS 27's image kernels. The
 #     same file is in tools/ios27/metal/scion-v7.patch.
-subprocess.run(['patch', '-s', '-p1', '--fuzz=0', '-d', mesa, '-i',
-                os.path.join(os.path.dirname(os.path.abspath(__file__)), 'bifrost-atomics-and-swizzles.patch')], check=True)
+for name in ('bifrost-atomics-and-swizzles.patch',
+             'bifrost-late-alu-width.patch'):   # 3r. 16-bit sources that are halves of two registers
+    subprocess.run(['patch', '-s', '-p1', '--fuzz=0', '-d', mesa, '-i',
+                    os.path.join(os.path.dirname(os.path.abspath(__file__)), name)], check=True)
 
 # 4. iOS has no Vulkan loader: the driver itself exports vkGetInstanceProcAddr (the metal2vulkan bridge opens
 #    the driver as its loader, as ios-flame does with Turnip).

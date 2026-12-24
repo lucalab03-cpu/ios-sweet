@@ -1,0 +1,22 @@
+Bifrost: a 16-bit source that is halves of two registers (sweet, 24 December 2026)
+
+Found with a colour filter of iOS 27's RenderBox (filter_color_fragment: `fmul half2 m.yz, c.yy`, a row of a half matrix)
+on v7. nir_lower_alu_width splits such an instruction, but the copy propagation after it folds the vec2(m.y, m.z) that
+the split or the shader made into the source's swizzle again, and nothing looks after the last one. An instruction names
+one register and which halves of it. With assertions the compiler stops (bi_alu_src_index: "wrong vectorization");
+without them (a release build) it takes both halves from the last one's register: m.wz for m.yz.
+
+--- a/src/panfrost/compiler/bifrost/bifrost_nir.c
++++ b/src/panfrost/compiler/bifrost/bifrost_nir.c
+@@ -1284,6 +1284,11 @@
+    uint64_t gpu_id = inputs->gpu_id;
+    NIR_PASS(_, nir, nir_lower_phis_to_scalar, bi_vectorize_filter, &gpu_id);
+    NIR_PASS(_, nir, nir_opt_copy_prop);
++
++   /* Copy propagation folds vec2(a.y, a.z) into a source's swizzle, and a
++    * 16-bit .yz is halves of two registers, which no instruction reads
++    * (bi_alu_src_index: "wrong vectorization"). Split those again, last. */
++   NIR_PASS(_, nir, nir_lower_alu_width, bi_vectorize_filter, &gpu_id);
+    NIR_PASS(_, nir, nir_opt_dce);
+ 
+    info->tls_size = nir->scratch_size;
