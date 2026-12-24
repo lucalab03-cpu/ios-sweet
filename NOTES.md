@@ -6013,6 +6013,13 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
     "indices a blit writes", the Core Image results; "I indices:" in metal2's log; "fills ... left to the clear" (air78); MobileSMS in "SWEET END"; no "did not end in".
   - tccd's end in fetch972: "Data/Stack execution not permitted: tccd[pid 36] at virtual address 0x226cbc000", a page of the shared cache's data; only that once in all
     the logs kept. Not looked into.
+- 24/12 17:45: **iOS 27's kernel, first whole compile** (xnu27 run 51619459947, macos-26-intel, 29 min): everything compiled but four files of ours (kmem_alloc_contig
+  and KMA_* are in vm_kern_xnu.h there, SweetHID's touch() has a fifth argument, sweet_ufs_rootdev had no prototype). Corrected in the commit "first compile errors corrected", with the
+  choice of the fast cores (sweetfast) switched on for lamu (it was the S7's only). A failed build now goes again one file at a time, so that the errors can be read.
+  Runs 51626072880 (macos-26-intel), 51627439633 (macos-26), 51627442766 (macos-15-intel) are in the queue. Nothing linked yet.
+- 24/12 17:45: **iOS 27's volume as a file in Android's userdata**: tools/iosfile (README.md), tools/payload-map.py, sweet_ufs.c in xnu27/lamu.patch. Tried only on a computer:
+  f2fs on dm-crypt in QEMU, and the kernel's part against made-up cards. Raw writes to userdata need the user's yes first (asked: not yet). To ask for on the phone, harmless:
+  `iosfile look`, `iosfile test`.
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
 - 11:15: **CPU time of a frame** (round 80, 1980 samples of the two threads that make it): QuartzCore half; ours 44 %, of which

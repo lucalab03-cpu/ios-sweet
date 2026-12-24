@@ -6,14 +6,19 @@
  *   iosfile make FILE MIB          makes the file: preallocated and pinned, so that f2fs never moves it
  *   iosfile prove FILE             proves that the runs are where the file is (see below)
  *   iosfile fill FILE IMAGE        IMAGE (or - for stdin) into the file, straight on the card, read back; then the last block
- *   iosfile map FILE OUT           the list of runs for the kernel (bsd/dev/sweet_ufs.c, struct sweet_map)
- *   iosfile check FILE MAP         is MAP still the file's? (before every start)
+ *   iosfile check FILE             is the file still where it was when it was filled?
+ *   iosfile put FILE PAYLOAD       check, then the list of runs into the payload's device tree, where the kernel looks for it
+ *                                  (/sweet-ufs "map", bsd/dev/sweet_ufs.c; tools/payload-map.py makes the room). Before every start.
  *
  * Android's userdata is f2fs over dm-default-key: what goes through the file is encrypted on its way to the card. iOS's kernel knows nothing
  * of that and reads the card, so the image has to be written to the card itself, at the file's own blocks and nowhere else. Two things say
  * where that is: FIEMAP (offsets in the device f2fs sits on) and that device's place in the partition (0, all of it). "prove" does not take
  * them on trust: it writes through the file, as any program may, and looks with plain reads whether the card changed at the very blocks the
  * runs name, all of them and each time, and did not change in between. "fill" does that first and writes only then.
+ *
+ * Android does the same for its own "dynamic system updates": pinned files of userdata, used by their place on the card, below the
+ * encryption (platform/system/core, fs_mgr/libfiemap: fiemap_writer.cpp, image_manager.cpp). The pinning, the repeated fallocate and the
+ * flags refused here are those of libfiemap.
  */
 #define _GNU_SOURCE
 #include <dirent.h>
@@ -42,6 +47,9 @@
 #define F2FS_MAGIC 0xf2f52010u
 #define F2FS_SET_PIN _IOW(0xf5, 13, uint32_t)
 #define F2FS_GET_PIN _IOR(0xf5, 14, uint32_t)
+#ifndef FS_NOCOW_FL
+#define FS_NOCOW_FL 0x00800000 /* how f2fs shows a pinned file */
+#endif
 
 struct run {
 	uint32_t phys, len;
@@ -57,6 +65,7 @@ struct map {
 static struct map map;
 static size_t map_size;
 static char part_path[128]; /* the partition itself, under device-mapper */
+static char fs_name[64];    /* what the file system sits on, as in /sys/block */
 static uint8_t *piece, *again;
 
 static void die(const char *fmt, ...) {
@@ -109,6 +118,7 @@ static void find_partition(int fd) {
 	if (n <= 0) die("%s: %s", link, strerror(errno));
 	target[n] = 0;
 	snprintf(name, sizeof name, "%.63s", strrchr(target, '/') + 1);
+	snprintf(fs_name, sizeof fs_name, "%s", name);
 	uint64_t top = 0, sectors;
 	char path[256];
 	while (strncmp(name, "dm-", 3) == 0) {
@@ -162,7 +172,7 @@ static void find_runs(int fd) {
 		for (uint32_t i = 0; i < u.h.fm_mapped_extents && at < (uint64_t)st.st_size; i++) {
 			const struct fiemap_extent *e = &u.h.fm_extents[i];
 			const uint32_t bad = FIEMAP_EXTENT_UNKNOWN | FIEMAP_EXTENT_DELALLOC | FIEMAP_EXTENT_NOT_ALIGNED | FIEMAP_EXTENT_DATA_INLINE |
-			                     FIEMAP_EXTENT_DATA_TAIL | FIEMAP_EXTENT_SHARED;
+			                     FIEMAP_EXTENT_DATA_TAIL | FIEMAP_EXTENT_SHARED | FIEMAP_EXTENT_UNWRITTEN;
 			if (e->fe_flags & bad) die("a run with flags %#x at %llu: no place on the card", e->fe_flags, (unsigned long long)at);
 			if (e->fe_logical > at || e->fe_logical + e->fe_length <= at) die("a hole at %llu", (unsigned long long)at);
 			uint64_t in = at - e->fe_logical, len = e->fe_length - in, phys = e->fe_physical + in;
@@ -262,25 +272,37 @@ static void prove(int fd, const char *path) {
 	close(card);
 }
 
+/* f2fs lets go of a pinned file after its cleaner has met it too often (gc_pin_file_thresh, 2048 times): the limit goes up, and the count is said. */
+static void still_pinned(int fd) {
+	uint32_t met = 0;
+	unsigned long flags = 0;
+	char path[160];
+	if (ioctl(fd, FS_IOC_GETFLAGS, &flags) || !(flags & FS_NOCOW_FL) || ioctl(fd, F2FS_GET_PIN, &met) < 0) die("the file is not pinned: f2fs may move it");
+	snprintf(path, sizeof path, "/sys/fs/f2fs/%s/gc_pin_file_thresh", fs_name);
+	int k = open(path, O_WRONLY);
+	bool up = k >= 0 && write(k, "65535", 5) == 5;
+	if (k >= 0) close(k);
+	printf("pinned; the cleaner met it %u times, limit %s\n", met, up ? "65535" : "unchanged");
+}
+
 static int open_file(const char *path) {
 	int fd = open(path, O_RDWR);
 	if (fd < 0) die("%s: %s", path, strerror(errno));
-	uint32_t pinned = 0;
-	if (on_f2fs(fd) && ioctl(fd, F2FS_GET_PIN, &pinned) < 0) die("%s is not pinned: f2fs may move it", path);
 	find_partition(fd);
+	if (on_f2fs(fd)) still_pinned(fd);
 	find_runs(fd);
 	return fd;
 }
 
-static int make(const char *path, uint64_t mib) {
+static int make(const char *path, uint64_t mib, uint64_t leave) {
 	int fd = open(path, O_RDWR | O_CREAT | O_EXCL, 0600);
 	if (fd < 0) die("%s: %s", path, strerror(errno));
 	struct statfs s;
 	if (fstatfs(fd, &s)) die("fstatfs: %s", strerror(errno));
 	uint64_t room = (uint64_t)s.f_bavail * s.f_bsize >> 20;
-	if (room < mib + 8192) {
+	if (room < mib + leave) {
 		unlink(path);
-		die("%llu MiB free: too few for %llu and 8 GiB left for Android", (unsigned long long)room, (unsigned long long)mib);
+		die("%llu MiB free: too few for %llu and %llu left for Android", (unsigned long long)room, (unsigned long long)mib, (unsigned long long)leave);
 	}
 	if (on_f2fs(fd)) {
 		uint32_t on = 1;
@@ -293,10 +315,24 @@ static int make(const char *path, uint64_t mib) {
 		printf("not f2fs: nothing to pin\n");
 	}
 	time_t t = time(NULL);
-	if (fallocate(fd, 0, 0, mib << 20) || fsync(fd)) {
-		int e = errno;
+	off_t had = -1;
+	int e = 0;
+	while (fallocate(fd, 0, 0, mib << 20)) { /* f2fs may stop half-way with EAGAIN: again, as long as it goes forward */
+		struct stat st;
+		e = errno;
+		if (e != EAGAIN || fstat(fd, &st) || st.st_size <= had) break;
+		had = st.st_size;
+		e = 0;
+	}
+	if (e || fsync(fd)) {
+		e = e ? e : errno;
 		unlink(path);
 		die("no room in a row for the file: %s", strerror(e));
+	}
+	if (!on_f2fs(fd)) { /* ext4 remembers what was never written; a pinned file of f2fs is given its blocks at once */
+		memset(piece, 0, PIECE);
+		for (uint64_t i = 0; i < mib; i++) whole(pwrite(fd, piece, PIECE, i * PIECE), PIECE, path);
+		if (fsync(fd)) die("fsync: %s", strerror(errno));
 	}
 	printf("%s: %llu MiB made in %ld s\n", path, (unsigned long long)mib, (long)(time(NULL) - t));
 	find_partition(fd);
@@ -348,6 +384,46 @@ static void fill(const char *path, const char *image) {
 	printf("filled: %llu MiB written to the card and read back\n", (unsigned long long)block >> 8);
 }
 
+/* "fill" left the list's sum in the file's last block, on the card. */
+static void check(void) {
+	int card = open(part_path, O_RDONLY | O_DIRECT);
+	if (card < 0) die("%s: %s", part_path, strerror(errno));
+	read_card(card, map.nblocks - 1, 1, again);
+	close(card);
+	if (memcmp(again, "SWEETEND", 8)) die("not filled, or no longer where it was: do not start with it");
+	if (memcmp(again + 8, &map.crc, 4)) die("the runs are not those it was filled with: do not start with it");
+	printf("the file is where it was filled\n");
+}
+
+/* The payload's device tree (tools/mkpayload.py: its place at 0x20) has one property "map": a name of 32 bytes, a length, the data. */
+static void put(const char *path) {
+	int fd = open(path, O_RDWR);
+	uint64_t head[6];
+	if (fd < 0) die("%s: %s", path, strerror(errno));
+	whole(pread(fd, head, sizeof head, 0), sizeof head, path);
+	uint64_t at = head[4], size = head[5], found = 0;
+	if (memcmp(head, "SWEETXNU", 8) || size < 64 || size > 16 << 20) die("%s is not a payload", path);
+	uint8_t *tree = malloc(size), name[32] = "map";
+	uint32_t room = 0;
+	if (!tree) die("memory");
+	whole(pread(fd, tree, size, at), size, path);
+	for (uint64_t i = 0; i + 36 <= size; i += 4) {
+		if (memcmp(tree + i, name, 32)) continue;
+		if (found) die("two properties \"map\" in the payload");
+		found = i + 36;
+		memcpy(&room, tree + i + 32, 4);
+	}
+	if (!found) die("the payload has no room for the list: not one for a root in a file");
+	if (room > size - found || room < map_size) die("the payload's room is %u bytes, the list %zu", room, map_size);
+	memset(tree + found, 0, room);
+	memcpy(tree + found, &map, map_size);
+	whole(pwrite(fd, tree + found, room, at + found), room, path);
+	if (fsync(fd)) die("fsync: %s", strerror(errno));
+	printf("%s: the list is in it (%zu of %u bytes)\n", path, map_size, room);
+	free(tree);
+	close(fd);
+}
+
 int main(int argc, char **argv) {
 	const char *what = argc > 1 ? argv[1] : "";
 	setvbuf(stdout, NULL, _IOLBF, 0);
@@ -365,7 +441,7 @@ int main(int argc, char **argv) {
 		snprintf(path, sizeof path, "%s/iosfile-test.%d", argc > 2 ? argv[2] : "/data/local/tmp", (int)getpid());
 		pid_t child = fork(); /* so that the file goes whatever happens */
 		if (child == 0) {
-			prove(make(path, 256), path);
+			prove(make(path, 256, 1024), path);
 			exit(0);
 		}
 		int status = 1;
@@ -376,27 +452,21 @@ int main(int argc, char **argv) {
 	} else if (!strcmp(what, "make") && argc == 4) {
 		uint64_t mib = strtoull(argv[3], NULL, 10);
 		if (mib < 64 || mib > 131072) die("a size from 64 to 131072 MiB");
-		make(argv[2], mib);
+		make(argv[2], mib, 8192);
 	} else if (!strcmp(what, "prove") && argc == 3) {
 		prove(open_file(argv[2]), argv[2]);
 	} else if (!strcmp(what, "fill") && argc == 4) {
 		prove(open_file(argv[2]), argv[2]);
 		fill(argv[2], argv[3]);
-	} else if (!strcmp(what, "map") && argc == 4) {
+	} else if (!strcmp(what, "check") && argc == 3) {
 		open_file(argv[2]);
-		int out = open(argv[3], O_WRONLY | O_CREAT | O_TRUNC, 0644);
-		if (out < 0) die("%s: %s", argv[3], strerror(errno));
-		whole(write(out, &map, map_size), map_size, argv[3]);
-		close(out);
-	} else if (!strcmp(what, "check") && argc == 4) {
-		static struct map old;
-		int in = open(argv[3], O_RDONLY);
-		ssize_t n = in < 0 ? -1 : read(in, &old, sizeof old);
+		check();
+	} else if (!strcmp(what, "put") && argc == 4) {
 		open_file(argv[2]);
-		if (n != (ssize_t)map_size || memcmp(&old, &map, map_size)) die("the list is NOT the file's any more: do not start with it");
-		printf("the list is the file's\n");
+		check();
+		put(argv[3]);
 	} else {
-		die("look [DIR] | test [DIR] | make FILE MIB | prove FILE | fill FILE IMAGE | map FILE OUT | check FILE MAP");
+		die("look [DIR] | test [DIR] | make FILE MIB | prove FILE | fill FILE IMAGE | check FILE | put FILE PAYLOAD");
 	}
 	return 0;
 }
