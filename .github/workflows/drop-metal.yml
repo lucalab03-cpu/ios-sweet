@@ -196,10 +196,10 @@ jobs:
               metal2) printf 'run /usr/local/bin/mtltest\n' >> "$D/var/sweet/root.cmd" ;;
               all) printf 'run /usr/local/bin/mtltest\nrun /usr/local/bin/mtltest-air\nrun /usr/local/bin/mtltest-airqc\n' >> "$D/var/sweet/root.cmd" ;;
               3d)   # round 90: tools/metal2/mtltest3d.m, from the metal2 run or from its own; it runs once for each build of it
-                T=art/metal2/usr/local N=usr/local/bin/mtltest3d
+                # by the name "mtltest": the phone's metal.allow has that one, and lets no "mtltest3d" have a device
+                T=art/metal2/usr/local N=usr/local/bin/3d/mtltest
                 if [ -d art/3d ]; then
-                  # by the name "mtltest" the phone's metal.allow has it already: drivers older than the test do not know it by its own
-                  T=$(find art/3d -path '*/bin/mtltest3d' | sort | head -1) N=usr/local/bin/3d/mtltest
+                  T=$(find art/3d -path '*/bin/mtltest3d' | sort | head -1)
                   T=${T%/bin/mtltest3d}
                 fi
                 mkdir -p "$(dirname "$D/$N")" "$D/usr/local/share/sweet"
