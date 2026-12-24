@@ -5874,6 +5874,15 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   - **Round 90 = metal47 + drop-air70** (drop-metal run 51558197179, zip a6891e08; 23 files as drop-air69, air 8da1a164 and sweetexc 70ce3406
     as built here; metal2 still that of run 51067833106, so no mtltest3d yet). To read: "air69:" and "air67 10s:" in sweetair.log;
     `grep -a sweetexc:` with MobileSlideShow ("the device's table of limits was empty: ...").
+  - 09:53: **drop-air71** (drop-metal 51559501163, zip 6f05fb50; 25 files) = drop-air70 + mtltest3d, which has a workflow of its own now
+    (mtltest3d.yml: four Mac images asked at once; macos-26-intel answered after 2.5 min, arm64 and macos-15-intel did not). It comes as
+    /usr/local/bin/3d/mtltest: the driver on the phone gives a device to that name. Log: /var/tmp/sweetmtl3d.log.
+- 24/12 11:00: **Our own logs keep the storage busy.** sweet-boot copied every log in /var/tmp to the outbox every 10 s for the whole boot:
+  33.5 MB, nearly all of weeks ago (sweetdrm-*, sweetpanvk-*, sweetshot-*: OpenGL and first Metal days), ~11 GB an hour, 2 % of a CPU,
+  each MB with the storage locked, and the newest files at the end of the alphabet cut off. `tools/sweetboot/outbox.h`: files written to in
+  the last two days, 16 MB at most, only the 256 KB pieces that changed, every 30 s, behind the interface's I/O (setiopolicy_np). Tried
+  on a computer (ASAN, TSAN; 150 random changes against a fresh copy; the whole program in a chroot with real drops). Built on Linux
+  (sbar.yml); it installs itself by running first (`sweet-boot.new --install`): one that iOS does not start could not end the dropbox.
   - **mtltest3d** (tools/metal2, drop-metal `air_tests=3d`): no app can be installed on the phone yet, so what a 3D program asks of the apps'
     driver is tried by a program of ours: 18 small pictures with known results (depth, shadows, stencil, mipmaps, ASTC, multisampling, instances,
     indirect draws, argument buffers, ...) and a scene at the screen's size, 1,203 draws a frame. Once for each build, a minute after Metal is up;

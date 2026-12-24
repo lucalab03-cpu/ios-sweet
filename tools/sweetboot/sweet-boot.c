@@ -14,10 +14,12 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <spawn.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <sys/time.h>
@@ -91,146 +93,17 @@ read_all(int fd, uint8_t *buf, size_t len)
 }
 
 
-/*
- * The outbox: the second half of the dropbox file. Every few seconds the logs in /var/tmp are copied there,
- * so that they can be read from Android (raw blocks) without a 50 minute image read. Header: "SWOUT001",
- * u64 length, then the text.
- */
-static void
-write_outbox(void)
-{
-	/*
-	 * Written in pieces through a 256 KB buffer (2026-11-25): the whole 32 MB outbox in one static buffer grew with
-	 * /var/tmp until jetsam killed sweet-boot for its per-process limit ("CRASH sweet-boot sig 9 ... reason ns 1
-	 * code 0x7" in every boot of 2026-11-24 evening), and from then on the outbox was never refreshed. Each file
-	 * gives at most its last 1 MB; the header goes last, once the length is known.
-	 */
-	static char buf[256 << 10];
-	const uint64_t per_file = 1u << 20;
-	uint64_t pos = 16;                      /* outbox offset of the next text byte, header excluded */
-	size_t fill = 0;
-	DIR *d = opendir("/var/tmp");
-	struct dirent *e;
-	int fd = open(DROPBOX, O_WRONLY);
-
-	if (!d || fd < 0) {
-		if (d) {
-			closedir(d);
-		}
-		if (fd >= 0) {
-			close(fd);
-		}
-		return;
-	}
-#define OUT_FLUSH() do { \
-		if (fill && pos + fill <= OUTBOX_MAX) { \
-			(void)pwrite(fd, buf, fill, OUTBOX_OFFSET + pos); \
-			pos += fill; \
-		} \
-		fill = 0; \
-	} while (0)
-	while ((e = readdir(d)) != NULL) {
-		char path[300];
-		int in;
-
-		if (strncmp(e->d_name, "malitest", 8) && strncmp(e->d_name, "gltest", 6) && strncmp(e->d_name, "sweet", 5)) {
-			continue;
-		}
-		snprintf(path, sizeof(path), "/var/tmp/%s", e->d_name);
-		in = open(path, O_RDONLY);
-		if (in < 0) {
-			continue;
-		}
-		if (sizeof(buf) - fill < 400) {
-			OUT_FLUSH();
-		}
-		fill += (size_t)snprintf(buf + fill, sizeof(buf) - fill, "\n===== %s =====\n", e->d_name);
-		off_t size = lseek(in, 0, SEEK_END);
-		off_t at = size > (off_t)per_file ? size - (off_t)per_file : 0;
-		for (;;) {
-			if (fill == sizeof(buf)) {
-				OUT_FLUSH();
-			}
-			ssize_t got = pread(in, buf + fill, sizeof(buf) - fill, at);
-			if (got <= 0) {
-				break;
-			}
-			fill += (size_t)got;
-			at += got;
-		}
-		close(in);
-		if (pos + fill > OUTBOX_MAX - (64 << 10)) {
-			break;                  /* full: what fits */
-		}
-	}
-	closedir(d);
-	/*
-	 * 2026-11-26: files elsewhere, named one absolute path a line in /var/sweet/outbox.list, give their last 1 MB
-	 * the same way (what launchd keeps writing to its log, seen as it is now and not as a copy made at boot).
-	 */
-	FILE *list = fopen("/var/sweet/outbox.list", "r");
-	char want[300];
-
-	while (list != NULL && fgets(want, sizeof(want), list) != NULL) {
-		want[strcspn(want, "\r\n")] = 0;
-		if (want[0] != '/') {
-			continue;
-		}
-		int in = open(want, O_RDONLY);
-
-		if (in < 0) {
-			continue;
-		}
-		if (sizeof(buf) - fill < 400) {
-			OUT_FLUSH();
-		}
-		off_t size = lseek(in, 0, SEEK_END);
-		off_t at = size > (off_t)per_file ? size - (off_t)per_file : 0;
-
-		fill += (size_t)snprintf(buf + fill, sizeof(buf) - fill, "\n===== %s (last %lld of %lld bytes) =====\n", want,
-		    (long long)(size - at), (long long)size);
-		for (;;) {
-			if (fill == sizeof(buf)) {
-				OUT_FLUSH();
-			}
-			ssize_t got = pread(in, buf + fill, sizeof(buf) - fill, at);
-			if (got <= 0) {
-				break;
-			}
-			fill += (size_t)got;
-			at += got;
-		}
-		close(in);
-		if (pos + fill > OUTBOX_MAX - (64 << 10)) {
-			break;
-		}
-	}
-	if (list != NULL) {
-		fclose(list);
-	}
-	OUT_FLUSH();
-#undef OUT_FLUSH
-	/* zero the next block so a shorter outbox does not show an older tail, then the header */
-	memset(buf, 0, 4096);
-	if (pos + 4096 <= OUTBOX_MAX) {
-		(void)pwrite(fd, buf, 4096, OUTBOX_OFFSET + pos);
-	}
-	char head[16];
-	uint64_t len = pos - 16;
-	memcpy(head, "SWOUT001", 8);
-	memcpy(head + 8, &len, 8);
-	(void)pwrite(fd, head, sizeof(head), OUTBOX_OFFSET);
-	fsync(fd);
-	close(fd);
-}
+#include "outbox.h"
 
 static void *
 outbox_thread(void *arg)
 {
 	(void)arg;
+	/* behind the interface's own reads and writes */
+	(void)setiopolicy_np(IOPOL_TYPE_DISK, IOPOL_SCOPE_THREAD, IOPOL_UTILITY);
 	for (;;) {
 		write_outbox();
-		sleep(10);
+		sleep(30);
 	}
 	return NULL;
 }
@@ -516,12 +389,116 @@ apply_thread(void *arg)
 #define APPLY_STALL 60
 #define APPLY_DEADLINE 1200
 
+/*
+ * "sweet-boot --install" (round 91): this program takes the place of the one launchd starts, and only by running here first. A
+ * sweet-boot that iOS does not start would be the end of the dropbox, and with it of every later drop; so a new one comes under
+ * another name, is run by root.cmd, reads the dropbox applied last and must find its checksum right, and copies itself. The old one
+ * is kept as sweet-boot.was.
+ */
+#define SELF "/usr/local/bin/sweet-boot"
+
+static int
+copy_program(const char *from, const char *to)
+{
+	char tmp[300];
+	const int in = open(from, O_RDONLY);
+
+	snprintf(tmp, sizeof(tmp), "%s.sweettmp", to);
+	const int out = in < 0 ? -1 : open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0755);
+	ssize_t n = -1;
+	while (out >= 0 && (n = read(in, chunk, CHUNK)) > 0) {
+		if (write(out, chunk, (size_t)n) != n) {
+			n = -1;
+			break;
+		}
+	}
+	const bool whole = out >= 0 && n == 0 && fsync(out) == 0;
+	if (in >= 0) {
+		close(in);
+	}
+	if (out >= 0) {
+		close(out);
+	}
+	if (!whole || chmod(tmp, 0755) != 0 || rename(tmp, to) != 0) {
+		unlink(tmp);
+		return -1;
+	}
+	return 0;
+}
+
+static bool
+same_files(const char *a, const char *b)
+{
+	static uint8_t other[CHUNK];
+	const int x = open(a, O_RDONLY), y = open(b, O_RDONLY);
+	bool same = x >= 0 && y >= 0;
+
+	while (same) {
+		const ssize_t n = read(x, chunk, CHUNK), m = read(y, other, CHUNK);
+
+		same = n == m && n >= 0 && memcmp(chunk, other, (size_t)n) == 0;
+		if (n <= 0) {
+			break;
+		}
+	}
+	if (x >= 0) {
+		close(x);
+	}
+	if (y >= 0) {
+		close(y);
+	}
+	return same;
+}
+
+static int
+install_self(const char *me)
+{
+	uint8_t head[64], digest[32];
+	CC_SHA256_CTX sha;
+	const int fd = open(DROPBOX, O_RDONLY);
+
+	if (same_files(me, SELF)) {
+		say("SWEETBOOT: this one is installed already\n");
+		return 0;
+	}
+	if (fd < 0 || read_all(fd, head, sizeof(head)) != 0 || memcmp(head, "SWDROP01", 8) != 0) {
+		say("SWEETBOOT: the new one cannot read the dropbox: not installed\n");
+		return 1;
+	}
+	const uint64_t length = rd64(head + 16);
+	CC_SHA256_Init(&sha);
+	for (uint64_t done = 0; done < length && length <= MAXPAYLOAD;) {
+		const size_t n = length - done > CHUNK ? CHUNK : (size_t)(length - done);
+
+		if (pread_all(fd, chunk, n, 64 + done) != 0) {
+			break;
+		}
+		CC_SHA256_Update(&sha, chunk, (CC_LONG)n);
+		done += n;
+	}
+	CC_SHA256_Final(digest, &sha);
+	close(fd);
+	if (length == 0 || memcmp(digest, head + 24, 32) != 0) {
+		say("SWEETBOOT: the new one finds another checksum in the dropbox: not installed\n");
+		return 1;
+	}
+	if ((access(SELF ".was", F_OK) != 0 && copy_program(SELF, SELF ".was") != 0) || copy_program(me, SELF) != 0) {
+		say("SWEETBOOT: the new one is not installed: %s\n", strerror(errno));
+		return 1;
+	}
+	say("SWEETBOOT: the new one is installed, from the next boot on\n");
+	return 0;
+}
+
 int
-main(void)
+main(int argc, char **argv)
 {
 	pthread_t th, ap;
 	uint64_t last = (uint64_t)-1;
 
+	if (argc == 2 && strcmp(argv[1], "--install") == 0) {
+		return install_self(argv[0]);
+	}
 	say("SWEETBOOT: start\n");
 	/*
 	 * Reading the dropbox can be very slow or stall: boot 2026-11-14 spent about 3.5 minutes on an 18 MB drop, and

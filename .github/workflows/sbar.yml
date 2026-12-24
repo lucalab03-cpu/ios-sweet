@@ -21,6 +21,7 @@ on:
     paths:
       - 'tools/sweetsbar/**'
       - 'tools/sweetexc/**'
+      - 'tools/sweetboot/**'
       - '.github/workflows/sbar.yml'
 jobs:
   build:
@@ -43,6 +44,10 @@ jobs:
           tools/sweetsbar/linux/build.sh "$PWD/zig/ziglang/lib/libc/include/any-macos-any" "$PWD/sweetexc.dylib" tools/sweetexc/sweetexc.c
           python3 tools/air/linux/signed.py sweetexc.dylib
           grep -a -c -F "sweetexc: " sweetexc.dylib
+          # round 91: sweet-boot with the smaller outbox; it takes the old one's place only by running on the phone first
+          PROGRAM=1 tools/sweetsbar/linux/build.sh "$PWD/zig/ziglang/lib/libc/include/any-macos-any" "$PWD/sweet-boot" tools/sweetboot/sweet-boot.c
+          python3 tools/air/linux/signed.py sweet-boot
+          grep -a -c -F "the new one is installed" sweet-boot
         env:
           ZIG_SHA256: 3ce0c9f16547e5d61b32e0d226926e9a2552ef4b91fccf7ab5ea1a623a77824b
       - name: Build
@@ -68,6 +73,7 @@ jobs:
           mkdir -p "out/$NAME/usr/local/lib"
           cp sweetsbar.dylib "out/$NAME/usr/local/lib/"
           if [ -f sweetexc.dylib ]; then cp sweetexc.dylib "out/$NAME/usr/local/lib/"; fi
+          if [ -f sweet-boot ]; then mkdir -p "out/$NAME/usr/local/bin"; cp sweet-boot "out/$NAME/usr/local/bin/sweet-boot.new"; fi
           if [ "$ARGS" != "-" ]; then
             mkdir -p "out/$NAME/var/sweet"
             printf '%s\n' "$ARGS" | tr ';' '\n' > "out/$NAME/var/sweet/sbar.args"

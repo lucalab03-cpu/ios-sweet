@@ -206,6 +206,14 @@ jobs:
               cp "$L" "$D/usr/local/lib/sweetexc.dylib"
               check "$D/usr/local/lib/sweetexc.dylib" "sweetexc: |ENDS with an exception nobody catches"
             fi
+            # round 91: a new sweet-boot (tools/sweetboot), which installs itself if it runs and reads the dropbox rightly
+            L=$(find art/sbar -name sweet-boot.new)
+            if [ -n "$L" ]; then
+              mkdir -p "$D/usr/local/bin"
+              cp "$L" "$D/usr/local/bin/sweet-boot.new"
+              check "$D/usr/local/bin/sweet-boot.new" "the new one is installed"
+              printf 'chmod 755 /usr/local/bin/sweet-boot.new\nrun /usr/local/bin/sweet-boot.new --install\n' >> "$D/var/sweet/root.cmd"
+            fi
           fi
           # round 62: extra lines asked for by hand (e.g. "run /usr/local/bin/sweetgrow --grow", Luca's OK 20/12 10:15)
           if [ -n "$ROOTCMD" ]; then
