@@ -905,6 +905,22 @@ pixel format of the picture in a large draw. What is below such a draw is drawn 
 The Metal side has these lines too, so it changed for the first time since drop-air58: `air-metal.yml` builds it alone, on whichever
 Mac answers first, and `air-linux.yml` takes it by the digest of its sources.
 
+## air75 (2026-12-24): the fills that begin a pass become its clear
+
+`sweet_air_keep.h`. The lines of air71 on the phone (39 heavy frames of round 91): the screen's pass begins with five fills, one over the other, each opaque and
+as large as the screen. With a kept picture (air65) they cost one screen of drawing, without one (by hand, where little stays the same) five,
+of the ten to twelve such a frame draws. CoreAnimation asks for source-over, so the GPU cannot tell that they hide what is below and draws them
+in full. Now a fill at the start of the pass that gives every pixel one opaque colour is not drawn: the next draw begins the pass cleared
+to that colour, which costs a tile of the Mali nothing and loads nothing.
+
+- Which fills: CoreAnimation's name for one ("Xm_A2Xhf"), all its vertices of one colour with alpha 1, rectangles over every pixel (the
+  rules of air66), and shaders whose code hands the vertices' colour through as it is (`sweet_keep_hands_on`; "air75: ... is not looked
+  at" when it does not, 4 a boot). If nothing follows, or something it uses is about to change, the fill is drawn after all.
+- "air65 10s:" says how many ("N fills of the whole screen left to the clear of M passes"). Off: `air_wipe=0` in air.args, token `nowipe`.
+- Bench (the random frames of air65, three in four beginning with one to five such fills): byte for byte the same with colours of 0 and 1, and 1 of 255
+  apart at the most with others (the renderer there keeps a clear's colour unrounded). Address and undefined-behaviour sanitizers clean; the
+  scenes of air67 to air72 as before.
+
 ## Built on Linux (2026-12-23)
 
 `tools/air/linux/build.sh` compiles libsweet-air.dylib with clang and lld 18, no Mac and nothing of Apple's SDK: libc, libc++ headers

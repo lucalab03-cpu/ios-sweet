@@ -35,6 +35,14 @@
  *
  * air66: such a pass whose first draws cover everything does not load the old picture first, whether anything is kept or not.
  *
+ * air75 (2026-12-24): the fills that begin such a pass become its clear. The lines of air71 on the phone: the passes of the screen in heavy
+ * frames begin with five fills one over the other, each of the whole screen and opaque (black behind black: iOS's layers behind the
+ * home screen); of the ten to twelve screens such a frame draws, up to five. A picture that hides nothing the GPU can see it draws
+ * in full, at blending's price, since CoreAnimation asks for source-over; a clear costs a tile nothing. So: a draw at the start of
+ * the pass that is a plain fill (its shaders hand the vertices' colour through as it is, looked up in their code), of one colour,
+ * opaque, over every pixel of the target, is not drawn; the next draw begins the pass, cleared to that colour. If nothing follows,
+ * the fill is drawn after all. Off: "air_wipe=0", or the token "nowipe".
+ *
  * Off with "air_keep=0" in /var/sweet/air.args or the abtest token "nokeep"; "air_keepcheck=0": no checks. In the window server
  * only. It says "air65" lines in sweetair.log.
  */
@@ -48,6 +56,8 @@ struct sweet_keep_stage {
    bool leaves_out;         /* it may leave pixels out, or write their depth (a vertex stage: clip away what it draws) */
    bool reads_target, writes_target, vertex_id;
    bool texels;             /* it asks for a picture's size, or its texels by number (air67) */
+   uint32_t hands_on;       /* a vertex stage: which of its outputs are attribute 3, CoreAnimation's colour, as it is (air75) */
+   uint32_t shows;          /* a fragment stage: the one input that is all it writes, as it is (a bit), or 0 */
 };
 
 static struct sweet_keep_stage sweet_keep_last;
@@ -59,6 +69,99 @@ static uint64_t
 sweet_keep_next(void)
 {
    return __atomic_add_fetch(&sweet_keep_counter, 1, __ATOMIC_RELAXED);
+}
+
+/* the input that component c of an output is, as it is; -1: something is done with it */
+static int
+sweet_keep_origin(nir_scalar s, unsigned c)
+{
+   for (unsigned step = 0; step < 8; step++) {
+      s = nir_scalar_chase_movs(s);
+      if (!nir_scalar_is_alu(s))
+         break;
+
+      const nir_op op = nir_scalar_alu_op(s);
+
+      if (op == nir_op_f2f16 || op == nir_op_f2f32 || op == nir_op_f2fmp || op == nir_op_fsat) {
+         s = nir_scalar_chase_alu_src(s, 0);
+      } else if (op == nir_op_fmul) {
+         const nir_scalar a = nir_scalar_chase_alu_src(s, 0), b = nir_scalar_chase_alu_src(s, 1);
+
+         if (nir_scalar_is_const(b) && nir_scalar_as_float(b) == 1.0)
+            s = a;
+         else if (nir_scalar_is_const(a) && nir_scalar_as_float(a) == 1.0)
+            s = b;
+         else
+            return -1;
+      } else {
+         return -1;
+      }
+   }
+   if (!nir_scalar_is_intrinsic(s))
+      return -1;
+
+   nir_intrinsic_instr *in = nir_instr_as_intrinsic(s.def->parent_instr);
+
+   if (in->intrinsic != nir_intrinsic_load_input && in->intrinsic != nir_intrinsic_load_interpolated_input)
+      return -1;
+
+   const nir_src *offset = nir_get_io_offset_src(in);
+
+   if (offset == NULL || !nir_src_is_const(*offset) || nir_src_as_uint(*offset) != 0 || nir_intrinsic_component(in) + s.comp != c)
+      return -1;
+   return (int)nir_intrinsic_io_semantics(in).location;
+}
+
+/* what a stage hands on as it is (air75) */
+static void
+sweet_keep_hands_on(struct sweet_keep_stage *s, nir_shader *nir)
+{
+   unsigned writes = 0;
+
+   s->hands_on = s->shows = 0;
+   nir_foreach_function_impl(impl, nir) {
+      nir_foreach_block(block, impl) {
+         nir_foreach_instr(instr, block) {
+            if (instr->type != nir_instr_type_intrinsic)
+               continue;
+
+            nir_intrinsic_instr *out = nir_instr_as_intrinsic(instr);
+
+            if (out->intrinsic != nir_intrinsic_store_output)
+               continue;
+
+            const unsigned to = nir_intrinsic_io_semantics(out).location;
+            const bool whole = nir_intrinsic_write_mask(out) == 0xf && nir_intrinsic_component(out) == 0 && out->src[0].ssa->num_components == 4;
+            int from = -1;
+
+            for (unsigned c = 0; whole && c < 4; c++) {
+               const int one = sweet_keep_origin(nir_get_scalar(out->src[0].ssa, c), c);
+
+               if (one < 0 || (c > 0 && one != from)) {
+                  from = -1;
+                  break;
+               }
+               from = one;
+            }
+            if (nir->info.stage == MESA_SHADER_VERTEX) {
+               if (to < VARYING_SLOT_VAR0 || to >= VARYING_SLOT_VAR0 + 32)
+                  continue;
+               if (from == VERT_ATTRIB_GENERIC0 + 3 && !(writes & (1u << (to - VARYING_SLOT_VAR0))))
+                  s->hands_on |= 1u << (to - VARYING_SLOT_VAR0);
+               else
+                  s->hands_on &= ~(1u << (to - VARYING_SLOT_VAR0));
+               writes |= 1u << (to - VARYING_SLOT_VAR0);
+            } else {
+               if (from >= VARYING_SLOT_VAR0 && from < VARYING_SLOT_VAR0 + 32 && writes == 0 &&
+                   (to == FRAG_RESULT_DATA0 || to == FRAG_RESULT_COLOR))
+                  s->shows = 1u << (from - VARYING_SLOT_VAR0);
+               else
+                  s->shows = 0;
+               writes = 1;
+            }
+         }
+      }
+   }
 }
 
 static void
@@ -153,6 +256,7 @@ sweet_keep_look(nir_shader *nir)
       }
    }
    s->exact = (uint16_t)~unknown;
+   sweet_keep_hands_on(s, copy != NULL ? copy : nir);
    ralloc_free(copy);
    if (nir->info.stage == MESA_SHADER_VERTEX) {
       s->leaves_out |= (nir->info.outputs_written & (VARYING_BIT_CLIP_DIST0 | VARYING_BIT_CLIP_DIST1 | VARYING_BIT_CULL_DIST0 |
@@ -273,6 +377,13 @@ static struct {
    unsigned open_rects;
    struct keep_held held[KEEP_DRAWS];
    struct keep_run now;
+
+   /* air75: the fills it began with, all hidden or its clear by now */
+   bool wipes, wiped;               /* allowed; there were some, and `wipe` is the last, not drawn */
+   struct keep_held wipe;
+   uint32_t wipe_mask;              /* what the pass clears itself, and to what; the first attachment: to the fill's colour */
+   float wipe_clear[8][4];
+
    uint8_t raw[KEEP_ONE + 64] __attribute__((aligned(64)));   /* (buffers are uncached for the processor: read once, in one go) */
 
    struct keep_run seen[KEEP_SEEN];
@@ -287,7 +398,7 @@ static struct {
 
    /* said */
    uint64_t said_at, checked_at, ns;
-   unsigned n_passes, n_painted, n_made, n_after_all, n_draws, n_spared, n_noload, n_let_go;
+   unsigned n_passes, n_painted, n_made, n_after_all, n_draws, n_spared, n_noload, n_let_go, n_wiped, n_wiped_passes;
    float layers_spared;
    unsigned checks_done, ends_said, ends_said_all, failed;
 } keep;                              /* (zeroes until it is asked whether it is on: 2.7 MB) */
@@ -325,6 +436,7 @@ keep_is_on(struct rwa_device *device)
          keep.on = -1;
 #endif
       keep.checks = strstr(text, "air_keepcheck=0") == NULL;
+      keep.wipes = strstr(text, "air_wipe=0") == NULL && (phase == NULL || strstr(phase, "nowipe") == NULL);
       keep.best = keep.like = -1;
       keep.device = device;
       keep_say("air65: what has not changed on the screen is %s", keep.on > 0 ? "kept and not drawn again" : "drawn again, as before");
@@ -1213,6 +1325,113 @@ keep_draw_held(unsigned from, unsigned to, struct rwa_texture *target, const flo
    return fine;
 }
 
+/* ---- air75: fills that hide everything ---- */
+
+/* all of the target open (nothing covered it yet), or known from the start */
+static void
+keep_all_open(bool open)
+{
+   const struct keep_rect target = { 0, 0, (int)keep.now.w, (int)keep.now.h };
+
+   keep.now.covered[0] = open ? 0 : 1;
+   keep.open_rects = open ? 1 : 0;
+   *(open ? &keep.open_rect[0] : &keep.now.rect[0]) = target;
+}
+
+/* whether the draw, before any other of its pass, gives every pixel of the target one opaque colour */
+static bool
+keep_hides_all(const struct rwa_render *render, const struct rwa_draw *draw, float colour[4])
+{
+   struct keep_shape shape;
+   float size = 0;
+
+   if (!keep.wipes || !keep_is_fill(render->sweet_label) || draw->vertex_count == 0)
+      return false;
+   if (!(render->sweet_loads[0].shows & render->sweet_loads[1].hands_on)) {
+      static unsigned said;
+
+      if (said++ < 4)
+         keep_say("air75: %s is not looked at: its fragment stage shows input %#x, its vertex stage hands on the colour in %#x",
+                  render->sweet_label, render->sweet_loads[0].shows, render->sweet_loads[1].hands_on);
+      return false;
+   }
+
+   bool all = keep_note(&keep.now, render, draw, &shape) == NULL && shape.colour >= 0 && shape.vertices != NULL && keep_is_opaque(render, &shape);
+
+   for (unsigned v = 1; all && v < shape.vertex_count; v++)
+      all = memcmp(shape.vertices + shape.colour, shape.vertices + (size_t)v * shape.each + shape.colour, 8) == 0;
+   if (all) {
+      uint16_t half[4];
+
+      memcpy(half, shape.vertices + shape.colour, sizeof(half));
+      for (unsigned c = 0; c < 4; c++) {
+         colour[c] = _mesa_half_to_float(half[c]);
+         all = all && colour[c] >= 0.0f && colour[c] <= 1.0f;   /* (no NaN either) */
+      }
+
+      const unsigned open = keep.open_rects;
+
+      keep_all_open(true);
+      all = all && keep_follow(&keep.now, render, draw, &shape, &size) && keep.open_rects == 0;
+      keep_all_open(open != 0);
+   }
+   keep.now.at = 0;
+   return all;
+}
+
+/* taken: the pass's clear now, unless nothing follows it */
+static bool
+keep_wipe(struct rwa_render *render, const struct rwa_draw *draw, const float colour[4])
+{
+   if (!keep.wiped) {
+      keep.wipe_mask = 0;
+      memset(keep.wipe_clear, 0, sizeof(keep.wipe_clear));
+      for (unsigned i = 1; i < draw->color_count && i < 8; i++) {
+         if (!keep_clears(draw, i))
+            continue;
+         keep.wipe_mask |= 1u << i;
+         memcpy(keep.wipe_clear[i], draw->sweet_clear_mask != 0 ? draw->sweet_clear[i] : draw->clear_color, sizeof(keep.wipe_clear[i]));
+      }
+   }
+   if (!keep_take(&keep.wipe, render, draw))
+      return false;
+   keep.wipe_mask |= 1;
+   memcpy(keep.wipe_clear[0], colour, sizeof(keep.wipe_clear[0]));
+   keep.n_wiped++;
+   keep.n_wiped_passes += !keep.wiped;
+   keep.wiped = true;
+   keep_all_open(false);
+   return true;
+}
+
+/* the draw that begins the pass, with the fills before it as its clear */
+static const struct rwa_draw *
+keep_wiped(const struct rwa_draw *draw, struct rwa_draw *with)
+{
+   if (!keep.wiped)
+      return draw;
+   *with = *draw;
+   with->clear_color = NULL;
+   with->sweet_clear_mask = keep.wipe_mask;
+   memcpy(with->sweet_clear, keep.wipe_clear, sizeof(with->sweet_clear));
+   return with;
+}
+
+/* the pass ends and nothing followed: the fill itself */
+static void
+keep_unwipe(void)
+{
+   struct rwa_draw with;
+   char why[256] = "";
+
+   if (!keep.wiped)
+      return;
+   keep_wiped(&keep.wipe.draw, &with);
+   keep.wiped = false;
+   if (rwa_render_draw_now(keep.wipe.render, &with, why, sizeof(why)) != 0 && keep.failed++ < 8)
+      keep_say("air75: a fill that was held was refused later: %s", why);
+}
+
 /* what is held begins the pass now: from the best picture, or drawn after all */
 static void
 keep_settle(void)
@@ -1350,13 +1569,14 @@ keep_line(void)
    if (keep.n_passes > 0)
       keep_say("air65 %us: %u passes of the whole screen looked at, %u begun with a kept picture (%.1f draws and %.1f screens of "
                "drawing spared each), %u held and drawn after all, %u let go early; %u pictures made, %u there; %u loads of the old "
-               "picture left out; %.1f us a draw looked at",
+               "picture left out; %u fills of the whole screen left to the clear of %u passes (air75); %.1f us a draw looked at",
                (unsigned)((t - keep.said_at) / KEEP_SEC), keep.n_passes, keep.n_painted,
                keep.n_painted ? (double)keep.n_spared / keep.n_painted : 0.0,
                keep.n_painted ? keep.layers_spared / keep.n_painted : 0.0, keep.n_after_all, keep.n_let_go, keep.n_made, pictures,
-               keep.n_noload, keep.n_draws ? keep.ns / 1e3 / keep.n_draws : 0.0);
+               keep.n_noload, keep.n_wiped, keep.n_wiped_passes, keep.n_draws ? keep.ns / 1e3 / keep.n_draws : 0.0);
    keep.said_at = t;
    keep.n_passes = keep.n_painted = keep.n_made = keep.n_after_all = keep.n_draws = keep.n_spared = keep.n_noload = keep.n_let_go = 0;
+   keep.n_wiped = keep.n_wiped_passes = 0;
    keep.layers_spared = 0;
    keep.ns = 0;
    keep.ends_said = 0;
@@ -1490,6 +1710,7 @@ sweet_keep_ends(void)
    if (keep.busy || !keep.open)
       return;
    keep.busy = true;
+   keep_unwipe();
    keep_settle();
    if (keep.on > 0)
       keep_learn();
@@ -1520,7 +1741,7 @@ keep_begins(const struct rwa_draw *draw)
    const struct rwa_texture *t = draw->color[0];
 
    keep.open = keep.settled = true;
-   keep.looking = false;
+   keep.looking = keep.wiped = false;
    keep.holding = keep.draws = keep.same = 0;
    keep.best = keep.like = -1;
    keep.colors = draw->color_count;
@@ -1551,18 +1772,7 @@ keep_begins(const struct rwa_draw *draw)
    keep.now.format = t->res->format;
    keep.now.colors = draw->color_count;
    keep.looking = true;
-
-   const struct keep_rect target = { 0, 0, (int)t->shape.width, (int)t->shape.height };
-
-   if (keep_clears(draw, 0)) {
-      keep.now.rect[0] = target;    /* known from the start */
-      keep.now.covered[0] = 1;
-      keep.open_rects = 0;
-   } else {
-      keep.now.covered[0] = 0;
-      keep.open_rect[0] = target;
-      keep.open_rects = 1;
-   }
+   keep_all_open(!keep_clears(draw, 0));
 }
 
 /* why a pass is not looked at, once for each name of its first draw (twelve of them) */
@@ -1599,6 +1809,16 @@ static int
 keep_next_draw(struct rwa_render *render, const struct rwa_draw *draw, char *why, size_t why_size)
 {
    struct keep_run *now = &keep.now;
+   struct rwa_draw with;
+   float colour[4];
+
+   if (keep.draws == 0) {
+      if (keep_hides_all(render, draw, colour) && keep_wipe(render, draw, colour))
+         return 0;
+      draw = keep_wiped(draw, &with);
+      keep.wiped = false;
+   }
+
    const unsigned i = keep.draws++;
    struct keep_shape shape;
    const char *no = i >= KEEP_DRAWS ? keep_too_much : keep_note(now, render, draw, &shape);
@@ -1781,7 +2001,7 @@ sweet_keep_touches(const void *thing)
          return;
       }
    }
-   if (keep.depth == thing) {
+   if (keep.depth == thing || (keep.wiped && keep_uses(&keep.wipe, thing))) {
       sweet_keep_ends();
       return;
    }

@@ -5931,6 +5931,12 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
     and were not set. On lamu the low four bits of that register are also the reboot mode (live.dts, reboot-mode, 1 = charger), so the word may
     say less than it seems: `getprop persist.sys.boot.reason.history` after some normal ends of iOS will tell. **0225** takes the SSPM out of the list
     of who may ask for a reset (REQ_MODE bit 16; heat stays) and says the unit's registers: "SWEET RGU". Off: `sweetrgu=0`.
+  - **Heavy frames** (air71's lines, 39 of them): 10.5 screens drawn in each; the screen's pass begins with five opaque fills of the whole screen, one
+    over the other. **air75** makes them the pass's clear (README of tools/air).
+- 24/12 12:45: **Round 92 = payload-metal49-750sb + drop-air75** (/mnt/project-files/giro92; kernel 81c800a4, payload c8a446d7: 0223 + 0224 + 0225, 900 MHz,
+  boot-args of metal48b; air72, air73, air74, air75, the 3D test again). The Metal side is new too (air-metal.yml, Xcode 26.0.1 on macos-26-intel).
+  - Read: "SWEET RGU"; "SWEET LATE" (close() gone from the drawing thread?); "air72:"; "air65 10s: ... fills ... (air75)" and "air75: ... is not looked at";
+    "air71:" ("#": hides what is below); sweetmtl3d.log and sweetmtl3d-err.log; "SWEET END: MobileSlideShow".
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
 - 11:15: **CPU time of a frame** (round 80, 1980 samples of the two threads that make it): QuartzCore half; ours 44 %, of which
