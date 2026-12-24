@@ -5965,6 +5965,13 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   - The PanVK on the phone until now is panvk-ios run 47640371109 (6/12, drop-air8 to drop-air11). To go back: a drop with that run and metal2 51579134162.
 - 24/12 14:30: **air77** (air-linux run 51603153074): what colour a fill gives is worked out by the processor from both stages' code, so CoreAnimation's own
   full-screen fills can become the pass's clear. Bench as air75's, with harder shaders too: same pictures. The phone has to say.
+- 24/12 15:50: **Round 93 handed over = drop-air78** (drop-metal run 51607370198, zip e6da7d09, 27 files) with the payload already on the phone
+  (metal49). air77, metal50 (metal2 run 51605866835, macos-26, the bridge from Linux), PanVK from Linux (panvk-linux run 51601769730), the same sbar. Its shadow
+  shader is byte for byte the one of drop-air76. drop-air77 (51607127724) had the 3D test under a name metal.allow does not know: not handed over.
+  - **Way back = drop-air76b** (run 51607401868, zip 1400eb77): drop-air76 with the PanVK of 6/12 beside it, so that both libraries go back.
+  - Read, on the second boot: sweetmtl3d.log (23 results and the scene's rate; "an app's screen": ms a frame; the source's own process at the end),
+    "native-metal: ...: not supported", "metal50:", "air75: ... is not looked at: its fragment stage: ...", "fills left to the clear"; start-up times of
+    the apps with a cold and a warm cache.
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
 - 11:15: **CPU time of a frame** (round 80, 1980 samples of the two threads that make it): QuartzCore half; ours 44 %, of which
