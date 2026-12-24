@@ -1282,6 +1282,68 @@ sub_once('src/vulkan/vulkan.sym',
 		sweet_panvk_*;
 """)
 
+# 3s. (2026-12-24) Data that steps by instances, in a draw whose first vertex is not 0. The hardware numbers the vertices
+#     through all instances, divides that number by the buffer's divisor and adds the draw's first vertex (offset_start: the
+#     first vertex, or the smallest index and what is added to each) only then: right for data by vertex, but instance n of
+#     a draw from vertex 100 reads element n + 100. Gallium's panfrost takes it off again ("per-instance data needs to be
+#     offset in response to a delayed start", emit_vertex_attribute in pan_cmdstream.c); PanVK never did, 26.3.2 included.
+#     Also the stride: the one bound with the buffer, where the pipeline leaves it to that.
+s = rd(jm)
+for a, b in ((
+"""                       const struct panvk_attrib_buf *buf,
+                       struct mali_attribute_packed *desc,
+                       struct libpan_draw_helper_attrib_info *helper_attrib_info)
+{
+""",
+"""                       uint32_t stride, const struct panvk_attrib_buf *buf,
+                       struct mali_attribute_packed *desc,
+                       struct libpan_draw_helper_attrib_info *helper_attrib_info)
+{
+"""), (
+"""         helper_attrib_info->stride = per_instance ? buf_info->stride : 0;
+""",
+"""         helper_attrib_info->stride = per_instance ? stride : 0;
+         /* sweet-ios 3s */
+         helper_attrib_info->first_stride = per_instance && buf_info->divisor ? stride : 0;
+"""), (
+"""            cfg.offset += draw->info.instance.base * buf_info->stride;
+""",
+"""            cfg.offset += draw->info.instance.base * stride;
+         /* sweet-ios 3s: the hardware adds the first vertex after the division by the divisor: not wanted here */
+         if (per_instance && buf_info->divisor && draw->info.instance.count > 1)
+            cfg.offset -= draw->info.vertex.raw_offset * (int32_t)stride;
+"""), (
+"""                                &vi->bindings[buf_idx],
+                                &cmdbuf->state.gfx.vb.bufs[buf_idx],
+                                &attrib_descs[i], helper_attrib_info);
+""",
+"""                                &vi->bindings[buf_idx],
+                                dyns->vi_binding_strides[buf_idx],
+                                &cmdbuf->state.gfx.vb.bufs[buf_idx],
+                                &attrib_descs[i], helper_attrib_info);
+""")):
+    assert s.count(a) == 1, "3s: " + a
+    s = s.replace(a, b)
+wr(jm, s)
+sub_once('src/panfrost/libpan/draw_helper.h',
+"""    /* When the attribute is per instance, the stride otherwise 0 */
+    uint32_t stride;
+""",
+"""    /* When the attribute is per instance, the stride otherwise 0 */
+    uint32_t stride;
+
+    /* sweet-ios 3s: the same, and 0 too where all instances share one element */
+    uint32_t first_stride;
+""")
+sub_once('src/panfrost/libpan/draw_helper.cl',
+"""      cfg.offset = info.base_offset + draw->instance.base * info.stride;
+""",
+"""      cfg.offset = info.base_offset + draw->instance.base * info.stride;
+      /* sweet-ios 3s */
+      if (draw->instance.count > 1)
+         cfg.offset -= draw->vertex.raw_offset * (int32_t)info.first_stride;
+""")
+
 # 3q. The Bifrost compiler: three cases it packs wrongly (atomics, 16-bit pairs), found with iOS 27's image kernels. The
 #     same file is in tools/ios27/metal/scion-v7.patch.
 for name in ('bifrost-atomics-and-swizzles.patch',

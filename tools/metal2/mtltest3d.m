@@ -1,11 +1,11 @@
 /*
  * mtltest3d: what a 3D program asks of Metal, through the apps' driver (metal2), without an app: this phone has no way to
  * install one yet. First small pictures with known results (depth, culling, vertex descriptors, mipmaps, cube, array and
- * volume textures, ASTC, shadow comparison, stencil, multisampling, instances, compute into vertices, blending, indirect
- * draws, half floats, visibility counts, argument buffers, a pass encoded by two threads, a view with its channels swapped,
- * an app's screen), each compared pixel by pixel; then a scene at the size of the screen for 240 frames: a shadow map, 600
- * crates with a draw call each, a ground of 32768 triangles, 2000 sparks. Last, in a process of its own because the driver
- * asks Apple's compiler for it and that is new, a shader from its source.
+ * volume textures, ASTC, shadow comparison, stencil, multisampling, instances and data that steps by them, compute into
+ * vertices, blending, indirect draws, half floats, visibility counts, argument buffers, a pass encoded by two threads, a
+ * view with its channels swapped, an app's screen), each compared pixel by pixel; then a scene at the size of the screen
+ * for 240 frames: a shadow map, 600 crates with a draw call each, a ground of 32768 triangles, 2000 sparks. Last, in a
+ * process of its own because the driver asks Apple's compiler for it and that is new, a shader from its source.
  *
  * Log: /var/tmp/sweetmtl3d.log and the kernel's log, one line a test, "ok" or "WRONG", and at the end "mtltest3d: RESULT ...".
  * The last frame, a quarter of its size, as a PPM in base64: /var/tmp/sweetmtl3d-picture.txt. Runs from root.cmd once for each
@@ -497,6 +497,78 @@ static void test_multisampling(void)
 	const int edge = row[32] & 255;
 	verdict((row[31] & 255) == 255 && (row[33] & 255) == 0 && edge > 60 && edge < 195,
 		[NSString stringWithFormat:@"across the edge %u, %d, %u", row[31] & 255, edge, row[33] & 255]);
+}
+
+/* data that steps by instances, in draws whose first vertex and first instance are not 0 (PanVK 3s): eight columns, a draw
+ * each, every instance over all of its column, so the last one's colour stays */
+static void test_steps(void)
+{
+	enum { COLUMNS = 8, COLORS = 64 };
+	static const struct { uint16_t first, instances, base; BOOL indexed; } how[COLUMNS] = {
+		{ 0, 1, 9, NO }, { 0, 5, 0, NO }, { 0, 7, 3, NO }, { 6, 5, 0, NO }, { 100, 12, 2, NO }, { 6, 9, 0, YES }, { 100, 10, 5, YES }, { 100, 1, 4, YES },
+	};
+	static const float corners[6][2] = { { -1, -1 }, { 1, -1 }, { -1, 1 }, { 1, -1 }, { 1, 1 }, { -1, 1 } };
+	static const uint16_t index[6] = { 40, 41, 42, 43, 44, 45 };
+	const float half[2] = { 0.5f, 0.5f };
+	float (*at)[3] = calloc(106, sizeof(*at));
+	uint8_t (*colors)[4] = calloc(COLORS, sizeof(*colors));
+	for (int i = 0; i < 106; i++) {
+		const int c = i < 12 ? i % 6 : i - 100;              /* vertices 0 to 11 and 100 to 105 are corners, the others lie outside */
+		at[i][0] = c < 0 ? 5 : corners[c][0];
+		at[i][1] = c < 0 ? 5 : corners[c][1];
+		at[i][2] = 0.5f;
+	}
+	for (int i = 0; i < COLORS; i++)
+		memcpy(colors[i], (uint8_t[4]){ i * 4, 255 - i * 4, 64, 255 }, 4);
+	id<MTLBuffer> positions = [dev newBufferWithBytes:at length:106 * sizeof(*at) options:MTLResourceStorageModeShared];
+	id<MTLBuffer> by_instance = [dev newBufferWithBytes:colors length:COLORS * sizeof(*colors) options:MTLResourceStorageModeShared];
+	id<MTLBuffer> ib = [dev newBufferWithBytes:index length:sizeof(index) options:MTLResourceStorageModeShared];
+	free(at);
+	free(colors);
+	for (int rate = 1; rate <= 3; rate += 2) {
+		g_step = rate == 1 ? "data by instance, a later first vertex" : "data by three instances, a later first vertex";
+		MTLVertexDescriptor *vd = [MTLVertexDescriptor vertexDescriptor];
+		vd.attributes[0].format = MTLVertexFormatFloat3;
+		vd.attributes[0].bufferIndex = 3;
+		vd.layouts[3].stride = 12;
+		vd.attributes[1].format = MTLVertexFormatFloat2;
+		vd.attributes[1].bufferIndex = 4;
+		vd.layouts[4].stride = 8;
+		vd.layouts[4].stepFunction = MTLVertexStepFunctionConstant;
+		vd.layouts[4].stepRate = 0;
+		vd.attributes[2].format = MTLVertexFormatUChar4Normalized;
+		vd.attributes[2].bufferIndex = 5;
+		vd.layouts[5].stride = 4;
+		vd.layouts[5].stepFunction = MTLVertexStepFunctionPerInstance;
+		vd.layouts[5].stepRate = rate;
+		id<MTLRenderPipelineState> ps = pipeline(@"fetch_vertex", @"fetched_fragment", MTLPixelFormatBGRA8Unorm, MTLPixelFormatInvalid, 1, NO, vd);
+		if (!ps) {
+			verdict(NO, @"no pipeline");
+			continue;
+		}
+		id<MTLTexture> t = target();
+		id<MTLCommandBuffer> cb = [queue commandBuffer];
+		id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:pass_into(t, nil, 0)];
+		[e setRenderPipelineState:ps];
+		[e setVertexBuffer:positions offset:0 atIndex:3];
+		[e setVertexBytes:half length:sizeof(half) atIndex:4];
+		[e setVertexBuffer:by_instance offset:0 atIndex:5];
+		for (int c = 0; c < COLUMNS; c++) {
+			[e setViewport:(MTLViewport){ c * SIZE / COLUMNS, 0, SIZE / COLUMNS, SIZE, 0, 1 }];
+			if (how[c].indexed)
+				[e drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:6 indexType:MTLIndexTypeUInt16 indexBuffer:ib indexBufferOffset:0
+					   instanceCount:how[c].instances baseVertex:how[c].first - 40 baseInstance:how[c].base];
+			else
+				[e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:how[c].first vertexCount:6 instanceCount:how[c].instances
+					 baseInstance:how[c].base];
+		}
+		[e endEncoding];
+		if (done(cb))
+			compare(t, 0, ^uint32_t(int x, int y) {
+				const int c = x * COLUMNS / SIZE, n = how[c].base + (how[c].instances - 1) / rate;
+				return 0xff000040 | (uint32_t)(n * 4) << 16 | (uint32_t)(255 - n * 4) << 8;
+			});
+	}
 }
 
 static void test_many(void)
@@ -1222,7 +1294,7 @@ int main(int argc, char **argv)
 		}
 		say(@"%@, %s", dev.name, object_getClassName(dev));
 		void (^const tests[])(void) = { ^{ test_depth(); }, ^{ test_culling(); }, ^{ test_fetch(); }, ^{ test_mipmaps(); }, ^{ test_shapes(); },
-						^{ test_shadow_and_stencil(); }, ^{ test_multisampling(); }, ^{ test_many(); }, ^{ test_blending(); },
+						^{ test_shadow_and_stencil(); }, ^{ test_multisampling(); }, ^{ test_many(); }, ^{ test_steps(); }, ^{ test_blending(); },
 						^{ test_counting(); }, ^{ test_arguments(); }, ^{ test_indexed_indirect(); }, ^{ test_moving_indices(); }, ^{ test_parts(); },
 						^{ test_swapped(); }, ^{ test_app_screen(); }, ^{ scene(); }, ^{ test_source(); },
 						^{ test_core_image(); } };

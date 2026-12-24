@@ -6094,6 +6094,15 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   - **a fourth bug of Mesa's Bifrost compiler**, 26.2.6 and 26.2.7: a 16-bit `m.yz` read as `m.wz` (filter_color_fragment, a half matrix): tools/panvk-ios/bifrost-late-alu-width.patch, in
     PanVK too (3r). By reading, Mesa 25.0.7 (air, iOS 16's backboardd) makes scalars first and does not get there; metal2's apps on iOS 16 can. No report of it upstream found.
   Host checks after it: all 20,776 pass. Left: the camera's tile shader and two of its kernels.
+- 25/12 00:00: **data that steps by instances** (what 3D games draw their repeated objects with).
+  - iOS 27's mali-metal took only data by vertex, 4 buffers and 8 attributes. Now: constant, by vertex and by instance at any rate, from any first instance, 16 buffers, 16
+    attributes (tools/ios27/metal/scion-v7.patch). Records as Gallium's panfrost_emit_vertex_data and docs/drivers/panfrost/instancing.rst. New host checks work out, from the records, the
+    byte each vertex of each instance reads: 20,816 of 20,816 pass. mmtest's `features` has a picture of it for the phone's GPU (in the next drop; drop-air80's mmtest has not got it).
+  - **PanVK 3s** (patch-panvk.py): the hardware adds a draw's first vertex after the division by the divisor, so in a draw that begins at vertex 100 instance n read element n + 100. Gallium
+    takes it off ("per-instance data needs to be offset in response to a delayed start", pan_cmdstream.c); PanVK for the Job Manager does not, 26.3.2 included. By reading only: the
+    proof is mtltest3d's new test ("data by instance, a later first vertex", two results), on the phone. Affects metal2's apps on iOS 16.
+  - PanVK 3r + earlier: panvk-linux run 51680069130 (4f6dcb4) is good; 3s needs a new run.
+  - QEMU run m8 (22:40 UTC, dylib of 22:39): the icons' pipelines that m7 refused are made; refused so far only the camera's tile shader.
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
 - 11:15: **CPU time of a frame** (round 80, 1980 samples of the two threads that make it): QuartzCore half; ours 44 %, of which
