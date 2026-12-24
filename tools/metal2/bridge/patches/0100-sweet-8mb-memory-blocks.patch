@@ -1,16 +1,13 @@
 diff --git a/crates/metal2vulkan-runtime/src/memory.rs b/crates/metal2vulkan-runtime/src/memory.rs
-index de3df1e..38dfa34 100644
+index b5535ad67..7618b8ef8 100644
 --- a/crates/metal2vulkan-runtime/src/memory.rs
 +++ b/crates/metal2vulkan-runtime/src/memory.rs
-@@ -48,8 +48,9 @@ use std::ptr::NonNull;
- use std::sync::Arc;
- use std::sync::Mutex;
- 
--/// The size of a pooled block, at most the device's `maxMemoryAllocationSize`.
+@@ -201,7 +201,7 @@ mod ready;
+ /// The size of a pooled block of a heap of 1 GiB or more, at most the device's
+ /// `maxMemoryAllocationSize`: the largest pooled block ([`pooled_block_bytes`]); a heap whose
+ /// blocks are smaller is small ([`Memory::small`]).
 -pub(super) const BLOCK_BYTES: u64 = 64 << 20;
-+/// The size of a pooled block, at most the device's `maxMemoryAllocationSize`. SweetMetal2: 8 MB, not 64: the A640's
-+/// kernel backs every block with RAM at once, and each process paid 64 MB per memory class it touched.
 +pub(super) const BLOCK_BYTES: u64 = 8 << 20;
  
- /// What memory a resource needs.
- #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ /// The most of its heap a pooled block takes: a sixteenth ([`pooled_block_bytes`]).
+ const BLOCK_HEAP_SHARE: u64 = 16;

@@ -73,6 +73,7 @@ uint64_t nmb_buffer_gpu_address(const NmbBuffer *);
 
 struct NmbTextureDescriptor {
     uint64_t type, format, width, height, depth, levels, samples, array_length, usage, options;
+    uint64_t swizzle; /* metal50: RGBA bytes of MTLTextureSwizzleChannels, bit 32 marking a value; 0: the identity */
 };
 /* Heaps: type 0 automatic / 1 placement; offset UINT64_MAX asks an automatic heap to place the resource. */
 NmbHeap *nmb_heap_new(NmbDevice *, uint64_t type, uint64_t size, uint64_t options);
@@ -131,6 +132,11 @@ struct NmbRenderPipelineDescriptor {
     uint64_t vertex_inputs; /* 0: no vertex descriptor */
     struct NmbVertexAttribute attributes[31];
     struct NmbVertexLayout layouts[31];
+    uint64_t alpha_to_coverage, alpha_to_one, indirect; /* metal50 */
+    struct NmbTessellation {
+        uint64_t tessellates, max_factor, partition_mode, factor_format, factor_step_function, output_winding, control_point_index_type,
+            factor_scale_enabled;
+    } tessellation; /* tessellates 0: none */
 };
 NmbRenderPipeline *nmb_render_pipeline_new(NmbDevice *, const struct NmbRenderPipelineDescriptor *);
 /* Descriptor binaryArchives and MTLPipelineOption bits. NULL options means defaults.
@@ -153,6 +159,7 @@ void nmb_render_pipeline_release(NmbRenderPipeline *);
 struct NmbSamplerDescriptor {
     uint64_t min_filter, mag_filter, mip_filter, s_address, t_address, r_address, border_color, normalized, max_anisotropy, compare, lod_average;
     float lod_min, lod_max;
+    uint64_t argument_buffers; /* metal50: supportArgumentBuffers */
 };
 NmbSampler *nmb_sampler_new(NmbDevice *, const struct NmbSamplerDescriptor *);
 void nmb_sampler_release(NmbSampler *);
@@ -209,6 +216,8 @@ struct NmbPassAttachment {
     NmbTexture *texture;
     uint64_t level, slice, depth_plane, load, store;
     double clear[4]; /* color, or clear[0] depth / stencil */
+    NmbTexture *resolve_texture; /* metal50 */
+    uint64_t resolve_level, resolve_slice, resolve_depth_plane, resolve_filter;
 };
 struct NmbRenderPassDescriptor {
     struct NmbPassAttachment colors[8], depth, stencil;
@@ -252,11 +261,72 @@ bool nmb_blit_copy_texture(NmbEncoder *, NmbTexture *source, uint64_t source_sli
                            const uint64_t size[3], NmbTexture *destination, uint64_t destination_slice, uint64_t destination_level,
                            const uint64_t destination_origin[3]);
 bool nmb_blit_buffer_to_texture(NmbEncoder *, NmbBuffer *source, uint64_t offset, uint64_t bytes_per_row, uint64_t bytes_per_image,
-                                const uint64_t size[3], NmbTexture *destination, uint64_t slice, uint64_t level, const uint64_t origin[3]);
+                                const uint64_t size[3], NmbTexture *destination, uint64_t slice, uint64_t level, const uint64_t origin[3],
+                                uint64_t option);
 bool nmb_blit_texture_to_buffer(NmbEncoder *, NmbTexture *source, uint64_t slice, uint64_t level, const uint64_t origin[3],
                                 const uint64_t size[3], NmbBuffer *destination, uint64_t offset, uint64_t bytes_per_row,
-                                uint64_t bytes_per_image);
+                                uint64_t bytes_per_image, uint64_t option);
 bool nmb_blit_generate_mipmaps(NmbEncoder *, NmbTexture *);
+
+/* ---- metal50 (NativeMetalMore.rs): what 3D programs ask besides ---- */
+bool nmb_render_draw_indirect(NmbEncoder *, uint64_t primitive, NmbBuffer *indirect, uint64_t offset);
+bool nmb_render_draw_indexed_indirect(NmbEncoder *, uint64_t primitive, uint64_t index_type, NmbBuffer *indices, uint64_t offset,
+                                      NmbBuffer *indirect, uint64_t indirect_offset);
+bool nmb_compute_dispatch_indirect(NmbEncoder *, NmbBuffer *, uint64_t offset, const uint64_t per_group[3]);
+bool nmb_render_set_viewports(NmbEncoder *, const double *values /* 6 each */, size_t count);
+bool nmb_render_set_scissors(NmbEncoder *, const uint64_t *values /* 4 each */, size_t count);
+bool nmb_render_set_depth_clip_mode(NmbEncoder *, uint64_t mode);
+bool nmb_render_set_store_action(NmbEncoder *, uint64_t action, uint32_t attachment /* 0-7 colour, 8 depth, 9 stencil */);
+/* NULL indirect: patch_start, patch_count, instances and base_instance; otherwise read from it. NULL control_point_index: the patches'
+ * own control points; otherwise indexed through it. */
+bool nmb_render_draw_patches(NmbEncoder *, uint32_t control_points, uint32_t patch_start, uint32_t patch_count, NmbBuffer *patch_index,
+                             uint64_t patch_index_offset, NmbBuffer *control_point_index, uint64_t control_point_index_offset,
+                             uint32_t instances, uint32_t base_instance, NmbBuffer *indirect, uint64_t indirect_offset);
+bool nmb_render_set_tessellation_factor_buffer(NmbEncoder *, NmbBuffer *, uint64_t offset, uint64_t instance_stride);
+bool nmb_render_set_tessellation_factor_scale(NmbEncoder *, float scale);
+/* One of buffer and texture; stages 0: a compute encoder's, or both of a render encoder's. */
+bool nmb_encoder_use_resource(NmbEncoder *, NmbBuffer *, NmbTexture *, uint64_t usage, uint64_t stages);
+bool nmb_encoder_use_heap(NmbEncoder *, NmbHeap *, uint64_t stages);
+
+typedef struct NmbArgumentEncoder NmbArgumentEncoder;
+struct NmbArgumentDescriptor {uint64_t data_type, index, array_length, access, texture_type, constant_block_alignment;};
+NmbArgumentEncoder *nmb_argument_encoder_new(NmbFunction *, uint32_t buffer_index);
+NmbArgumentEncoder *nmb_argument_encoder_new_with(NmbDevice *, const struct NmbArgumentDescriptor *, size_t count);
+NmbArgumentEncoder *nmb_argument_encoder_nested(NmbArgumentEncoder *, uint32_t index);
+void nmb_argument_encoder_release(NmbArgumentEncoder *);
+bool nmb_argument_encoder_layout(const NmbArgumentEncoder *, uint64_t out[2] /* length, alignment */);
+bool nmb_argument_encoder_set_target(NmbArgumentEncoder *, NmbBuffer *, uint64_t offset, uint64_t element);
+bool nmb_argument_encoder_set_buffer(NmbArgumentEncoder *, NmbBuffer *, uint64_t offset, uint32_t index);
+bool nmb_argument_encoder_set_texture(NmbArgumentEncoder *, NmbTexture *, uint32_t index);
+bool nmb_argument_encoder_set_sampler(NmbArgumentEncoder *, NmbSampler *, uint32_t index);
+void *nmb_argument_encoder_constant_data(NmbArgumentEncoder *, uint32_t index);
+uint64_t nmb_texture_gpu_resource_id(const NmbTexture *);
+uint64_t nmb_sampler_gpu_resource_id(const NmbSampler *);
+
+NmbTexture *nmb_texture_new_view_swizzle(NmbTexture *, uint64_t format, uint64_t type, const uint64_t levels[2], const uint64_t slices[2],
+                                         uint64_t swizzle);
+/* One of buffer and texture. */
+bool nmb_resource_make_aliasable(NmbBuffer *, NmbTexture *);
+bool nmb_resource_is_aliasable(NmbBuffer *, NmbTexture *);
+uint64_t nmb_texture_allocated_size(const NmbDevice *, const NmbTexture *);
+bool nmb_device_heap_texture_size_and_align(const NmbDevice *, const struct NmbTextureDescriptor *, uint64_t out[2]);
+bool nmb_device_heap_buffer_size_and_align(const NmbDevice *, uint64_t length, uint64_t options, uint64_t out[2]);
+NmbQueue *nmb_queue_new_with_max_command_buffer_count(NmbDevice *, size_t);
+
+uint64_t nmb_function_patch_type(const NmbFunction *);              /* MTLPatchType */
+int64_t nmb_function_patch_control_point_count(const NmbFunction *); /* -1: no patch, or no count stated */
+uint32_t nmb_function_constant_count(const NmbFunction *);
+size_t nmb_function_constant_name_size(const NmbFunction *, uint32_t at);
+bool nmb_function_constant_at(const NmbFunction *, uint32_t at, char *name, size_t capacity, uint64_t *index, uint64_t *type, bool *required);
+int32_t nmb_function_attribute_count(const NmbFunction *);
+size_t nmb_function_attribute_at(const NmbFunction *, uint32_t at, char *name, size_t capacity,
+                                 uint64_t facts[5] /* index, type, active, patch data, control point data */);
+/* A pipeline's reflection as JSON: {"vertex":[..],"fragment":[..]} or {"bindings":[..]}. */
+typedef struct NmbReflection NmbReflection;
+NmbReflection *nmb_render_pipeline_reflection(const struct NmbRenderPipelineDescriptor *);
+NmbReflection *nmb_compute_pipeline_reflection(const struct NmbComputePipelineDescriptor *);
+const char *nmb_reflection_json(const NmbReflection *);
+void nmb_reflection_release(NmbReflection *);
 #ifdef __cplusplus
 }
 #endif

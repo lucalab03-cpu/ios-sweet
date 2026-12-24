@@ -2076,6 +2076,22 @@ static void install(id device, void *lib)
 		/* PanVK on Bifrost v7 (tools/panvk-ios/vktest.c): accept the GPU, and claim Vulkan 1.2 (metal2vulkan needs it) */
 		setenv("PAN_I_WANT_A_BROKEN_VULKAN_DRIVER", "1", 1);
 		setenv("MESA_VK_VERSION_OVERRIDE", "1.2", 0);
+		/* metal50: switches of PanVK's and the runtime's for one phone, a KEY=VALUE a line (tools/panvk-ios/patch-panvk.py: SWEET_GPU_DESC=1,
+		 * SWEET_NO_UAB=1, SWEET_NO_HOSTPITCH=1 give back Mesa's own ways), so a fault can be placed without another drop */
+		if (FILE *env = fopen("/var/sweet/panvk.env", "r")) {
+			char line[256];
+			while (fgets(line, sizeof(line), env)) {
+				line[strcspn(line, "\r\n")] = 0;
+				char *value = strchr(line, '=');
+				if (value == NULL || (strncmp(line, "SWEET_", 6) != 0 && strncmp(line, "PAN_", 4) != 0 &&
+				    strncmp(line, "MESA_", 5) != 0 && strncmp(line, "METAL2VULKAN_", 13) != 0))
+					continue;
+				*value++ = 0;
+				setenv(line, value, 1);
+				sm2_log("metal50: %s=%s (/var/sweet/panvk.env)", line, value);
+			}
+			fclose(env);
+		}
 		char cache[256];
 		mkdir("/var/sweet", 0755);
 		mkdir("/var/sweet/m2v-cache", 0777);
