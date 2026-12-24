@@ -5933,7 +5933,7 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
     of who may ask for a reset (REQ_MODE bit 16; heat stays) and says the unit's registers: "SWEET RGU". Off: `sweetrgu=0`.
   - **Heavy frames** (air71's lines, 39 of them): 10.5 screens drawn in each; the screen's pass begins with five opaque fills of the whole screen, one
     over the other. **air75** makes them the pass's clear (README of tools/air).
-- 24/12 12:45: **Round 92 = payload-metal49-750sb + drop-air75** (/mnt/project-files/giro92; kernel 81c800a4, payload c8a446d7: 0223 + 0224 + 0225, 900 MHz,
+- 24/12 12:48: **Round 92 handed over = payload-metal49-750sb + drop-air75** (drop-metal run 51578257442, zip bcd1f755, 26 files; /mnt/project-files/giro92; kernel 81c800a4, payload c8a446d7: 0223 + 0224 + 0225, 900 MHz,
   boot-args of metal48b; air72, air73, air74, air75, the 3D test again). The Metal side is new too (air-metal.yml, Xcode 26.0.1 on macos-26-intel).
   - Read: "SWEET RGU"; "SWEET LATE" (close() gone from the drawing thread?); "air72:"; "air65 10s: ... fills ... (air75)" and "air75: ... is not looked at";
     "air71:" ("#": hides what is below); sweetmtl3d.log and sweetmtl3d-err.log; "SWEET END: MobileSlideShow".
