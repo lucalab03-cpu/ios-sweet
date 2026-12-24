@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/zip"
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -31,30 +32,50 @@ type part struct {
 	err  error
 }
 
-func (r *remote) fetch(from, to int64) ([]byte, error) {
-	var last error
-	for try := range 8 {
-		if try > 0 {
-			time.Sleep(time.Duration(try) * time.Second)
-		}
-		req, err := http.NewRequest("GET", r.url, nil)
-		if err != nil {
-			return nil, err
-		}
-		req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", from, to-1))
-		resp, err := r.client.Do(req)
-		if err != nil {
-			last = err
-			continue
-		}
-		data, err := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		if err == nil && resp.StatusCode == 206 && int64(len(data)) == to-from {
-			return data, nil
-		}
-		last = fmt.Errorf("%s, %d of %d bytes, %v", resp.Status, len(data), to-from, err)
+const quiet = 20 * time.Second // a connection that gives nothing for this long is given up
+
+// get asks for a part of the file once.
+func (r *remote) get(from, to int64) ([]byte, error) {
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	watch := time.AfterFunc(quiet, stop)
+	defer watch.Stop()
+	req, err := http.NewRequestWithContext(ctx, "GET", r.url, nil)
+	if err != nil {
+		return nil, err
 	}
-	return nil, last
+	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", from, to-1))
+	resp, err := r.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 206 {
+		return nil, fmt.Errorf("%s", resp.Status)
+	}
+	data := make([]byte, to-from)
+	for n := 0; n < len(data); {
+		k, err := resp.Body.Read(data[n:])
+		if n += k; k > 0 {
+			watch.Reset(quiet)
+		}
+		if err != nil && n < len(data) {
+			return nil, fmt.Errorf("%d of %d bytes: %w", n, len(data), err)
+		}
+	}
+	return data, nil
+}
+
+// fetch is get again and again: a phone's connection comes and goes.
+func (r *remote) fetch(from, to int64) (data []byte, err error) {
+	for try := range 20 {
+		if data, err = r.get(from, to); err == nil {
+			return
+		}
+		fmt.Fprintf(os.Stderr, "at %d MiB: %v; again\n", from>>20, err)
+		time.Sleep(time.Duration(min(try+1, 15)) * time.Second)
+	}
+	return
 }
 
 // piece gives a piece of the file, fetched once however many ask for it.
@@ -111,7 +132,13 @@ func open(name string) (io.ReaderAt, int64, error) {
 		return f, st.Size(), err
 	}
 	r := &remote{url: name, client: aea.Client, kept: map[int64]*part{}}
-	resp, err := r.client.Head(name)
+	ctx, stop := context.WithTimeout(context.Background(), quiet)
+	defer stop()
+	req, err := http.NewRequestWithContext(ctx, "HEAD", name, nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	resp, err := r.client.Do(req)
 	if err != nil {
 		return nil, 0, err
 	}

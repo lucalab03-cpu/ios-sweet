@@ -13,9 +13,13 @@ the volume together by itself.
 IPSW is a file or a web address: of an address only the pieces that are needed are fetched, 10 of 11 GB. Nothing needs to fit in memory; OUT is a sparse file.
 
 A block of the volume is one of: a block of one of the disks inside the restore image (the big files, the shared cache); a block of a file that Apple's disk holds
-compressed (zlib in the resource fork, or inside the attribute), opened; either of them with some 32-bit words changed (what cache.sh and tune.sh rewrite); zeros; or
+compressed (zlib or LZBITMAP in the resource fork, or inside the attribute), opened; either of them with some 32-bit words changed (what cache.sh and tune.sh rewrite); zeros; or
 something that no disk has (the catalog, our own files, what iOS itself wrote): only those are in the recipe as they are.
 
 - `aea/`: Apple's encrypted archives, from github.com/blacktop/ipsw (MIT). The key comes from Apple's key server, as for everyone; FROMAPPLE_KEYS=FILE (JSON, name: PEM)
   stands in for it. A recipe keeps the disks' keys: like the volume, it is not for git, not for CI.
 - `apfs.go`: as much of APFS as it takes to find the compressed files, after Apple's "Apple File System Reference".
+
+Seen on 24/12/2026 with 24A446's volume that never started (15.3 GB in use of 24 GB): recipe 99 MB, 207 MB of it in none of the disks (half: the volume's catalog),
+1.1 million changed blocks with 45 million words; made in 4 minutes, followed in 75 seconds on a computer with a fast line, every sum right. A volume that had started
+twice gave a recipe of 393 MB (logs, caches, databases), half of it because LZBITMAP was not read yet.

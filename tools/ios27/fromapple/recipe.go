@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/blacktop/lzfse-cgo"
 	"github.com/klauspost/compress/zstd"
 )
 
@@ -32,10 +33,13 @@ type extentG struct{ Logical, Phys, Length int64 }
 
 type Run struct{ To, From, Count uint32 } // From == zeros: nothing but zeros
 
-type Patch struct {
-	To    uint32
+// Patches: block To[i] of the volume has Count[i] words that differ from where it is copied from; their places and their values.
+type Patches struct {
+	To    []uint32
+	Count []uint16
 	Index []uint16
 	Word  []uint32
+	first []int // where each block's words begin
 }
 
 type Literal struct {
@@ -43,15 +47,14 @@ type Literal struct {
 	Data []byte
 }
 
+// Recipe is the first thing in a recipe's file (zstd, gob); the patches follow, then the literals till its end, each on its own.
 type Recipe struct {
-	Blocks   int64
-	Names    []string
-	Keys     [][]byte
-	Files    []File
-	Runs     []Run
-	Patches  []Patch
-	Literals []Literal
-	Sums     map[uint32][32]byte // of the blocks written, per piece of 1024, one after the other
+	Blocks int64
+	Names  []string
+	Keys   [][]byte
+	Files  []File
+	Runs   []Run
+	Sums   map[uint32][32]byte // of the blocks written, per piece of 1024, one after the other
 }
 
 const (
@@ -102,9 +105,12 @@ func inflate(in []byte, size int64) ([]byte, error) {
 	return out, err
 }
 
-// open gives the blocks of file f, opened.
-func (s *source) open(f *File) ([]byte, error) {
-	out := make([]byte, 0, blocks(f.Size)*block)
+const several = 256 // chunks opened at once, 16 MiB
+
+// open gives the blocks of file f, opened: those of its part i, or all of a file kept beside its name.
+func (s *source) open(f *File, i int64) ([]byte, error) {
+	size := f.Size
+	var out []byte
 	switch f.Kind {
 	case 3, 9: // beside the file's name, or in a stream of its own
 		in := make([]byte, f.Length)
@@ -120,31 +126,57 @@ func (s *source) open(f *File) ([]byte, error) {
 			return nil, err
 		}
 		out = append(out, p...)
-	case 4: // chunks of 64 KiB in the resource fork
-		head, err := s.fork(f, 0, 16)
+	case 4, 14: // chunks of 64 KiB in the resource fork
+		n := (f.Size + chunk - 1) / chunk
+		first, last := i*several, min(n, (i+1)*several)
+		size = min(f.Size, last*chunk) - first*chunk
+		places := make([][2]int64, last-first) // of each chunk in the fork
+		var from, to int64
+		if f.Kind == 4 { // zlib: how many, then place and size of each
+			head, err := s.fork(f, 0, 16)
+			if err != nil {
+				return nil, err
+			}
+			base := int64(be(head)) + 4
+			b, err := s.fork(f, base, base+4+n*8)
+			if err != nil {
+				return nil, err
+			}
+			if int64(le.Uint32(b)) != n {
+				return nil, fmt.Errorf("%d chunks for %d bytes", le.Uint32(b), f.Size)
+			}
+			for k := range places {
+				e := b[4+8*(first+int64(k)):]
+				places[k] = [2]int64{base + int64(le.Uint32(e)), base + int64(le.Uint32(e)) + int64(le.Uint32(e[4:]))}
+			}
+		} else { // LZBITMAP: where each begins, then where the last one ends
+			b, err := s.fork(f, first*4, last*4+4)
+			if err != nil {
+				return nil, err
+			}
+			for k := range places {
+				places[k] = [2]int64{int64(le.Uint32(b[4*k:])), int64(le.Uint32(b[4*k+4:]))}
+			}
+		}
+		from, to = places[0][0], places[0][1]
+		for _, x := range places {
+			if x[1] < x[0] || x[1]-x[0] > chunk+1 {
+				return nil, fmt.Errorf("a chunk from %d to %d", x[0], x[1])
+			}
+			from, to = min(from, x[0]), max(to, x[1])
+		}
+		all, err := s.fork(f, from, to)
 		if err != nil {
 			return nil, err
 		}
-		base := int64(be(head)) + 4
-		b, err := s.fork(f, base, base+4+(f.Size+chunk-1)/chunk*8)
-		if err != nil {
-			return nil, err
-		}
-		n := int64(le.Uint32(b))
-		if n != (f.Size+chunk-1)/chunk {
-			return nil, fmt.Errorf("%d chunks for %d bytes", n, f.Size)
-		}
-		var end int64
-		for i := range n {
-			end = max(end, int64(le.Uint32(b[4+8*i:]))+int64(le.Uint32(b[8+8*i:])))
-		}
-		all, err := s.fork(f, base, base+end)
-		if err != nil {
-			return nil, err
-		}
-		for i := range n {
-			at, size := int64(le.Uint32(b[4+8*i:])), int64(le.Uint32(b[8+8*i:]))
-			p, err := inflate(all[at:at+size], min(chunk, f.Size-i*chunk))
+		for k, x := range places {
+			in, want := all[x[0]-from:x[1]-from], min(chunk, size-int64(k)*chunk)
+			var p []byte
+			if f.Kind == 4 {
+				p, err = inflate(in, want)
+			} else {
+				p, err = unbitmap(in, want)
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -153,10 +185,24 @@ func (s *source) open(f *File) ([]byte, error) {
 	default:
 		return nil, fmt.Errorf("compression kind %d", f.Kind)
 	}
-	if int64(len(out)) != f.Size {
-		return nil, fmt.Errorf("%d bytes instead of %d", len(out), f.Size)
+	if int64(len(out)) != size {
+		return nil, fmt.Errorf("%d bytes instead of %d", len(out), size)
 	}
-	return append(out, make([]byte, blocks(f.Size)*block-f.Size)...), nil
+	return append(out, make([]byte, blocks(size)*block-size)...), nil
+}
+
+func unbitmap(in []byte, size int64) ([]byte, error) {
+	if len(in) > 0 && in[0] == 0xff { // stored as it is
+		return in[1:], nil
+	}
+	out := make([]byte, size)
+	if len(in) == 0 || size == 0 {
+		return nil, fmt.Errorf("an empty chunk")
+	}
+	if status, n := lzfse.LzBitMapDecompressLen(in, out); status != 0 || int64(n) != size {
+		return nil, fmt.Errorf("LZBITMAP: status %d, %d bytes of %d", status, n, size)
+	}
+	return out, nil
 }
 
 func be(b []byte) uint32 { return uint32(b[0])<<24 | uint32(b[1])<<16 | uint32(b[2])<<8 | uint32(b[3]) }
@@ -197,8 +243,10 @@ func each(n, w int, f func(i int) error) error {
 // want calls f, from w goroutines, with the data of every block of the row that is asked for (sorted, each once): runs of blocks that
 // follow one another.
 func (s *source) want(list []uint32, w int, f func(b uint32, data []byte) error) error {
+	const pieces = several * chunk / block // blocks of a compressed file's part
 	type job struct {
 		file int
+		part int64
 		list []uint32
 	}
 	var jobs []job
@@ -213,17 +261,22 @@ func (s *source) want(list []uint32, w int, f func(b uint32, data []byte) error)
 			if !ok {
 				k--
 			}
-			end := s.files[k].First + blocks(s.files[k].Size)
+			x, at := &s.files[k], int64(0)
+			end := x.First + blocks(x.Size)
+			if len(x.Extents) > 0 {
+				at = (b - x.First) / pieces
+				end = min(end, x.First+(at+1)*pieces)
+			}
 			for j < len(list) && int64(list[j]) < end {
 				j++
 			}
-			jobs = append(jobs, job{k, list[i:j]})
+			jobs = append(jobs, job{k, at, list[i:j]})
 		} else {
 			end := b/256*256 + 256
 			for j < len(list) && int64(list[j]) < min(end, s.total) {
 				j++
 			}
-			jobs = append(jobs, job{-1, list[i:j]})
+			jobs = append(jobs, job{-1, 0, list[i:j]})
 		}
 		i = j
 	}
@@ -233,8 +286,8 @@ func (s *source) want(list []uint32, w int, f func(b uint32, data []byte) error)
 			return int64(j.list[0])
 		}
 		f := &s.files[j.file]
-		if len(f.Extents) > 0 {
-			return s.first[f.Disk] + f.Extents[0].Phys
+		if len(f.Extents) > 0 { // the parts of one file: about where they are
+			return s.first[f.Disk] + f.Extents[0].Phys + j.part
 		}
 		return s.first[f.Disk] + f.Inline/block
 	}
@@ -245,10 +298,10 @@ func (s *source) want(list []uint32, w int, f func(b uint32, data []byte) error)
 		var first int64
 		if j.file >= 0 {
 			var err error
-			if data, err = s.open(&s.files[j.file]); err != nil {
+			if data, err = s.open(&s.files[j.file], j.part); err != nil {
 				return fmt.Errorf("file %d: %w", j.file, err)
 			}
-			first = s.files[j.file].First
+			first = s.files[j.file].First + j.part*pieces
 		} else {
 			d := len(s.first) - 1
 			for int64(j.list[0]) < s.first[d] {
@@ -275,33 +328,59 @@ func (s *source) want(list []uint32, w int, f func(b uint32, data []byte) error)
 	})
 }
 
-func (r *Recipe) save(name string) error {
+func (r *Recipe) save(name string, p *Patches, literals []uint32, image io.ReaderAt) error {
 	f, err := os.Create(name)
 	if err != nil {
 		return err
 	}
-	z, err := zstd.NewWriter(f, zstd.WithEncoderLevel(zstd.SpeedBestCompression))
+	z, err := zstd.NewWriter(f, zstd.WithEncoderLevel(zstd.SpeedBetterCompression), zstd.WithWindowSize(64<<20))
 	if err != nil {
 		return err
 	}
-	if err = gob.NewEncoder(z).Encode(r); err == nil {
-		err = z.Close()
+	g := gob.NewEncoder(z)
+	err = joined(g.Encode(r), g.Encode(p))
+	for i := 0; i < len(literals) && err == nil; {
+		k := i + 1
+		for k < len(literals) && literals[k] == literals[k-1]+1 && k-i < 1024 {
+			k++
+		}
+		data := make([]byte, (k-i)*block)
+		if _, err = image.ReadAt(data, int64(literals[i])*block); err == nil {
+			err = g.Encode(Literal{literals[i], data})
+		}
+		i = k
 	}
-	return joined(err, f.Close())
+	return joined(joined(err, z.Close()), f.Close())
 }
 
-func load(name string) (*Recipe, error) {
+// load gives the recipe, its patches and a function for one literal after the other, nil at the end.
+func load(name string) (*Recipe, *Patches, func() (*Literal, error), error) {
 	f, err := os.Open(name)
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
-	defer f.Close()
-	z, err := zstd.NewReader(f)
+	z, err := zstd.NewReader(f, zstd.WithDecoderMaxWindow(64<<20), zstd.WithDecoderConcurrency(1))
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
-	r := new(Recipe)
-	return r, gob.NewDecoder(z).Decode(r)
+	g := gob.NewDecoder(z)
+	r, p := new(Recipe), new(Patches)
+	if err = joined(g.Decode(r), g.Decode(p)); err != nil {
+		return nil, nil, nil, fmt.Errorf("%s: %w", name, err)
+	}
+	n := 0
+	for _, c := range p.Count {
+		p.first, n = append(p.first, n), n+int(c)
+	}
+	return r, p, func() (*Literal, error) {
+		x := new(Literal)
+		if err := g.Decode(x); err == io.EOF {
+			return nil, f.Close()
+		} else if err != nil {
+			return nil, err
+		}
+		return x, nil
+	}, nil
 }
 
 func joined(a, b error) error {

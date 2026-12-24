@@ -95,16 +95,28 @@ func main() {
 		check(err)
 		at, err := strconv.ParseInt(os.Args[4], 0, 64)
 		check(err)
-		r, err := makeRecipe(io.NewSectionReader(f, at, 1<<62-at), s, os.Args[6:])
-		check(err)
-		check(r.save(os.Args[5]))
+		check(makeRecipe(io.NewSectionReader(f, at, 1<<62-at), s, os.Args[6:], os.Args[5]))
 	case "follow": // IPSW RECIPE OUT
-		r, err := load(os.Args[3])
+		r, p, literal, err := load(os.Args[3])
 		check(err)
 		s := sources(os.Args[2], r.Names, r.Keys)
 		f, err := os.OpenFile(os.Args[4], os.O_RDWR|os.O_CREATE, 0o600)
 		check(err)
-		check(r.follow(s, f))
+		check(r.follow(s, p, literal, f))
 		check(f.Close())
+	case "list": // RECIPE: what is in it as it is, and what is changed
+		_, p, literal, err := load(os.Args[2])
+		check(err)
+		for i, b := range p.To {
+			fmt.Println("changed", b, p.Count[i])
+		}
+		for {
+			x, err := literal()
+			check(err)
+			if x == nil {
+				break
+			}
+			fmt.Println("literal", x.To, len(x.Data)/block)
+		}
 	}
 }

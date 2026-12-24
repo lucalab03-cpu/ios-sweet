@@ -51,14 +51,20 @@ func diff(old, now []byte) (index []uint16, word []uint32) {
 	return
 }
 
-func makeRecipe(image io.ReaderAt, s *source, names []string) (*Recipe, error) {
+func makeRecipe(image io.ReaderAt, s *source, names []string, name string) error {
+	type patch struct {
+		to    uint32
+		index []uint16
+		word  []uint32
+	}
+	var patches []patch
 	start := time.Now()
 	say := func(f string, a ...any) {
 		fmt.Printf("%4.0f s  "+f+"\n", append([]any{time.Since(start).Seconds()}, a...)...)
 	}
 	list, total, err := used(image)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	say("%d blocks in use of %d", len(list), total)
 	r := &Recipe{Blocks: total, Names: names, Keys: s.keys, Files: s.files, Sums: map[uint32][32]byte{}}
@@ -77,7 +83,7 @@ func makeRecipe(image io.ReaderAt, s *source, names []string) (*Recipe, error) {
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return err
 	}
 	asked := make(map[uint64]uint32, len(list)) // to the block of the sources that has the same
 	for _, h := range hash {
@@ -110,7 +116,7 @@ func makeRecipe(image io.ReaderAt, s *source, names []string) (*Recipe, error) {
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return err
 	}
 	say("the sources are read: %d blocks", last)
 
@@ -159,7 +165,7 @@ func makeRecipe(image io.ReaderAt, s *source, names []string) (*Recipe, error) {
 					mu.Lock()
 					from[t.i], exact[t.i] = t.from, true
 					if len(index) > 0 {
-						r.Patches = append(r.Patches, Patch{list[t.i], index, word})
+						patches = append(patches, patch{list[t.i], index, word})
 					}
 					good++
 					mu.Unlock()
@@ -200,24 +206,15 @@ func makeRecipe(image io.ReaderAt, s *source, names []string) (*Recipe, error) {
 		}
 		n, err := verify(func(i int) uint32 { return ahead[i] })
 		if err != nil {
-			return nil, err
+			return err
 		}
 		say("%d changed blocks found", n)
 	}
 
-	p := make([]byte, block)
-	var literal int64
+	var literals []uint32
 	for i, b := range list {
 		if !exact[i] {
-			if _, err := image.ReadAt(p, int64(b)*block); err != nil {
-				return nil, err
-			}
-			literal += block
-			if n := len(r.Literals); n > 0 && r.Literals[n-1].To+uint32(len(r.Literals[n-1].Data)/block) == b && len(r.Literals[n-1].Data) < 4<<20 {
-				r.Literals[n-1].Data = append(r.Literals[n-1].Data, p...)
-			} else {
-				r.Literals = append(r.Literals, Literal{b, append([]byte(nil), p...)})
-			}
+			literals = append(literals, b)
 			continue
 		}
 		if n := len(r.Runs); n > 0 {
@@ -229,12 +226,14 @@ func makeRecipe(image io.ReaderAt, s *source, names []string) (*Recipe, error) {
 		}
 		r.Runs = append(r.Runs, Run{b, from[i], 1})
 	}
-	slices.SortFunc(r.Patches, func(a, b Patch) int { return int(int64(a.To) - int64(b.To)) })
-	words := 0
-	for _, x := range r.Patches {
-		words += len(x.Index)
+	slices.SortFunc(patches, func(a, b patch) int { return int(int64(a.to) - int64(b.to)) })
+	p := new(Patches)
+	for _, x := range patches {
+		p.To, p.Count = append(p.To, x.to), append(p.Count, uint16(len(x.index)))
+		p.Index, p.Word = append(p.Index, x.index...), append(p.Word, x.word...)
 	}
-	say("%d runs, %d changed blocks with %d words, %.1f MB in none of the sources", len(r.Runs), len(r.Patches), words, float64(literal)/1e6)
+	patches = nil
+	say("%d runs, %d changed blocks with %d words, %.1f MB in none of the sources", len(r.Runs), len(p.To), len(p.Word), float64(len(literals))*block/1e6)
 
 	// only the files that are used go into the recipe
 	r.Files = nil
@@ -261,10 +260,13 @@ func makeRecipe(image io.ReaderAt, s *source, names []string) (*Recipe, error) {
 			r.Files = append(r.Files, s.files[i])
 		}
 	}
-	sums, err := addUp(image, list)
-	r.Sums = sums
+	if r.Sums, err = addUp(image, list); err != nil {
+		return err
+	}
 	say("%d of %d compressed files used", len(r.Files), len(s.files))
-	return r, err
+	err = r.save(name, p, literals, image)
+	say("written")
+	return err
 }
 
 // addUp makes the sums of the blocks in the list, per piece of the volume.
@@ -300,7 +302,7 @@ func addUp(image io.ReaderAt, list []uint32) (map[uint32][32]byte, error) {
 }
 
 // follow makes the volume's file from a recipe and the sources.
-func (r *Recipe) follow(s *source, out *os.File) error {
+func (r *Recipe) follow(s *source, p *Patches, literal func() (*Literal, error), out *os.File) error {
 	start := time.Now()
 	s.files = r.Files
 	if err := out.Truncate(r.Blocks * block); err != nil {
@@ -324,15 +326,15 @@ func (r *Recipe) follow(s *source, out *os.File) error {
 	slices.Sort(ask)
 	ask = slices.Compact(ask)
 	patch := func(to uint32, data []byte) []byte {
-		k, _ := slices.BinarySearchFunc(r.Patches, to, func(p Patch, b uint32) int { return int(int64(p.To) - int64(b)) })
+		k, _ := slices.BinarySearch(p.To, to)
 		copied := false
-		for ; k < len(r.Patches) && int(r.Patches[k].To-to) < len(data)/block; k++ {
+		for ; k < len(p.To) && int(p.To[k]-to) < len(data)/block; k++ {
 			if !copied {
 				data, copied = append([]byte(nil), data...), true
 			}
-			p := data[int(r.Patches[k].To-to)*block:]
-			for i, x := range r.Patches[k].Index {
-				le.PutUint32(p[4*int(x):], r.Patches[k].Word[i])
+			b := data[int(p.To[k]-to)*block:]
+			for i := p.first[k]; i < p.first[k]+int(p.Count[k]); i++ {
+				le.PutUint32(b[4*int(p.Index[i]):], p.Word[i])
 			}
 		}
 		return data
@@ -366,7 +368,14 @@ func (r *Recipe) follow(s *source, out *os.File) error {
 		return err
 	}
 	// what was in none of them, and zeros written out where the file might have held something
-	for _, x := range r.Literals {
+	for {
+		x, err := literal()
+		if err != nil {
+			return err
+		}
+		if x == nil {
+			break
+		}
 		if _, err := out.WriteAt(x.Data, int64(x.To)*block); err != nil {
 			return err
 		}

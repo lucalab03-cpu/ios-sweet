@@ -147,7 +147,11 @@ func mount(d io.ReaderAt) (*volume, error) {
 }
 
 // walk calls f with every entry of the leaves in order; node is the leaf's place on the disk.
-func (v *volume) walk(oid uint64, direct bool, keySize, valSize int, f func(e entry, node int64) error) error {
+func (v *volume) walk(root uint64, direct bool, keySize, valSize int, f func(e entry, node int64) error) error {
+	return v.descend(root, root, direct, keySize, valSize, f)
+}
+
+func (v *volume) descend(root, oid uint64, direct bool, keySize, valSize int, f func(e entry, node int64) error) error {
 	at := int64(oid)
 	if !direct {
 		var err error
@@ -168,7 +172,11 @@ func (v *volume) walk(oid uint64, direct bool, keySize, valSize int, f func(e en
 		if level == 0 {
 			err = f(e, at)
 		} else {
-			err = v.walk(le.Uint64(e.val), direct, keySize, valSize, f)
+			child := le.Uint64(e.val)
+			if hashed { // counted from the root
+				child += root
+			}
+			err = v.descend(root, child, direct, keySize, valSize, f)
 		}
 		if err != nil {
 			return err
