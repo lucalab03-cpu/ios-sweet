@@ -899,6 +899,9 @@ exit() the rest is written first. In it now: sweetair.log (window server only; t
 over), and in the shim, for every program, sweetdrm.log, sweetdrm-time.log and the lists of passes. Tried on Linux: eight threads, three
 files, under the address and thread sanitizers (every line there, whole and in order; nothing lost but what the file says).
 
+air74, in `sweet_air_frame.h`: "#" beside a draw that is said to go over what is there and hides all of it (a fill whose alpha is 1), and "~N", the
+pixel format of the picture in a large draw. What is below such a draw is drawn for nothing, and a heavy frame has 9 to 12 screens.
+
 The Metal side has these lines too, so it changed for the first time since drop-air58: `air-metal.yml` builds it alone, on whichever
 Mac answers first, and `air-linux.yml` takes it by the digest of its sources.
 

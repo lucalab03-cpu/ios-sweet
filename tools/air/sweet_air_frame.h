@@ -7,7 +7,9 @@
  *
  * So now and then the command buffer after a heavy one (four passes of the whole screen or more) is written down whole as CoreAnimation asks
  * for it: its passes, and for each draw the name of its pipeline, how many screens it covers (its triangles, cut to the scissor) and
- * whether it is drawn over what is there ("+") or in its place ("="). Beside a pass that began with a kept picture (air65): how many draws
+ * whether it is drawn over what is there ("+") or in its place ("="; "#" when it says over but its colour hides everything, air74: what
+ * lies below such a draw is drawn for nothing). Beside a picture of 0.4 screens and more its Metal pixel format ("~80"), which says whether
+ * it can have an alpha at all. Beside a pass that began with a kept picture (air65): how many draws
  * and screens of it that spared. The time is the kernel's (mach_absolute_time), so its lines on slow chains can be put beside it.
  *
  * One frame every 3 seconds, 240 a boot, only in the window server; it reads the vertices of that frame once more, some 20 us a draw.
@@ -37,7 +39,8 @@ static struct {
    struct {
       char name[36];
       float screens;
-      bool over;
+      char how;
+      uint16_t format;                        /* of the picture a large draw shows */
    } draw[FRAME_DRAWS];
    struct keep_run note;
 } frame;
@@ -74,7 +77,7 @@ frame_is_on(void)
 
 /* pixels of the target that a draw's triangles cover, each cut to the scissor by its box; negative: not known */
 static float
-frame_covers(const struct rwa_render *render, const struct rwa_draw *draw)
+frame_covers(const struct rwa_render *render, const struct rwa_draw *draw, bool *solid)
 {
    struct keep_shape shape;
    int64_t low = 0;
@@ -92,6 +95,7 @@ frame_covers(const struct rwa_render *render, const struct rwa_draw *draw)
    frame.note.h = draw->color[0]->shape.height;
    if (keep_note_vertices(&frame.note, 0, render, draw, &shape, &low) != NULL || shape.vertices == NULL || shape.position < 0)
       return -1.0f;
+   *solid = keep_is_opaque(render, &shape);
    memcpy(shape.matrix, matrix, sizeof(shape.matrix));
    shape.has_matrix = true;
    if (draw->scissor != NULL) {
@@ -163,14 +167,18 @@ frame_look(const struct rwa_render *render, const struct rwa_draw *draw)
 
    const char *name = render->sweet_label;
    const char *last = strrchr(name, '.');
-   const float covers = frame_covers(render, draw);
+   bool solid = false;
+   const float covers = frame_covers(render, draw, &solid);
 
    name = last != NULL ? last + 1 : name;
    if (strncmp(name, "PBGRA", 5) == 0)
       name += 5;
    snprintf(frame.draw[frame.draws].name, sizeof(frame.draw[0].name), "%s", name[0] ? name : "no name");
    frame.draw[frame.draws].screens = covers < 0 ? -1.0f : covers / (750.0f * 1670.0f);
-   frame.draw[frame.draws].over = render->shape.color_blend_count > 0 && render->shape.color_blend[0].blending_enabled;
+   frame.draw[frame.draws].how = render->shape.color_blend_count == 0 || !render->shape.color_blend[0].blending_enabled ? '=' : solid ? '#' : '+';
+   frame.draw[frame.draws].format = 0;
+   if (frame.draw[frame.draws].screens >= 0.4f && draw->fragment.texture_count > 0 && draw->fragment.textures[0] != NULL)
+      frame.draw[frame.draws].format = (uint16_t)draw->fragment.textures[0]->shape.pixel_format;
    frame.draws++;
 }
 
@@ -199,15 +207,19 @@ frame_write(uint64_t t)
          unsigned n = 1;
          float s = MAX2(frame.draw[i].screens, 0.0f);
 
-         while (i + n < end && strcmp(frame.draw[i + n].name, frame.draw[i].name) == 0 && frame.draw[i + n].over == frame.draw[i].over)
+         while (i + n < end && strcmp(frame.draw[i + n].name, frame.draw[i].name) == 0 && frame.draw[i + n].how == frame.draw[i].how &&
+                frame.draw[i + n].format == frame.draw[i].format)
             s += MAX2(frame.draw[i + n++].screens, 0.0f);
 
-         char one[80], times[16] = "";
+         char one[96], times[16] = "", format[12] = "";
 
          if (n > 1)
             snprintf(times, sizeof(times), "%ux", n);
 
-         const int len = snprintf(one, sizeof(one), " %s%s%c%.2f", times, frame.draw[i].name, frame.draw[i].over ? '+' : '=', s);
+         if (frame.draw[i].format != 0)
+            snprintf(format, sizeof(format), "~%u", frame.draw[i].format);
+
+         const int len = snprintf(one, sizeof(one), " %s%s%c%.2f%s", times, frame.draw[i].name, frame.draw[i].how, s, format);
 
          if (at + (size_t)len >= sizeof(text)) {
             keep_say("air71:  %u.%u |%s", frame.said, p, text);
