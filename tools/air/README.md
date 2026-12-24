@@ -838,19 +838,28 @@ blurred copy in the last pass. The blur left out has a sigma of at most 3.1 pixe
 smaller copy is also Flutter's: up to a sigma of 4 pixels its blur works at full size (CalculateScale in
 impeller/entity/contents/filters/gaussian_blur_filter_contents.cc).
 
-- Sharp at once when an animation begins with it; after a wider blur its first two frames are left as they are. Notification centre: the
-  same, two to one.
+- Sharp at once when an animation begins with it. Notification centre: the same, two to one.
 - Round 87 on the phone: the picture was right (0.21 of 255 from CoreAnimation's own copy) and hardly ever used, 5 frames in 10 s at best
   and none after App Library -> home. An encoder keeps its textures from draw to draw, and the draw that puts the colours on the blurred
   copy still had the copy bound, which its shader does not ask for: it was taken for one that samples the copy once more, and the frame left
   as it was. **air68** counts only the textures a shader has (`sharp_reads`). The bench binds them as CoreAnimation does now, and shows the fault
   with the old code (24 cases of 36).
+- Round 89 on the phone: every frame with the smallest blur was right (0.20 of 255), and the grain still came back now and then, with the home
+  screen seen to shift by a pixel when it did not (Luca). **air69**, three things:
+  - The very last frame of an animation has no blur left at all: CoreAnimation leaves pass 3 out, puts the colours on the copy and draws that
+    back. air68 did not know that road. The frame came at the end of 2 animations of 3 and in one stayed on the screen for 250 ms.
+  - The step from the last wider blur (sigma 5 pixels of the screen) to none at all fell on the home screen's last movement: in Luca's video of
+    round 87 the icons still move by 1.7 pixels in the first 80 ms after it. What CoreAnimation asks for there is a blur that goes on
+    narrowing, 3 pixels to less than one. It is now drawn: the copy, stretched by a cubic B-spline, over the sharp picture, thinner in each
+    frame, none after 150 ms.
+  - Where the picture comes back on the screen is read from the vertices of the draw that lays it there, and put right if it is not where it
+    was taken ("air69: ... lays the copy ... back").
 - "air67:" lines in sweetair.log: on or off, each thing it did not know (24 a boot) and the comparison with CoreAnimation's own copy on the
   phone; "air67 10s:" how many frames. Its passes are 760x1680 in sweetdrm-chains.log. air.args `air_grain=0`, token `nograin`: as before.
 - About 1.5 ms of the GPU in those frames.
 - Tried off the phone with HakiOS's software renderer: a made-up CoreAnimation with these passes, both sizes, borders 0-2, colours, overlays,
-  a scissored screen, a screen drawn into in between: at most 1 of 255 from the same scene with a full-size backdrop, everything not known
-  as it was; and 1,900 of the kept picture's random frames again, with this in front.
+  a scissored screen, a screen drawn into in between, no blur pass, a copy laid back up to two pixels aside, the narrowing blur against a
+  B-spline worked out on the processor: at most 1 of 255 from the same scene with a full-size backdrop, everything not known as it was; and 1,900 of the kept picture's random frames again, with this in front.
 - `keep` (air65) now compares what a draw reads of its uniforms by halves of a word: a 16-bit number has the last draw's rest beside it,
   and that rest had ended every comparison at the fourth or fifth draw.
 

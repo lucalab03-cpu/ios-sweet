@@ -279,6 +279,7 @@ static struct {
 
    /* the quad that draws a picture back */
    void *vs, *fs, *blend, *dsa, *rast, *rast_scissor, *velem;
+   void *sampler;                   /* air69: in place of the default, for a stage of sweet_air_sharp.h */
    struct pipe_resource *vbuf;
    bool no_quad;
 
@@ -1055,7 +1056,7 @@ keep_paint(struct rwa_device *device, const struct rwa_draw *first, const struct
    pipe->set_framebuffer_state(pipe, &fb);
 
    const float w = (float)fb.width, h = (float)fb.height;
-   void *sampler = default_sampler(device);
+   void *sampler = keep.sampler != NULL ? keep.sampler : default_sampler(device);
    struct pipe_vertex_buffer vb = { 0 };
 
    pipe->set_viewport_states(pipe, 0, 1, &(struct pipe_viewport_state){
