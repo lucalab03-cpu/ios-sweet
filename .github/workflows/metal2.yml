@@ -133,7 +133,7 @@ jobs:
           $C -O1 -fobjc-arc tools/metal2/mtltest.m -framework Foundation -framework Metal -framework IOSurface -o mtltest
           $C -O1 tools/sweetsvc/sweetsvc.c -framework CoreFoundation -o sweetsvc
           # what a 3D program asks of the apps' driver: small pictures with known results and a scene (round 90)
-          $C -O2 -fobjc-arc tools/metal2/mtltest3d.m -framework Foundation -framework CoreFoundation -framework IOSurface -framework Metal -o mtltest3d
+          $C -O2 -fobjc-arc tools/metal2/mtltest3d.m -framework Foundation -framework CoreFoundation -framework IOSurface -framework CoreGraphics -framework CoreImage -framework Metal -o mtltest3d
           codesign -s - --force mtltest mtltest3d sweetsvc
           xcrun -sdk iphoneos metal -std=ios-metal2.4 -mios-version-min=16.0 -c tools/metal2/mtltest.metal -o mtltest.air
           xcrun -sdk iphoneos metallib mtltest.air -o mtltest.metallib

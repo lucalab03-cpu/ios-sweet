@@ -13,7 +13,9 @@
 #import <objc/runtime.h>
 #include <algorithm>
 #include <atomic>
+#include <functional>
 #include <mutex>
+#include <unordered_set>
 #include <pthread.h>
 #include <string>
 #include <unordered_map>
@@ -166,20 +168,25 @@ static void notePassShape(MTLRenderPassDescriptor *d) {
 @property(atomic,copy) NSString *label;
 @end
 /*
- * metal16 (fetchult65): the Pride wallpapers died 7 times on one selector the bridge lacked (userDictionary), one launch
- * at a time, one selector a boot. In a lenient process (/var/sweet/lenient, one name a line; without the file:
- * PridePosterExtension) a selector no bridge object has is answered 0 / nil instead of raising, and logged once
- * ("MISSING class -selector (answered 0, lenient)"), so one boot shows every selector such a process needs.
- * respondsToSelector: still says NO, so callers that ask first take their own way.
+ * A selector no bridge object has. metal16 (fetchult65) answered it 0 / nil in the processes of /var/sweet/lenient alone, and raised
+ * everywhere else. metal51 (24 December 2026, round 93): Messages died on one, -[NBLibrary externFunctionNames], asked by Core Image; so
+ * it is answered everywhere now, as AdrenoMetal does (MIT), and logged once ("MISSING class -selector
+ * (answered 0)"). The objects declare their Metal protocols, so the signature is the protocol's where there is one: a void method takes no
+ * return value (setting one raises), a structure is answered with zeros of its own size. respondsToSelector: still says NO, so callers that
+ * ask first take their own way. With a file /var/sweet/strict it raises again.
  */
-static bool lenientProcess() {
- static int answer=-1;
- if(answer>=0)return answer;
- const char *me=getprogname();bool yes=false;
- FILE *f=fopen("/var/sweet/lenient","r");
- if(!f)yes=me && !strcmp(me,"PridePosterExtension");
- else{char line[128];while(!yes && fgets(line,sizeof line,f)){line[strcspn(line,"\r\n")]=0;yes=line[0] && me && !strcmp(line,me);}fclose(f);}
- answer=yes;return yes;
+static bool strictProcess() {static const bool strict=!access("/var/sweet/strict",F_OK);return strict;}
+static NSMethodSignature *missingSignature() {return strictProcess()?nil:[NSMethodSignature signatureWithObjCTypes:"@@:"];}
+static void answerMissing(const char *cls,NSInvocation *invocation) {
+ const char *name=sel_getName(invocation.selector);bool first;
+ {static std::mutex lock;static std::unordered_set<std::string> seen;std::lock_guard<std::mutex> hold(lock);first=seen.insert(std::string(cls)+" "+name).second;}
+ if(first) {
+  if(gMissing)gMissing(cls,[[NSString stringWithFormat:@"%s (answered 0)",name] UTF8String]);
+  noteProblem([NSString stringWithFormat:@"missing %s %s (answered 0)",cls,name]);
+ }
+ const NSUInteger length=invocation.methodSignature.methodReturnLength;
+ if(!length)return;
+ NSMutableData *zeros=[NSMutableData dataWithLength:length];[invocation setReturnValue:zeros.mutableBytes];
 }
 /*
  * metal19 (fetchult68, Pride 16 of 16 launches): -[MPSCommandBuffer initWithCommandBuffer:] answered nil and MPSAutoCache
@@ -204,14 +211,10 @@ extern "C" bool nb_legacy_feature_sets(void) {
 - (uint64_t)globalTraceObjectID {return (uint64_t)(uintptr_t)self;}
 - (NSMethodSignature *)methodSignatureForSelector:(SEL)selector {
  NSMethodSignature *signature=[super methodSignatureForSelector:selector];
- if(signature || !lenientProcess())return signature;
- return [NSMethodSignature signatureWithObjCTypes:"@@:"];   // metal16: answered 0 by forwardInvocation:
+ return signature?signature:missingSignature();
 }
 - (void)forwardInvocation:(NSInvocation *)invocation {
- if(!lenientProcess()){[super forwardInvocation:invocation];return;}
- const char *name=sel_getName(invocation.selector);
- if(gMissing)gMissing(class_getName(object_getClass(self)),[[NSString stringWithFormat:@"%s (answered 0, lenient)",name] UTF8String]);
- void *zero=NULL;[invocation setReturnValue:&zero];   // 8 bytes of 0 (nil): no object pointer to cast under ARC
+ if(strictProcess())[super forwardInvocation:invocation];else answerMissing(class_getName(object_getClass(self)),invocation);
 }
 - (void)doesNotRecognizeSelector:(SEL)selector {
  if(gMissing)gMissing(class_getName(object_getClass(self)),sel_getName(selector));
@@ -579,15 +582,22 @@ static NBTexture *textureOnBuffer(NBBuffer *buffer,MTLTextureDescriptor *d,NSUIn
 // ---- libraries, functions, states ----
 @interface NBLibrary : NBObject
 @property(nonatomic) NmbLibrary *handle;
+@property(nonatomic,strong) id storage;   // metal51: what keeps the metallib's bytes, its functions' bitcode, for stitching
+@property(nonatomic) const uint8_t *bytes;
+@property(nonatomic) size_t length;
 @end
 @interface NBFunction : NBObject
 @property(nonatomic) NmbFunction *handle;
 @property(nonatomic,copy) NSString *name;
 @property(nonatomic) MTLFunctionType functionType;
 @property(nonatomic) std::string constantsText;   // name:type:hex of each constant value it was specialized with (the journal's)
+@property(nonatomic,strong) NBLibrary *library;   // metal51: where its bitcode lies
 @end
+// metal51: a Core Image kernel of a kernel library, by name (NativeBridgeMetalMore.inc)
+static NBFunction *ciKernelFunction(NBLibrary *library,NSString *name);
+static void libraryAirBytes(NBLibrary *library,id storage,const void *bytes,size_t length);
 @implementation NBFunction
-- (void)dealloc {nmb_function_release(_handle);}
+- (void)dealloc {if(_handle)nmb_function_release(_handle);}
 - (MTLFunctionOptions)options {return MTLFunctionOptionNone;}
 // metal14: the rest of MTLFunction, now that the class says it conforms (native_bridge_metal_open): Metal logged "vertexFunction is not
 // a MTLFunction." and "fragmentFunction is not a MTLFunction." (NSLog) at every pipeline descriptor (AegirPoster: 618 in 54 launches).
@@ -635,6 +645,7 @@ static std::string quartzCoreCallers();
 @implementation NBLibrary
 - (void)dealloc {nmb_library_release(_handle);}
 - (id<MTLFunction>)newFunctionWithName:(NSString *)name constantValues:(MTLFunctionConstantValues *)values error:(NSError **)error {
+ if(NBFunction *kernel=ciKernelFunction(self,name)){if(error)*error=nil;return (id<MTLFunction>)kernel;}
  if(!name || !values || !methodABI(values,@selector(newIndexedConstantArray),"@16@0:8") || !methodABI(values,@selector(newNamedConstantArray),"@16@0:8")) {
   NBLOG(@"native-metal: %@: unqualified function constant values (%s)",name,values?object_getClassName(values):"nil");
   if(error)*error=nbError(@"unqualified function constant values");return nil;
@@ -674,7 +685,7 @@ static std::string quartzCoreCallers();
   if(error)*error=nbError([NSString stringWithFormat:@"specialized function: %@",lastError()]);return nil;
  }
  NBFunction *function=[NBFunction new];function.handle=handle;function.name=name;function.functionType=(MTLFunctionType)nmb_function_type(handle);
- function.constantsText=text;if(error)*error=nil;return (id<MTLFunction>)function;
+ function.library=self;function.constantsText=text;if(error)*error=nil;return (id<MTLFunction>)function;
 }
 - (void)newFunctionWithName:(NSString *)name constantValues:(MTLFunctionConstantValues *)values completionHandler:(void (^)(id<MTLFunction>,NSError *))handler {
  NSError *error=nil;id<MTLFunction> function=[self newFunctionWithName:name constantValues:values error:&error];
@@ -699,10 +710,11 @@ static std::string quartzCoreCallers();
 }
 - (id<MTLFunction>)newFunctionWithName:(NSString *)name {
  const uint64_t functionBegan=nowUs();
+ if(NBFunction *kernel=ciKernelFunction(self,name))return (id<MTLFunction>)kernel;
  NmbFunction *handle=name?nmb_function_new(_handle,name.UTF8String):nullptr;gTimeFunction.add(functionBegan);
  if(!handle)return nil;
  NBFunction *function=[NBFunction new];function.handle=handle;function.name=name;function.functionType=(MTLFunctionType)nmb_function_type(handle);
- return (id<MTLFunction>)function;
+ function.library=self;return (id<MTLFunction>)function;
 }
 @end
 @interface NBComputePipeline : NBObject
@@ -1704,6 +1716,9 @@ static bool renderDescriptor(MTLRenderPipelineDescriptor *d,NmbRenderPipelineDes
  if(![(id)d.vertexFunction isKindOfClass:[NBFunction class]] || (d.fragmentFunction && ![(id)d.fragmentFunction isKindOfClass:[NBFunction class]])) {
   if(error)*error=nbError(@"foreign function");return false;
  }
+ if(![(NBFunction *)d.vertexFunction handle] || (d.fragmentFunction && ![(NBFunction *)d.fragmentFunction handle])) {
+  if(error)*error=nbError(@"a Core Image kernel function is only stitched");return false;
+ }
  p->vertex=[(NBFunction *)d.vertexFunction handle];p->fragment=d.fragmentFunction?[(NBFunction *)d.fragmentFunction handle]:nullptr;
  for(unsigned i=0;i<8;i++) {
   MTLRenderPipelineColorAttachmentDescriptor *a=d.colorAttachments[i];
@@ -1782,7 +1797,7 @@ static bool renderDescriptor(MTLRenderPipelineDescriptor *d,NmbRenderPipelineDes
 
 // Creation and archive population must use the same complete supported descriptor.
 static bool computeDescriptor(MTLComputePipelineDescriptor *d,NmbComputePipelineDescriptor *p,NSError **error) {
- if(!d || ![(id)d.computeFunction isKindOfClass:[NBFunction class]]){if(error)*error=nbError(@"foreign compute function");return false;}
+ if(!d || ![(id)d.computeFunction isKindOfClass:[NBFunction class]] || ![(NBFunction *)d.computeFunction handle]){if(error)*error=nbError(@"foreign compute function");return false;}
  // Metal may materialize empty stage/linked descriptors on access. Preserve the
  // default meaning while refusing state this frontend cannot yet represent.
  MTLStageInputOutputDescriptor *stage=d.stageInputDescriptor;
@@ -1956,6 +1971,13 @@ static char sweetMemoryOwnerKey;
  uint64_t s[3]={};if(!nmb_device_max_threads_per_threadgroup(gDevice,s))NBLOG(@"native-metal: maxThreadsPerThreadgroup: %@",lastError());
  return MTLSizeMake(s[0],s[1],s[2]);
 }
+- (NSMethodSignature *)methodSignatureForSelector:(SEL)selector {
+ NSMethodSignature *signature=[super methodSignatureForSelector:selector];
+ return signature?signature:missingSignature();
+}
+- (void)forwardInvocation:(NSInvocation *)invocation {
+ if(strictProcess())[super forwardInvocation:invocation];else answerMissing("NativeBridgeMetalDevice",invocation);
+}
 - (void)doesNotRecognizeSelector:(SEL)selector {
  if(gMissing)gMissing("NativeBridgeMetalDevice",sel_getName(selector));
  noteProblem([NSString stringWithFormat:@"missing device %s",sel_getName(selector)]);
@@ -2091,16 +2113,16 @@ static char sweetMemoryOwnerKey;
 - (id<MTLLibrary>)newLibraryWithData:(dispatch_data_t)data error:(NSError **)error {
  const void *bytes=nullptr;size_t size=0;dispatch_data_t mapped=dispatch_data_create_map(data,&bytes,&size);
  const uint64_t libraryBegan=nowUs();
- NmbLibrary *handle=nmb_library_new(gDevice,bytes,size,false);(void)mapped;gTimeLibrary.add(libraryBegan);
+ NmbLibrary *handle=nmb_library_new(gDevice,bytes,size,false);gTimeLibrary.add(libraryBegan);
  if(!handle)return failWith<id<MTLLibrary>>(error,@"library",nil);
- NBLibrary *library=[NBLibrary new];library.handle=handle;if(error)*error=nil;return (id<MTLLibrary>)library;
+ NBLibrary *library=[NBLibrary new];library.handle=handle;libraryAirBytes(library,(id)mapped,bytes,size);if(error)*error=nil;return (id<MTLLibrary>)library;
 }
 - (id<MTLLibrary>)newLibraryWithFile:(NSString *)path error:(NSError **)error {
  NSData *bytes=path?[NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:error]:nil;if(!bytes)return nil;
  const uint64_t libraryBegan=nowUs();
  NmbLibrary *handle=nmb_library_new(gDevice,bytes.bytes,bytes.length,false);gTimeLibrary.add(libraryBegan);
  if(!handle)return failWith<id<MTLLibrary>>(error,@"library",nil);
- NBLibrary *library=[NBLibrary new];library.handle=handle;if(error)*error=nil;return (id<MTLLibrary>)library;
+ NBLibrary *library=[NBLibrary new];library.handle=handle;libraryAirBytes(library,bytes,bytes.bytes,bytes.length);if(error)*error=nil;return (id<MTLLibrary>)library;
 }
 - (id<MTLLibrary>)newLibraryWithURL:(NSURL *)url error:(NSError **)error {
  if(!url.isFileURL){if(error)*error=nbError(@"a file URL is required");return nil;}
@@ -2118,7 +2140,7 @@ static char sweetMemoryOwnerKey;
 - (id<MTLComputePipelineState>)newComputePipelineStateWithFunction:(id<MTLFunction>)function options:(MTLPipelineOption)options
                                                          reflection:(MTLAutoreleasedComputePipelineReflection *)reflection error:(NSError **)error {
  if(reflection)*reflection=nil;
- if(![(id)function isKindOfClass:[NBFunction class]]){if(error)*error=nbError(@"foreign function");return nil;}
+ if(![(id)function isKindOfClass:[NBFunction class]] || ![(NBFunction *)function handle]){if(error)*error=nbError(@"foreign function");return nil;}
  const NmbPipelineOptions creation={(uint64_t)options,nullptr,0};
  const uint64_t pipelineBegan=nowUs();
  NmbComputePipeline *handle=nmb_compute_pipeline_new_with_options(gDevice,[(NBFunction *)function handle],&creation);gTimePipeline.add(pipelineBegan);

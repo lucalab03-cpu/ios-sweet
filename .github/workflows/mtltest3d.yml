@@ -34,7 +34,7 @@ jobs:
           D=out/usr/local
           mkdir -p "$D/bin" "$D/share/sweet"
           xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0 -O2 -Wall -fobjc-arc tools/metal2/mtltest3d.m \
-            -framework Foundation -framework CoreFoundation -framework IOSurface -framework Metal -o "$D/bin/mtltest3d"
+            -framework Foundation -framework CoreFoundation -framework IOSurface -framework CoreGraphics -framework CoreImage -framework Metal -o "$D/bin/mtltest3d"
           codesign -s - --force "$D/bin/mtltest3d"
           xcrun -sdk iphoneos metal -std=ios-metal2.4 -mios-version-min=16.0 -c tools/metal2/mtltest3d.metal -o mtltest3d.air
           xcrun -sdk iphoneos metallib mtltest3d.air -o "$D/share/sweet/mtltest3d.metallib"

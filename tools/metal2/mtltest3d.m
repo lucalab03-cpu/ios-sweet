@@ -14,6 +14,8 @@
  */
 #import <Foundation/Foundation.h>
 #import <IOSurface/IOSurfaceRef.h>
+#import <CoreGraphics/CoreGraphics.h>
+#import <CoreImage/CoreImage.h>
 #import <Metal/Metal.h>
 #import <objc/runtime.h>
 #include <fcntl.h>
@@ -752,7 +754,7 @@ static void test_app_screen(void)
 			   rows, each * 1000]);
 }
 
-/* in a process of its own (child_with_source) */
+/* in a process of its own (child_with) */
 static void test_source(void)
 {
 	g_step = "a shader from its source";
@@ -785,6 +787,35 @@ static void test_source(void)
 	[e endEncoding];
 	if (done(cb))
 		compare(t, 1, ^uint32_t(int x, int y) { return x < 16 ? 0xffff8000 : 0xff0000ff; });
+}
+
+/* Core Image, in a process of its own too: a colour through two filters into a texture, as an app's photo edit or Messages' icons. Its
+ * kernels are stitched of its own libraries' functions by the system's compiler (round 93: Messages ended at the first step) */
+static void test_core_image(void)
+{
+	g_step = "Core Image";
+	const double t0 = now();
+	CIContext *context = [CIContext contextWithMTLDevice:dev];
+	if (!context)
+		return verdict(NO, @"no context");
+	const CGRect all = CGRectMake(0, 0, SIZE, SIZE);
+	CIImage *image = [[CIImage imageWithColor:[CIColor colorWithRed:0.8 green:0.2 blue:0.1]] imageByCroppingToRect:all];
+	image = [image imageByApplyingFilter:@"CIColorControls" withInputParameters:@{ kCIInputSaturationKey: @1.2 }];
+	image = [[[image imageByClampingToExtent] imageByApplyingFilter:@"CIGaussianBlur" withInputParameters:@{ kCIInputRadiusKey: @2 }]
+		 imageByCroppingToRect:all];
+	MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:SIZE height:SIZE mipmapped:NO];
+	d.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+	id<MTLTexture> t = [dev newTextureWithDescriptor:d];
+	id<MTLCommandBuffer> cb = [queue commandBuffer];
+	CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+	[context render:image toMTLTexture:t commandBuffer:cb bounds:all colorSpace:space];
+	CGColorSpaceRelease(space);
+	if (!done(cb))
+		return;
+	uint8_t px[4] = { 0 };
+	[t getBytes:px bytesPerRow:SIZE * 4 fromRegion:MTLRegionMake2D(SIZE / 2, SIZE / 2, 1, 1) mipmapLevel:0];
+	verdict(px[2] > 150 && px[1] < 120 && px[0] < 120, [NSString stringWithFormat:@"red %d green %d blue %d alpha %d after %.0f ms", px[2], px[1],
+							     px[0], px[3], (now() - t0) * 1000]);
 }
 
 /* ---- the scene ---- */
@@ -1043,8 +1074,8 @@ static BOOL running(const char *name)
 	return found;
 }
 
-/* the test of a shader from its source: a crash there is not this process's, and it is waited for */
-static void child_with_source(void)
+/* a test in a process of its own ("1": a shader from its source, "2": Core Image): a crash there is not this process's, and it is waited for */
+static void child_with(const char *number, const char *name)
 {
 	char path[1024];
 	uint32_t size = sizeof(path);
@@ -1053,13 +1084,13 @@ static void child_with_source(void)
 	int status = 0;
 	if (_NSGetExecutablePath(path, &size) != 0)
 		return;
-	setenv("SWEET_MTL3D_SOURCE", "1", 1);
+	setenv("SWEET_MTL3D_SOURCE", number, 1);
 	if (posix_spawn(&child, path, NULL, NULL, args, environ) != 0)
-		return say(@"a shader from its source: no process for it");
+		return say(@"%s: no process for it", name);
 	alarm(90);
 	waitpid(child, &status, 0);
 	if (WIFSIGNALED(status))
-		say(@"a shader from its source: that process ended by signal %d", WTERMSIG(status));
+		say(@"%s: that process ended by signal %d", name, WTERMSIG(status));
 }
 
 int main(int argc, char **argv)
@@ -1089,7 +1120,9 @@ int main(int argc, char **argv)
 		posix_spawn_file_actions_adddup2(&files, 1, 2);
 		return posix_spawn(&child, path, &files, NULL, argv, environ) != 0;
 	}
-	const BOOL only_source = getenv("SWEET_MTL3D_SOURCE") != NULL;
+	const char *alone = getenv("SWEET_MTL3D_SOURCE");
+	const size_t only = alone ? strtoul(alone, NULL, 10) : 0;             /* one of the last two tests, by its number from 1 */
+	const BOOL only_source = only == 1 || only == 2;
 	signal(SIGPIPE, SIG_IGN);
 	for (int i = 0; i < 120 && !running("SpringBoard"); i++)
 		sleep(1);
@@ -1122,18 +1155,21 @@ int main(int argc, char **argv)
 		void (^const tests[])(void) = { ^{ test_depth(); }, ^{ test_culling(); }, ^{ test_fetch(); }, ^{ test_mipmaps(); }, ^{ test_shapes(); },
 						^{ test_shadow_and_stencil(); }, ^{ test_multisampling(); }, ^{ test_many(); }, ^{ test_blending(); },
 						^{ test_counting(); }, ^{ test_arguments(); }, ^{ test_indexed_indirect(); }, ^{ test_parts(); },
-						^{ test_swapped(); }, ^{ test_app_screen(); }, ^{ scene(); }, ^{ test_source(); } };
+						^{ test_swapped(); }, ^{ test_app_screen(); }, ^{ scene(); }, ^{ test_source(); },
+						^{ test_core_image(); } };
 		const size_t all = sizeof(tests) / sizeof(tests[0]);
-		for (size_t i = only_source ? all - 1 : 0; i < (only_source ? all : all - 1); i++) @autoreleasepool {
+		for (size_t i = only_source ? all - 3 + only : 0; i < (only_source ? all - 2 + only : all - 2); i++) @autoreleasepool {
 			@try {
 				tests[i]();
 			} @catch (NSException *x) {
 				verdict(NO, [NSString stringWithFormat:@"%@: %@", x.name, x.reason]);
 			}
 		}
-		say(@"end%s: %d ok, %d WRONG", only_source ? " of the source's process" : "", g_ok, g_wrong);
-		if (!only_source)
-			child_with_source();
+		say(@"end%s: %d ok, %d WRONG", only == 1 ? " of the source's process" : only == 2 ? " of Core Image's process" : "", g_ok, g_wrong);
+		if (!only_source) {
+			child_with("1", "a shader from its source");
+			child_with("2", "Core Image");
+		}
 	}
 	return 0;
 }

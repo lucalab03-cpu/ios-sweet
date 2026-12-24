@@ -765,17 +765,18 @@ static void onLargeStack(void (^body)(void)) {
  pthread_attr_destroy(&attr);
  if(made)pthread_join(thread,nullptr);else body();
 }
-static std::string compiledSourcePath(const unsigned char uuid[16],const std::vector<uint8_t> &request) {
+static std::string compiledSourcePath(const unsigned char uuid[16],uint32_t type,const std::vector<uint8_t> &request) {
  if(gJournalPath.empty())return {};
  std::string directory=gJournalPath.substr(0,gJournalPath.rfind('/'))+"/source";
  if(mkdir(directory.c_str(),0755) && errno!=EEXIST)return {};
  CC_SHA256_CTX context;unsigned char key[CC_SHA256_DIGEST_LENGTH];
- CC_SHA256_Init(&context);CC_SHA256_Update(&context,uuid,16);CC_SHA256_Update(&context,request.data(),(CC_LONG)request.size());CC_SHA256_Final(key,&context);
+ CC_SHA256_Init(&context);CC_SHA256_Update(&context,uuid,16);if(type!=13)CC_SHA256_Update(&context,&type,sizeof type);CC_SHA256_Update(&context,request.data(),(CC_LONG)request.size());CC_SHA256_Final(key,&context);
  char name[2*CC_SHA256_DIGEST_LENGTH+1];
  for(int i=0;i<CC_SHA256_DIGEST_LENGTH;i++)snprintf(name+2*i,3,"%02x",key[i]);
  return directory+"/"+name;
 }
-static NSData *compileMetalSource(NSString *source,NSString *arguments,NSString **warnings,NSString **failure) {
+// A request to the system's compiler: type 13 is a source, 14 a library stitched of functions. What it answered is kept (compiledSourcePath).
+static NSData *codeGenRequest(uint32_t type,const std::vector<uint8_t> &request,const char *what,NSString **warnings,NSString **failure) {
  static void *service;
  static void (*build)(void *,void *,uint32_t,const void *,size_t,NBCodeGenReply);
  static unsigned char uuid[16];
@@ -794,13 +795,7 @@ static NSData *compileMetalSource(NSString *source,NSString *arguments,NSString 
   }
  });
  if(!service){*failure=@"the system's Metal compiler is not available";return nil;}
- NSData *text=[source dataUsingEncoding:NSUTF8StringEncoding];
- const char *options=arguments.UTF8String;
- const uint64_t sourceBytes=(text.length+1+3)&~uint64_t(3),optionBytes=strlen(options)+1;
- std::vector<uint8_t> request(16+sourceBytes+optionBytes,0);
- memcpy(request.data(),&sourceBytes,8);memcpy(request.data()+8,&optionBytes,8);
- memcpy(request.data()+16,text.bytes,text.length);memcpy(request.data()+16+sourceBytes,options,optionBytes);
- const std::string path=compiledSourcePath(uuid,request);
+ const std::string path=compiledSourcePath(uuid,type,request);
  if(!path.empty()) {
   NSData *kept=[NSData dataWithContentsOfFile:@(path.c_str())];
   if(kept.length>4 && !memcmp(kept.bytes,"MTLB",4)){*warnings=nil;*failure=nil;return kept;}
@@ -810,7 +805,7 @@ static NSData *compileMetalSource(NSString *source,NSString *arguments,NSString 
  const uint64_t began=nowUs();
  {
   std::lock_guard<std::mutex> guard(lock);
-  onLargeStack(^{build(service,nullptr,13,requestBytes,requestLength,^(int32_t status,const void *reply,size_t length,const char *why) {
+  onLargeStack(^{build(service,nullptr,type,requestBytes,requestLength,^(int32_t status,const void *reply,size_t length,const char *why) {
    called=true;
    uint32_t header=0,warning=0;
    if(reply && length>=16){memcpy(&header,(const uint8_t *)reply+8,4);memcpy(&warning,(const uint8_t *)reply+12,4);}
@@ -828,7 +823,7 @@ static NSData *compileMetalSource(NSString *source,NSString *arguments,NSString 
  }
  if(!called)message=@"the Metal compiler did not answer";
  static std::atomic<int> told{0};
- if(told++<16)NBLOG(@"native-metal: Metal source of %zu bytes: %s after %llu us",(size_t)text.length,message?"refused":"compiled",(unsigned long long)(nowUs()-began));
+ if(told++<16)NBLOG(@"native-metal: %s, a request of %zu bytes: %s after %llu us",what,requestLength,message?"refused":"compiled",(unsigned long long)(nowUs()-began));
  *warnings=warned.length?warned:nil;*failure=message;
  if(message)return nil;
  if(!path.empty()) {
@@ -836,6 +831,15 @@ static NSData *compileMetalSource(NSString *source,NSString *arguments,NSString 
   if(![metallib writeToFile:@(temporary.c_str()) atomically:NO] || rename(temporary.c_str(),path.c_str()))unlink(temporary.c_str());
  }
  return metallib;
+}
+static NSData *compileMetalSource(NSString *source,NSString *arguments,NSString **warnings,NSString **failure) {
+ NSData *text=[source dataUsingEncoding:NSUTF8StringEncoding];
+ const char *options=arguments.UTF8String;
+ const uint64_t sourceBytes=(text.length+1+3)&~uint64_t(3),optionBytes=strlen(options)+1;
+ std::vector<uint8_t> request(16+sourceBytes+optionBytes,0);
+ memcpy(request.data(),&sourceBytes,8);memcpy(request.data()+8,&optionBytes,8);
+ memcpy(request.data()+16,text.bytes,text.length);memcpy(request.data()+16+sourceBytes,options,optionBytes);
+ return codeGenRequest(13,request,"Metal source",warnings,failure);
 }
 static NSString *compileArgument(NSString *text) {
  if([text rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@" \t\"\\'"]].location==NSNotFound)return text;
@@ -860,6 +864,117 @@ static NSString *compileArguments(MTLCompileOptions *options) {
  [arguments addObject:compileArgument([@"-fmodules-cache-path=" stringByAppendingString:[NSTemporaryDirectory() stringByAppendingPathComponent:@"sweet-msl"]])];
  return [arguments componentsJoinedByString:@" "];
 }
+
+// ---- stitched libraries (metal51) ----
+/*
+ * Core Image makes its kernels by stitching: it takes the functions of its kernel libraries (ci_stdlib, ci_filters) by name, writes a graph
+ * of them and asks for a library of it. Messages does so for its icons, Photos for every edit. The metallib's lists and the compiler's
+ * request are AdrenoMetal's (NativeBridgeMetalFrontend.mm, MIT). A metallib: its function list at the u64 at 24, its bitcode section
+ * at the u64s at 72 (offset) and 80 (size); the list a u32 count, then for each entry its u32 size and tags (a fourcc, a u16 length, the
+ * bytes) up to ENDT.
+ */
+struct NBLibraryEntry {std::string name;int type=-1;uint64_t bytes=0,offset=0;bool sized=false,placed=false;};
+static bool forEachLibraryEntry(NBLibrary *library,const std::function<bool(const NBLibraryEntry &)> &visit) {
+ const uint8_t *file=library.bytes;const size_t length=library.length;
+ if(!file || length<88 || memcmp(file,"MTLB",4))return false;
+ uint64_t listAt;memcpy(&listAt,file+24,8);
+ if(listAt>length-4)return false;
+ uint32_t count;memcpy(&count,file+listAt,4);
+ size_t at=listAt+4;
+ for(uint32_t i=0;i<count;i++) {
+  uint32_t size;if(at>length-4)return false;memcpy(&size,file+at,4);
+  if(size<8 || size>length-at)return false;
+  const size_t end=at+size;NBLibraryEntry entry;
+  for(size_t t=at+4;t+4<=end && memcmp(file+t,"ENDT",4);) {
+   if(t+6>end)return false;
+   uint16_t n;memcpy(&n,file+t+4,2);const uint8_t *v=file+t+6;
+   if(n>end-(t+6))return false;
+   if(!memcmp(file+t,"NAME",4))entry.name.assign((const char *)v,strnlen((const char *)v,n));
+   else if(!memcmp(file+t,"TYPE",4) && n>=1)entry.type=v[0];
+   else if(!memcmp(file+t,"MDSZ",4) && n>=8){memcpy(&entry.bytes,v,8);entry.sized=true;}
+   else if(!memcmp(file+t,"OFFT",4) && n>=24){memcpy(&entry.offset,v+16,8);entry.placed=true;}
+   t+=6+n;
+  }
+  if(!visit(entry))return true;
+  at=end;
+ }
+ return true;
+}
+// The metallib's own bytes: of a universal file, its AIR part.
+static void libraryAirBytes(NBLibrary *library,id storage,const void *bytes,size_t length) {
+ const uint8_t *file=(const uint8_t *)bytes;
+ library.storage=storage;library.bytes=file;library.length=length;
+ if(length<8 || memcmp(file,"\xca\xfe\xba\xbe",4))return;
+ auto word=[&](size_t at) {return ((uint32_t)file[at]<<24)|((uint32_t)file[at+1]<<16)|((uint32_t)file[at+2]<<8)|file[at+3];};
+ const uint32_t count=word(4);
+ if(count>(length-8)/20)return;
+ for(uint32_t i=0;i<count;i++) {
+  const size_t at=8+20*(size_t)i;
+  if(word(at)!=0x01000017)continue;
+  const size_t offset=word(at+8),size=word(at+12);
+  if(offset>length || size>length-offset)return;
+  library.bytes=file+offset;library.length=size;return;
+ }
+}
+// A function's wrapped bitcode.
+static NSData *functionBitcode(NBFunction *function) {
+ NBLibrary *library=function.library;const char *wanted=function.name.UTF8String;
+ if(!library.bytes || !wanted || library.length<88)return nil;
+ uint64_t section,sectionSize;memcpy(&section,library.bytes+72,8);memcpy(&sectionSize,library.bytes+80,8);
+ if(section>library.length || sectionSize>library.length-section)return nil;
+ NSData *found=nil;
+ forEachLibraryEntry(library,[&](const NBLibraryEntry &e) {
+  if(e.name!=wanted)return true;
+  if(e.sized && e.placed && e.offset<=sectionSize && e.bytes<=sectionSize-e.offset)
+   found=[NSData dataWithBytes:library.bytes+section+e.offset length:(NSUInteger)e.bytes];
+  return false;
+ });
+ return found;
+}
+// A kernel library (byte 10 of the metallib, its kind, is 1) names no function to Metal, but answers one by name, of function type 4: its
+// entries of TYPE 5. Such a function has no object in the runtime: it is only stitched.
+static NBFunction *ciKernelFunction(NBLibrary *library,NSString *name) {
+ const char *wanted=name.UTF8String;
+ if(!library.bytes || !wanted || library.length<88 || library.bytes[10]!=1)return nil;
+ NBFunction *found=nil;
+ forEachLibraryEntry(library,[&](const NBLibraryEntry &e) {
+  if(e.name!=wanted)return true;
+  if(e.type==5){found=[NBFunction new];found.name=name;found.functionType=(MTLFunctionType)4;found.library=library;}
+  return false;
+ });
+ return found;
+}
+@implementation NBLibrary (Stitching)
+- (NSArray<NSString *> *)externFunctionNames {
+ NSMutableArray<NSString *> *names=[NSMutableArray array];
+ forEachLibraryEntry(self,[&](const NBLibraryEntry &e) {
+  NSString *name=e.type==5 && !e.name.empty()?@(e.name.c_str()):nil;if(name)[names addObject:name];
+  return true;
+ });
+ static std::atomic<int> told{0};
+ if(told++<8)NBLOG(@"native-metal: a library of %zu bytes, kind %d, names %lu functions for stitching",self.length,self.bytes && self.length>10?self.bytes[10]:-1,(unsigned long)names.count);
+ return names;
+}
+@end
+@implementation NBFunction (Stitching)
+// SPI of the stitching path: 32 bytes that tell this function from the process's others.
+- (const void *)bitCodeHash {
+ @synchronized(self) {
+  NSData *kept=objc_getAssociatedObject(self,@selector(bitCodeHash));
+  if(!kept) {
+   NSData *text=[[NSString stringWithFormat:@"%@#%p",self.name,(void *)self.library.bytes] dataUsingEncoding:NSUTF8StringEncoding];
+   NSMutableData *digest=[NSMutableData dataWithLength:CC_SHA256_DIGEST_LENGTH];
+   CC_SHA256(text.bytes,(CC_LONG)text.length,(unsigned char *)digest.mutableBytes);
+   kept=digest;objc_setAssociatedObject(self,@selector(bitCodeHash),kept,OBJC_ASSOCIATION_RETAIN);
+  }
+  return kept.bytes;
+ }
+}
+@end
+// The target's own _MTLDevice method that writes stitching graphs as the text its compiler reads.
+@protocol NBOriginalStitching
+- (NSString *)newDagStringWithGraphs:(NSArray *)graphs;
+@end
 
 // ---- the device ----
 // Categories' methods are in the class's method list, which native_bridge_metal_open copies into the device's class.
@@ -891,6 +1006,56 @@ static NSString *compileArguments(MTLCompileOptions *options) {
  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
   NSError *error=nil;id<MTLLibrary> library=[(id<MTLDevice>)device newLibraryWithSource:text options:copy error:&error];
   if(handler)handler(library,error);
+ });
+}
+// The request, as Metal's own MTLLibraryBuilder writes it: u32 tags, 'dag ' and the graphs' text ended by a NUL, 'numf' and how many
+// functions, then for each 'bitc', the u32 size and its wrapped bitcode. (Later compilers read three more tags after them; an older one is
+// not disturbed by them.)
+- (id<MTLLibrary>)newLibraryWithDAG:(NSString *)dag functions:(NSArray *)functions error:(NSError **)error {
+ if(error)*error=nil;
+ if(!dag.length || !functions.count){if(error)*error=nbError(@"a stitched library needs graphs and functions");return nil;}
+ std::vector<uint8_t> request;
+ auto word=[&](uint32_t v){const uint8_t *b=(const uint8_t *)&v;request.insert(request.end(),b,b+4);};
+ const char *text=dag.UTF8String;
+ word(0x64616720 /* 'dag ' */);request.insert(request.end(),text,text+strlen(text)+1);
+ word(0x6e756d66 /* 'numf' */);word((uint32_t)functions.count);
+ for(id function in functions) {
+  NSData *bitcode=[function isKindOfClass:[NBFunction class]]?functionBitcode((NBFunction *)function):nil;
+  if(!bitcode) {
+   NBLOG(@"native-metal: stitched library: function %@ has no bitcode here",[(id<MTLFunction>)function name]);
+   if(error)*error=nbError([NSString stringWithFormat:@"stitched function %@ has no bitcode here",[(id<MTLFunction>)function name]]);return nil;
+  }
+  word(0x62697463 /* 'bitc' */);word((uint32_t)bitcode.length);
+  const uint8_t *b=(const uint8_t *)bitcode.bytes;request.insert(request.end(),b,b+bitcode.length);
+ }
+ word(0x6e756d73 /* 'nums' */);word(0);word(0x7074666d /* 'ptfm' */);word(0);word(0x61726964 /* 'arid' */);word(0);
+ NSString *warnings=nil,*failure=nil;
+ NSData *metallib=codeGenRequest(14,request,"stitched library",&warnings,&failure);
+ if(!metallib) {
+  NBLOG(@"native-metal: stitched library: %@",[failure substringToIndex:MIN(failure.length,(NSUInteger)300)]);
+  if(error)*error=[NSError errorWithDomain:MTLLibraryErrorDomain code:MTLLibraryErrorCompileFailure userInfo:@{NSLocalizedDescriptionKey:failure?:@"refused"}];
+  return nil;
+ }
+ dispatch_data_t data=dispatch_data_create(metallib.bytes,metallib.length,nullptr,DISPATCH_DATA_DESTRUCTOR_DEFAULT);
+ return [(id<MTLDevice>)self newLibraryWithData:data error:error];
+}
+- (void)newLibraryWithDAG:(NSString *)dag functions:(NSArray *)functions completionHandler:(MTLNewLibraryCompletionHandler)handler {
+ NSString *text=[dag copy];NSArray *list=[functions copy];NBDeviceMethods *device=(NBDeviceMethods *)self;
+ dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+  NSError *error=nil;id<MTLLibrary> library=[device newLibraryWithDAG:text functions:list error:&error];if(handler)handler(library,error);
+ });
+}
+- (id<MTLLibrary>)newLibraryWithStitchedDescriptor:(MTLStitchedLibraryDescriptor *)d error:(NSError **)error {
+ if(![self respondsToSelector:@selector(newDagStringWithGraphs:)]) {
+  unanswered("newLibraryWithStitchedDescriptor: without the system's newDagStringWithGraphs:");
+  if(error)*error=nbError(@"no text for the stitching graphs");return nil;
+ }
+ return [self newLibraryWithDAG:d.functionGraphs.count?[(id<NBOriginalStitching>)(id)self newDagStringWithGraphs:d.functionGraphs]:nil functions:d.functions error:error];
+}
+- (void)newLibraryWithStitchedDescriptor:(MTLStitchedLibraryDescriptor *)d completionHandler:(MTLNewLibraryCompletionHandler)handler {
+ MTLStitchedLibraryDescriptor *copy=[d copy];id device=self;
+ dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+  NSError *error=nil;id<MTLLibrary> library=[(id<MTLDevice>)device newLibraryWithStitchedDescriptor:copy error:&error];if(handler)handler(library,error);
  });
 }
 - (id<MTLSharedEvent>)newSharedEventWithOptions:(NSUInteger)options {(void)options;return [(id<MTLDevice>)self newSharedEvent];}
