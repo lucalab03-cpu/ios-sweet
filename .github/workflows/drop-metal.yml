@@ -141,6 +141,25 @@ jobs:
             done
           }
           check "$D/$B/SweetMTLDriver" "$CHECKS"
+          # the shader every picture passes through on its way to the panel (tools/metal2/shadow.metal, ours), as text: a metal2 build by
+          # another Xcode is put through the air translator on a computer before the phone gets it (2026-12-24, the first one by Xcode 26)
+          python3 - "$D/$B/SweetMTLDriver" <<'EOF'
+          import base64, hashlib, struct, sys
+          data = open(sys.argv[1], 'rb').read()
+          at = data.find(b'MTLB')
+          while at >= 0:
+              size = struct.unpack_from('<Q', data, at + 16)[0]
+              if 1000 < size < 100000 and b'sweet_shadow_vertex' in data[at:at + size]:
+                  lib = data[at:at + size]
+                  print('shadow.metallib', size, hashlib.sha256(lib).hexdigest())
+                  text = base64.b64encode(lib).decode()
+                  for i in range(0, len(text), 1000):
+                      print('shadow64', text[i:i + 1000])
+                  break
+              at = data.find(b'MTLB', at + 4)
+          else:
+              sys.exit('::error::no shadow shader in SweetMTLDriver')
+          EOF
           # metal15: a whole metal.allow when asked (the apps list plus e.g. AegirPoster, PridePosterExtension)
           if [ -n "$ALLOW" ]; then
             cp src/tools/metal-allow/apps/var/sweet/metal.allow "$D/var/sweet/metal.allow"
