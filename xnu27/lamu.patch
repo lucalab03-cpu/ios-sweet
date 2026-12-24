@@ -31,10 +31,10 @@ index c875da2..83f5ac5 100644
  bsd/dev/unix_startup.c			standard
 diff --git a/bsd/dev/lamu_stubs.c b/bsd/dev/lamu_stubs.c
 new file mode 100644
-index 0000000..80a34b6
+index 0000000..2c9f162
 --- /dev/null
 +++ b/bsd/dev/lamu_stubs.c
-@@ -0,0 +1,141 @@
+@@ -0,0 +1,155 @@
 +/*
 + * Copyright (c) 2026 Scion Project. All rights reserved.
 + *
@@ -165,6 +165,20 @@ index 0000000..80a34b6
 +int hakios_acpm_dvfs_set(uint32_t index, uint32_t khz) { (void)index; (void)khz; return ENODEV; }
 +vm_offset_t hakios_dma32_alloc(vm_size_t size, uint64_t *pa);
 +vm_offset_t hakios_dma32_alloc(vm_size_t size, uint64_t *pa) { (void)size; (void)pa; return 0; }
++
++/*
++ * A partition read by its name, for the S9's Bluetooth and modem (hakios.bcm4361_bt.c, hakios.shannon_load.c, compiled for every
++ * generic board): its reader is the S9's UFS driver. Not found here: those partitions are the S9's own.
++ */
++int
++hakios_ufs_read_partition(const char *name, uint64_t offset, uint8_t *dst, uint64_t len, uint64_t *bytes)
++{
++	(void)name; (void)offset; (void)dst; (void)len;
++	if (bytes) {
++		*bytes = 0;
++	}
++	return ENOENT;
++}
 +
 +/*
 + * What this board's drivers of the iOS 16 kernel (xnu-8796) ask of the scheduler and of the framebuffer there, which this tree's
