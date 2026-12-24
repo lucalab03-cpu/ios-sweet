@@ -5887,6 +5887,22 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
     driver is tried by a program of ours: 18 small pictures with known results (depth, shadows, stencil, mipmaps, ASTC, multisampling, instances,
     indirect draws, argument buffers, ...) and a scene at the screen's size, 1,203 draws a frame. Once for each build, a minute after Metal is up;
     /var/tmp/sweetmtl3d.log and .ppm. Known before it runs: metal2 has no argument encoder.
+- 24/12 11:35: **Round 90's result** (metal47 + drop-air71, second boot, fetch93-2). Luca: "l'ho usato un po', alcune volte vedo lagghini per il
+  resto ok, lo vedo ancora spostarsi ma niente sfumatura/sgratinato"; Photos opens (screenshots with it), and ended once as it was opened again.
+  - **The home screen's shift was ours** (air69). QuartzCore's vertex stages compute `texcoord = vertex.texcoord * texmat.xy + texmat.zw`
+    (HakiOS tools/metal/metal_drv_test.m names buffer 3 "texmat"; the same line is in QuartzCore's own GL shader text); air69 read the vertices
+    alone and laid the backdrop 4 pixels aside until it went. **air70** (tools/air/README.md): a texture matrix of ours, pixel for pixel, and
+    what CoreAnimation shrinks the backdrop by (0.39 % in the first frame of the smallest blur) goes to nothing in some four frames. The bench had
+    air69's mistake in it too; it now makes vertices and matrix as they are on the phone, and shows air69's 4 pixels.
+  - **assetsd ended once at boot by our own sweetexc**: its thread that read the signature's permissions raced the program's start
+    (SecTaskCopyValueForEntitlement). **v6** asks nothing any more.
+  - Photos: three times it was closed by hand (its card swiped up); a fourth one had opened, was left for the home screen after 1-2 s and was
+    gone soon after, with no crash in any log. Kernel 0224 will say who ends a program, and how.
+  - Lag by hand: 762 of 21,900 refreshes missed: GPU late 457, swap late 305. In those seconds the GPU works 850-995 ms of 1000, 5-7 passes of the
+    whole screen a frame, some of 8-13 ms. **air71** writes down what is drawn in such a frame. And 950 MHz by the halved divider (0201, asked
+    for by Luca) has been switched off since round 60 (`sweetgpupd2=0`) and never tried: next payload.
+  - mtltest3d waited for sweetaccel-d, which the phone does not start any more: it waits for SpringBoard now (drop-air72, drop-metal 51562297158,
+    26 files; 26 is the new measure of a whole drop).
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
 - 11:15: **CPU time of a frame** (round 80, 1980 samples of the two threads that make it): QuartzCore half; ours 44 %, of which

@@ -33,8 +33,11 @@
  * How it stays right.
  *  - Where the copy's pixels are on the screen is read from the vertices of the draw that makes it, and the picture is compared with
  *    the copy itself on the phone, once: strips of both read back, averaged k by k, at 25 displacements. Wrong: corrected, or off.
- *  - Where the picture's pixels come back on the screen is read from the vertices of the draw in 4 (air69). Not where they were taken: the
- *    picture is painted that much aside, so that nothing moves when the backdrop goes; by a part of a pixel: taken without smoothing.
+ *  - Where the picture's pixels come back on the screen is read from the vertices of the draw in 4 and its texture matrix (air70).
+ *    CoreAnimation shrinks a backdrop a little about its middle while it is blurred, by 0.4 % when the smallest blur begins: 3.3 pixels at the
+ *    top and the bottom of the screen, coming back while the picture is sharp already. The draw gets a texture matrix of ours, in which
+ *    what is left of that goes with its square: as CoreAnimation has it next to a wider blur, over some 80 ms later, and then
+ *    each pixel exactly where it is without a backdrop.
  *  - Anything not known (another draw in 2 that is not a plain one, a shader in 4 that asks for the texture's size or its texels by
  *    number, a sampler that counts in pixels, the screen drawn into between 2 and 4) and the frame is CoreAnimation's own.
  *  - Nothing outlives the command buffer: what is held is held between passes 2 and 4 of one.
@@ -42,6 +45,10 @@
  * It costs two draws of the whole screen in those frames, about 1.5 ms of the GPU's 16.7, and a picture and its scratch of 5 MB each,
  * given back after two minutes without use. Off with "air_grain=0" in /var/sweet/air.args or the abtest token "nograin". In the window
  * server only. It says "air67" lines in sweetair.log.
+ *
+ * air70 (2026-12-24): the texture matrix. air69 read the way back from the vertices alone, which do not count the copy's border: once the
+ * shrinking was over it took the backdrop for one drawn 4 pixels away, and painted the picture 4 pixels aside for the last tenth of a second
+ * of the animation, the whole home screen with it (round 90: "lo vedo ancora spostarsi").
  *
  * air69 (2026-12-24): the frame without any blur; the last of the blur kept, narrowing; the way back to the screen read as well.
  *
@@ -57,6 +64,11 @@
 #define SHARP_HALF 25e6f                      /* ns in which what is left of the blur over the picture gets half as strong */
 #define SHARP_IDLE (UINT64_C(120000000000))   /* ns without use after which the pictures are given back */
 #define SHARP_AWAY 2                          /* displacements compared, each way */
+#ifndef SHARP_SHRUNK
+#define SHARP_SHRUNK 0.004f                   /* how much smaller a backdrop may be drawn before that is left alone */
+#endif
+#define SHARP_SLOTS 256                       /* texture matrices of ours, one after the other in a buffer (a held draw keeps its own) */
+#define SHARP_SLOT 256                        /* ... bytes each */
 
 enum { SHARP_NOTHING, SHARP_COPIED, SHARP_BLURRED, SHARP_READY };
 
@@ -80,14 +92,13 @@ static struct {
    unsigned fs_size[2], fs_k;
    int fs_from[2];
    struct keep_run note;                      /* the vertices of a draw, read once */
-   int aside[2];                              /* how far aside the picture is painted, for the way back to the screen */
-   struct rwa_sampler *point;                 /* takes the picture without smoothing: a part of a pixel aside */
-   bool by_point;
+   struct rwa_buffer *matrices;               /* of the draws that take the picture */
+   unsigned slot;
 
    /* what is left of the blur: the copy, smooth */
    void *soft_fs, *soft_blend, *soft_sampler;
    unsigned soft_size[4], soft_k;
-   int soft_from[4];
+   int soft_from[2];
 
    /* the animation */
    uint64_t wide_at, tiny_at, used_at, going_at;
@@ -102,7 +113,7 @@ static struct {
 
    /* said */
    uint64_t said_at, ns;
-   unsigned n_sharp, n_veiled, n_plain, n_draws, n_refused, shown, back_shown, no_said, failed;
+   unsigned n_sharp, n_veiled, n_plain, n_draws, n_refused, n_placed, shown, back_shown, no_said, failed;
 } sharp;
 
 static bool
@@ -123,7 +134,7 @@ sharp_is_on(struct rwa_device *device)
          sharp.on = -1;
 #endif
       sharp.device = device;
-      keep_say("air67 (as of air69): a backdrop whose blur has all but gone is drawn %s", sharp.on > 0 ? "at full size" : "as CoreAnimation asks");
+      keep_say("air67 (as of air70): a backdrop whose blur has all but gone is drawn %s", sharp.on > 0 ? "at full size" : "as CoreAnimation asks");
    }
    return sharp.on > 0 && sharp.device == device;
 }
@@ -201,14 +212,37 @@ sharp_shrunk(const struct rwa_texture *screen, unsigned w, unsigned h)
    return 0;
 }
 
+/* the vertex stage's constant buffer `index`: where it is for the processor, and how many bytes are left in it; NULL: not to be seen */
+static const uint8_t *
+sharp_constants(const struct rwa_draw *draw, unsigned index, size_t *left)
+{
+   const struct rwa_buffer *b = index < draw->vertex.buffer_count ? draw->vertex.buffers[index] : NULL;
+   const size_t offset = draw->vertex_buffer_table != NULL && index < draw->vertex_buffer_table_count &&
+                         draw->vertex_buffer_table[index].buffer != NULL ? draw->vertex_buffer_table[index].offset : 0;
+
+   if (b == NULL || b->map == NULL || b->sweet_gpu_writes || offset >= b->size)
+      return NULL;
+   *left = b->size - offset;
+   return (const uint8_t *)b->map + offset;
+}
+
+/* how a draw lays a picture over its target, each way */
+struct sharp_way {
+   float scale[2], begin[2];                  /* the picture's pixels to one of the target; where the target's first pixel begins in it */
+   float at[2], from[2], each[2];             /* a vertex, its texture coordinate, and that one's to a pixel of the target */
+   bool even;                                 /* all of its vertices say the same */
+   bool texmat;                               /* the stage takes a texture matrix */
+};
+
 /*
  * How a draw lays `source` over its target, from its own vertices: attribute 0 through the matrix in constant buffer 2 is where a vertex
- * is, attribute 1 where in the picture. scale: the source's pixels to one of the target, about `about` or it is not known; begin: where
- * the target's first pixel begins in the source, in its pixels. `text`: what they say, for the log.
+ * is; attribute 1, times the first half of the first vector in constant buffer 3 and plus its second, where in the picture ("texmat": the
+ * picture's size, and the border of one that has one). The scale is to be about `about`, or it is not known. `text`: what they say, for the
+ * log.
  */
 static bool
-sharp_map(const struct rwa_render *render, const struct rwa_draw *draw, const struct rwa_texture *source, float about, float scale[2],
-          float begin[2], char *text, size_t size)
+sharp_map(const struct rwa_render *render, const struct rwa_draw *draw, const struct rwa_texture *source, float about, struct sharp_way *way,
+          char *text, size_t size)
 {
    const struct rwa_vertex_state *vst = &render->vstate;
    struct keep_shape shape;
@@ -245,19 +279,30 @@ sharp_map(const struct rwa_render *render, const struct rwa_draw *draw, const st
          uv = (int)at;
       at += util_format_get_blocksize(vst->element[e].src_format);
    }
-   if (draw->vertex.buffer_count > 2 && draw->vertex.buffers[2] != NULL && draw->vertex.buffers[2]->map != NULL &&
-       !draw->vertex.buffers[2]->sweet_gpu_writes) {
-      const struct rwa_buffer *b = draw->vertex.buffers[2];
-      const size_t offset = draw->vertex_buffer_table != NULL && draw->vertex_buffer_table_count > 2 &&
-                            draw->vertex_buffer_table[2].buffer != NULL ? draw->vertex_buffer_table[2].offset : 0;
 
-      if (offset <= b->size && b->size - offset >= sizeof(shape.matrix)) {
-         memcpy(shape.matrix, (const uint8_t *)b->map + offset, sizeof(shape.matrix));
-         shape.has_matrix = true;
-      }
+   float texmat[4] = { 1, 1, 0, 0 };
+   bool asked = false, seen = true;
+   size_t left = 0;
+   const uint8_t *constants = sharp_constants(draw, 2, &left);
+
+   if (constants != NULL && left >= sizeof(shape.matrix)) {
+      memcpy(shape.matrix, constants, sizeof(shape.matrix));
+      shape.has_matrix = true;
    }
-   if (uv < 0 || !shape.has_matrix) {
-      snprintf(text, size, "%u attributes, %s", vst->count, uv < 0 ? "no place in the picture among them" : "no matrix");
+   for (unsigned i = 0; i < render->vinfo.num_resources; i++) {
+      const struct air_resource *r = &render->vinfo.resources[i];
+
+      asked |= r->kind == AIR_RESOURCE_CONSTANT_BUFFER && !r->unused && r->argbuf_set == ~0u && r->index == 3;
+   }
+   if (asked) {
+      constants = sharp_constants(draw, 3, &left);
+      seen = constants != NULL && left >= sizeof(texmat);
+      if (seen)
+         memcpy(texmat, constants, sizeof(texmat));
+   }
+   if (uv < 0 || !shape.has_matrix || !seen) {
+      snprintf(text, size, "%u attributes, %s", vst->count, uv < 0 ? "no place in the picture among them" :
+               !seen ? "no texture matrix" : "no matrix");
       return false;
    }
 
@@ -291,20 +336,37 @@ sharp_map(const struct rwa_render *render, const struct rwa_draw *draw, const st
 
    memcpy(ta, shape.vertices + (size_t)va * shape.each + uv, sizeof(ta));
    memcpy(tb, shape.vertices + (size_t)vb * shape.each + uv, sizeof(tb));
-   snprintf(text, size, "vertices %.2f,%.2f (picture %.5f,%.5f) and %.2f,%.2f (picture %.5f,%.5f)", a[0], a[1], ta[0], ta[1], b[0], b[1],
-            tb[0], tb[1]);
+   snprintf(text, size, "vertices %.2f,%.2f (picture %.5f,%.5f) and %.2f,%.2f (picture %.5f,%.5f), %s %.6f,%.6f + %.6f,%.6f", a[0], a[1],
+            ta[0], ta[1], b[0], b[1], tb[0], tb[1], asked ? "times" : "no texture matrix asked for:", texmat[0], texmat[1], texmat[2], texmat[3]);
    for (unsigned i = 0; i < 2; i++) {
       const float whole = (float)(i == 0 ? source->shape.width : source->shape.height), each = (tb[i] - ta[i]) / (b[i] - a[i]);
+      float times = texmat[i] * whole, plus = texmat[2 + i] * whole;
 
-      if (fabsf(each * whole - about) < 0.05f * about) {          /* the picture from 0 to 1 */
-         scale[i] = each * whole;
-         begin[i] = ta[i] * whole - a[i] * scale[i];
-      } else if (fabsf(each - about) < 0.05f * about) {           /* ... in its pixels */
-         scale[i] = each;
-         begin[i] = ta[i] - a[i] * scale[i];
-      } else {
-         return false;
+      if (fabsf(each * times - about) >= 0.05f * about) {         /* (not the picture from 0 to 1: in its pixels already?) */
+         times = texmat[i];
+         plus = texmat[2 + i];
       }
+      if (!(fabsf(each * times - about) < 0.05f * about))
+         return false;
+      way->scale[i] = each * times;
+      way->begin[i] = ta[i] * times + plus - a[i] * way->scale[i];
+      way->at[i] = a[i];
+      way->from[i] = ta[i];
+      way->each[i] = each;
+   }
+   way->texmat = asked;
+   way->even = draw->vertex_count <= 96;
+   for (unsigned i = 0; i < MIN2(draw->vertex_count, 96u); i++) {
+      const unsigned v = shape.indices != NULL ? ((const uint16_t *)shape.indices)[i] : i;
+      float t[2];
+
+      if (!keep_vertex(&sharp.note, draw, &shape, i, b)) {
+         way->even = false;
+         continue;
+      }
+      memcpy(t, shape.vertices + (size_t)v * shape.each + uv, sizeof(t));
+      for (unsigned c = 0; c < 2; c++)         /* (to a twentieth of a pixel of the target) */
+         way->even &= fabsf(t[c] - way->from[c] - (b[c] - way->at[c]) * way->each[c]) < 0.05f * fabsf(way->each[c]);
    }
    return true;
 }
@@ -314,67 +376,117 @@ static bool
 sharp_where(const struct rwa_render *render, const struct rwa_draw *draw, const struct rwa_texture *source, unsigned k, int from[2],
             char *text, size_t size)
 {
-   float scale[2], begin[2];
+   struct sharp_way way;
 
-   if (!sharp_map(render, draw, source, (float)k, scale, begin, text, size))
+   if (!sharp_map(render, draw, source, (float)k, &way, text, size))
       return false;
    for (unsigned i = 0; i < 2; i++) {
-      from[i] = (int)lrintf(begin[i]);
-      if (fabsf(begin[i] - (float)from[i]) > 0.3f || from[i] < -4 * (int)k || from[i] > 0)
+      from[i] = (int)lrintf(way.begin[i]);
+      if (fabsf(way.begin[i] - (float)from[i]) > 0.3f || from[i] < -4 * (int)k || from[i] > 0)
          return false;
    }
    return true;
 }
 
 /*
- * The way back: `draw` lays the blurred copy over the screen, and will take the picture, k times as large, in its place. The screen's
- * pixel x then gets the picture's x + begin * k, and is to get what was at x: the picture is painted `aside` from where the copy was
- * taken, and taken without smoothing if there is a part of a pixel in it.
+ * The way back: `with`, which is `draw` and takes the picture in place of the blurred copy, gets a texture matrix of ours, in which each
+ * pixel of the screen comes back where it was taken. As far as CoreAnimation draws the backdrop smaller than it took it (away: by how many
+ * pixels at the screen's edges), that much of it is left as fits what comes before and after: all of it at SHARP_SHRUNK, where a wider blur
+ * has it as well, and less with its square, so that nothing is left to move by when the backdrop goes. It depends on nothing but what
+ * CoreAnimation asks for: no jump if the animation stops or turns round.
  */
 static void
-sharp_back(const struct rwa_render *render, const struct rwa_draw *draw)
+sharp_back(const struct rwa_render *render, const struct rwa_draw *draw, struct rwa_draw *with, struct rwa_buffer **buffers,
+           struct rwa_buffer_bind *table)
 {
    const unsigned k = sharp.k;
    const int *nudge = sharp.check[k == 4].nudge;
-   float scale[2], begin[2], off[2] = { 0, 0 };
-   char text[240];
+   struct sharp_way way;
+   char text[320], why[200] = "";
    const char *said = "as CoreAnimation has it, its vertices do not tell";
+   float away[2] = { 0, 0 }, part = 1.0f;
+   const uint8_t *own = NULL;
+   size_t left = 0;
 
-   sharp.aside[0] = sharp.aside[1] = 0;
-   sharp.by_point = false;
-   if (sharp_map(render, draw, sharp.blurred, 1.0f / (float)k, scale, begin, text, sizeof(text))) {
-      bool even = true;
+   if (sharp_map(render, draw, sharp.blurred, 1.0f / (float)k, &way, text, sizeof(text))) {
+      float scale[2], begin[2], shrunk = 0;
 
       for (unsigned i = 0; i < 2; i++) {
          const float size = (float)(i == 0 ? sharp.source->shape.width : sharp.source->shape.height);
 
-         off[i] = begin[i] * (float)k + (float)(sharp.from[i] + nudge[i]);
-         even &= fabsf(scale[i] * (float)k - 1.0f) * size < 0.25f;
+         /* what is at x of the screen now was at x * scale + begin when it was taken */
+         scale[i] = way.scale[i] * (float)k;
+         begin[i] = way.begin[i] * (float)k + (float)(sharp.from[i] + nudge[i]);
+         away[i] = begin[i];
+
+         const float end = begin[i] + (scale[i] - 1.0f) * size;
+
+         if (fabsf(end) > fabsf(away[i]))
+            away[i] = end;
+         shrunk = MAX2(shrunk, 2.0f * fabsf(away[i]) / size);
       }
-      if (!even) {
-         said = "stretched: as it is";
-      } else if (fabsf(off[0]) > 2.0f * (float)k || fabsf(off[1]) > 2.0f * (float)k) {
-         said = "too far: as it is";
+      own = way.texmat ? sharp_constants(draw, 3, &left) : NULL;
+      if (own == NULL || left < 4 * sizeof(float)) {
+         said = "as CoreAnimation has it: no texture matrix";
+      } else if (!way.even) {
+         said = "as CoreAnimation has it, its vertices do not agree";
+      } else if (!(shrunk < SHARP_SHRUNK)) {
+         said = "as CoreAnimation has it";
+      } else if (draw->vertex.buffer_count > KEEP_SLOTS || draw->vertex_buffer_table_count > KEEP_SLOTS) {
+         said = "as CoreAnimation has it: too many buffers";
       } else {
-         bool half = false;                   /* (which of two pixels is then nearer is a matter of rounding) */
-
-         for (unsigned i = 0; i < 2; i++) {
-            sharp.aside[i] = -(int)lrintf(off[i]);
-
-            const float part = fabsf(off[i] + (float)sharp.aside[i]);
-
-            sharp.by_point |= part > 0.02f;
-            half |= part > 0.45f;
+         part = shrunk / SHARP_SHRUNK;
+         part *= part;
+         if (part * MAX2(fabsf(away[0]), fabsf(away[1])) < 0.02f)
+            part = 0.0f;                      /* the screen's own pixels, one for one */
+         if (sharp.matrices == NULL) {
+            sharp.busy = true;
+            sharp.matrices = rwa_buffer_create(sharp.device, (size_t)SHARP_SLOTS * SHARP_SLOT, why, sizeof(why));
+            sharp.busy = false;
          }
-         said = half ? "half a pixel: smoothed" : sharp.by_point ? "by a part of a pixel: put right" :
-                sharp.aside[0] != 0 || sharp.aside[1] != 0 ? "put right" : "right";
-         sharp.by_point &= !half;
+         if (sharp.matrices == NULL || sharp.matrices->map == NULL) {
+            said = "as CoreAnimation has it: no buffer";
+            part = 1.0f;
+         } else {
+            const size_t at = (size_t)(sharp.slot++ % SHARP_SLOTS) * SHARP_SLOT;
+            uint8_t block[SHARP_SLOT] = { 0 };
+            float texmat[4];
+
+            memcpy(block, own, MIN2(left, sizeof(block)));
+            for (unsigned i = 0; i < 2; i++) {
+               const double whole = (double)k * (i == 0 ? sharp.blurred->shape.width : sharp.blurred->shape.height);
+               const double s = 1.0 + part * ((double)scale[i] - 1.0), b = part * (double)begin[i] - (sharp.from[i] + nudge[i]);
+               const double times = s / (whole * way.each[i]);
+
+               texmat[i] = (float)times;
+               texmat[2 + i] = (float)((way.at[i] * s + b) / whole - way.from[i] * times);
+            }
+            memcpy(block, texmat, sizeof(texmat));
+            memcpy((uint8_t *)sharp.matrices->map + at, block, sizeof(block));
+
+            unsigned count = MAX2(draw->vertex.buffer_count, 4u);
+
+            memset(buffers, 0, KEEP_SLOTS * sizeof(*buffers));
+            memcpy(buffers, draw->vertex.buffers, draw->vertex.buffer_count * sizeof(*buffers));
+            buffers[3] = sharp.matrices;
+            with->vertex.buffers = buffers;
+            with->vertex.buffer_count = count;
+            count = MAX2(draw->vertex_buffer_table != NULL ? draw->vertex_buffer_table_count : 0u, 4u);
+            memset(table, 0, KEEP_SLOTS * sizeof(*table));
+            if (draw->vertex_buffer_table != NULL)
+               memcpy(table, draw->vertex_buffer_table, draw->vertex_buffer_table_count * sizeof(*table));
+            table[3] = (struct rwa_buffer_bind){ .buffer = sharp.matrices, .offset = at };
+            with->vertex_buffer_table = table;
+            with->vertex_buffer_table_count = count;
+            sharp.n_placed++;
+            said = part > 0.0f ? "less of that" : "none of that: pixel for pixel";
+         }
       }
    }
-   if (sharp.back_shown < 6) {
+   if (sharp.back_shown < 24) {
       sharp.back_shown++;
-      keep_say("air69: %s lays the copy of %ux%u back: %s: %+.2f,%+.2f pixels of the screen from where it was taken: %s",
-               render->sweet_label, sharp.blurred->shape.width, sharp.blurred->shape.height, text, off[0], off[1], said);
+      keep_say("air70: %s lays the copy of %ux%u back: %s: %+.2f,%+.2f pixels of the screen away at its edges: %s (%.0f %%)",
+               render->sweet_label, sharp.blurred->shape.width, sharp.blurred->shape.height, text, away[0], away[1], said, 100.0f * part);
    }
 }
 
@@ -468,14 +580,11 @@ sharp_stage(const struct rwa_texture *source, const int from[2])
 /* what is left of the blur over the picture: the stage that stretches the copy by a cubic B-spline, four smoothed looks for its sixteen
  * pixels (GPU Gems 2, chapter 20), and does not go past the screen's edges into the copy's border */
 static bool
-sharp_soft_stage(const int from_[2])
+sharp_soft_stage(const int from[2])
 {
    struct pipe_context *pipe = sharp.device->pipe;
    const struct rwa_texture *copy = sharp.copy;
    const unsigned size[4] = { copy->shape.width, copy->shape.height, sharp.source->shape.width, sharp.source->shape.height };
-   const int *nudge = sharp.check[sharp.k == 4].nudge;
-   /* the picture's first pixel on the screen, and the copy's */
-   const int from[4] = { from_[0], from_[1], sharp.from[0] + nudge[0], sharp.from[1] + nudge[1] };
    char why[200] = "";
 
    if (sharp.soft_blend == NULL) {
@@ -495,7 +604,7 @@ sharp_soft_stage(const int from_[2])
    if (sharp.soft_blend == NULL || sharp.soft_sampler == NULL)
       return false;
    if (sharp.soft_fs != NULL && memcmp(sharp.soft_size, size, sizeof(size)) == 0 && sharp.soft_k == sharp.k &&
-       memcmp(sharp.soft_from, from, sizeof(from)) == 0)
+       memcmp(sharp.soft_from, from, sizeof(sharp.soft_from)) == 0)
       return true;
    if (sharp.soft_fs != NULL)
       pipe->delete_fs_state(pipe, sharp.soft_fs);
@@ -505,12 +614,11 @@ sharp_soft_stage(const int from_[2])
    nir_variable *out = nir_variable_create(b.shader, nir_var_shader_out, glsl_vec4_type(), "color");
    nir_variable *pos = nir_variable_create(b.shader, nir_var_system_value, glsl_vec4_type(), "position");
    const float k = (float)sharp.k;
-   float move[2], low[2], high[2];
+   float low[2], high[2];
 
    for (unsigned i = 0; i < 2; i++) {
-      const float zero = (float)-from[2 + i] / k;                 /* where the screen begins in the copy */
+      const float zero = (float)-from[i] / k;                     /* where the screen begins in the copy */
 
-      move[i] = zero + (float)from[i] / k;
       low[i] = zero + 0.5f;
       high[i] = zero + floorf((float)size[2 + i] / k) - 0.5f;
    }
@@ -520,7 +628,7 @@ sharp_soft_stage(const int from_[2])
 
    nir_def *at = nir_fmul_imm(&b, nir_trim_vector(&b, nir_load_var(&b, pos), 2), 1.0 / k);
 
-   at = nir_fadd(&b, at, nir_imm_vec2(&b, move[0] - 0.5f, move[1] - 0.5f));
+   at = nir_fadd_imm(&b, at, -0.5);
 
    nir_def *whole = nir_ffloor(&b, at), *f = nir_fsub(&b, at, whole), *g = nir_fsub_imm(&b, 1.0, f);
    nir_def *f2 = nir_fmul(&b, f, f), *g2 = nir_fmul(&b, g, g);
@@ -566,12 +674,12 @@ sharp_soft_stage(const int from_[2])
    }
    memcpy(sharp.soft_size, size, sizeof(size));
    sharp.soft_k = sharp.k;
-   memcpy(sharp.soft_from, from, sizeof(from));
+   memcpy(sharp.soft_from, from, sizeof(sharp.soft_from));
    return true;
 }
 
 /* the screen painted into the picture, which begins a pass of `colors` attachments that the held draws go on with; `last`: as it is to
- * be shown, with what is left of the blur and aside if need be, not as it is compared with the copy */
+ * be shown, with what is left of the blur, not as it is compared with the copy */
 static bool
 sharp_paint(unsigned colors, bool last)
 {
@@ -579,7 +687,7 @@ sharp_paint(unsigned colors, bool last)
    struct rwa_draw pass = { .color = into, .color_count = colors, .sweet_clear_mask = colors > 1 ? 2 : 0 };
    struct keep_run *whole = &sharp.note;
    const int *nudge = sharp.check[sharp.k == 4].nudge;
-   const int from[2] = { sharp.from[0] + nudge[0] + (last ? sharp.aside[0] : 0), sharp.from[1] + nudge[1] + (last ? sharp.aside[1] : 0) };
+   const int from[2] = { sharp.from[0] + nudge[0], sharp.from[1] + nudge[1] };
 
    if (!keep_quad(sharp.device) || !sharp_stage(sharp.source, from))
       return false;
@@ -826,10 +934,6 @@ sharp_make(const struct rwa_render *render, const struct rwa_draw *draw)
          second = f;
       }
    }
-   sharp.aside[0] = sharp.aside[1] = 0;
-   sharp.by_point = false;
-   if (sharp_samples(render, draw, sharp.blurred))
-      sharp_back(render, draw);
    sweet_keep_ends();
    sharp.busy = true;
    if (sharp.picture != NULL && (sharp.picture->shape.pixel_format != format || sharp.picture->shape.width != w ||
@@ -978,21 +1082,10 @@ sharp_look(struct rwa_render *render, const struct rwa_draw *draw)
       sharp_drop();
 }
 
-static bool
-sharp_point(void)
-{
-   const struct rwa_sampler_state state = { .normalized_coordinates = true, .lod_max = 1000.0f, .max_anisotropy = 1 };
-   char why[200] = "";
-
-   if (sharp.point == NULL)
-      sharp.point = rwa_sampler_create(sharp.device, &state, why, sizeof(why));
-   return sharp.point != NULL;
-}
-
 /* a draw of pass 4 that takes the blurred copy: it takes the picture */
 static bool
 sharp_replace(struct rwa_render *render, const struct rwa_draw *draw, struct rwa_draw *with, struct rwa_texture **textures,
-              struct rwa_sampler **samplers)
+              struct rwa_buffer **buffers, struct rwa_buffer_bind *table)
 {
    bool pixels = render->sweet_loads[0].texels;
 
@@ -1017,16 +1110,7 @@ sharp_replace(struct rwa_render *render, const struct rwa_draw *draw, struct rwa
       textures[i] = sharp_same(draw->fragment.textures[i], sharp.blurred) ? sharp.picture : draw->fragment.textures[i];
    *with = *draw;
    with->fragment.textures = textures;
-   if (sharp.by_point && sharp_point()) {
-      unsigned looks = 0;
-
-      for (unsigned i = 0; i < render->finfo.num_resources; i++)
-         looks += render->finfo.resources[i].kind == AIR_RESOURCE_TEXTURE;
-      /* (which sampler goes with which texture is not known here: one texture, and all are its own) */
-      for (unsigned i = 0; i < draw->fragment.sampler_count; i++)
-         samplers[i] = looks == 1 && draw->fragment.samplers[i] != NULL ? sharp.point : draw->fragment.samplers[i];
-      with->fragment.samplers = samplers;
-   }
+   sharp_back(render, draw, with, buffers, table);
    sharp.n_draws++;
    return true;
 }
@@ -1043,13 +1127,15 @@ sharp_line(void)
    if (t - sharp.said_at < 10 * KEEP_SEC)
       return;
    if (sharp.n_sharp + sharp.n_refused != 0)
-      keep_say("air67 %us: %u frames with their backdrop at full size (%u draws took it), %u with what was left of the blur over it, %u "
-               "without any blur asked for, %u refused; %.0f us each", (unsigned)((t - sharp.said_at) / KEEP_SEC), sharp.n_sharp,
-               sharp.n_draws, sharp.n_veiled, sharp.n_plain, sharp.n_refused, sharp.n_sharp ? sharp.ns / 1e3 / sharp.n_sharp : 0.0);
+      keep_say("air67 %us: %u frames with their backdrop at full size (%u draws took it, %u by our matrix), %u with what was left of the blur "
+               "over it, %u without any blur asked for, %u refused; %.0f us each", (unsigned)((t - sharp.said_at) / KEEP_SEC), sharp.n_sharp,
+               sharp.n_draws, sharp.n_placed, sharp.n_veiled, sharp.n_plain, sharp.n_refused, sharp.n_sharp ? sharp.ns / 1e3 / sharp.n_sharp : 0.0);
    sharp.said_at = t;
    sharp.ns = 0;
-   sharp.n_sharp = sharp.n_draws = sharp.n_veiled = sharp.n_plain = sharp.n_refused = 0;
+   sharp.n_sharp = sharp.n_draws = sharp.n_placed = sharp.n_veiled = sharp.n_plain = sharp.n_refused = 0;
 }
+
+#include "sweet_air_frame.h"                /* air71 */
 
 static int
 sweet_sharp_draw(struct rwa_render *render, const struct rwa_draw *draw, char *why, size_t why_size)
@@ -1062,15 +1148,17 @@ sweet_sharp_draw(struct rwa_render *render, const struct rwa_draw *draw, char *w
    const unsigned made = sharp.n_sharp;
 
    sharp_line();
+   frame_look(render, draw);
    sharp_look(render, draw);
    if (sharp.n_sharp != made)
       sharp.ns += os_time_get_nano() - t0;
    if (sharp.step == SHARP_READY && sharp_same(draw->color[0], sharp.source) && sharp_samples(render, draw, sharp.blurred)) {
       struct rwa_texture *textures[KEEP_SLOTS];
-      struct rwa_sampler *samplers[KEEP_SLOTS];
+      struct rwa_buffer *buffers[KEEP_SLOTS];
+      struct rwa_buffer_bind table[KEEP_SLOTS];
       struct rwa_draw with;
 
-      if (sharp_replace(render, draw, &with, textures, samplers))
+      if (sharp_replace(render, draw, &with, textures, buffers, table))
          return sweet_keep_draw(render, &with, why, why_size);
    }
    return sweet_keep_draw(render, draw, why, why_size);
@@ -1126,9 +1214,11 @@ sweet_sharp_forgets(const struct rwa_device *device)
       device->pipe->delete_sampler_state(device->pipe, sharp.soft_sampler);
       sharp.soft_sampler = NULL;
    }
-   if (sharp.point != NULL) {
-      rwa_sampler_destroy(sharp.point);
-      sharp.point = NULL;
+   if (sharp.matrices != NULL) {
+      sharp.busy = true;
+      rwa_buffer_destroy(sharp.matrices);
+      sharp.busy = false;
+      sharp.matrices = NULL;
    }
    sharp.on = 0;
    sharp.device = NULL;

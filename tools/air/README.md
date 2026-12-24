@@ -854,12 +854,29 @@ impeller/entity/contents/filters/gaussian_blur_filter_contents.cc).
     frame, none after 150 ms.
   - Where the picture comes back on the screen is read from the vertices of the draw that lays it there, and put right if it is not where it
     was taken ("air69: ... lays the copy ... back").
+- Round 90 on the phone: no grain any more; the home screen still seen to shift (Luca), and that was air69's own doing. CoreAnimation's vertex
+  stages multiply a texture coordinate by `texmat.xy` and add `texmat.zw` ([[buffer(3)]]; the same line is in QuartzCore's GL shaders, as text):
+  the picture's size, and the border of one that has one. air69 read the vertices only, so a copy with its pixel of border seemed to come back
+  4 pixels of the screen away. **air70**:
+  - The texture matrix is read as well.
+  - What the vertices say then (six lines of round 90): CoreAnimation draws the backdrop smaller about its middle while it is blurred, 0.39 %
+    in the first frame of the smallest blur, three quarters of that in each frame after it. air69 left those frames alone ("stretched"),
+    and as soon as less than a quarter of a pixel of it was left, some 11 frames later, it painted the picture 4 pixels aside, until the backdrop went.
+  - The draw now gets a texture matrix of ours. Of the shrinking there is left what fits its square: 95 % in the first of those frames, 53 % of
+    the next one's, 29, 16, 8, and none after some 100 ms: from there on each pixel is where it is without a backdrop. It depends on
+    nothing but what CoreAnimation asks for, so it does not jump when the finger turns round. At 0.4 % and more: CoreAnimation's own.
+  - "air70: ... lays the copy ... back" (24 a boot): vertices, texture matrix, how far the edges are away, how much of that is left.
 - "air67:" lines in sweetair.log: on or off, each thing it did not know (24 a boot) and the comparison with CoreAnimation's own copy on the
   phone; "air67 10s:" how many frames. Its passes are 760x1680 in sweetdrm-chains.log. air.args `air_grain=0`, token `nograin`: as before.
 - About 1.5 ms of the GPU in those frames.
 - Tried off the phone with HakiOS's software renderer: a made-up CoreAnimation with these passes, both sizes, borders 0-2, colours, overlays,
-  a scissored screen, a screen drawn into in between, no blur pass, a copy laid back up to two pixels aside, the narrowing blur against a
+  a scissored screen, a screen drawn into in between, no blur pass, a backdrop shrunk by 0 to 2 % (vertices and texture matrix as on the phone), the narrowing blur against a
   B-spline worked out on the processor: at most 1 of 255 from the same scene with a full-size backdrop, everything not known as it was; and 1,900 of the kept picture's random frames again, with this in front.
+- **What a heavy frame is made of (air71)**, `sweet_air_frame.h`; it changes nothing. By hand 457 of 21,900 refreshes were missed for the GPU
+  (round 90), and in those seconds it works without a pause. So the command buffer after one with four passes of the whole screen or more is
+  written down: "air71: frame N, sent at T us" (T is the kernel's clock, to be put beside its "SWEET MALI: chain" lines), then a line for each
+  pass: size, screens asked for, what a kept picture spared, and the draws in their order, `name=screens` or `name+screens` (drawn over what
+  is there). At most one every 3 s, 240 a boot, in the window server only. Off: `air_frames=0` in air.args.
 - `keep` (air65) now compares what a draw reads of its uniforms by halves of a word: a 16-bit number has the last draw's rest beside it,
   and that rest had ended every comparison at the fourth or fifth draw.
 

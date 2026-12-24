@@ -2920,7 +2920,8 @@ def air65_mesa(tree):
     sub_once(a, "   RWA_GUARD();\n   struct rwa_device *device = compute->device;\n",
              "   RWA_GUARD();\n   sweet_keep_stops();   /* ios-sweet air65 */\n   struct rwa_device *device = compute->device;\n")
     sub_once(a, "rwa_flush_seq(struct rwa_device *device)\n{\n   RWA_GUARD();\n",
-             "rwa_flush_seq(struct rwa_device *device)\n{\n   RWA_GUARD();\n   sweet_keep_stops();   /* ios-sweet air65 */\n")
+             "rwa_flush_seq(struct rwa_device *device)\n{\n   RWA_GUARD();\n   sweet_frame_ends();   /* ios-sweet air71 */\n"
+             "   sweet_keep_stops();   /* ios-sweet air65 */\n")
     sub_once(a, "rwa_finish(struct rwa_device *device, char *why, size_t why_size)\n{\n   RWA_GUARD();\n",
              "rwa_finish(struct rwa_device *device, char *why, size_t why_size)\n{\n   RWA_GUARD();\n"
              "   sweet_keep_stops();   /* ios-sweet air65 */\n")
@@ -4176,7 +4177,7 @@ def mesa(tree, hk, air):
     shutil.rmtree(dst, ignore_errors=True)
     shutil.copytree(os.path.join(hk_mesa, 'air'), dst)
     for f in ('sweet_air_glue.h', 'sweet_air_say.c', 'sweet_air_mesa.c', 'sweet_air_cache.c', 'sweet_air_cache.h',
-              'sweet_air_keep.h', 'sweet_air_sharp.h'):
+              'sweet_air_keep.h', 'sweet_air_sharp.h', 'sweet_air_frame.h'):
         shutil.copy(os.path.join(air, f), os.path.join(dst, f))
     run_patch(tree, rd(os.path.join(hk_mesa, 'air-frontend.patch')), 'air-frontend.patch')
 

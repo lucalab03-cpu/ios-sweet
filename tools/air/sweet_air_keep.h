@@ -174,6 +174,8 @@ static void sweet_keep_forgets(const struct rwa_device *device);
 /* (sweet_air_sharp.h, air67) the same two for the backdrop at full size */
 static void sweet_sharp_touches(const void *thing);
 static void sweet_sharp_forgets(const struct rwa_device *device);
+/* (sweet_air_frame.h, air71) a command buffer ends */
+static void sweet_frame_ends(void);
 
 #else /* part 2 */
 
