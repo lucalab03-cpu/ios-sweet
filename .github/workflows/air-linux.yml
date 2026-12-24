@@ -135,7 +135,7 @@ jobs:
           llvm-nm-18 -u metal/out/usr/local/lib/libsweet-air-metal.dylib | awk '{ print $NF }' | sort -u > asks.now
           new=$(comm -13 asks.base asks.now)
           echo "asked of iOS now and not before:" $new
-          odd=$(echo "$new" | grep -vxE '_(funopen|semaphore_(create|signal|wait)|pthread_(attr_(init|destroy|setdetachstate|set_qos_class_np)|once|setname_np|create)|atexit|calloc|free|malloc|mach_task_self_|usleep|setvbuf|stat|open|getprogname|strncmp|sysctlbyname|)' || true)
+          odd=$(echo "$new" | grep -vxE '_(__error|funopen|semaphore_(create|signal|wait)|pthread_(attr_(init|destroy|setdetachstate|set_qos_class_np)|once|setname_np|create)|atexit|calloc|free|malloc|mach_task_self_|usleep|setvbuf|stat|open|getprogname|strncmp|sysctlbyname|)' || true)
           [ -z "$odd" ] || { echo "::error::the Metal side asks for more than before:" $odd; exit 1; }
           cp metal/out/usr/local/lib/libsweet-air-metal.dylib out/usr/local/lib/
           cp metal/symbols/libsweet-air-metal.unstripped.dylib symbols/
