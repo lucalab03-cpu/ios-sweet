@@ -31,10 +31,10 @@ index c875da2..83f5ac5 100644
  bsd/dev/unix_startup.c			standard
 diff --git a/bsd/dev/lamu_stubs.c b/bsd/dev/lamu_stubs.c
 new file mode 100644
-index 0000000..2c9f162
+index 0000000..02a0eae
 --- /dev/null
 +++ b/bsd/dev/lamu_stubs.c
-@@ -0,0 +1,155 @@
+@@ -0,0 +1,150 @@
 +/*
 + * Copyright (c) 2026 Scion Project. All rights reserved.
 + *
@@ -181,15 +181,10 @@ index 0000000..2c9f162
 +}
 +
 +/*
-+ * What this board's drivers of the iOS 16 kernel (xnu-8796) ask of the scheduler and of the framebuffer there, which this tree's
-+ * own versions of those files do not have yet: plain variables, so that the drivers are the same files on both.
++ * What this board's drivers of the iOS 16 kernel (xnu-8796) ask of the scheduler there, which this tree's own version does not have:
++ * a plain variable, so that the drivers are the same files on both.
 + */
 +int sweet_fast_mode;                            /* sched_prim.c, 0215 */
-+volatile uint64_t sweet_fb_finger;              /* SweetFramebuffer.cpp, 0215 */
-+struct sweet_fb_tally {
-+	uint64_t shown, swap, gpu, other;
-+	uint64_t first, still;
-+} sweet_fb_tally;
 diff --git a/bsd/dev/mem.c b/bsd/dev/mem.c
 index 291a546..da8c240 100644
 --- a/bsd/dev/mem.c
@@ -10108,10 +10103,21 @@ index fc9e78d..a554120 100644
  	sweet_c2_start();
  #endif
 diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
-index dcade7f..8e032b4 100644
+index dcade7f..8a4c472 100644
 --- a/iokit/Kernel/arm/SweetFramebuffer.cpp
 +++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
-@@ -50,7 +50,7 @@
+@@ -37,6 +37,10 @@
+  * the GUI by default: boot-arg sweetfb_noconsole=1 stops drawing it from
+  * the first swap on (it still reaches the persistent log; panics draw).
+  */
++#include <pexpert/arm64/board_config.h>
++#if defined(ARM64_BOARD_CONFIG_LAMU)
++#include "SweetFramebufferLamu.h"
++#else /* every other board */
+ #include "SweetSurface.h"
+ #include "hakios.sweetfb_frameinfo.h"   /* scion-kernel drivers/display/sweetfb, profiles/ios-27.copy */
+ #include "hakios.sweetfb_rec.h"         /* each iOS build's swap record in 27.2's shape (scion-kernel drivers/display/sweetfb) */
+@@ -50,7 +54,7 @@
  #include <sys/errno.h>
  #include "hakios.sweetfb_swapbright.h"  /* the swap record's brightness (scion-kernel drivers/display/sweetfb) */
  #endif
@@ -10120,7 +10126,7 @@ index dcade7f..8e032b4 100644
  #include <sys/hakios.sweet_hid.h>       /* hid/SweetHID.cpp: the last Power key down (sweet_hid_power_down_at) */
  #include "hakios.sweetbl_policy.h"      /* when iOS's display off is honoured (scion-kernel drivers/display/sweetfb) */
  #include <sys/hakios.sweet_bl.h>        /* SweetBacklight.cpp: its way back (sweet_bl_backboardd_gone) */
-@@ -709,7 +709,7 @@ public:
+@@ -709,7 +713,7 @@ public:
  	io_user_reference_t fFunc[SWEET_FB_NOTIFY_TYPES];
  	io_user_reference_t fRefcon[SWEET_FB_NOTIFY_TYPES];
  	uint32_t            fFIMask;        /* sweetfb_frameinfo: the keys this client enabled (selector 73) */
@@ -10129,7 +10135,7 @@ index dcade7f..8e032b4 100644
  	uint64_t            fOpenedAt;      /* mach_absolute_time() of the open */
  	uint64_t            fFirstOn;       /* of its first RequestPowerChange(1), 0 = none yet */
  	bool                fBackboardd;    /* opened by backboardd (SweetBacklight.cpp's way back counts its ends) */
-@@ -798,6 +798,17 @@ AppleCLCD::start(IOService *provider)
+@@ -798,6 +802,17 @@ AppleCLCD::start(IOService *provider)
  		PE_parse_boot_argn("sweetfb_gpu", &gpu, sizeof(gpu));
  		fGpu = gpu != 0;
  	}
@@ -10147,7 +10153,7 @@ index dcade7f..8e032b4 100644
  #elif !defined(ARM64_BOARD_CONFIG_A5XELTE)
  	if (!native && fWidth <= SWEET_FB_LOGICAL_W && fHeight <= SWEET_FB_LOGICAL_H) {
  		fLogicalW = SWEET_FB_LOGICAL_W;
-@@ -1976,10 +1987,77 @@ AppleCLCD::swap(const uint8_t *rec, uint32_t size)
+@@ -1976,10 +1991,77 @@ AppleCLCD::swap(const uint8_t *rec, uint32_t size)
   */
  static bool sweet_fb_blend;	/* scaledCopy() of a layer above the first: blend, do not copy */
  
@@ -10225,7 +10231,7 @@ index dcade7f..8e032b4 100644
  	static uint16_t column[2048];
  #if defined(ARM64_BOARD_CONFIG_STARLTE)
  	/* S9 1440x2960: the logical canvas keeps its aspect, scaled to the
-@@ -2603,6 +2681,9 @@ AppleCLCD::present(const uint8_t *rec)
+@@ -2603,6 +2685,9 @@ AppleCLCD::present(const uint8_t *rec)
  			sweetSaveUnderRect(dx, dy, w, h);
  			sweetSaveUnder(true);
  		}
@@ -10235,7 +10241,7 @@ index dcade7f..8e032b4 100644
  #endif
  		if (src != 0 && bpe == 4 && fScaled) {
  			copied += scaledCopy(src + s->offset + (uint64_t)sy * s->bytesPerRow + (uint64_t)sx * 4,
-@@ -3088,7 +3169,7 @@ IOMobileFramebufferUserClient::initWithTask(task_t owningTask, void *securityID,
+@@ -3088,7 +3173,7 @@ IOMobileFramebufferUserClient::initWithTask(task_t owningTask, void *securityID,
  		return false;
  	}
  	fTask = owningTask;
@@ -10244,7 +10250,7 @@ index dcade7f..8e032b4 100644
  	char who[24];
  	proc_selfname(who, sizeof(who));
  	fOpenedAt = mach_absolute_time();
-@@ -3112,7 +3193,7 @@ IOMobileFramebufferUserClient::start(IOService *provider)
+@@ -3112,7 +3197,7 @@ IOMobileFramebufferUserClient::start(IOService *provider)
  IOReturn
  IOMobileFramebufferUserClient::clientClose(void)
  {
@@ -10253,7 +10259,7 @@ index dcade7f..8e032b4 100644
  	if (fBackboardd && !fGone) {
  		uint64_t lived = 0;
  		fGone = true;
-@@ -3237,7 +3318,11 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
+@@ -3237,7 +3322,11 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
  		}
  		break;
  	case kSweetFBGetDotPitch:
@@ -10265,7 +10271,7 @@ index dcade7f..8e032b4 100644
  		outCount = 1;
  		break;
  	case kSweetFBNotifications:
-@@ -3272,7 +3357,7 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
+@@ -3272,7 +3361,7 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
  				IOLog("SWEET FB CAV: RequestPowerChange(%llu) at %llu ms: CA renders %s\n", args->scalarInput[0],
  				    up / 1000000ULL, off ? "at most 10 Hz from now on (display off)" : "on vsync");
  			}
@@ -10274,7 +10280,7 @@ index dcade7f..8e032b4 100644
  			int keep_on = 0;
  			if (!off && fFirstOn == 0) {
  				fFirstOn = mach_absolute_time();
-@@ -3469,8 +3554,8 @@ IOMobileFramebufferUserClient::setProperties(OSObject *properties)
+@@ -3469,8 +3558,8 @@ IOMobileFramebufferUserClient::setProperties(OSObject *properties)
  }
  #endif
  #endif /* SWEET || A5XELTE */
@@ -10285,6 +10291,2938 @@ index dcade7f..8e032b4 100644
  uint64_t sweet_fb_first_present;
  /* the pointer layer's position (SweetHID's steering reads it; set by the STARLTE present path only) */
  volatile int32_t sweet_fb_cur_x, sweet_fb_cur_y;
+@@ -3489,3 +3578,4 @@ IOMobileFramebufferUserClient::setProperties(OSObject *properties)
+ 	return kIOReturnUnsupported;
+ }
+ #endif
++#endif /* !ARM64_BOARD_CONFIG_LAMU */
+diff --git a/iokit/Kernel/arm/SweetFramebufferLamu.h b/iokit/Kernel/arm/SweetFramebufferLamu.h
+new file mode 100644
+index 0000000..b5b239d
+--- /dev/null
++++ b/iokit/Kernel/arm/SweetFramebufferLamu.h
+@@ -0,0 +1,2921 @@
++/*
++ * SweetFramebuffer.cpp for the Moto G05 (LAMU), included by it in place of its own body: ios-sweet's framebuffer of iOS 16
++ * (xnu 8796, patches 0135 to 0216: the presenter thread that waits for the GPU, the tear-free switch of the panel's three
++ * frames, the vsync locked to the panel, each picture's time told to CoreAnimation), with what iOS 27's
++ * IOMobileFramebuffer wants from the generic one kept: the swap records of 27.x (sfr_normalise), selectors 72 to 74, the
++ * properties QuartzCore 27 reads (IOMFBNumLayers, IOMFBDisplayRefresh, no YCbCr layers), relbuf info, a default surface of
++ * the presented size, the way back that counts backboardd's ends (SweetBacklight.cpp).
++ *
++ * A frame's way: the driver draws the presented surface once more, scaled, into one of the panel's frames (sysctls
++ * sweetmali.fbscanout and sweetmali.fbshadow, bsd/dev/sweet_mali.c); the swap binds that shadow; the presenter waits for
++ * the GPU's chains, then for the overlay engine's frame done, and switches OVL0 to it. Without a shadow the CPU scales.
++ *
++ * Boot-args other than 0140-0216's: sweetfb_relbuf (default 0), sweetfb_cav (1), sweetfb_layers (1), sweetfb_align (0),
++ * sweetfb_keepon (1: the display off asked for by iOS is not done), sweetfb_fbcache (default 0 here).
++ */
++#include "SweetSurface.h"
++
++extern "C" int sweet_console_muted;     /* osfmk/console/serial_console.c */
++#include "hakios.sweetfb_frameinfo.h"   /* scion-kernel drivers/display/sweetfb, profiles/ios-27.copy */
++#include "hakios.sweetfb_rec.h"         /* each iOS build's swap record in 27.2's shape (scion-kernel drivers/display/sweetfb) */
++/* bsd/dev/sweet_mali.c: the GPU job queue (patches 0135, 0140) */
++extern "C" void sweet_mali_submitted(uint64_t out[2]);
++extern "C" bool sweet_mali_fence_done(uint64_t fence);
++/* osfmk/kern: the presenter's copy goes to a big core (0146) */
++extern "C" processor_t cpu_to_processor(int cpu);
++extern "C" processor_t thread_bind(processor_t processor);
++extern "C" int ml_get_max_cpu_number(void);
++static uint64_t sweet_fb_rowread_us;       /* 0149: time spent reading source rows, for the stats */
++extern "C" bool sweet_mali_fences_wait(const uint64_t *fences, uint32_t count, bool all, uint64_t deadline, uint32_t *first);
++/* bsd/dev/sweet_mali.c: panel-sized shadows of presented surfaces, drawn by the GPU (patch 0156) */
++extern "C" void sweet_fb_shadow_dims(uint32_t pw, uint32_t ph, uint32_t lw, uint32_t lh);
++extern "C" uint32_t sweet_fb_shadow_take(uint32_t src, uint32_t bound);
++extern "C" uint32_t sweet_fb_shadow_bind(uint32_t src, uint64_t seq);   /* 0206 */
++extern "C" void sweet_fb_shadow_bind_stats(uint64_t out[3]);
++extern "C" void sweet_fb_scanout_settle(uint64_t seq);
++extern "C" int sweet_fb_early_on;               /* 0208: sysctl sweetmali.fbearly */
++/* bsd/dev/sweet_mali.c: the scanout frames the shadows are drawn into and shown from (patch 0204) */
++#define SWEET_FB_SHADOW_KEEP    0xffffffffu     /* sweet_fb_shadow_take: keep the picture shown */
++extern "C" void sweet_fb_scanout_setup(uint32_t n, const uint32_t *ids, const uintptr_t *pixels, uint32_t row_bytes,
++    uint32_t w, uint32_t h, int shown);
++extern "C" int sweet_fb_scanout_index(uint32_t id);
++extern "C" bool sweet_fb_scanout_marked(int i);
++extern "C" int sweet_fb_scanout_shown(int i);
++extern "C" void sweet_fb_scanout_retire(int i, uint64_t when);
++extern "C" void sweet_fb_scanout_release(int i);
++extern "C" void sweet_fb_scanout_overwritten(int i);
++extern "C" void sweet_fb_scanout_disable(void);
++extern "C" void sweet_fb_scanout_stats(uint64_t out[5]);
++/* bsd/dev/sweet_mali.c: DC CIVAC by address (patch 0180: a source row out of the caches before it is read) */
++extern "C" void sweet_mali_to_memory(const void *start, uint64_t size);
++static uint32_t sweet_fb_shadow_used, sweet_fb_shadow_scaled;
++static int sweet_fb_keep_older = 1;     /* 0176: boot-arg sweetfb_keep=0 = the presenter as before */
++static int sweet_fb_wait_drawn = 3;     /* 0189: boot-arg sweetfb_waitdrawn, more waits of 100 ms for a frame not drawn */
++static uint32_t sweet_fb_swapwait_logged;       /* 0190: SwapWait calls logged with their arguments (8) */
++
++#include <IOKit/IOService.h>
++#include <IOKit/IOUserClient.h>
++#include <IOKit/IOKitKeys.h>
++#include <IOKit/IOLib.h>
++#include <IOKit/IOLocks.h>
++#include <IOKit/IOWorkLoop.h>
++#include <IOKit/IOTimerEventSource.h>
++#include <IOKit/system.h>
++#include <pexpert/pexpert.h>
++#include <kern/clock.h>
++#include <kern/thread.h>
++#include <sys/proc.h>
++#include <sys/hakios.sweet_fb.h>
++#include <sys/hakios.sweet_bl.h>        /* SweetBacklight.cpp: its way back (sweet_bl_backboardd_gone) */
++#include <arm64/sweet_speed.h>          /* boot-arg sweetspeed (osfmk/arm64/sweet_a64e.c) */
++#include <IOKit/IOMemoryDescriptor.h>
++#include <IOKit/IOBufferMemoryDescriptor.h>
++
++#define SWEET_FB_TIMER_CRITICAL 0x00010000      /* 0216, iokit/Kernel/IOTimerEventSource.cpp: on time, not together with others */
++
++/*
++ * Android's hardware layers. Lineage composes the screen with the MT6768's overlay engines (the phone's device tree:
++ * disp_ovl0 @ 0x1400b000 with 4 layers, disp_ovl0_2l @ 0x1400c000 with 2), and at the jump they stay as SurfaceFlinger
++ * left them. SurfaceFlinger's dump of 2026-11-14 shows the navigation bar as a layer of its own over rows 1562-1604:
++ * after the jump it reads memory iOS has reused, the strip of changing pixels at the bottom of the screen (seen from
++ * the verbose text on, with CPU or GPU rendering alike). Every layer is logged, and the enabled ones whose address is
++ * not inside our framebuffer are turned off (boot-arg sweetovl=0: log only). Registers as in Linux's mtk_disp_ovl.c:
++ * SRC_CON 0x2c (bit n = layer n on), per layer n at +0x20*n: CON 0x30, SRC_SIZE 0x38, OFFSET 0x3c, PITCH 0x44,
++ * ADDR 0xf40.
++ */
++static void
++sweet_ovl_layers(uint64_t fbPhys, uint64_t fbSize, uint32_t fbWidth, uint32_t fbHeight, uint32_t fbPitch)
++{
++	uint32_t sweet_ovl_takeover = 1;        /* 0158: boot-arg sweetovltake=0 leaves L0 alone */
++
++	PE_parse_boot_argn("sweetovltake", &sweet_ovl_takeover, sizeof(sweet_ovl_takeover));
++	static const struct {
++		const char *name;
++		uint64_t phys;
++		unsigned layers;
++	} engines[] = {
++		{ "ovl0", 0x1400b000ULL, 4 },
++		{ "ovl0_2l", 0x1400c000ULL, 2 },
++	};
++	uint32_t apply = 1;
++
++	PE_parse_boot_argn("sweetovl", &apply, sizeof(apply));
++	for (unsigned e = 0; e < sizeof(engines) / sizeof(engines[0]); e++) {
++		IOMemoryDescriptor *md = IOMemoryDescriptor::withPhysicalAddress(engines[e].phys, 0x1000, kIODirectionInOut);
++		IOMemoryMap *map = md != NULL ? md->map(kIOMapInhibitCache) : NULL;
++
++		if (map == NULL) {
++			IOLog("SWEET OVL: %s cannot be mapped\n", engines[e].name);
++			OSSafeReleaseNULL(md);
++			continue;
++		}
++		volatile uint32_t *r = (volatile uint32_t *)map->getVirtualAddress();
++		uint32_t src = r[0x2c / 4], keep = src;
++
++		IOLog("SWEET OVL: %s en %#x src_con %#x roi_size %#x ext_con %#x\n", engines[e].name, r[0x0c / 4], src,
++		    r[0x20 / 4], r[0x324 / 4]);
++		for (unsigned n = 0; n < engines[e].layers; n++) {
++			uint32_t con = r[(0x30 + 0x20 * n) / 4], size = r[(0x38 + 0x20 * n) / 4];
++			uint32_t offset = r[(0x3c + 0x20 * n) / 4], pitch = r[(0x44 + 0x20 * n) / 4];
++			uint32_t addr = r[(0xf40 + 0x20 * n) / 4];
++			bool on = ((src >> n) & 1) != 0;
++			bool ours = addr >= fbPhys && addr < fbPhys + fbSize;
++
++			IOLog("SWEET OVL: %s L%u %s addr %#x %ux%u at %u,%u pitch %u con %#x%s\n", engines[e].name, n,
++			    on ? "on" : "off", addr, size & 0xffff, size >> 16, offset & 0xffff, offset >> 16, pitch & 0xffff, con,
++			    on && !ours ? (apply ? ": not ours, turned off" : ": not ours") : (on ? ": ours" : ""));
++			if (on && !ours) {
++				keep &= ~(1u << n);
++			}
++		}
++		/*
++		 * Extended layers (DATAPATH_EXT_CON 0x324, bits 0-2 = EL0-EL2 on). Boot 2026-11-14 with the strip back: ovl0
++		 * ext_con 0x20001 (EL0 on), and only L0, ours, among the four layers; boots without the strip read 0x10000.
++		 * Android's navigation bar is EL0. iOS never uses extended layers: all of them are turned off. Their
++		 * registers (CON 0x960, SRC_SIZE 0x968, OFFSET 0x96c, PITCH 0x974 at +0x20 per layer, ADDR 0xfb0 + 4 per
++		 * layer) are logged to check that reading.
++		 */
++		uint32_t ext = r[0x324 / 4];
++		for (unsigned n = 0; n < 3; n++) {
++			if (((ext >> n) & 1) == 0) {
++				continue;
++			}
++			uint32_t size = r[(0x968 + 0x20 * n) / 4], offset = r[(0x96c + 0x20 * n) / 4];
++			IOLog("SWEET OVL: %s EL%u on addr %#x %ux%u at %u,%u pitch %u con %#x%s\n", engines[e].name, n,
++			    r[(0xfb0 + 4 * n) / 4], size & 0xffff, size >> 16, offset & 0xffff, offset >> 16,
++			    r[(0x974 + 0x20 * n) / 4] & 0xffff, r[(0x960 + 0x20 * n) / 4], apply ? ": turned off" : "");
++		}
++		if (apply && (ext & 7) != 0) {
++			r[0x324 / 4] = ext & ~7u;
++			IOSleep(50);
++			IOLog("SWEET OVL: %s ext_con %#x -> %#x, reads back %#x\n", engines[e].name, ext, ext & ~7u, r[0x324 / 4]);
++		}
++		/*
++		 * Patch 0158: none of the layers shows our framebuffer. Boot 2026-11-26 13:45 (round ai, second boot): Android's
++		 * SurfaceFlinger still had its four layers on (L0 at 0xfca00000, a buffer of its own) when the jump came, every
++		 * one of them was turned off and the screen stayed black for the whole boot -- iOS ran and drew underneath it.
++		 * In the boots that show the picture L0 already reads the framebuffer, as the bootloader set it: con 0x8031ff,
++		 * 720x1604 at 0,0, pitch 2880. So ovl0's L0 is set to exactly that. (Whether the engine reaches 0x78200000
++		 * through Android's IOMMU mapping is not known: if not, the screen stays as black as before.)
++		 */
++		bool anyOurs = false;
++		for (unsigned n = 0; n < engines[e].layers; n++) {
++			uint32_t addr = r[(0xf40 + 0x20 * n) / 4];
++			anyOurs |= ((keep >> n) & 1) != 0 && addr >= fbPhys && addr < fbPhys + fbSize;
++		}
++		if (apply && e == 0 && !anyOurs && fbPhys < (1ULL << 32) && sweet_ovl_takeover) {
++			r[0x30 / 4] = 0x8031ff;                                 /* L0 CON, as the bootloader leaves it */
++			r[0x38 / 4] = (fbHeight << 16) | (fbWidth & 0xffff);    /* L0 SRC_SIZE */
++			r[0x3c / 4] = 0;                                        /* L0 OFFSET */
++			r[0x44 / 4] = (r[0x44 / 4] & 0xffff0000u) | (fbPitch & 0xffff);   /* L0 PITCH */
++			r[0xf40 / 4] = (uint32_t)fbPhys;                        /* L0 ADDR */
++			keep |= 1;
++			IOLog("SWEET OVL: %s: no layer showed the framebuffer: L0 set to %#llx %ux%u pitch %u\n", engines[e].name,
++			    fbPhys, fbWidth, fbHeight, fbPitch);
++		}
++		if (apply && keep != src) {
++			r[0x2c / 4] = keep;
++			IOSleep(50);            /* a frame or two: the engine takes new values at the start of a frame */
++			IOLog("SWEET OVL: %s src_con %#x -> %#x, reads back %#x\n", engines[e].name, src, keep, r[0x2c / 4]);
++		}
++		map->release();
++		md->release();
++	}
++}
++
++/*
++ * Patch 0188: the display path, read only, once at start (the first step towards scaling 828x1792 -> 720x1604 in the
++ * display pipe's resizer instead of the GPU's shadow pass, as Open Mapple does on MT6781 with OVL0 -> RSZ0 -> RDMA0).
++ * Nothing is written. Logged ("SWEET DISP (0188)" lines): every non-zero word of MMSYS_CONFIG (routing MOUT/SEL,
++ * clock gates), of the mutex (which engines start together), of RDMA0, OVL0's frame registers, SMI larb0's per-port
++ * M4U switches (does the OVL read physical addresses or through the IOMMU) and RSZ0 itself -- the latter only when its
++ * clock is on (MMSYS_CG_CON0 bit 9 clear, as on MT6765, whose display blocks sit at the same addresses): a block
++ * without a clock may stall the bus when read. Device tree (lamu-info live.dts): mmsys_config 0x14000000, disp_ovl0
++ * 0x1400b000, disp_rdma0 0x1400d000, disp_rsz0 0x14015000, mm_mutex 0x14016000, smi_larb0 0x14003000, the framebuffer
++ * reservation 0x78200000 + 16 MB. Boot-arg sweetdispdump=0: off; 2: RSZ0 read even with its clock gate set.
++ */
++static void
++sweet_disp_dump_block(const char *name, uint64_t phys, uint32_t from, uint32_t to)
++{
++	IOMemoryDescriptor *md = IOMemoryDescriptor::withPhysicalAddress(phys, 0x1000, kIODirectionIn);
++	IOMemoryMap *map = md != NULL ? md->map(kIOMapInhibitCache | kIOMapReadOnly) : NULL;
++
++	if (map == NULL) {
++		IOLog("SWEET DISP (0188): %s at %#llx cannot be mapped\n", name, phys);
++		OSSafeReleaseNULL(md);
++		return;
++	}
++	const volatile uint32_t *r = (const volatile uint32_t *)map->getVirtualAddress();
++	unsigned shown = 0, zero = 0;
++
++	for (uint32_t off = from; off < to; off += 0x20) {
++		uint32_t v[8];
++		bool any = false;
++
++		for (unsigned i = 0; i < 8; i++) {
++			v[i] = r[(off + 4 * i) / 4];
++			any |= v[i] != 0;
++		}
++		if (!any) {
++			zero++;
++			continue;
++		}
++		IOLog("SWEET DISP (0188): %s +%#05x: %08x %08x %08x %08x %08x %08x %08x %08x\n", name, off, v[0], v[1], v[2],
++		    v[3], v[4], v[5], v[6], v[7]);
++		shown++;
++	}
++	IOLog("SWEET DISP (0188): %s %#llx +%#x..%#x: %u rows shown, %u all zero\n", name, phys, from, to, shown, zero);
++	map->release();
++	md->release();
++}
++
++static void
++sweet_disp_dump(void)
++{
++	uint32_t mode = 0;      /* (read on iOS 16 already: sweetdispdump=1 to see it again) */
++
++	PE_parse_boot_argn("sweetdispdump", &mode, sizeof(mode));
++	if (mode == 0) {
++		return;
++	}
++	sweet_disp_dump_block("mmsys", 0x14000000ULL, 0x000, 0x1000);
++	sweet_disp_dump_block("mutex", 0x14016000ULL, 0x000, 0x400);
++	sweet_disp_dump_block("ovl0", 0x1400b000ULL, 0x000, 0x60);
++	sweet_disp_dump_block("rdma0", 0x1400d000ULL, 0x000, 0x100);
++	sweet_disp_dump_block("larb0", 0x14003000ULL, 0x380, 0x400);
++
++	IOMemoryDescriptor *md = IOMemoryDescriptor::withPhysicalAddress(0x14000000ULL, 0x1000, kIODirectionIn);
++	IOMemoryMap *map = md != NULL ? md->map(kIOMapInhibitCache | kIOMapReadOnly) : NULL;
++	uint32_t cg0 = map != NULL ? ((const volatile uint32_t *)map->getVirtualAddress())[0x100 / 4] : 0xffffffffu;
++
++	OSSafeReleaseNULL(map);
++	OSSafeReleaseNULL(md);
++	if ((cg0 & (1u << 9)) == 0 || mode >= 2) {
++		IOLog("SWEET DISP (0188): MMSYS_CG_CON0 %#x: RSZ0's clock %s, reading it\n", cg0,
++		    (cg0 & (1u << 9)) ? "gated (read anyway: sweetdispdump=2)" : "on");
++		sweet_disp_dump_block("rsz0", 0x14015000ULL, 0x000, 0x100);
++	} else {
++		IOLog("SWEET DISP (0188): MMSYS_CG_CON0 %#x: RSZ0's clock gated (bit 9), RSZ0 not read\n", cg0);
++	}
++}
++
++/*
++ * boot-arg sweetfb_trace=S (off by default): the order of things, once. A ring of the last 768 frame events with their
++ * times; S seconds after the scripted input (sweetspeed&4096) saw its first frame the ring is printed, oldest first, as
++ * "FBT: <microseconds since the first one printed><letter><number> ..." (twelve to a line):
++ *   T a tick begins (number: app chains queued or running)      F the tick takes a frame (its swap's number)
++ *   G that frame's chains are done                              P its present is done
++ *   S a swap call comes in (chains queued)                      R the swap is recorded (it was held until now)
++ *   B the GPU's queue gets its first chain after being empty    E the queue runs empty (chains run since B)
++ *   W a client's thread begins a GPU wait, X it ends (StarbiteMali.cpp: the number says which thread and which wait)
++ * One store and a clock read an event; nothing is printed until the dump.
++ * The ring also starts at a write of S to kern.hakios.sweetfb_trace_go on the USB console (no scripted input needed): it is
++ * emptied and printed S seconds later (6144 events, ~10 to 15 s of swipes). The dump's first line gives the first event's
++ * mach_absolute_time, so user-space stamps (mach_absolute_time) line up with it. P's number is the DECON's frame counter
++ * when dpu_probe=1 made it readable (0 otherwise): the refresh the present finished in.
++ */
++#define SWEET_FB_TR_N   6144
++static uint32_t sweet_fb_trace;
++static struct {
++	uint64_t at;
++	uint32_t arg;
++	char what;
++} sweet_fb_tr[SWEET_FB_TR_N];
++static uint64_t sweet_fb_tr_t0;         /* kern.hakios.sweetfb_trace_go: when the ring was started (0: the scripted input's) */
++static volatile uint32_t sweet_fb_tr_n;
++static bool sweet_fb_tr_dumped;
++/* every frame presented since boot (one thread counts): bsd/dev/starlte_touch.c prints it between the scripted input's steps */
++extern "C" { unsigned long long sweet_fb_frames_shown; }
++
++void
++sweet_fb_trace_event(char what, uint32_t arg)
++{
++	if (!sweet_fb_trace || sweet_fb_tr_dumped) {
++		return;
++	}
++	uint32_t at = __atomic_fetch_add(&sweet_fb_tr_n, 1, __ATOMIC_RELAXED) % SWEET_FB_TR_N;
++	sweet_fb_tr[at].at = mach_absolute_time();
++	sweet_fb_tr[at].arg = arg;
++	sweet_fb_tr[at].what = what;
++}
++
++static void
++sweet_fb_trace_dump(void)
++{
++	sweet_fb_tr_dumped = true;
++	uint32_t n = sweet_fb_tr_n, count = n < SWEET_FB_TR_N ? n : SWEET_FB_TR_N, first = n < SWEET_FB_TR_N ? 0 : n % SWEET_FB_TR_N;
++	uint64_t t0 = sweet_fb_tr[first].at, t0ns = 0;
++	absolutetime_to_nanoseconds(t0, &t0ns);
++	IOLog("FBT: first event at mach_absolute_time %llu (%llu us)\n", t0, t0ns / 1000);
++	char line[200];
++	int len = 0;
++	for (uint32_t i = 0; i < count; i++) {
++		uint32_t at = (first + i) % SWEET_FB_TR_N;
++		uint64_t ns = 0;
++		absolutetime_to_nanoseconds(sweet_fb_tr[at].at - t0, &ns);
++		len += snprintf(line + len, sizeof(line) - (size_t)len, " %llu%c%u", ns / 1000, sweet_fb_tr[at].what, sweet_fb_tr[at].arg);
++		if ((i % 12) == 11 || i + 1 == count) {
++			IOLog("FBT:%s\n", line);
++			len = 0;
++			if ((i % 96) == 95) {
++				IOSleep(20);            /* (the console's reader is slower than this loop) */
++			}
++		}
++	}
++	IOLog("FBT: done, %u events\n", count);
++}
++
++/* whether the ring takes events now (StarbiteMali.cpp asks before it looks up a waiting thread's name) */
++bool
++sweet_fb_trace_active(void)
++{
++	return sweet_fb_trace != 0 && !sweet_fb_tr_dumped;
++}
++
++/* kern.hakios.sweetfb_trace_go (bsd/dev/starlte_gpu.c): start the ring now, print it S seconds later */
++void
++sweet_fb_trace_go(uint32_t s)
++{
++	sweet_fb_tr_dumped = true;              /* (no events while it is reset) */
++	__atomic_store_n(&sweet_fb_tr_n, 0, __ATOMIC_RELAXED);
++	sweet_fb_tr_t0 = mach_absolute_time();
++	sweet_fb_trace = s;
++	__atomic_store_n(&sweet_fb_tr_dumped, s == 0, __ATOMIC_RELEASE);
++	IOLog("FBT: started at mach_absolute_time %llu, printed in %u s\n", sweet_fb_tr_t0, s);
++}
++
++/* the first present's time (bsd/dev/starlte_touch.c); the pointer layer's place (SweetHID.cpp; no pointer on this phone) */
++uint64_t sweet_fb_first_present;
++volatile int32_t sweet_fb_cur_x, sweet_fb_cur_y;
++volatile uint32_t sweet_fb_cur_seq;
++
++/* iOS 27: relbuf info, CoreAnimation's display timer (see IOMFBNumLayers and the rest in start()) */
++static int sweet_fb_relbuf;                     /* boot-arg sweetfb_relbuf=1; off: as on the phones iOS 27 has run on */
++static uint32_t sweet_fb_relbuf_sent;
++static int sweet_fb_cav = 1;
++static uint32_t sweet_fb_cav_swaps;             /* SwapEnd calls since the last rate line */
++static int sweet_fb_cav_power = -1;             /* last RequestPowerChange argument, -1 none yet */
++
++enum {
++	kSweetFBGetLayerDefaultSurface  = 3,
++	kSweetFBSwapBegin               = 4,
++	kSweetFBSwapEnd                 = 5,
++	kSweetFBSwapWait                = 6,
++	kSweetFBGetID                   = 7,
++	kSweetFBGetDisplaySize          = 8,
++	kSweetFBRequestPowerChange      = 12,
++	kSweetFBIsMainDisplay           = 18,
++	kSweetFBGetDotPitch             = 28,
++	kSweetFBNotifications           = 72,
++	kSweetFBChangeFrameInfo         = 73,
++	kSweetFBSupportedFrameInfo      = 74,
++};
++
++#define SWEET_FB_SWAP_REC_SIZE          0x46c
++#define SWEET_FB_SWAP_REC_IN_MIN        0x400   /* the shortest record taken */
++#define SWEET_FB_SWAP_REC_IN            0x600   /* iOS 27.0-27.2 sends 0x6e0 bytes, 27.3 0x830: the fields read lie before this */
++#define SWEET_FB_SWAP_REC_SHIFT         0x48    /* iOS 18 and later: the swap's fields so much further in */
++#define SWEET_FB_LAYERS                 4
++/*
++ * 0206: a swap record as kept here: the client's (SWEET_FB_SWAP_REC_SIZE), then each layer's shadow as it was at the
++ * swap (0: none drawn since the surface's swap before). It goes along wherever the record is copied.
++ */
++#define SWEET_FB_REC_SHADOW(layer)      (SWEET_FB_SWAP_REC_SIZE + 4 * (layer))
++#define SWEET_FB_REC_SIZE               SWEET_FB_REC_SHADOW(SWEET_FB_LAYERS)
++#define SWEET_FB_NOTIFY_TYPES           16      /* IOMFB 27: 0..11 */
++#define SWEET_FB_NOTIFY_RELBUF          7
++#define SWEET_FB_HIST                   8       /* 0190: swaps remembered by the presenter */
++#define SWEET_FB_NOTIFY_FRAMEINFO       3       /* 0210 */
++#define SWEET_FB_NOTIFY_VSYNC           5
++#define SWEET_FB_FI_NAME_BYTES          64      /* 0210: the library reads a key's name from this many bytes */
++#define SWEET_FB_VSYNC_US               16667
++#define SWEET_FB_DOT_PITCH              458     /* ppi, as the iPhone X panel */
++/*
++ * The iOS userland only has status bar / layout data for real iPhone
++ * screens (UIKit: "No status bar visual provider for screen", the red
++ * rdar://45025538 bar for 360x800 points). The display is therefore
++ * presented as the iPhone X panel, 1125x2436 (375x812 points @3x), and the
++ * centered 1080x2400 part of it is shown on the 1080x2400 panel.
++ * Boot-arg sweetfb_native=1 presents the real panel size instead.
++ */
++#define SWEET_FB_LOGICAL_W              1125
++#define SWEET_FB_LOGICAL_H              2436
++#define SWEET_FB_FORMAT_BGRA            0x42475241
++#define SWEET_FB_RESV                   0x78200000ULL   /* 0204: live.dts mblock-15-framebuffer */
++#define SWEET_FB_RESV_SIZE              0x1000000ULL
++#define SWEET_FB_SCAN_N                 3
++
++static uint32_t
++get32(const uint8_t *p, uint32_t off)
++{
++	uint32_t v;
++	memcpy(&v, p + off, 4);
++	return v;
++}
++
++class IOMobileFramebuffer : public IOService {
++	OSDeclareDefaultStructors(IOMobileFramebuffer);
++};
++
++OSDefineMetaClassAndStructors(IOMobileFramebuffer, IOService);
++
++class IOMobileFramebufferUserClient;
++
++class AppleCLCD : public IOMobileFramebuffer {
++	OSDeclareDefaultStructors(AppleCLCD);
++
++	IOWorkLoop         *fWorkLoop;
++	IOTimerEventSource *fVsync;
++	uint64_t            fVsyncCount;
++
++	static void vsyncFired(OSObject *owner, IOTimerEventSource *sender);
++
++public:
++	uint64_t      fPhys;
++	uint32_t      fWidth, fHeight, fRowBytes;
++	uint32_t      fLogicalW, fLogicalH;     /* size reported to userland */
++	uint32_t      fDotPitch;                /* ppi reported to userland (0138) */
++	bool          fVsyncOld;                /* the pre-0138 vsync notification layout */
++	int32_t       fOffX, fOffY;             /* logical origin of the panel */
++	bool          fScale;                   /* scale logical -> panel (default) */
++	uintptr_t     fPixels;          /* kernel mapping of the panel memory */
++	IOMemoryMap  *fCachedMap;       /* 0148: a cached mapping of it (sweetfb_fbcache, default 1) */
++	void          flushPanel(uint32_t y0, uint32_t y1);
++	IOMemoryMap  *fMap;
++	SweetSurface *fSurface;         /* the panel memory as an IOSurface */
++	SweetSurface *fDefault;         /* 0189: the surface GetLayerDefaultSurface gives (fSurface, or one of its own) */
++	IOLock       *fLock;            /* swaps and client list */
++	OSArray      *fClients;
++	uint32_t      fSwapID;
++	bool          fConsolePaused;
++	uint8_t       fPending[SWEET_FB_REC_SIZE];     /* latest swap, not yet shown */
++	bool          fDirty;
++	uint32_t      fFlushTicks;    /* vsync ticks between panel copies */
++	bool          fPowerOff;      /* RequestPowerChange(0) */
++	uint32_t      fFadeStep;      /* fade-out steps done while off */
++	uint64_t      fPendingGPU[2]; /* the GPU chains queued when the pending swap came (0140) */
++	IOLock       *fPresentLock;   /* one copy into the panel at a time (0140) */
++	bool          fSync;          /* copy in SwapEnd, after the frame's GPU work (sweetfb_sync=1, 0140) */
++	bool          fAsync;         /* copy on the presenter thread as soon as the GPU is done (sweetfb_sync=2, 0141) */
++	uint64_t      fStatT0, fStatSwaps, fStatCopies, fStatDropped, fStatCopyUs, fStatCopyMax, fStatWaitUs;
++	uint64_t      fStatSync, fStatWaited, fStatWaitMax, fStatSkipped;
++	uint64_t      fStatKept;      /* 0176: frames shown while a newer one was still being drawn */
++	uint64_t      fStatNotDrawn, fStatNotDrawnShown;    /* 0189: waits that timed out on the frame alone; shown anyway */
++	/* 0169: the copy into the panel after the overlay engine's frame done, not at any point of the scan */
++	IOMemoryMap  *fOvlMap;
++	volatile uint32_t *fOvl;        /* disp_ovl0's registers */
++	bool          fTearFree;        /* sweetfb_tearfree (default 1) and the frame-done bit seen at start */
++	uint32_t      fTearMisses;      /* waits in a row that saw no frame done (5: given up) */
++	uint64_t      fStatTearUs, fStatTearMax, fStatTearMissed;
++	void          tearFreeStart(void);
++	void          waitScanout(void);
++	bool          panelPhase(uint64_t now, uint64_t *since, uint64_t *left);        /* 0216 */
++	uint32_t      fPhaseOff;        /* 0216: sleeps in a row that ended after the frame done */
++	/*
++	 * 0208: a frame ready in the panel's blanking, after the frame done, is shown in that blanking and not a refresh
++	 * later; and what reaches the panel, refresh by refresh.
++	 */
++	bool          scanoutEarly(uint64_t arrived);
++	void          scanoutResync(void);
++	void          cadence(uint64_t arrived, uint64_t drawn, uint64_t before, uint64_t tid);
++	uint64_t      fEarlyAbs;        /* how long after a frame done a frame may still be shown (0: off) */
++	uint32_t      fBlankUs;         /* frame done -> the next frame's start, as measured at start */
++	uint64_t      fPanelAbs;        /* the panel's refresh in absolute time, refined over long stretches */
++	bool          fPanelFine;       /* ... it was */
++	uint64_t      fPanelAnchor;     /* a frame done seen, the stretch's start */
++	uint32_t      fDoneOff;         /* frames done in a row seen later than worked out */
++	uint64_t      fDoneAt;          /* the frame done whose blanking the last frame was shown in (seen or worked out) */
++	uint64_t      fCadDone;         /* fDoneAt of the frame shown before */
++	uint64_t      fSwapAt[SWEET_FB_HIST];                   /* when swap seq came, at seq % SWEET_FB_HIST */
++	uint64_t      fSwapBy[SWEET_FB_HIST];                   /* 0224: the thread that made it */
++	uint64_t      fStatEarly, fStatCad[4], fStatMissSwap, fStatMissGPU, fStatMissOther;
++	/* 0171: the vsync CoreAnimation is paced by, from the panel's own refresh */
++	uint64_t      fPanelUs;         /* the panel's refresh as 0169 measured it (0: not known) */
++	uint64_t      fVsyncPeriodAbs;  /* the period of the vsync notifications, in absolute time */
++	uint64_t      fNextVsync;       /* the next one, absolute time */
++	uint64_t      fLastFrameDone;   /* the last frame done the presenter saw, absolute time */
++	bool          fVsyncLocked;     /* the period is the panel's (sweetfb_vsync_div): kept in phase with it */
++	void          vsyncArm(void);
++	uint64_t      fStatTicks, fStatTickLate, fStatTickMax;  /* 0216: vsync notifications sent, how late, in absolute time */
++	/*
++	 * 0190: the presenter copies a frame out of CoreAnimation's surface as soon as the GPU is done with it, into memory
++	 * of its own (fStage), and from there into the panel after the frame done; and it knows the last swaps, to tell
++	 * whether the surface of the frame it shows may be drawn into again already.
++	 */
++	struct SwapHist {
++		uint64_t seq;                           /* 0: none */
++		uint64_t gpu[2];                        /* fPendingGPU of that swap */
++		uint32_t surf[SWEET_FB_LAYERS];         /* surface of each enabled layer, 0 for the others */
++		bool     shown;
++		uint8_t  rec[SWEET_FB_REC_SIZE];
++	};
++	SwapHist     *fHist;            /* the last SWEET_FB_HIST swaps, at seq % SWEET_FB_HIST (NULL: 0190 off) */
++	uint64_t      fSeq;             /* swaps so far (the newest one's seq) */
++	uint64_t      fPendingSeq;      /* the swap in fPending */
++	uint64_t      fShownSeq;        /* the last swap shown */
++	uint32_t      fShownSwapID;     /* its swap id (for the SwapWait log) */
++	bool          fReuseCheck;      /* sweetfb_reuse (default 1): frames whose surface is drawn into again not shown */
++	IOBufferMemoryDescriptor *fStageMem;
++	uintptr_t     fStage;           /* fWidth x fHeight, fStageRowBytes a row */
++	uint32_t      fStageRowBytes;
++	uint64_t      fStatStaged, fStatStageUs, fStatStageMax, fStatStageDiscard, fStatReusedSkip, fStatFromHist;
++	uint64_t      fStatNeverShown, fStatSwapWaits;
++	bool          bufferReused(uint64_t seq);
++	uint64_t      newestDrawn(uint64_t below);
++	void          markShown(uint64_t seq, const uint8_t *rec);
++	/* 0204: zero-copy scanout -- the shadows drawn into the reservation's three frames, shown by switching L0 */
++	uint32_t      fScanCount;               /* 0: off */
++	uint64_t      fScanPhys[SWEET_FB_SCAN_N];
++	uintptr_t     fScanPixels[SWEET_FB_SCAN_N];
++	SweetSurface *fScanSurf[SWEET_FB_SCAN_N];
++	IOMemoryMap  *fScanMap[SWEET_FB_SCAN_N];
++	int           fScanShown;               /* the frame OVL0's L0 shows */
++	bool          fScanSof;                 /* sweetfb_flipsof (default 1): the start of frame watched after a switch */
++	bool          fScanFrameDone;           /* the last waitScanout saw the frame done (INTSTA cleared then) */
++	uint32_t      fScanUndrawn, fScanSofMissed;
++	uint64_t      fScanPollAbs;             /* the watch's time in the last present (not counted as copy) */
++	uint64_t      fStatFlips, fStatFlipSame, fStatFlipLate, fStatFlipNoSof, fStatFlipSofUs, fStatFlipSofMax;
++	uint64_t      fStatFlipUndrawn, fStatFlipKept, fStatFlipCopied;
++	uint64_t      fStatFlipWaited, fStatFlipWaitUs, fStatFlipWaitMax;      /* 0205: marks found, the GPU waited for */
++	void          scanoutStart(void);
++	bool          scanoutShow(int idx);
++	/* 0210: frame info -- each picture's time on the panel, which CoreAnimation times its frames by */
++	bool          fFrameInfo;       /* offered (sweetfb_frameinfo, default 1) */
++	int32_t       fFIShiftUs;       /* sweetfb_fishift: added to the time */
++	uint32_t      fFIDelay;         /* sweetfb_fidelay: seconds from the first client on without a time (for an A/B) */
++	uint32_t      fFILost;          /* clients gone that had it on: at 2 it stays off for the boot */
++	uint64_t      fFISince;         /* a client turned it on first (absolute time) */
++	uint64_t      fFIGrid;          /* the refresh the last picture came with, off the panel's own beat */
++	uint64_t      fFISent;          /* the last time sent */
++	uint64_t      fStatFI;
++	void          frameInfoStart(void);
++	void          frameInfo(const uint8_t *rec);
++
++	bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
++	IOReturn setProperties(OSObject *properties) APPLE_KEXT_OVERRIDE;
++	void publish27(void);
++	void relbuf(uint32_t swapId);
++	void addClient(IOMobileFramebufferUserClient *client);
++	void removeClient(IOMobileFramebufferUserClient *client);
++	void swap(const uint8_t *rec);
++	void present(const uint8_t *rec, uintptr_t dst = 0, uint32_t dstRowBytes = 0, int32_t (*rects)[4] = NULL,
++	    uint32_t *nrects = NULL);
++	void presentNow(void);
++	static void presenterThread(void *arg, wait_result_t wr);
++	void presenterLoop(void);
++	void stats(void);
++	void scaled_blit(SweetSurface *s, uintptr_t src, uint32_t bpe, int32_t sx, int32_t sy, int32_t dx, int32_t dy, int32_t w, int32_t h);
++};
++
++OSDefineMetaClassAndStructors(AppleCLCD, IOMobileFramebuffer);
++
++static AppleCLCD *sweet_fb_the;         /* for hakios_fb_scanned() */
++
++class IOMobileFramebufferUserClient : public IOUserClient {
++	OSDeclareDefaultStructors(IOMobileFramebufferUserClient);
++
++public:
++	AppleCLCD          *fFB;
++	task_t              fTask;
++	mach_port_t         fPorts[SWEET_FB_NOTIFY_TYPES];      /* 0210: one for each notification type, as the library makes them */
++	uint32_t            fPortLast;                          /* the type of the one registered last */
++	uint32_t            fFIMask;                            /* 0210: the frame info keys turned on, a bit each */
++	uint64_t            fOpenedAt;      /* mach_absolute_time() of the open */
++	bool                fBackboardd;    /* opened by backboardd (SweetBacklight.cpp's way back counts its ends) */
++	int                 fPid;           /* of the process that opened it */
++	bool                fGone;          /* clientClose counted */
++	io_user_reference_t fFunc[SWEET_FB_NOTIFY_TYPES];
++	io_user_reference_t fRefcon[SWEET_FB_NOTIFY_TYPES];
++
++	bool initWithTask(task_t owningTask, void *securityID, UInt32 type) APPLE_KEXT_OVERRIDE;
++	bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
++	IOReturn clientClose(void) APPLE_KEXT_OVERRIDE;
++	IOReturn setProperties(OSObject *properties) APPLE_KEXT_OVERRIDE;
++	IOReturn registerNotificationPort(mach_port_t port, UInt32 type,
++	    io_user_reference_t refCon) APPLE_KEXT_OVERRIDE;
++	IOReturn externalMethod(uint32_t selector, IOExternalMethodArguments *args,
++	    IOExternalMethodDispatch *dispatch, OSObject *target,
++	    void *reference) APPLE_KEXT_OVERRIDE;
++	void notify(uint32_t type, const uint64_t *values, uint32_t count);
++};
++
++OSDefineMetaClassAndStructors(IOMobileFramebufferUserClient, IOUserClient);
++
++bool
++AppleCLCD::start(IOService *provider)
++{
++	PE_Video video;
++
++	if (!IOService::start(provider)) {
++		return false;
++	}
++	PE_current_console(&video);
++	fPhys = video.v_baseAddr;
++	fWidth = (uint32_t)video.v_width;
++	fHeight = (uint32_t)video.v_height;
++	fRowBytes = (uint32_t)video.v_rowBytes;
++	if (fPhys == 0 || fWidth == 0 || fHeight == 0 || fRowBytes < fWidth * 4) {
++		IOLog("SWEET FB: no boot framebuffer\n");
++		return false;
++	}
++	/* Native size is the default: reporting an iPhone-sized display makes backboardd
++	 * look for AppleM2ScalerCSCDriver (hardware scaler) forever. sweetfb_logical=1
++	 * brings the iPhone X presentation back; an explicit sweetfb_native=0 does too. */
++	int logical = 0;
++	PE_parse_boot_argn("sweetfb_logical", &logical, sizeof(logical));
++	int native = logical ? 0 : 1;
++	PE_parse_boot_argn("sweetfb_native", &native, sizeof(native));
++	fLogicalW = fWidth;
++	fLogicalH = fHeight;
++	if (!native && fWidth <= SWEET_FB_LOGICAL_W && fHeight <= SWEET_FB_LOGICAL_H) {
++		fLogicalW = SWEET_FB_LOGICAL_W;
++		fLogicalH = SWEET_FB_LOGICAL_H;
++	}
++	/*
++	 * Patch 0138: any presented size, scaled to the panel: sweetfb_w/sweetfb_h. The lamu's 720x1604 is no iPhone's
++	 * (UIKit's red rdar://45025538 status bar: no visual provider for a 720-wide screen); 828x1792 is the iPhone 11/XR
++	 * (414x896 points @2x; ADT /chosen/display-scale 2), a width UIKit has a status bar for, at 1.3x the panel's
++	 * pixels. The sibling OnePlus 9 Pro port presents 1242x2688 the same way. sweetfb_ppi: the dot pitch reported
++	 * (default 326 for an 828-wide display, as the iPhone 11, otherwise 458).
++	 */
++	uint32_t pw = 0, ph = 0, ppi = 0;
++	PE_parse_boot_argn("sweetfb_w", &pw, sizeof(pw));
++	PE_parse_boot_argn("sweetfb_h", &ph, sizeof(ph));
++	if (pw >= 320 && ph >= 480 && pw <= 2048 && ph <= 4096) {
++		native = 0;
++		fLogicalW = pw;
++		fLogicalH = ph;
++	}
++	fDotPitch = fLogicalW == 828 ? 326 : SWEET_FB_DOT_PITCH;
++	if (PE_parse_boot_argn("sweetfb_ppi", &ppi, sizeof(ppi)) && ppi >= 100 && ppi <= 1000) {
++		fDotPitch = ppi;
++	}
++	int vsyncOld = 0;
++	PE_parse_boot_argn("sweetfb_vsyncold", &vsyncOld, sizeof(vsyncOld));
++	fVsyncOld = vsyncOld != 0;
++	fOffX = (int32_t)(fLogicalW - fWidth) / 2;
++	fOffY = (int32_t)(fLogicalH - fHeight) / 2;
++	/* Default: scale the presented iPhone-sized surface down to the panel.
++	 * sweetfb_crop=1 keeps the old centered crop, sweetfb_native=1 no scaling. */
++	int crop = 0;
++	PE_parse_boot_argn("sweetfb_crop", &crop, sizeof(crop));
++	fScale = (!native && !crop && (fLogicalW != fWidth || fLogicalH != fHeight) && fWidth <= 2048);
++	if (fScale) {
++		sweet_fb_shadow_dims(fWidth, fHeight, fLogicalW, fLogicalH);   /* 0156 */
++	} else {
++		/*
++		 * Patch 0180 (metal14): one to one (sweetfb_w/h = the panel's 720x1604) or the centred crop (750x1624,
++		 * sweetfb_crop=1): the driver still learns the presented size, which is how it counts display frames
++		 * (metal13's pacing line), with the panel given as that same size: nothing to scale, so no GPU shadows.
++		 */
++		sweet_fb_shadow_dims(fLogicalW, fLogicalH, fLogicalW, fLogicalH);
++	}
++	if (fScale) {
++		fOffX = fOffY = 0;
++	}
++	fLock = IOLockAlloc();
++	fPresentLock = IOLockAlloc();
++	/*
++	 * Patch 0140: since 0135 a SUBMIT returns before its chain has run, so a frame can be swapped while the GPU is
++	 * still drawing it, and the vsync copy took half-drawn surfaces (user, 2026-11-24: black flashes since the job
++	 * queue). sweetfb_sync=1 (default): SwapEnd waits for the GPU chains queued before it (at most 100 ms) and copies
++	 * the frame into the panel itself, before CoreAnimation can draw into that surface again. 0: the copy stays on the
++	 * vsync timer, which skips a tick while the frame's chains run.
++	 */
++	{
++		/*
++		 * 0141: sweetfb_sync=2 (default): a kernel thread does the waiting and the copy, so backboardd's SwapEnd
++		 * returns at once and draws the next frame meanwhile (with 1, SwapEnd waited and copied: fewer black flashes,
++		 * but not fluid -- user, 2026-11-24 17:40). A frame swapped while the previous one still waits for the GPU
++		 * replaces it (counted as dropped).
++		 */
++		int sync = 2;
++		PE_parse_boot_argn("sweetfb_sync", &sync, sizeof(sync));
++		fSync = sync == 1;
++		fAsync = sync == 2;
++	}
++	fClients = OSArray::withCapacity(4);
++	fSurface = sweet_surface_create_physical(fPhys, fWidth, fHeight, fRowBytes, SWEET_FB_FORMAT_BGRA);
++	fPixels = fSurface != NULL ? fSurface->kernelAddress() : 0;
++	/*
++	 * Patch 0148: the copy wrote the panel through a write-combined mapping, 4 bytes at a time: 11.5 ms a frame on an
++	 * A75 at 2 GHz as on an A55 at 1.7 (boot of 2026-11-24 23:00), so the stores, not the arithmetic, set the pace.
++	 * Write through a cached mapping instead and clean the rows written to memory once the frame is in
++	 * (flushPanel). boot-arg sweetfb_fbcache=0 keeps the write-combined mapping.
++	 */
++	int fbcache = 0;        /* (iOS 16's boots have run with sweetfb_fbcache=0) */
++	PE_parse_boot_argn("sweetfb_fbcache", &fbcache, sizeof(fbcache));
++	if (fbcache && fSurface != NULL && fSurface->memory != NULL) {
++		fCachedMap = fSurface->memory->map(kIOMapCopybackCache);
++		if (fCachedMap != NULL) {
++			fPixels = (uintptr_t)fCachedMap->getVirtualAddress();
++		}
++		IOLog("SWEET FB: panel memory %s\n", fCachedMap != NULL ? "mapped cached (cleaned after each frame)" :
++		    "stays write-combined (no cached mapping)");
++	}
++	fWorkLoop = IOWorkLoop::workLoop();
++	if (fLock == NULL || fClients == NULL || fPixels == 0 || fWorkLoop == NULL) {
++		IOLog("SWEET FB: setup failed\n");
++		OSSafeReleaseNULL(fSurface);    /* stays published: also held by the table */
++		OSSafeReleaseNULL(fWorkLoop);
++		return false;
++	}
++	/*
++	 * Patch 0189 (air_fetch43; the video of air_fetch37, at 11-12 s): since the panel is presented one to one at
++	 * 720x1604 (0180), CoreAnimation takes the default surface -- the panel memory itself -- as one of its two swap
++	 * buffers (swaps name surfaces 2 and 1 in turn; at 828x1792 it made two of its own, 2 and 3). Every other frame the
++	 * GPU drew straight into the memory being scanned out, tile by tile and without 0169's timing, while the presenter
++	 * copied the other buffer over that same memory; and CoreAnimation, which redraws only what changed since it last
++	 * drew into a buffer, found the other buffer's frame in it instead of its own: dark rectangles, pieces of earlier
++	 * frames and the wallpaper flashing in app transitions, since the switch to 720. The default surface is now plain
++	 * memory like CoreAnimation's own surfaces (rows of 3072 bytes, as it makes them), copied into the panel like them
++	 * once the GPU is done with it; it starts with the panel's picture. Boot-arg sweetfb_ownsurface=0: the panel
++	 * memory, as before. Only when presented one to one: scaled or cropped, the panel memory is not of the presented
++	 * size and CoreAnimation makes its own buffers.
++	 */
++	/*
++	 * iOS 27: also when presented scaled the default surface is a buffer of its own, of the presented size: with the panel's
++	 * 720x1604 as the default surface of an 828x1844 display every swap's layer was empty (the generic framebuffer's note).
++	 */
++	{
++		SweetSurface *s = sweet_surface_create_buffer(fLogicalW, fLogicalH, SWEET_FB_FORMAT_BGRA);
++		fDefault = s != NULL ? s : fSurface;
++		IOLog("SWEET FB: default surface %u, %ux%u, %u bytes a row: %s\n", fDefault->id, fDefault->width, fDefault->height,
++		    fDefault->bytesPerRow, s != NULL ? "memory of its own" : "the panel memory (no memory for one)");
++	}
++	/*
++	 * Patch 0190 (air_fetch45: the lag gone, now and then a glitch still). CoreAnimation draws into its two surfaces in
++	 * turn and nothing tells it when the display is done with one: SwapWait returns at once and no swap-complete
++	 * notification is sent. The presenter copied a frame into the panel only after the overlay engine's frame done
++	 * (0169), ~10-14 ms after the GPU had drawn it -- meanwhile CoreAnimation could draw the frame after next into the
++	 * same surface, and the panel got a mix of the two (fetch45: 4-9 swaps every 10 s overwritten before the presenter
++	 * took them, "0 replaced": CoreAnimation two frames ahead). Now:
++	 * - the frame is copied out of its surface as soon as its GPU work is done, into memory of the presenter's own, and
++	 *   from there into the panel after the frame done (the copy that has to wait for the scan reads memory no one
++	 *   else writes);
++	 * - the presenter keeps the last 8 swaps (surfaces, GPU chains). A frame whose surface a later swap names again,
++	 *   once the GPU chains before that swap are done (they run in order), or -- with no later swap naming it -- once
++	 *   the last later swap is drawn (the next one may be going into it), may be drawn over: it is not shown, or its
++	 *   copy is thrown away, and the newest frame drawn and still whole is shown instead. The newest swap is always
++	 *   whole, so a frame always comes;
++	 * - SwapWait calls are counted and the first 8 logged with their arguments (still returning at once).
++	 * Boot-arg sweetfb_stage=0: the presenter as before (0189); sweetfb_reuse=0: the copy out, without the check.
++	 * Only presented one to one, with the presenter thread (sweetfb_sync=2).
++	 */
++	{
++		int stage = 1, reuse = 1;
++		PE_parse_boot_argn("sweetfb_stage", &stage, sizeof(stage));
++		PE_parse_boot_argn("sweetfb_reuse", &reuse, sizeof(reuse));
++		const char *why = NULL;
++		if (!stage) {
++			why = "sweetfb_stage=0";
++		} else if (fScale || !fAsync) {
++			why = fScale ? "presented scaled" : "no presenter thread";
++		} else {
++			fStageRowBytes = (fWidth * 4 + 63) & ~63u;
++			fStageMem = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, kIODirectionInOut,
++			    round_page((uint64_t)fStageRowBytes * fHeight), page_size);
++			fHist = (SwapHist *)IOMallocData(sizeof(SwapHist) * SWEET_FB_HIST);
++			if (fStageMem == NULL || fHist == NULL) {
++				OSSafeReleaseNULL(fStageMem);
++				if (fHist != NULL) {
++					IOFreeData(fHist, sizeof(SwapHist) * SWEET_FB_HIST);
++					fHist = NULL;
++				}
++				why = "no memory";
++			} else {
++				fStage = (uintptr_t)fStageMem->getBytesNoCopy();
++				bzero(fHist, sizeof(SwapHist) * SWEET_FB_HIST);
++				fReuseCheck = reuse != 0;
++			}
++		}
++		if (why == NULL) {
++			IOLog("SWEET FB: frames copied out of their surface as soon as drawn (%u bytes a row), into the panel after "
++			    "the frame done; frames whose surface is drawn into again not shown: %s (0190)\n", fStageRowBytes,
++			    fReuseCheck ? "yes" : "no (sweetfb_reuse=0)");
++		} else {
++			IOLog("SWEET FB: frames copied into the panel straight from their surface, as before (0190 off: %s)\n", why);
++		}
++	}
++	fVsync = IOTimerEventSource::timerEventSource(this, &AppleCLCD::vsyncFired);
++	if (fVsync == NULL || fWorkLoop->addEventSource(fVsync) != kIOReturnSuccess) {
++		IOLog("SWEET FB: no vsync timer\n");
++		return false;
++	}
++	uint32_t hz = 10;
++	PE_parse_boot_argn("sweetfb_hz", &hz, sizeof(hz));
++	fFlushTicks = (hz == 0 || hz >= 60) ? 1 : 60 / hz;
++	fVsync->setTimeoutUS(SWEET_FB_VSYNC_US);
++
++	if (fAsync) {
++		thread_t thread;
++		if (kernel_thread_start(&AppleCLCD::presenterThread, this, &thread) == KERN_SUCCESS) {
++			thread_deallocate(thread);
++		} else {
++			fAsync = false;
++			fSync = true;
++		}
++	}
++	setProperty(kIOUserClientClassKey, "IOMobileFramebufferUserClient");
++	setProperty("external", false);
++	publish27();
++	registerService();
++	IOLog("SWEET FB: AppleCLCD %ux%u stride %u at 0x%llx, default surface %u, presented as %ux%u (%s, %u ppi), "
++	    "vsync %s\n", fWidth, fHeight, fRowBytes, fPhys, fDefault->id, fLogicalW, fLogicalH,
++	    fScale ? "scaled" : "unscaled", fDotPitch, fVsyncOld ? "old layout" : "time, time, count");
++	sweet_fb_the = this;
++	{
++		/* On a computer (iOS 27 in QEMU: sweetmali=4) there is no overlay engine at its address, nor anything else. */
++		int mali = 0;
++		(void)PE_parse_boot_argn("sweetmali", &mali, sizeof(mali));
++		if (mali == 4) {
++			IOLog("SWEET FB: sweetmali=4: a computer, no overlay engine: frames copied at any time\n");
++		} else {
++			sweet_ovl_layers(fPhys, (uint64_t)fRowBytes * fHeight, fWidth, fHeight, fRowBytes);
++			sweet_disp_dump();       /* 0188 */
++			tearFreeStart();
++		}
++	}
++	scanoutStart();          /* 0204 */
++	frameInfoStart();        /* 0210 */
++	{
++		/*
++		 * Patch 0171: the vsync CoreAnimation paces its frames by was a 60 Hz timer, while the panel refreshes at 90 Hz
++		 * (0169 measured 11007 us): frames came out one or two refreshes apart, never evenly -- "fluid at moments". The
++		 * notifications now come every sweetfb_vsync_div panel refreshes (default 0 = the old 60 Hz timer; 1 = 90 Hz,
++		 * 2 = 45 Hz, each frame on screen for exactly two refreshes), on absolute deadlines (no drift from the work
++		 * done in the handler), kept in phase with the frames done the presenter sees. sweetfb_vsync_us=N: any period.
++		 *
++		 * Patch 0191: a 60 Hz panel is locked to by default. The panel came up at 60 Hz in every boot since 2026-12-16
++		 * (16703-16721 us measured, ~59.8 Hz), so the 60 Hz timer (16667 us) ran ~54 us a frame ahead of it: the vsync
++		 * swept through the whole refresh every ~5 s, and each time it crossed the frame done frames came out one
++		 * refresh early or late (air_fetch45: 4-9 more swaps than frames shown every 10 s). With a panel between 15000
++		 * and 18000 us the default is now sweetfb_vsync_div 1: the vsync comes once a refresh, in phase with the frame
++		 * done. A 90 Hz panel keeps the 60 Hz timer (90 frames a second are out of reach; 2 = 45 Hz, untried).
++		 * sweetfb_vsync_div given: as before. sweetfb_lock=0: the 60 Hz timer as before 0191 (a short name, as the
++		 * boot-args line is full: payload-set.py --unset sweetfb_hz makes room, sweetfb_hz does nothing while the
++		 * presenter thread runs). sweetfb_vsync_us given: that period, as a plain timer.
++		 */
++		uint32_t div = 0, us = 0, lock = 1;
++		uint64_t period = SWEET_FB_VSYNC_US;
++		const char *why;
++
++		PE_parse_boot_argn("sweetfb_lock", &lock, sizeof(lock));
++		if (PE_parse_boot_argn("sweetfb_vsync_div", &div, sizeof(div))) {
++			why = "sweetfb_vsync_div given";
++		} else if (!lock) {
++			why = "sweetfb_lock=0";
++		} else if (fPanelUs >= 15000 && fPanelUs <= 18000) {
++			div = 1;
++			why = "the panel is at 60 Hz";
++		} else if (fPanelUs == 0) {
++			why = "the panel's refresh is not known";
++		} else {
++			why = "the panel is not at 60 Hz";
++		}
++		PE_parse_boot_argn("sweetfb_vsync_us", &us, sizeof(us));
++		if (div >= 1 && div <= 4 && fPanelUs >= 5000 && fPanelUs <= 34000) {
++			period = fPanelUs * div;
++			fVsyncLocked = true;
++		}
++		if (us >= 5000 && us <= 100000) {
++			period = us;
++			fVsyncLocked = false;
++			why = "sweetfb_vsync_us given";
++		}
++		clock_interval_to_absolutetime_interval((uint32_t)period, kMicrosecondScale, &fVsyncPeriodAbs);
++		IOLog("SWEET FB: 0171 vsync every %llu us (panel %llu us, sweetfb_vsync_div %u): %s, %s (0191)\n", period,
++		    fPanelUs, div, fVsyncLocked ? "in phase with the panel's frames done" : "a timer", why);
++	}
++	return true;
++}
++
++/* What iOS 27's IOMobileFramebuffer, QuartzCore and VideoToolbox read from the display (from the generic framebuffer) */
++void
++AppleCLCD::publish27(void)
++{
++	/*
++	 * The alignment of a plane's first byte that this display takes: 64. iOS 27 reads the property as a DICTIONARY
++	 * holding PlaneBaseAlignmentLinear (a number): QuartzCore's window server checks the type first and passes a number
++	 * by, but VideoToolbox (FigGetAlignmentForIOSurfaceOutputToDisplayService) asks the value for the key without a
++	 * check, so a plain number here is sent a dictionary's message and the asking program ends on the exception:
++	 * mediaplaybackd on every AVPlayer item (no film plays in any app), cameracaptured on the preview's last node.
++	 * sweetfb_align=1 publishes it as iOS expects, {PlaneBaseAlignmentLinear = 64}: the same value VideoToolbox falls
++	 * back to when the key is missing. 0 or absent: the plain number, as before (until a phone has shown the screen
++	 * unchanged with 1).
++	 */
++	{
++		uint32_t align_dict = 0;
++		OSDictionary *align = NULL;
++		OSNumber *linear = NULL;
++
++		PE_parse_boot_argn("sweetfb_align", &align_dict, sizeof(align_dict));
++		if (align_dict == 1) {
++			align = OSDictionary::withCapacity(1);
++			linear = OSNumber::withNumber(64ULL, 32);
++		}
++		if (align != NULL && linear != NULL && align->setObject("PlaneBaseAlignmentLinear", linear)) {
++			setProperty("DisplayPipePlaneBaseAlignment", align);
++			IOLog("SWEET FB: sweetfb_align=1: DisplayPipePlaneBaseAlignment is {PlaneBaseAlignmentLinear = 64}\n");
++		} else {
++			setProperty("DisplayPipePlaneBaseAlignment", 64ULL, 32);
++		}
++		OSSafeReleaseNULL(linear);
++		OSSafeReleaseNULL(align);
++	}
++	/*
++	 * What this display takes as a layer. present() draws 4-byte BGRA layers only (layer 0 copied or scaled, the layers
++	 * above blended as premultiplied BGRA): no YCbCr layer, neither packed nor 4:2:0 two-plane, and no RGB of more than
++	 * one plane. QuartzCore's window server assumes a display takes all of these unless it says otherwise
++	 * (CA::WindowServer::AppleDisplay::update_display_limits reads these four keys from the framebuffer service), and
++	 * then hands the camera preview's '420f' surfaces to SwapEnd as a layer of their own, which was never drawn.
++	 * Told the truth, it composites such content into layer 0 on the GPU.
++	 */
++	setProperty("IOMFBYUVSupportKey", false);
++	setProperty("IOMFBYUVPackedUnSupported", true);
++	setProperty("IOMFBYUV420UnSupported", true);
++	setProperty("IOMFBRGBMultiPlaneSupportKey", false);
++	/*
++	 * How many layers a swap may enable (the same reader: IOMFBNumLayers {MaxNumLayers}; absent, QuartzCore takes the
++	 * display to have several). With several, the window server hands a full-screen Metal layer to SwapEnd as a layer
++	 * of its own under its own, and draws only the glass over it itself: Maps' map (20 Dec, both phones) was black but
++	 * for what a glass panel or the status bar's edge sampled, with "a frame of more than one layer" from the moment
++	 * Maps opened, and every such frame left the DPP path for the CPU's copy. sweetfb_layers=N (default 1): N layers
++	 * are published, so the window server composites everything into layer 0 on the GPU; 0 publishes nothing, as before.
++	 */
++	{
++		uint32_t layers = 1;
++		PE_parse_boot_argn("sweetfb_layers", &layers, sizeof(layers));
++		OSDictionary *num = layers ? OSDictionary::withCapacity(1) : NULL;
++		OSNumber *max = layers ? OSNumber::withNumber((unsigned long long)layers, 32) : NULL;
++		if (num != NULL && max != NULL && num->setObject("MaxNumLayers", max)) {
++			setProperty("IOMFBNumLayers", num);
++			IOLog("SWEET FB: sweetfb_layers=%u: IOMFBNumLayers is {MaxNumLayers = %u}\n", layers, layers);
++		} else {
++			IOLog("SWEET FB: sweetfb_layers=%u: IOMFBNumLayers not published (QuartzCore assumes several layers)\n", layers);
++		}
++		OSSafeReleaseNULL(max);
++		OSSafeReleaseNULL(num);
++	}
++	PE_parse_boot_argn("sweetfb_cav", &sweet_fb_cav, sizeof(sweet_fb_cav));
++	if (sweet_fb_cav) {
++		uint64_t step = 0;
++		nanoseconds_to_absolutetime(16666667ULL, &step);
++		OSDictionary *refresh = OSDictionary::withCapacity(2);
++		OSNumber *interval = OSNumber::withNumber((4294967296ULL + 30) / 60, 32);       /* 1/60 s in 2^-32 s units */
++		OSNumber *ticks = OSNumber::withNumber(step, 32);
++		if (refresh != NULL && interval != NULL && ticks != NULL) {
++			refresh->setObject("displayMinRefreshInterval", interval);
++			refresh->setObject("displayRefreshStepMachTime", ticks);
++			setProperty("IOMFBDisplayRefresh", refresh);
++		}
++		OSSafeReleaseNULL(interval);
++		OSSafeReleaseNULL(ticks);
++		OSSafeReleaseNULL(refresh);
++	}
++	PE_parse_boot_argn("sweetfb_relbuf", &sweet_fb_relbuf, sizeof(sweet_fb_relbuf));
++	if (sweet_fb_relbuf) {
++		setProperty("SupportRelbufInfoCb", 1ULL, 32);
++	}
++	PE_parse_boot_argn("sweetfb_trace", &sweet_fb_trace, sizeof(sweet_fb_trace));
++	IOLog("SWEET FB: iOS 27: IOMFBDisplayRefresh %s, relbuf info %s\n", sweet_fb_cav ? "published (60 Hz)" : "not published",
++	    sweet_fb_relbuf ? "sent for each swap" : "not sent");
++}
++
++/*
++ * iOS 27: a swap's surfaces are free again (its shadow is drawn, or it was replaced by a newer one before it was shown):
++ * IOMFB's relbuf info, type 7: swap id, release time, release time.
++ */
++void
++AppleCLCD::relbuf(uint32_t swapId)
++{
++	uint64_t now = mach_absolute_time();
++	static uint32_t last;
++
++	if ((int32_t)(swapId - last) <= 0 && last != 0) {
++		return;         /* said already: replaced, and shown after all (0176) */
++	}
++	last = swapId;
++	uint64_t values[5] = { swapId, (uint32_t)now, (uint32_t)(now >> 32), (uint32_t)now, (uint32_t)(now >> 32) };
++	IOLockLock(fLock);
++	for (unsigned int i = 0; i < fClients->getCount(); i++) {
++		((IOMobileFramebufferUserClient *)fClients->getObject(i))->notify(SWEET_FB_NOTIFY_RELBUF, values, 5);
++	}
++	IOLockUnlock(fLock);
++	if (++sweet_fb_relbuf_sent <= 3 || (sweet_fb_relbuf_sent % 1000) == 0) {
++		IOLog("SWEET FB: relbuf info for swap %u (%u sent)\n", swapId, sweet_fb_relbuf_sent);
++	}
++}
++
++/* the picture shown, for a screenshot from outside (drivers/usb/hakios.dwc3.c). 0: no framebuffer yet */
++int
++hakios_fb_scanned(uintptr_t *base, uint32_t *width, uint32_t *height, uint32_t *rowbytes, unsigned *index)
++{
++	AppleCLCD *fb = sweet_fb_the;
++
++	if (fb == NULL || fb->fPixels == 0) {
++		return 0;
++	}
++	*base = fb->fPixels;
++	*width = fb->fWidth;
++	*height = fb->fHeight;
++	*rowbytes = fb->fRowBytes;
++	*index = (unsigned)fb->fScanShown;
++	return 1;
++}
++
++/* 0171: the next vsync notification, one period on, in phase with the panel when its frames done are known */
++void
++AppleCLCD::vsyncArm(void)
++{
++	uint64_t now = mach_absolute_time(), next;
++
++	if (fVsyncPeriodAbs == 0) {
++		fVsync->setTimeoutUS(SWEET_FB_VSYNC_US);
++		return;
++	}
++	next = fNextVsync != 0 ? fNextVsync + fVsyncPeriodAbs : now + fVsyncPeriodAbs;
++	if (fVsyncLocked && fLastFrameDone != 0 && now - fLastFrameDone < 50 * fVsyncPeriodAbs) {
++		/* in phase with the last frame done: the first one of the panel's after now */
++		uint64_t k = (now - fLastFrameDone) / fVsyncPeriodAbs + 1;
++		next = fLastFrameDone + k * fVsyncPeriodAbs;
++	}
++	if (next <= now) {
++		next = now + fVsyncPeriodAbs;
++	}
++	if (fNextVsync != 0 && next > fNextVsync && next - fNextVsync < fVsyncPeriodAbs / 2) {
++		next += fVsyncPeriodAbs;        /* 0216: the one just told again, the panel's phase having moved a little */
++	}
++	fNextVsync = next;
++	fVsync->wakeAtTime(SWEET_FB_TIMER_CRITICAL, next, 0);    /* 0216 */
++}
++
++/*
++ * 0216 (presenter thread): sleeps until this time and no longer. IOSleep(), delay_for_interval() and a plain deadline let the
++ * kernel wake the thread up to an eighth of the wait later, 1 ms at the most, to share the wake-up with other timers.
++ */
++static void
++sweet_fb_sleep_until(uint64_t deadline)
++{
++	static int event;
++
++	if (assert_wait_deadline_with_leeway((event_t)&event, THREAD_UNINT, TIMEOUT_URGENCY_SYS_CRITICAL, deadline, 0) ==
++	    THREAD_WAITING) {
++		(void)thread_block(THREAD_CONTINUE_NULL);
++	}
++}
++
++/*
++ * 0216: when the panel's refresh is known finely and it was seen within the last second: the time since the last frame done
++ * worked out from it, in "since", and until the next one, in "left". Not while the frames done come at other times than worked
++ * out: then they are watched for as before 0216, and the first one seen sets it right.
++ */
++bool
++AppleCLCD::panelPhase(uint64_t now, uint64_t *since, uint64_t *left)
++{
++	if (!fPanelFine || fPanelAbs == 0 || fLastFrameDone == 0 || now < fLastFrameDone || fDoneOff != 0 || fPhaseOff >= 4 ||
++	    now - fLastFrameDone > 60 * fPanelAbs) {
++		return false;
++	}
++	*since = (now - fLastFrameDone) % fPanelAbs;
++	*left = fPanelAbs - *since;
++	return true;
++}
++
++/*
++ * Patch 0204: zero-copy scanout (bsd/dev/sweet_mali.c has the frames' bookkeeping). Presented scaled, with OVL0 mapped,
++ * its frame done seen (0169) and its L0 on the panel memory: the framebuffer reservation (live.dts mblock-15-framebuffer,
++ * 0x78200000 + 16 MB, below 4 GB as OVL0 needs) holds three panel frames -- the panel memory and two more, made into
++ * surfaces here, each starting as a copy of the panel's picture. Boot-arg sweetfb_flip=0: off (shadows copied as
++ * before); sweetfb_flipsof=0: a frame switched away from is free a refresh after the frame done, without watching the
++ * start of the next frame.
++ */
++void
++AppleCLCD::scanoutStart(void)
++{
++	int on = 1, sof = 0;           /* 0205: the start-of-frame watch only measures now (sweetfb_flipsof=1) */
++	uint64_t frame = round_page((uint64_t)fRowBytes * fHeight);
++	const char *why = NULL;
++
++	PE_parse_boot_argn("sweetfb_flip", &on, sizeof(on));
++	PE_parse_boot_argn("sweetfb_flipsof", &sof, sizeof(sof));
++	fScanSof = sof != 0;
++	fScanShown = 0;
++	if (!on) {
++		why = "sweetfb_flip=0";
++	} else if (!fScale) {
++		why = "presented one to one";
++	} else if (fOvl == NULL || !fTearFree) {
++		why = "no frame done from the overlay engine";
++	} else if ((fRowBytes & 63) != 0 || fPhys < SWEET_FB_RESV ||
++	    fPhys + SWEET_FB_SCAN_N * frame > SWEET_FB_RESV + SWEET_FB_RESV_SIZE) {
++		why = "three frames do not fit in the framebuffer reservation";
++	} else if (fOvl[0xf40 / 4] != (uint32_t)fPhys) {
++		why = "OVL0's L0 does not show the panel memory";
++	} else if (fSurface == NULL) {
++		why = "no panel surface";
++	}
++	if (why == NULL) {
++		fScanPhys[0] = fPhys;
++		fScanPixels[0] = fPixels;
++		fScanSurf[0] = fSurface;
++		for (uint32_t i = 1; i < SWEET_FB_SCAN_N; i++) {
++			fScanPhys[i] = fPhys + i * frame;
++			fScanSurf[i] = sweet_surface_create_physical(fScanPhys[i], fWidth, fHeight, fRowBytes, SWEET_FB_FORMAT_BGRA);
++			if (fScanSurf[i] != NULL && fScanSurf[i]->memory != NULL) {
++				fScanMap[i] = fScanSurf[i]->memory->map(fCachedMap != NULL ? kIOMapCopybackCache :
++				    kIOMapWriteCombineCache);
++			}
++			fScanPixels[i] = fScanMap[i] != NULL ? (uintptr_t)fScanMap[i]->getVirtualAddress() : 0;
++			if (fScanPixels[i] == 0) {
++				why = "no surface or mapping for a frame";
++				break;
++			}
++			for (uint32_t y = 0; y < fHeight; y++) {
++				memcpy((void *)(fScanPixels[i] + (uint64_t)y * fRowBytes), (const void *)(fPixels + (uint64_t)y * fRowBytes),
++				    (size_t)fWidth * 4);
++			}
++			if (fCachedMap != NULL) {
++				IOFlushProcessorCache(kernel_task, (IOVirtualAddress)fScanPixels[i], (IOByteCount)fRowBytes * fHeight);
++			}
++		}
++	}
++	if (why != NULL) {
++		for (uint32_t i = 1; i < SWEET_FB_SCAN_N; i++) {
++			OSSafeReleaseNULL(fScanMap[i]);
++			OSSafeReleaseNULL(fScanSurf[i]);        /* (stays published: the table holds it too) */
++			fScanPixels[i] = 0;
++		}
++		IOLog("SWEET FB: scanout (0204) off: %s; shadows copied into the panel by the CPU\n", why);
++		return;
++	}
++	uint32_t ids[SWEET_FB_SCAN_N];
++	for (uint32_t i = 0; i < SWEET_FB_SCAN_N; i++) {
++		ids[i] = fScanSurf[i]->id;
++	}
++	sweet_fb_scanout_setup(SWEET_FB_SCAN_N, ids, fScanPixels, fRowBytes, fWidth, fHeight, 0);
++	fScanCount = SWEET_FB_SCAN_N;
++	IOLog("SWEET FB: scanout (0204): frames %#llx %#llx %#llx (surfaces %u %u %u, %llu bytes each): shadows drawn into "
++	    "them shown by switching OVL0's L0 after the frame done, not copied; start of frame %s\n", fScanPhys[0],
++	    fScanPhys[1], fScanPhys[2], ids[0], ids[1], ids[2], frame, fScanSof ? "watched (sweetfb_flipsof=1)" : "not watched; the frame before is free at the switch (0205)");
++}
++
++/*
++ * 0204 (presenter, fPresentLock held, right after waitScanout): frame idx shown by switching OVL0's L0 address. MT6768's
++ * OVL has no shadow registers (Motorola's mtk_disp_ovl.c, mt6768_ovl_driver_data: support_shadow false), and Android's
++ * own driver writes a frame's layer addresses after the end-of-frame event, in the blanking (mtk_drm_crtc.c,
++ * mtk_crtc_wait_frame_done before the config): the same here, right after the frame done. The frame left stays busy
++ * until the engine starts its next frame (INTSTA bit 14, START, cleared at the frame done: seen after the switch, the
++ * new address is the one read), or until a refresh after the frame done if the start came before the switch (late),
++ * was not seen, or the frame done was missed. A frame still carrying the marks of its handing out was not drawn by the
++ * GPU: not shown (three times: no more frames handed out).
++ */
++bool
++AppleCLCD::scanoutShow(int idx)
++{
++	uint64_t period, tw, freeAt, now, ns;
++
++	if (idx == fScanShown) {
++		fStatFlipSame++;
++		return true;
++	}
++	if (sweet_fb_scanout_marked(idx)) {
++		/*
++		 * 0205: round 77 (2026-12-22) -- 3 of ~600 shadows had not reached their frame at the swap and 0204 switched the
++		 * scanout off for the rest of the boot after 45 s. The fences taken at the swap did not hold those shadows'
++		 * chains; the chains submitted by now are waited for (20 ms at most) and the marks looked at again. Still
++		 * marked: not shown (the picture shown stays); eight in a row (the GPU's shadows never reach the frames): off.
++		 */
++		uint64_t subm[2], dl, w0 = mach_absolute_time();
++
++		sweet_mali_submitted(subm);
++		clock_interval_to_deadline(20, kMillisecondScale, &dl);
++		(void)sweet_mali_fences_wait(subm, 2, true, dl, NULL);
++		absolutetime_to_nanoseconds(mach_absolute_time() - w0, &ns);
++		fStatFlipWaited++;
++		fStatFlipWaitUs += ns / 1000;
++		if (ns / 1000 > fStatFlipWaitMax) {
++			fStatFlipWaitMax = ns / 1000;
++		}
++		if (sweet_fb_scanout_marked(idx)) {
++			fStatFlipUndrawn++;
++			sweet_fb_scanout_release(idx);
++			if (++fScanUndrawn == 8) {
++				sweet_fb_scanout_disable();
++				IOLog("SWEET FB: scanout (0205): eight shadows in a row did not reach their frame (marks left, the GPU "
++				    "waited for): no more frames handed out, shadows copied as before\n");
++			}
++			return false;
++		}
++	}
++	fScanUndrawn = 0;
++	clock_interval_to_absolutetime_interval((uint32_t)(fPanelUs >= 5000 && fPanelUs <= 34000 ? fPanelUs : 16700) + 1000,
++	    kMicrosecondScale, &period);
++	fOvl[0xf40 / 4] = (uint32_t)fScanPhys[idx];
++	__asm__ volatile ("dsb sy" ::: "memory");
++	tw = mach_absolute_time();
++	bool late = (fOvl[0x8 / 4] & (1u << 14)) != 0;
++	int old = sweet_fb_scanout_shown(idx);
++	fScanShown = idx;
++	fPixels = fScanPixels[idx];             /* the CPU's drawing (scaled here, fade out) goes to the frame shown */
++	fStatFlips++;
++	freeAt = fScanFrameDone ? fDoneAt + period : tw + 2 * period;   /* 0208: fDoneAt */
++	if (!fScanFrameDone || late) {
++		fStatFlipLate++;
++	} else {
++		/*
++		 * 0205: written in the blanking (frame done seen, the next start not yet): OVL0 fetches the next frame from the
++		 * new address, and it read the frame before to its end -- that one is free now. 0204 kept it until the next
++		 * start was seen, polling for it: round 77, 7.2 ms after every switch (the 60 Hz mode's long blanking) on the
++		 * presenter's CPU, and the frame before missing when the next shadow wanted one (none free 7-14 %).
++		 */
++		freeAt = tw;
++	}
++	if (fScanFrameDone && !late && fScanSof) {
++		for (;;) {
++			now = mach_absolute_time();
++			if ((fOvl[0x8 / 4] & (1u << 14)) != 0) {
++				absolutetime_to_nanoseconds(now - tw, &ns);
++				fStatFlipSofUs += ns / 1000;
++				if (ns / 1000 > fStatFlipSofMax) {
++					fStatFlipSofMax = ns / 1000;
++				}
++				fScanSofMissed = 0;
++				break;
++			}
++			if (now - tw > period) {
++				fStatFlipNoSof++;
++				if (++fScanSofMissed == 8) {
++					fScanSof = false;
++					IOLog("SWEET FB: scanout (0204): no start of frame seen after 8 switches: frames free a refresh after "
++					    "the frame done from now on\n");
++				}
++				break;
++			}
++			delay_for_interval(50, NSEC_PER_USEC);
++		}
++		fScanPollAbs += mach_absolute_time() - tw;
++	} else if (fScanSof) {
++		fStatFlipNoSof++;
++	}
++	if (old >= 0 && old != idx) {
++		sweet_fb_scanout_retire(old, freeAt);
++	}
++	return true;
++}
++
++/*
++ * Patch 0169: tearing. The copy into the panel memory (0156: ~1.3 ms, one to one) ran as soon as a frame's GPU work
++ * was done, at any point of the panel's scan of that same memory: the overlay engine read the top of one frame and the
++ * bottom of the next, and what moved sideways showed steps (fix13, 2026-11-27: every picture of the composed frame was
++ * clean, the panel showed bars at the left edge of moving widgets). The overlay engine (disp_ovl0, as in Linux's
++ * mtk_disp_ovl.c: INTEN 0x4, INTSTA 0x8, bit 1 frame complete) sets its frame-done status at the end of each frame it
++ * sends, whether or not the interrupt is on. The presenter clears it, waits for it (at most 25 ms) and copies then:
++ * the copy, top down, is ~12 times faster than the scan and starts in the blanking, so it stays ahead of the scan.
++ * At start the bit is watched for 100 ms: its period is logged (the panel's real refresh), and with no frame done
++ * seen this stays off. sweetfb_tearfree=0: off.
++ */
++void
++AppleCLCD::tearFreeStart(void)
++{
++	int on = 1;
++	IOMemoryDescriptor *md;
++
++	PE_parse_boot_argn("sweetfb_tearfree", &on, sizeof(on));
++	if (!on || (md = IOMemoryDescriptor::withPhysicalAddress(0x1400b000ULL, 0x1000, kIODirectionInOut)) == NULL) {
++		return;
++	}
++	fOvlMap = md->map(kIOMapInhibitCache);
++	md->release();
++	if (fOvlMap == NULL) {
++		IOLog("SWEET FB: 0169 disp_ovl0 cannot be mapped: frames copied at any time\n");
++		return;
++	}
++	fOvl = (volatile uint32_t *)fOvlMap->getVirtualAddress();
++	uint32_t inten = fOvl[0x4 / 4], first = fOvl[0x8 / 4], seen = 0, blank = 0;
++	uint64_t t0 = mach_absolute_time(), last = 0, sum = 0, ns, now;
++	bool started = true;            /* 0208: the start (bit 14) after the last frame done was seen */
++
++	fOvl[0x8 / 4] = 0;
++	for (;;) {
++		now = mach_absolute_time();
++		absolutetime_to_nanoseconds(now - t0, &ns);
++		if (ns > 100 * NSEC_PER_MSEC) {
++			break;
++		}
++		uint32_t sta = fOvl[0x8 / 4];
++		if ((sta & 2) != 0) {
++			fOvl[0x8 / 4] = 0;
++			if (last != 0) {
++				absolutetime_to_nanoseconds(now - last, &ns);
++				sum += ns / 1000;
++			}
++			last = now;
++			seen++;
++			started = false;
++		} else if (!started && (sta & (1u << 14)) != 0) {
++			absolutetime_to_nanoseconds(now - last, &ns);
++			if (blank == 0 || ns / 1000 < blank) {
++				blank = (uint32_t)(ns / 1000);
++			}
++			started = true;
++		}
++		IODelay(50);
++	}
++	fTearFree = seen >= 2;
++	fPanelUs = seen >= 2 ? sum / (seen - 1) : 0;
++	IOLog("SWEET FB: 0169 disp_ovl0 inten %#x intsta %#x: %u frames done in 100 ms, one every %llu us: %s\n", inten,
++	    first, seen, seen >= 2 ? sum / (seen - 1) : 0, fTearFree ? "frames copied into the panel after a frame done" :
++	    "no frame done seen, frames copied at any time");
++	/*
++	 * 0208: the 90 Hz panel's 60 Hz mode is a long blanking: the overlay engine starts its next frame 7.2 ms after a frame
++	 * done (round 77). A frame the GPU ends in that time can still be the next one, so it is shown up to 1.5 ms before
++	 * the start. With a short blanking (the 90 Hz mode): off. sweetfb_early=0: off.
++	 */
++	int early = 1;
++	PE_parse_boot_argn("sweetfb_early", &early, sizeof(early));
++	fBlankUs = blank;
++	clock_interval_to_absolutetime_interval((uint32_t)fPanelUs, kMicrosecondScale, &fPanelAbs);
++	if (fTearFree && early && fPanelUs >= 5000 && fPanelUs <= 34000 && blank >= 2500 && blank < fPanelUs) {
++		clock_interval_to_absolutetime_interval(blank - 1500, kMicrosecondScale, &fEarlyAbs);
++	}
++	IOLog("SWEET FB: 0208 the next frame starts %u us after a frame done: a frame ready up to %u us after it is shown at "
++	    "once\n", blank, fEarlyAbs != 0 ? blank - 1500 : 0);
++}
++
++/*
++ * 0208 (presenter thread, before the wait for a frame done): true when the panel is in the blanking after a frame done,
++ * no frame was shown in it yet and there is time to show one. The last frame done is worked out from the last one seen
++ * (at most 60 refreshes ago, 30 before the refresh is known finely: well under half a millisecond off). A frame swapped
++ * after that frame done, at the start of a movement (nothing shown for 6 refreshes), waits for the next one as before:
++ * the frames after it then have a whole refresh and the blanking to be ready in, and none is shown twice.
++ */
++bool
++AppleCLCD::scanoutEarly(uint64_t arrived)
++{
++	uint64_t now = mach_absolute_time(), k, done, close;
++
++	if (fEarlyAbs == 0 || !sweet_fb_early_on || fPanelAbs == 0 || fLastFrameDone == 0 || now < fLastFrameDone) {
++		return false;
++	}
++	k = (now - fLastFrameDone) / fPanelAbs;
++	done = fLastFrameDone + k * fPanelAbs;
++	nanoseconds_to_absolutetime(400 * NSEC_PER_USEC, &close);
++	if (now - done > fPanelAbs - close) {
++		k++;                    /* the next frame done is due now, or just was: that one (a wait could miss it by a refresh) */
++		done += fPanelAbs;
++	}
++	if (k > (fPanelFine ? 60 : 30) || (now > done && now - done > fEarlyAbs)) {
++		return false;
++	}
++	if (fDoneAt + fPanelAbs / 2 > done) {
++		return false;           /* one was shown in this blanking */
++	}
++	if (arrived > done && done - fDoneAt > 6 * fPanelAbs + fPanelAbs / 2) {
++		return false;
++	}
++	if (k == 0 && (fOvl[0x8 / 4] & (1u << 14)) != 0) {
++		return false;           /* the next frame started already (the bits were cleared at that frame done) */
++	}
++	if (k != 0 && now < done + close) {
++		/* (the frame done is worked out here, not seen: the frame may still have its last lines to go) */
++		sweet_fb_sleep_until(done + close);     /* 0216 */
++	}
++	fOvl[0x8 / 4] = 0;              /* a start-of-frame bit from now on is the next frame's (0204) */
++	fScanFrameDone = true;
++	fDoneAt = done;
++	fStatEarly++;
++	return true;
++}
++
++/*
++ * 0208 (presenter thread, after a frame was shown early): the frames done are only seen by waiting for one, and frames
++ * shown early do not wait. Nothing can be shown before the next one now, so with the last one seen long ago it is waited
++ * for here.
++ */
++void
++AppleCLCD::scanoutResync(void)
++{
++	if (fPanelAbs != 0 && fLastFrameDone != 0 && fDoneAt > fLastFrameDone + 20 * fPanelAbs) {
++		uint64_t shown = fDoneAt;
++
++		waitScanout();
++		fDoneAt = shown;
++	}
++}
++
++/*
++ * 0215: what the finger sees, counted for the scripted gestures (sweet_touch.c reads and compares it) and said for the real
++ * ones: how long after the finger came down the first new picture was on the panel, and how long the picture stood still in
++ * the second after it. Round 81: a swipe from the home screen to the widgets, 0.4 s without a picture and the GPU idle.
++ */
++extern "C" {
++volatile uint64_t sweet_fb_finger;      /* sweet_touch.c: when a finger last came down (absolute time) */
++struct sweet_fb_tally {
++	uint64_t shown, swap, gpu, other;       /* pictures; refreshes missed (0208's three causes) */
++	uint64_t first, still;                  /* since sweet_fb_finger, absolute time */
++} sweet_fb_tally;
++}
++
++static void
++sweet_fb_finger_note(uint64_t before, uint64_t shown)
++{
++	static uint64_t finger;
++	static uint32_t said;
++	uint64_t f = sweet_fb_finger, ms, after;
++
++	if (f == 0 || shown <= f) {
++		return;
++	}
++	absolutetime_to_nanoseconds(shown - f, &after);
++	after /= NSEC_PER_MSEC;
++	if (f != finger) {
++		finger = f;
++		sweet_fb_tally.first = shown - f;
++		sweet_fb_tally.still = 0;
++		if (after >= 150 && after < 1500 && said < 100) {
++			said++;
++			IOLog("SWEET FB: first picture %llu ms after the finger came down (0215)\n", after);
++		}
++		return;
++	}
++	if (before <= f || after > 2000) {
++		return;
++	}
++	absolutetime_to_nanoseconds(shown - before, &ms);
++	ms /= NSEC_PER_MSEC;
++	if (ms < 1000 && shown - before > sweet_fb_tally.still) {
++		sweet_fb_tally.still = shown - before;
++	}
++	if (ms >= 100 && ms < 1000 && said < 100) {
++		said++;
++		IOLog("SWEET FB: the picture stood still for %llu ms, until %llu ms after the finger came down (0215)\n", ms, after);
++	}
++}
++
++/*
++ * 0208 (presenter thread, a frame was shown): the refreshes since the frame before it. More than one within 6 of each
++ * other is a picture that stood still in a movement; whose fault: the swap came after the refresh missed, or the GPU ended
++ * after it, or neither (the presenter, or an earlier frame in the way).
++ */
++void
++AppleCLCD::cadence(uint64_t arrived, uint64_t drawn, uint64_t swapBefore, uint64_t tid)
++{
++	uint64_t before = fCadDone, k;
++
++	(void)swapBefore;
++	(void)tid;
++	fCadDone = fDoneAt;
++	if (fPanelAbs == 0 || before == 0 || fDoneAt <= before) {
++		return;
++	}
++	sweet_fb_tally.shown++;                 /* 0215 */
++	sweet_fb_finger_note(before, fDoneAt);  /* 0215 */
++	k = (fDoneAt - before + fPanelAbs / 2) / fPanelAbs;
++	if (k == 0 || k > 6) {
++		return;
++	}
++	fStatCad[k <= 3 ? k - 1 : 3]++;
++	if (k > 1) {
++		uint64_t missed = before + fPanelAbs + (sweet_fb_early_on ? fEarlyAbs : 0);
++
++		if (arrived > missed) {
++			fStatMissSwap += k - 1;
++			sweet_fb_tally.swap += k - 1;   /* 0215 */
++		} else if (drawn > missed) {
++			fStatMissGPU += k - 1;
++			sweet_fb_tally.gpu += k - 1;
++		} else {
++			fStatMissOther += k - 1;
++			sweet_fb_tally.other += k - 1;
++		}
++	}
++}
++
++/* 0210: the boot-args */
++void
++AppleCLCD::frameInfoStart(void)
++{
++	int on = 1, shift = 0, delay = 0;
++
++	PE_parse_boot_argn("sweetfb_frameinfo", &on, sizeof(on));
++	PE_parse_boot_argn("sweetfb_fishift", &shift, sizeof(shift));
++	PE_parse_boot_argn("sweetfb_fidelay", &delay, sizeof(delay));
++	fFIShiftUs = shift < -15000 ? -15000 : shift > 15000 ? 15000 : shift;
++	fFIDelay = delay < 0 ? 0 : (uint32_t)delay;
++	fFrameInfo = on != 0 && fTearFree && fPanelAbs != 0 && fStage == 0;
++	IOLog("SWEET FB: frame info (0210) %s: each picture's time on the panel (%+d us), %u s after a client asks for it\n",
++	    fFrameInfo ? "offered" : "not offered", fFIShiftUs, fFIDelay);
++}
++
++/*
++ * 0210 (presenter thread, after the picture was shown): the clients that asked are told when the picture's swap came on
++ * the panel. CoreAnimation starts its frames off a timer of its own at exactly 60 Hz, and only these times (a mean of the
++ * last 256) bring it to the panel's beat, 59.83 Hz here: without them its frames slid through the panel's refresh, a
++ * whole turn in 5.8 s, and in part of each turn there was no time left for a heavy one. The time is the frame done the
++ * picture was shown after, taken off the panel's own beat (one read late by the 100 us polling moves it by an eighth
++ * only), never later than now -- CoreAnimation drops one that is -- and never before the last one sent. The library wants
++ * [keys, swap id, a value for each key], times on mach_continuous_time's clock. Every swap is answered, with a time of 0
++ * while sweetfb_fidelay runs: CoreAnimation keeps a record of each swap until its frame info comes.
++ */
++void
++AppleCLCD::frameInfo(const uint8_t *rec)
++{
++	uint64_t now = mach_absolute_time(), at = fDoneAt, time = 0, ns = 0;
++	uint32_t swapID;
++
++	if (!fFrameInfo || fFISince == 0) {
++		return;
++	}
++	absolutetime_to_nanoseconds(now - fFISince, &ns);
++	if (at != 0 && fTearFree) {
++		if (fFIGrid != 0) {
++			uint64_t n = at > fFIGrid ? (at - fFIGrid + fPanelAbs / 2) / fPanelAbs : 0;
++			uint64_t due = fFIGrid + n * fPanelAbs;
++			int64_t off = (int64_t)(at - due);
++
++			if (n == 0) {
++				at = fFIGrid;                   /* the same refresh again */
++			} else if (n <= 120 && off < (int64_t)(fPanelAbs / 8) && off > -(int64_t)(fPanelAbs / 8)) {
++				at = due + (uint64_t)(off / 8);
++			}
++		}
++		fFIGrid = at;
++		if (ns >= (uint64_t)fFIDelay * NSEC_PER_SEC) {
++			uint64_t shift;
++
++			clock_interval_to_absolutetime_interval((uint32_t)(fFIShiftUs < 0 ? -fFIShiftUs : fFIShiftUs),
++			    kMicrosecondScale, &shift);
++			at = fFIShiftUs < 0 ? at - shift : at + shift;
++			while (at > now) {
++				at -= fPanelAbs;
++			}
++			if (at < fFISent + fPanelAbs / 2) {
++				at = fFISent;
++			}
++			if (fFISent == 0) {
++				IOLog("SWEET FB: frame info (0210): times sent from now on (panel's refresh %llu ticks%s)\n", fPanelAbs,
++				    fPanelFine ? "" : ", not known finely yet");
++			}
++			fFISent = at;
++			time = absolutetime_to_continuoustime(at);
++		}
++	}
++	memcpy(&swapID, rec + 0x50, sizeof(swapID));
++	uint64_t values[3] = { 1, swapID, time };
++
++	IOLockLock(fLock);
++	for (unsigned int i = 0; i < fClients->getCount(); i++) {
++		IOMobileFramebufferUserClient *client = (IOMobileFramebufferUserClient *)fClients->getObject(i);
++
++		if (client->fFIMask != 0) {
++			client->notify(SWEET_FB_NOTIFY_FRAMEINFO, values, 3);
++			fStatFI++;
++		}
++	}
++	IOLockUnlock(fLock);
++}
++
++/*
++ * (presenter thread, fPresentLock held) until the overlay engine has sent a frame, so the copy starts in the blanking
++ *
++ * 0216: the frame done has no interrupt here, its bit was looked at every 0.1 ms: some 100 wake-ups a frame (round 83: 24598
++ * frames, 10 ms of waiting for each) of a thread above every other, on CPU 7, which is the core the interface is given (0215)
++ * and was not free each time. Once the refresh is known finely (0208) the thread sleeps until 0.2 ms before the next frame done
++ * and looks every 0.05 ms from there on. "late" keeps it looking for a while after one worked out, in case that one still has
++ * to come.
++ */
++void
++AppleCLCD::waitScanout(void)
++{
++	uint64_t t0, now, ns, since, left, early, late, step, woke = 0, due = 0;
++
++	if (!fTearFree || fOvl == NULL) {
++		return;
++	}
++	nanoseconds_to_absolutetime(200 * NSEC_PER_USEC, &early);
++	nanoseconds_to_absolutetime(400 * NSEC_PER_USEC, &late);
++	nanoseconds_to_absolutetime(50 * NSEC_PER_USEC, &step);
++	t0 = mach_absolute_time();
++	fOvl[0x8 / 4] = 0;
++	fScanFrameDone = false;
++	for (;;) {
++		if ((fOvl[0x8 / 4] & 2) != 0) {
++			fTearMisses = 0;
++			now = mach_absolute_time();
++			if (woke != 0) {
++				/*
++				 * 0216: done already at the first look after the sleep, so its time was not seen: the one worked out,
++				 * or, before that, a little less than now, so that the next sleep ends sooner and it is seen again.
++				 */
++				now = now > due ? due : now - step;
++				fPhaseOff++;
++			} else {
++				fPhaseOff = 0;
++			}
++			if (fPanelFine && now > fLastFrameDone) {
++				/*
++				 * 0208: this thread not running at the frame done sees it late, and a blanking worked out from it would
++				 * be late too: more than 0.3 ms after the time worked out from the one before, that time stands (three in
++				 * a row: the panel moved).
++				 */
++				uint64_t n = (now - fLastFrameDone + fPanelAbs / 2) / fPanelAbs, due = fLastFrameDone + n * fPanelAbs;
++
++				absolutetime_to_nanoseconds(now > due ? now - due : 0, &ns);
++				if (n >= 1 && n <= 60 && ns > 300 * NSEC_PER_USEC && fDoneOff < 3) {
++					fDoneOff++;
++					now = due;
++				} else {
++					fDoneOff = 0;
++				}
++			}
++			fLastFrameDone = now;                   /* (0171: the vsync's phase) */
++			fDoneAt = fLastFrameDone;               /* 0208 */
++			if (fPanelAbs != 0) {
++				/*
++				 * 0208: the refresh, over an ever longer stretch (both clocks run off the same 26 MHz crystal): from 30
++				 * refreshes on, "finely" from 300 on, a new stretch after 1200.
++				 */
++				uint64_t n = (fLastFrameDone - fPanelAnchor + fPanelAbs / 2) / fPanelAbs;
++
++				if (fPanelAnchor == 0 || n > 1200) {
++					fPanelAnchor = fLastFrameDone;
++				} else if (n >= (fPanelFine ? 300 : 30)) {
++					uint64_t fine = (fLastFrameDone - fPanelAnchor) / n;
++
++					if (fine > fPanelAbs - fPanelAbs / 500 && fine < fPanelAbs + fPanelAbs / 500) {
++						fPanelAbs = fine;
++						fPanelFine |= n >= 300;
++					}
++				}
++			}
++			if (fScanCount != 0) {
++				fOvl[0x8 / 4] = 0;              /* 0204: a start-of-frame bit from now on is the next frame's */
++				fScanFrameDone = true;
++			}
++			break;
++		}
++		now = mach_absolute_time();
++		absolutetime_to_nanoseconds(now - t0, &ns);
++		if (ns > 25 * NSEC_PER_MSEC) {
++			fStatTearMissed++;
++			if (++fTearMisses >= 5) {
++				fTearFree = false;
++				IOLog("SWEET FB: 0169 no frame done in five waits of 25 ms: frames copied at any time from now on\n");
++			}
++			break;
++		}
++		woke = 0;
++		if (!panelPhase(now, &since, &left)) {
++			delay_for_interval(100, NSEC_PER_USEC);
++		} else if (since < late || left <= early + step) {
++			sweet_fb_sleep_until(now + step);
++		} else {
++			due = now + left;
++			sweet_fb_sleep_until(due - early);
++			woke = 1;
++		}
++	}
++	absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
++	fStatTearUs += ns / 1000;
++	if (ns / 1000 > fStatTearMax) {
++		fStatTearMax = ns / 1000;
++	}
++}
++
++void
++AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
++{
++	AppleCLCD *fb = (AppleCLCD *)owner;
++	uint64_t now = mach_absolute_time();
++	uint64_t count = ++fb->fVsyncCount;
++
++	if (sweet_fb_cav && (count % 600) == 0) {
++		uint32_t n = __atomic_exchange_n(&sweet_fb_cav_swaps, 0, __ATOMIC_RELAXED);
++		if (n != 0) {
++			IOLog("SWEET FB: %u swaps in 600 refreshes, CoreAnimation's display power %s\n", n,
++			    sweet_fb_cav_power < 0 ? "not said" : sweet_fb_cav_power ? "on" : "OFF (it draws at most 10 times a second)");
++		}
++	}
++	/*
++	 * 0216: the time told is the refresh's own and not when this thread got to run: CoreAnimation places what moves by it,
++	 * and a refresh told 0 to 1 ms late, each time differently, is a movement in uneven steps.
++	 */
++	if (fb->fVsyncLocked && fb->fNextVsync != 0 && now >= fb->fNextVsync && now - fb->fNextVsync < fb->fVsyncPeriodAbs / 2) {
++		uint64_t late = now - fb->fNextVsync;
++
++		fb->fStatTicks++;
++		fb->fStatTickLate += late;
++		if (late > fb->fStatTickMax) {
++			fb->fStatTickMax = late;
++		}
++		now = fb->fNextVsync;
++	}
++	/*
++	 * Patch 0138: the time of this refresh, the time it was presented (the same) and the counter, as HakiOS's
++	 * MiniIOMobileFramebuffer sends them; before, the counter came first and CoreAnimation read it as the refresh's
++	 * time (the OnePlus 9 Pro port found its deadlines off the same way). sweetfb_vsyncold=1: the old layout.
++	 */
++	uint64_t values[6] = {
++		(uint32_t)now, (uint32_t)(now >> 32),
++		(uint32_t)now, (uint32_t)(now >> 32),
++		(uint32_t)count, (uint32_t)(count >> 32),
++	};
++	if (fb->fVsyncOld) {
++		values[0] = (uint32_t)count;
++		values[1] = (uint32_t)(count >> 32);
++		values[4] = values[5] = 0;
++	}
++
++	IOLockLock(fb->fLock);
++	for (unsigned int i = 0; i < fb->fClients->getCount(); i++) {
++		IOMobileFramebufferUserClient *client =
++		    (IOMobileFramebufferUserClient *)fb->fClients->getObject(i);
++		client->notify(SWEET_FB_NOTIFY_VSYNC, values, 6);
++	}
++	if (fb->fPowerOff) {
++		/* Fade out: halve every channel each vsync, then black, then idle. */
++		uint32_t step = fb->fFadeStep;
++		if (step <= 6) {
++			fb->fFadeStep = step + 1;
++		}
++		IOLockUnlock(fb->fLock);
++		if (step <= 6) {
++			for (uint32_t y = 0; y < fb->fHeight; y++) {
++				volatile uint32_t *row = (volatile uint32_t *)(fb->fPixels + (uint64_t)y * fb->fRowBytes);
++				for (uint32_t x = 0; x < fb->fWidth; x++) {
++					row[x] = step < 6 ? (row[x] >> 1) & 0x7f7f7f7f : 0;
++				}
++			}
++			fb->flushPanel(0, fb->fHeight);
++		}
++		fb->vsyncArm();         /* 0171 */
++		return;
++	}
++	bool flush = !fb->fAsync && fb->fDirty && (count % fb->fFlushTicks) == 0;
++	uint8_t *rec = NULL;
++	if (flush && (!sweet_mali_fence_done(fb->fPendingGPU[0]) || !sweet_mali_fence_done(fb->fPendingGPU[1]))) {
++		flush = false;                  /* the frame is still being drawn: the next tick (0140) */
++		fb->fStatSkipped++;
++	}
++	if (flush) {
++		rec = (uint8_t *)IOMallocData(SWEET_FB_REC_SIZE);
++		if (rec != NULL) {
++			memcpy(rec, fb->fPending, SWEET_FB_REC_SIZE);
++			fb->fDirty = false;
++			fb->markShown(fb->fPendingSeq, fb->fPending);      /* 0190 */
++		}
++	}
++	IOLockUnlock(fb->fLock);
++	if (rec != NULL) {
++		IOLockLock(fb->fPresentLock);
++		fb->present(rec);
++		IOLockUnlock(fb->fPresentLock);
++		IOFreeData(rec, SWEET_FB_REC_SIZE);
++	}
++	fb->vsyncArm();                 /* 0171 */
++}
++
++/* Patch 0141: the presenter thread. */
++void
++AppleCLCD::presenterThread(void *arg, wait_result_t wr)
++{
++	(void)wr;
++	((AppleCLCD *)arg)->presenterLoop();
++}
++
++void
++AppleCLCD::presenterLoop(void)
++{
++	uint8_t *rec = (uint8_t *)IOMallocData(SWEET_FB_REC_SIZE);
++	uint8_t *waited = (uint8_t *)IOMallocData(SWEET_FB_REC_SIZE);      /* 0176 */
++
++	if (rec == NULL || waited == NULL) {
++		return;
++	}
++	/*
++	 * Patch 0146: the copy is CPU-bound (12.4 ms a frame: a gather, up to three averages and a write per panel pixel,
++	 * on whichever core the scheduler picked, mostly a Cortex-A55). The MT6768's CPUs 6 and 7 are its Cortex-A75s
++	 * (mpidr 0x600/0x700): bind this thread to one (boot-arg sweetfb_cpu, default 7; -1 = anywhere).
++	 */
++	int cpu = -1;   /* 0216: nothing is copied any more (0204), CPUs 6 and 7 are the interface's (sweet_fast_map) */
++	PE_parse_boot_argn("sweetfb_cpu", &cpu, sizeof(cpu));
++	PE_parse_boot_argn("sweetfb_keep", &sweet_fb_keep_older, sizeof(sweet_fb_keep_older));     /* 0176 */
++	IOLog("SWEET FB: a drawn frame is shown even when a newer one is still being drawn: %s (0176)\n",
++	    sweet_fb_keep_older ? "yes" : "no (sweetfb_keep=0)");
++	PE_parse_boot_argn("sweetfb_waitdrawn", &sweet_fb_wait_drawn, sizeof(sweet_fb_wait_drawn));     /* 0189 */
++	if (sweet_fb_wait_drawn < 0 || sweet_fb_wait_drawn > 50) {
++		sweet_fb_wait_drawn = 3;
++	}
++	IOLog("SWEET FB: a frame not drawn 100 ms after its swap, with no newer one, is waited for %d more times before "
++	    "it is shown (0189)\n", sweet_fb_wait_drawn);
++	uint32_t not_drawn = 0;         /* 0189: those waits so far, for the pending frame */
++	if (cpu >= 0 && cpu <= ml_get_max_cpu_number()) {
++		processor_t p = cpu_to_processor(cpu);
++		if (p != NULL) {
++			(void)thread_bind(p);
++			IOLog("SWEET FB: presenter bound to CPU %d\n", cpu);
++		}
++	}
++	IOLockLock(fLock);
++	for (;;) {
++		while (!fDirty || fPowerOff) {
++			IOLockSleep(fLock, &fPendingGPU, THREAD_UNINT);
++		}
++		uint64_t gpu[2] = { fPendingGPU[0], fPendingGPU[1] };
++		memcpy(waited, fPending, SWEET_FB_REC_SIZE);     /* 0176: the swap this wait is for */
++		uint64_t waited_seq = fPendingSeq;                    /* 0190 */
++		IOLockUnlock(fLock);
++
++		uint64_t t0 = mach_absolute_time(), deadline, ns;
++		if (!sweet_mali_fence_done(gpu[0]) || !sweet_mali_fence_done(gpu[1])) {
++			clock_interval_to_deadline(100, kMillisecondScale, &deadline);
++			(void)sweet_mali_fences_wait(gpu, 2, true, deadline, NULL);
++		}
++		uint64_t t1 = mach_absolute_time();
++
++		IOLockLock(fPresentLock);
++		IOLockLock(fLock);
++		bool newer = fPendingGPU[0] != gpu[0] || fPendingGPU[1] != gpu[1];
++		/*
++		 * Patch 0176: a newer frame that came while this one waited, and is not drawn yet, no longer replaces it. Under
++		 * Metal the GPU's queue is deeper than the swaps are apart (commit to completion ~45-100 ms, a swap every ~37 ms):
++		 * each wait ended with a newer frame still in the queue, which replaced the one just drawn, so the panel showed
++		 * 2-6 frames a second out of 9-27 swaps (metal3: "269 swaps, 21 frames shown (106 replaced by a newer one)").
++		 * Now the drawn frame is shown (its own swap record, kept before the wait) and the newer one stays pending, to be
++		 * shown in turn: frames reach the panel as fast as the GPU finishes them, one queue's depth late. Where the newer
++		 * one is drawn already it is shown instead (the older is replaced, as before); where the wait timed out and the
++		 * newer one is not drawn either, the presenter waits for the newer one (as before).
++		 */
++		bool waited_done = sweet_mali_fence_done(gpu[0]) && sweet_mali_fence_done(gpu[1]);
++		bool newer_done = sweet_mali_fence_done(fPendingGPU[0]) && sweet_mali_fence_done(fPendingGPU[1]);
++		if (newer) {
++			not_drawn = 0;
++		}
++		if (newer && !newer_done && !waited_done) {
++			/* the wait timed out and the newer frame is not drawn yet either: wait for it instead */
++			fStatDropped++;
++			IOLockUnlock(fPresentLock);
++			continue;
++		}
++		/*
++		 * Patch 0189: the wait timed out and no newer frame came. Shown now, the frame would stay half drawn on the panel
++		 * until the next swap -- for good, after the last frame of an animation. It is waited for again, up to
++		 * sweetfb_waitdrawn more times (default 3; 0 = as before), and then shown as before.
++		 */
++		if (!newer && !waited_done) {
++			if (not_drawn < (uint32_t)sweet_fb_wait_drawn) {
++				not_drawn++;
++				fStatNotDrawn++;
++				IOLockUnlock(fPresentLock);
++				continue;
++			}
++			fStatNotDrawnShown++;
++		}
++		not_drawn = 0;
++		uint64_t seq;           /* 0190: the swap shown */
++		if (newer && !newer_done && sweet_fb_keep_older) {
++			seq = waited_seq;
++			if (fHist != NULL) {
++				/*
++				 * 0190: the newest frame drawn and still whole before the one being drawn -- the one waited for, one
++				 * swapped and drawn since (it was never shown before), or none: then the one being drawn comes next.
++				 */
++				seq = newestDrawn(fPendingSeq);
++				if (seq == 0) {
++					fStatReusedSkip++;
++					IOLockUnlock(fPresentLock);
++					continue;
++				}
++				if (seq != waited_seq) {
++					fStatFromHist++;
++				}
++				memcpy(rec, fHist[seq % SWEET_FB_HIST].rec, SWEET_FB_REC_SIZE);
++			} else {
++				memcpy(rec, waited, SWEET_FB_REC_SIZE);
++			}
++			fStatKept++;    /* fDirty stays: the newer frame comes next */
++		} else if (newer && !newer_done) {
++			/* (sweetfb_keep=0: as before 0176) */
++			fStatDropped++;
++			IOLockUnlock(fPresentLock);
++			continue;
++		} else {
++			if (newer) {
++				fStatDropped++;          /* the newer one is drawn too: it replaces the older */
++			}
++			memcpy(rec, fPending, SWEET_FB_REC_SIZE);
++			seq = fPendingSeq;
++			fDirty = false;
++		}
++		uint64_t t15;
++		if (fStage == 0) {
++			markShown(seq, rec);    /* 0190 (the stats) */
++			uint64_t arrived = fSwapAt[seq % SWEET_FB_HIST];       /* 0208 */
++			uint64_t swapBefore = fSwapAt[(seq - 1) % SWEET_FB_HIST], swapBy = fSwapBy[seq % SWEET_FB_HIST];        /* 0224 */
++			IOLockUnlock(fLock);
++			if (!scanoutEarly(arrived)) {   /* 0208 */
++				waitScanout();          /* 0169 */
++			}
++			t15 = mach_absolute_time();
++			sweet_fb_trace_event('F', get32(rec, 0x50));
++			present(rec);
++			sweet_fb_frames_shown++;
++			sweet_fb_trace_event('P', 0);
++			cadence(arrived, t1, swapBefore, swapBy);       /* 0208, 0224 */
++			frameInfo(rec);                 /* 0210 */
++			if (sweet_fb_relbuf) {
++				relbuf(get32(rec, 0x50));
++			}
++		} else {
++			/* 0190: out of the surface now, into the panel after the frame done */
++			int32_t rects[SWEET_FB_LAYERS][4];
++			uint32_t nrects = 0;
++
++			IOLockUnlock(fLock);
++			uint64_t ts = mach_absolute_time();
++			present(rec, fStage, fStageRowBytes, rects, &nrects);
++			absolutetime_to_nanoseconds(mach_absolute_time() - ts, &ns);
++			IOLockLock(fLock);
++			fStatStaged++;
++			fStatStageUs += ns / 1000;
++			if (ns / 1000 > fStatStageMax) {
++				fStatStageMax = ns / 1000;
++			}
++			if (fDirty && bufferReused(seq)) {
++				/* drawn into again while it was copied: thrown away, a newer swap is pending (fDirty) */
++				fStatStageDiscard++;
++				IOLockUnlock(fPresentLock);
++				continue;
++			}
++			markShown(seq, rec);
++			IOLockUnlock(fLock);
++			waitScanout();          /* 0169 */
++			t15 = mach_absolute_time();
++			for (uint32_t r = 0; r < nrects; r++) {
++				int32_t x = rects[r][0], y = rects[r][1], w = rects[r][2], h = rects[r][3];
++
++				for (int32_t row = y; row < y + h; row++) {
++					memcpy((void *)(fPixels + (uint64_t)row * fRowBytes + (uint64_t)x * 4),
++					    (const void *)(fStage + (uint64_t)row * fStageRowBytes + (uint64_t)x * 4), (size_t)w * 4);
++				}
++				flushPanel((uint32_t)y, (uint32_t)(y + h));
++			}
++		}
++		IOLockUnlock(fPresentLock);
++		uint64_t t2 = mach_absolute_time();
++
++		absolutetime_to_nanoseconds(t1 - t0, &ns);
++		fStatWaitUs += ns / 1000;
++		if (fScanPollAbs < t2 - t15) {
++			t2 -= fScanPollAbs;                     /* 0204: the start-of-frame watch is no copy */
++		}
++		fScanPollAbs = 0;
++		absolutetime_to_nanoseconds(t2 - t15, &ns);   /* (0169: the copy alone, without the wait for the scan) */
++		fStatCopyUs += ns / 1000;
++		if (ns / 1000 > fStatCopyMax) {
++			fStatCopyMax = ns / 1000;
++		}
++		fStatCopies++;
++		scanoutResync();                        /* 0208 */
++		IOLockLock(fLock);
++	}
++}
++
++/* Every 10 s with swaps: what the presenter did (0141). With fLock held. */
++void
++AppleCLCD::stats(void)
++{
++	uint64_t now = mach_absolute_time(), ns;
++
++	if (fStatT0 == 0) {
++		fStatT0 = now;
++		return;
++	}
++	absolutetime_to_nanoseconds(now - fStatT0, &ns);
++	if (ns < 10ull * NSEC_PER_SEC) {
++		return;
++	}
++	IOLog("SWEET FB: in %llu ms: %llu swaps, %llu frames shown (%llu replaced by a newer one), copy %llu us average "
++	    "%llu longest (source rows read %llu us), GPU wait %llu us average; GPU-scaled %u, scaled here %u; scan wait %llu us "
++	    "average %llu longest, %llu missed (0169 %s); %llu shown while a newer one was drawn (0176)\n", ns / 1000000,
++	    fStatSwaps, fStatCopies,
++	    fStatDropped, fStatCopies ? fStatCopyUs / fStatCopies : 0, fStatCopyMax,
++	    fStatCopies ? sweet_fb_rowread_us / fStatCopies : 0, fStatCopies ? fStatWaitUs / fStatCopies : 0,
++	    sweet_fb_shadow_used, sweet_fb_shadow_scaled, fStatCopies ? fStatTearUs / fStatCopies : 0, fStatTearMax,
++	    fStatTearMissed, fTearFree ? "on" : "off", fStatKept);
++	if (fStatNotDrawn != 0 || fStatNotDrawnShown != 0) {
++		/* (a line of its own: the one above is cut at 256 characters) */
++		IOLog("SWEET FB: %llu waits of 100 ms more for a frame not drawn, %llu frames shown half drawn after all (0189)\n",
++		    fStatNotDrawn, fStatNotDrawnShown);
++	}
++	if (fHist != NULL || fStatSwapWaits != 0) {
++		/* 0190 (the copy average above is the one into the panel, after the frame done) */
++		IOLog("SWEET FB: %llu copied out of their surface (%llu us average, %llu longest), %llu copies thrown away and "
++		    "%llu frames not shown (surface drawn into again), %llu shown from the history, %llu swaps never shown, "
++		    "%llu SwapWait (0190)\n", fStatStaged, fStatStaged ? fStatStageUs / fStatStaged : 0, fStatStageMax,
++		    fStatStageDiscard, fStatReusedSkip, fStatFromHist, fStatNeverShown, fStatSwapWaits);
++	}
++	if (fScanCount != 0) {
++		uint64_t k[5];
++
++		sweet_fb_scanout_stats(k);
++		IOLog("SWEET FB: scanout (0204): %llu switched (%llu late; next start %llu us avg %llu max, %llu unseen), %llu "
++		    "same, %llu kept, %llu undrawn, %llu CPU copies; handed out %llu, none free %llu, stale dropped %llu, expired "
++		    "%llu, named back %llu; marks found %llu (GPU waited %llu us avg %llu max) (0205)\n", fStatFlips, fStatFlipLate,
++		    fStatFlips > fStatFlipLate + fStatFlipNoSof ? fStatFlipSofUs / (fStatFlips - fStatFlipLate - fStatFlipNoSof) : 0,
++		    fStatFlipSofMax, fStatFlipNoSof, fStatFlipSame, fStatFlipKept, fStatFlipUndrawn, fStatFlipCopied, k[0], k[1],
++		    k[2], k[3], k[4], fStatFlipWaited, fStatFlipWaited ? fStatFlipWaitUs / fStatFlipWaited : 0, fStatFlipWaitMax);
++		fStatFlips = fStatFlipLate = fStatFlipSofUs = fStatFlipSofMax = fStatFlipNoSof = 0;
++		fStatFlipSame = fStatFlipKept = fStatFlipUndrawn = fStatFlipCopied = 0;
++		fStatFlipWaited = fStatFlipWaitUs = fStatFlipWaitMax = 0;
++	}
++	if (fPanelAbs != 0) {
++		IOLog("SWEET FB: cadence (0208): %llu pictures one refresh after the last, %llu after 2, %llu after 3, %llu after "
++		    "4-6; refreshes missed: swap late %llu, GPU late %llu, other %llu; %llu shown in the blanking (early %s)\n",
++		    fStatCad[0], fStatCad[1], fStatCad[2], fStatCad[3], fStatMissSwap, fStatMissGPU, fStatMissOther, fStatEarly,
++		    fEarlyAbs != 0 && sweet_fb_early_on ? "on" : "off");
++		fStatCad[0] = fStatCad[1] = fStatCad[2] = fStatCad[3] = 0;
++		fStatMissSwap = fStatMissGPU = fStatMissOther = fStatEarly = 0;
++	}
++	if (fStatTicks != 0) {
++		uint64_t average, longest;
++
++		absolutetime_to_nanoseconds(fStatTickLate / fStatTicks, &average);
++		absolutetime_to_nanoseconds(fStatTickMax, &longest);
++		IOLog("SWEET FB: the refresh told to CoreAnimation %llu times, %llu us after it on average, %llu longest (0216)\n",
++		    fStatTicks, average / 1000, longest / 1000);
++		fStatTicks = fStatTickLate = fStatTickMax = 0;
++	}
++	if (fStatFI != 0) {
++		IOLog("SWEET FB: frame info (0210): %llu sent, %s\n", fStatFI, fFISent != 0 ? "with times" : "without times yet");
++		fStatFI = 0;
++	}
++	if (fScale) {
++		uint64_t k[3];
++
++		sweet_fb_shadow_bind_stats(k);
++		IOLog("SWEET FB: shadows shown as bound at their swap %llu, %llu of them with a later one drawn by then (0206); "
++		    "%llu swaps with no new shadow\n", k[0], k[1], k[2]);
++	}
++	fStatStaged = fStatStageUs = fStatStageMax = fStatStageDiscard = fStatReusedSkip = fStatFromHist = 0;
++	fStatNeverShown = fStatSwapWaits = 0;
++	fStatTearUs = fStatTearMax = fStatTearMissed = 0;
++	fStatKept = 0;
++	fStatNotDrawn = fStatNotDrawnShown = 0;
++	sweet_fb_rowread_us = 0;
++	sweet_fb_shadow_used = sweet_fb_shadow_scaled = 0;
++	fStatT0 = now;
++	fStatSwaps = fStatCopies = fStatDropped = fStatCopyUs = fStatCopyMax = fStatWaitUs = 0;
++}
++
++/* Patch 0140: the pending frame into the panel now, once the GPU chains queued before its swap have run. */
++void
++AppleCLCD::presentNow(void)
++{
++	uint64_t gpu[2], deadline, started = mach_absolute_time(), ns;
++	uint8_t *rec = (uint8_t *)IOMallocData(SWEET_FB_REC_SIZE);
++
++	if (rec == NULL) {
++		return;
++	}
++	IOLockLock(fLock);
++	gpu[0] = fPendingGPU[0];
++	gpu[1] = fPendingGPU[1];
++	IOLockUnlock(fLock);
++	if (!sweet_mali_fence_done(gpu[0]) || !sweet_mali_fence_done(gpu[1])) {
++		clock_interval_to_deadline(100, kMillisecondScale, &deadline);
++		(void)sweet_mali_fences_wait(gpu, 2, true, deadline, NULL);
++		absolutetime_to_nanoseconds(mach_absolute_time() - started, &ns);
++		fStatWaited++;
++		if (ns / 1000 > fStatWaitMax) {
++			fStatWaitMax = ns / 1000;
++		}
++	}
++	IOLockLock(fPresentLock);
++	IOLockLock(fLock);
++	memcpy(rec, fPending, SWEET_FB_REC_SIZE);
++	bool show = fDirty && !fPowerOff;
++	if (show) {
++		fDirty = false;
++		markShown(fPendingSeq, fPending);       /* 0190 */
++	}
++	IOLockUnlock(fLock);
++	if (show) {
++		present(rec);
++		fStatSync++;
++	}
++	IOLockUnlock(fPresentLock);
++	IOFreeData(rec, SWEET_FB_REC_SIZE);
++}
++
++void
++AppleCLCD::addClient(IOMobileFramebufferUserClient *client)
++{
++	IOLockLock(fLock);
++	fClients->setObject(client);
++	IOLockUnlock(fLock);
++}
++
++void
++AppleCLCD::removeClient(IOMobileFramebufferUserClient *client)
++{
++	IOLockLock(fLock);
++	unsigned int i = fClients->getNextIndexOfObject(client, 0);
++	if (i != (unsigned int)-1) {
++		fClients->removeObject(i);
++	}
++	IOLockUnlock(fLock);
++}
++
++static uint32_t sweet_fb_swaps_logged;
++static uint64_t sweet_fb_swap_count;
++
++/* Copy each enabled layer's surface into the panel memory (no scaling). */
++/*
++ * A swap only records the frame: copying 10 MB into the panel on every
++ * swap (backboardd presents at 60 Hz) took the whole CPU. The vsync timer
++ * shows the latest frame every fFlushTicks ticks (boot-arg sweetfb_hz,
++ * default 10 Hz).
++ */
++void
++AppleCLCD::swap(const uint8_t *rec)
++{
++	uint64_t gpu[2];
++
++	sweet_mali_submitted(gpu);
++	sweet_fb_trace_event('R', get32(rec, 0x50));
++	if (sweet_fb_cav) {
++		__atomic_fetch_add(&sweet_fb_cav_swaps, 1, __ATOMIC_RELAXED);
++	}
++	IOLockLock(fLock);
++	uint32_t replaced = fDirty ? get32(fPending, 0x50) : 0;
++	memcpy(fPending, rec, SWEET_FB_SWAP_REC_SIZE);
++	fPendingGPU[0] = gpu[0];
++	fPendingGPU[1] = gpu[1];
++	fDirty = true;
++	fPendingSeq = ++fSeq;
++	fSwapAt[fSeq % SWEET_FB_HIST] = mach_absolute_time();   /* 0208 */
++	fSwapBy[fSeq % SWEET_FB_HIST] = thread_tid(current_thread());   /* 0224 */
++	/*
++	 * 0206: the shadows this swap shows, taken now. They were looked up at the present: by then the window server may
++	 * have drawn the surface's next frame, and that one's shadow -- a later frame, maybe not drawn yet -- was shown in
++	 * this one's place, and the frame between them after it (round 78: 41 found undrawn at their switch).
++	 */
++	for (uint32_t layer = 0; layer < SWEET_FB_LAYERS; layer++) {
++		uint32_t id = (get32(rec, 0x104) & (1u << layer)) != 0 ? get32(rec, 0x54 + 4 * layer) : 0;
++		uint32_t shadow = fScale && id != 0 ? sweet_fb_shadow_bind(id, fSeq) : 0;
++
++		memcpy(fPending + SWEET_FB_REC_SHADOW(layer), &shadow, sizeof(shadow));
++	}
++	if (fHist != NULL) {            /* 0190 */
++		SwapHist *h = &fHist[fSeq % SWEET_FB_HIST];
++		uint32_t mask = get32(rec, 0x104);
++
++		if (h->seq != 0 && !h->shown) {
++			fStatNeverShown++;
++		}
++		h->seq = fSeq;
++		h->gpu[0] = gpu[0];
++		h->gpu[1] = gpu[1];
++		h->shown = false;
++		for (uint32_t layer = 0; layer < SWEET_FB_LAYERS; layer++) {
++			h->surf[layer] = (mask & (1u << layer)) ? get32(rec, 0x54 + 4 * layer) : 0;
++		}
++		memcpy(h->rec, fPending, SWEET_FB_REC_SIZE);
++	}
++	fStatSwaps++;
++	stats();
++	if (fAsync) {
++		IOLockWakeup(fLock, &fPendingGPU, false);
++	}
++	IOLockUnlock(fLock);
++	if (sweet_fb_relbuf && replaced != 0) {
++		/* iOS 27: the swap this one took the place of is not shown any more (0176 may still show it from its shadow) */
++		relbuf(replaced);
++	}
++	if ((++sweet_fb_swap_count % 1000) == 0) {
++		IOLog("SWEET FB: %llu swaps: %llu shown at the swap, %llu of them after waiting for the GPU (longest %llu us), "
++		    "%llu vsync copies put off\n", sweet_fb_swap_count, fStatSync, fStatWaited, fStatWaitMax, fStatSkipped);
++		fStatWaitMax = 0;
++	}
++}
++
++/*
++ * 0190, with fLock held: may the surface of swap seq be drawn into again by now? The GPU runs the chains in the order
++ * they are queued, and the chains of a swap are queued before it. A later swap that names one of seq's surfaces may
++ * draw into it once the chains before it (those of the swap before it) are done; with no later swap naming one, the
++ * next swap may (two surfaces in turn), once the last swap is drawn. With no later swap at all it cannot.
++ */
++bool
++AppleCLCD::bufferReused(uint64_t seq)
++{
++	if (fHist == NULL || !fReuseCheck || seq == fSeq) {
++		return false;
++	}
++	if (seq == 0 || seq > fSeq || fSeq - seq >= SWEET_FB_HIST || fHist[seq % SWEET_FB_HIST].seq != seq) {
++		return true;            /* (what came after it is no longer known) */
++	}
++	const SwapHist *n = &fHist[seq % SWEET_FB_HIST];
++	const uint64_t *before = n->gpu;
++	for (uint64_t later = seq + 1; later <= fSeq; later++) {
++		const SwapHist *e = &fHist[later % SWEET_FB_HIST];
++
++		for (uint32_t i = 0; i < SWEET_FB_LAYERS; i++) {
++			for (uint32_t j = 0; j < SWEET_FB_LAYERS; j++) {
++				if (e->surf[i] != 0 && e->surf[i] == n->surf[j]) {
++					return sweet_mali_fence_done(before[0]) && sweet_mali_fence_done(before[1]);
++				}
++			}
++		}
++		before = e->gpu;
++	}
++	return sweet_mali_fence_done(before[0]) && sweet_mali_fence_done(before[1]);
++}
++
++/* 0190, with fLock held: the newest swap before `below`, not older than the last one shown, drawn and still whole. */
++uint64_t
++AppleCLCD::newestDrawn(uint64_t below)
++{
++	if (fHist == NULL) {
++		return 0;
++	}
++	for (uint64_t seq = below - 1; seq > fShownSeq && seq != 0 && fSeq - seq < SWEET_FB_HIST; seq--) {
++		const SwapHist *e = &fHist[seq % SWEET_FB_HIST];
++
++		if (e->seq == seq && sweet_mali_fence_done(e->gpu[0]) && sweet_mali_fence_done(e->gpu[1]) &&
++		    !bufferReused(seq)) {
++			return seq;
++		}
++	}
++	return 0;
++}
++
++/* 0190, with fLock held. */
++void
++AppleCLCD::markShown(uint64_t seq, const uint8_t *rec)
++{
++	if (fHist != NULL && seq != 0 && fHist[seq % SWEET_FB_HIST].seq == seq) {
++		fHist[seq % SWEET_FB_HIST].shown = true;
++	}
++	if (seq > fShownSeq) {
++		fShownSeq = seq;
++		sweet_fb_scanout_settle(seq);           /* 0206: the shadows of the swaps before it are not needed any more */
++	}
++	fShownSwapID = get32(rec, 0x50);
++}
++
++static uint32_t sweet_fb_xmap[2048];
++static uint8_t sweet_fb_xblend[2048];
++static int sweet_fb_filter = -1;
++
++/* Two BGRA pixels averaged, all four channels at once (each loses its lowest bit). */
++static inline uint32_t
++sweet_fb_avg(uint32_t a, uint32_t b)
++{
++	return ((a >> 1) & 0x7f7f7f7fu) + ((b >> 1) & 0x7f7f7f7fu) + (a & b & 0x01010101u);
++}
++
++/* Nearest-neighbour blit of a logical-display rectangle onto the panel. */
++/*
++ * Patch 0149: the source rows are read once each, with memcpy (16-byte loads), into a cached two-row buffer, and the
++ * gather and the averages read from there. The copy took 11.5-12.4 ms whatever the core (A55 1.7 GHz, A75 2.0 GHz) and
++ * whatever the panel mapping (write-combined or cached, 0148), so the 4-byte loads from the surface are what is slow.
++ * The time spent reading the rows is reported in the stats ("source rows read").
++ */
++#define SWEET_FB_ROW_MAX 4096
++static uint32_t sweet_fb_row[2][SWEET_FB_ROW_MAX];
++static int32_t sweet_fb_row_y[2];
++
++static const uint32_t *
++sweet_fb_row_load(uintptr_t base, uint32_t bpr, int32_t r, uint32_t pixels, int32_t keep)
++{
++	for (int i = 0; i < 2; i++) {
++		if (sweet_fb_row_y[i] == r) {
++			return sweet_fb_row[i];
++		}
++	}
++	int v = sweet_fb_row_y[0] == keep ? 1 : 0;
++	sweet_mali_to_memory((const void *)(base + (uint64_t)r * bpr), (uint64_t)pixels * 4);  /* 0180 */
++	memcpy(sweet_fb_row[v], (const void *)(base + (uint64_t)r * bpr), (size_t)pixels * 4);
++	sweet_fb_row_y[v] = r;
++	return sweet_fb_row[v];
++}
++
++void
++AppleCLCD::flushPanel(uint32_t y0, uint32_t y1)
++{
++	if (fCachedMap == NULL || y1 <= y0) {
++		return;
++	}
++	if (y1 > fHeight) {
++		y1 = fHeight;
++	}
++	IOFlushProcessorCache(kernel_task, (IOVirtualAddress)(fPixels + (uint64_t)y0 * fRowBytes),
++	    (IOByteCount)(y1 - y0) * fRowBytes);
++}
++
++void
++AppleCLCD::scaled_blit(SweetSurface *s, uintptr_t src, uint32_t bpe,
++    int32_t sx, int32_t sy, int32_t dx, int32_t dy, int32_t w, int32_t h)
++{
++	int32_t LW = (int32_t)fLogicalW, LH = (int32_t)fLogicalH;
++	if (src == 0 || bpe != 4 || s->elementWidth != 1 || s->elementHeight != 1 || s->memory == NULL) {
++		return;
++	}
++	if (w > (int32_t)s->width - sx) {
++		w = (int32_t)s->width - sx;
++	}
++	if (h > (int32_t)s->height - sy) {
++		h = (int32_t)s->height - sy;
++	}
++	if (w > LW - dx) {
++		w = LW - dx;
++	}
++	if (h > LH - dy) {
++		h = LH - dy;
++	}
++	if (w <= 0 || h <= 0) {
++		return;
++	}
++	uint64_t last = (uint64_t)s->offset + (uint64_t)(sy + h - 1) * s->bytesPerRow + (uint64_t)(sx + w) * 4;
++	if (last > s->memory->getLength()) {
++		return;
++	}
++	int64_t PW = fWidth, PH = fHeight;
++	int32_t X0 = (int32_t)((int64_t)dx * PW / LW);
++	int32_t X1 = (int32_t)(((int64_t)(dx + w) * PW + LW - 1) / LW);
++	int32_t Y0 = (int32_t)((int64_t)dy * PH / LH);
++	int32_t Y1 = (int32_t)(((int64_t)(dy + h) * PH + LH - 1) / LH);
++	if (X1 > (int32_t)fWidth) {
++		X1 = (int32_t)fWidth;
++	}
++	if (Y1 > (int32_t)fHeight) {
++		Y1 = (int32_t)fHeight;
++	}
++	/*
++	 * Patch 0139: where a panel pixel's centre falls between two presented pixels (a quarter to three quarters of the
++	 * way), it gets their average, in each direction (boot-arg sweetfb_filter, default 1; 0 = nearest neighbour).
++	 * Nearest neighbour alone drops every 7th column and row of an 828x1792 display on the 720x1604 panel: text looked
++	 * ragged (user, 2026-11-24). The average costs a shift and a mask per pixel, no per-channel arithmetic.
++	 */
++	if (sweet_fb_filter < 0) {
++		int f = 1;
++		PE_parse_boot_argn("sweetfb_filter", &f, sizeof(f));
++		sweet_fb_filter = f != 0;
++	}
++	for (int32_t X = X0; X < X1; X++) {
++		int64_t pos = (((int64_t)(2 * X + 1) * LW) << 7) / PW - 128;     /* centre, 1/256 presented pixel */
++		int32_t i = (int32_t)(pos >> 8) - dx;
++		uint32_t frac = (uint32_t)(pos & 255);
++		uint8_t blend = 0;
++
++		if (pos < 0) {
++			i = -dx;
++			frac = 0;
++		}
++		if (frac > 192) {
++			i++;
++		} else if (frac >= 64 && sweet_fb_filter) {
++			blend = 1;
++		}
++		i = i < 0 ? 0 : (i > w - 1 ? w - 1 : i);
++		if (i == w - 1) {
++			blend = 0;
++		}
++		sweet_fb_xmap[X - X0] = (uint32_t)(sx + i);
++		sweet_fb_xblend[X - X0] = blend;
++	}
++	bool rowbuf = (uint32_t)(sx + w) <= SWEET_FB_ROW_MAX;
++	uint64_t read_abs = 0;
++	sweet_fb_row_y[0] = sweet_fb_row_y[1] = -1;
++	for (int32_t Y = Y0; Y < Y1; Y++) {
++		int64_t pos = (((int64_t)(2 * Y + 1) * LH) << 7) / PH - 128;
++		int32_t j = (int32_t)(pos >> 8) - dy;
++		uint32_t frac = (uint32_t)(pos & 255);
++		bool blendY = false;
++
++		if (pos < 0) {
++			j = -dy;
++			frac = 0;
++		}
++		if (frac > 192) {
++			j++;
++		} else if (frac >= 64 && sweet_fb_filter) {
++			blendY = true;
++		}
++		j = j < 0 ? 0 : (j > h - 1 ? h - 1 : j);
++		if (j == h - 1) {
++			blendY = false;
++		}
++		const uint32_t *srow = (const uint32_t *)(src + s->offset + (uint64_t)(sy + j) * s->bytesPerRow);
++		const uint32_t *nrow = (const uint32_t *)((uintptr_t)srow + (blendY ? s->bytesPerRow : 0));
++		if (rowbuf) {
++			uint64_t t0 = mach_absolute_time();
++			uintptr_t base = src + s->offset;
++			srow = sweet_fb_row_load(base, s->bytesPerRow, sy + j, (uint32_t)(sx + w), -1);
++			nrow = blendY ? sweet_fb_row_load(base, s->bytesPerRow, sy + j + 1, (uint32_t)(sx + w), sy + j) : srow;
++			read_abs += mach_absolute_time() - t0;
++		}
++		uint32_t *drow = (uint32_t *)(fPixels + (uint64_t)Y * fRowBytes);
++		for (int32_t X = X0; X < X1; X++) {
++			uint32_t at = sweet_fb_xmap[X - X0];
++			uint32_t p = srow[at];
++
++			if (sweet_fb_xblend[X - X0]) {
++				p = sweet_fb_avg(p, srow[at + 1]);
++			}
++			if (blendY) {
++				uint32_t q = nrow[at];
++
++				if (sweet_fb_xblend[X - X0]) {
++					q = sweet_fb_avg(q, nrow[at + 1]);
++				}
++				p = sweet_fb_avg(p, q);
++			}
++			drow[X] = p;
++		}
++	}
++	flushPanel((uint32_t)Y0, (uint32_t)Y1);
++	uint64_t read_ns;
++	absolutetime_to_nanoseconds(read_abs, &read_ns);
++	sweet_fb_rowread_us += read_ns / 1000;
++}
++
++/*
++ * 0190: with dst, the unscaled layers go into dst (dstRowBytes a row, the panel's size) instead of the panel, not
++ * cleaned, and each one's panel rectangle is added to rects (x, y, w, h). Only unscaled (the presenter's staging).
++ */
++void
++AppleCLCD::present(const uint8_t *rec, uintptr_t dst, uint32_t dstRowBytes, int32_t (*rects)[4], uint32_t *nrects)
++{
++	uint32_t mask = get32(rec, 0x104);
++	uintptr_t base = dst != 0 ? dst : fPixels;
++	uint32_t baseRowBytes = dst != 0 ? dstRowBytes : fRowBytes;
++
++	if (dst != 0 && fScale) {
++		return;
++	}
++
++	if (!fConsolePaused) {
++		int quiet = 0;
++		fConsolePaused = true;
++		if (PE_parse_boot_argn("sweetfb_noconsole", &quiet, sizeof(quiet)) && quiet != 0) {
++			/* Not PE_initialize_console(kPEDisableScreen): its console switch
++			 * writes the read-only-late cons_ops_index and panics. */
++			sweet_console_muted = 1;
++		}
++	}
++
++	for (uint32_t layer = 0; layer < SWEET_FB_LAYERS; layer++) {
++		uint32_t id = get32(rec, 0x54 + 4 * layer);
++		const uint8_t *a = rec + 0x64 + 16 * layer;
++		const uint8_t *b = rec + 0xc4 + 16 * layer;
++		int32_t sx = (int32_t)get32(a, 0), sy = (int32_t)get32(a, 4);
++		int32_t dx = (int32_t)get32(b, 0), dy = (int32_t)get32(b, 4);
++		int32_t w = (int32_t)get32(b, 8), h = (int32_t)get32(b, 12);
++
++		if (!(mask & (1u << layer)) || id == 0) {
++			continue;
++		}
++		SweetSurface *s = sweet_surface_copy(id);
++		if (sweet_fb_swaps_logged < 16) {
++			sweet_fb_swaps_logged++;
++			IOLog("SWEET FB: swap %u layer %u surface %u %ux%u fmt 0x%x bpr %u a %d,%d %ux%u b %d,%d %dx%d\n",
++			    get32(rec, 0x50), layer, id, s ? s->width : 0, s ? s->height : 0,
++			    s ? s->pixelFormat : 0, s ? s->bytesPerRow : 0, sx, sy, get32(a, 8),
++			    get32(a, 12), dx, dy, w, h);
++		}
++		if (s == NULL || s == fSurface) {
++			OSSafeReleaseNULL(s);
++			continue;
++		}
++		uintptr_t src = s->kernelAddress();
++		uint32_t bpe = s->bytesPerElement ? s->bytesPerElement : 4;
++		if (s->planeCount > 1) {
++			src = 0;                /* YCbCr is no format this display takes (start(), IOMFBYUV...) */
++		}
++		if (w <= 0 || h <= 0) {
++			w = (int32_t)s->width;
++			h = (int32_t)s->height;
++		}
++		if (sx < 0 || sy < 0) {
++			sx = sy = 0;
++		}
++		if (dx < 0 || dy < 0) {
++			dx = dy = 0;
++		}
++		if (fScale) {
++			/*
++			 * Patch 0156: a panel-sized copy of this frame drawn by the GPU (libsweet-gl): copied one to one, ~1 ms
++			 * instead of 13.6 ms of scaling here. Only for a whole-screen layer at the origin.
++			 */
++			uint32_t shadowID = sweet_fb_shadow_take(id, get32(rec, SWEET_FB_REC_SHADOW(layer)));   /* 0206 */
++			bool whole = sx == 0 && sy == 0 && dx == 0 && dy == 0 && w == (int32_t)fLogicalW && h == (int32_t)fLogicalH;
++			if (shadowID == SWEET_FB_SHADOW_KEEP) {
++				/* 0204: its newest shadow's frame was handed out again for another: the picture shown stays */
++				fStatFlipKept++;
++				s->release();
++				continue;
++			}
++			int scan = fScanCount != 0 ? sweet_fb_scanout_index(shadowID) : -1;
++			if (scan >= 0) {
++				/* 0204: the shadow is one of the panel's frames: shown by switching L0, nothing copied */
++				if (whole && dst == 0) {
++					if (scanoutShow(scan)) {
++						sweet_fb_shadow_used++;
++						if (sweet_fb_first_present == 0) {
++							sweet_fb_first_present = mach_absolute_time();
++						}
++					} else {
++						/*
++						 * 0205: not drawn (marks left after the GPU wait): the picture shown stays. 0204 scaled the
++						 * window server's frame here with the CPU then (13.6 ms, a frame lost anyway).
++						 */
++						fStatFlipKept++;
++					}
++					s->release();
++					continue;
++				}
++				if (scan != fScanShown) {
++					sweet_fb_scanout_release(scan);
++				}
++				shadowID = 0;           /* (scaled here, below) */
++			}
++			if (fScanCount != 0) {
++				sweet_fb_scanout_overwritten(fScanShown);      /* 0204: the CPU draws into the frame shown */
++				fStatFlipCopied++;
++			}
++			SweetSurface *p = shadowID != 0 && whole ? sweet_surface_copy(shadowID) : NULL;
++			uintptr_t psrc = p != NULL ? p->kernelAddress() : 0;
++			if (p != NULL && psrc != 0 && p->width == fWidth && p->height == fHeight && p->elementWidth == 1 &&
++			    p->elementHeight == 1 && (p->bytesPerElement == 4 || p->bytesPerElement == 0) && p->memory != NULL &&
++			    (uint64_t)p->offset + (uint64_t)p->bytesPerRow * (fHeight - 1) + (uint64_t)fWidth * 4 <= p->memory->getLength()) {
++				for (uint32_t y = 0; y < fHeight; y++) {
++					const void *row = (const void *)(psrc + p->offset + (uint64_t)y * p->bytesPerRow);
++
++					sweet_mali_to_memory(row, (uint64_t)fWidth * 4);        /* 0180 */
++					memcpy((void *)(fPixels + (uint64_t)y * fRowBytes), row, (size_t)fWidth * 4);
++				}
++				flushPanel(0, fHeight);
++				if (sweet_fb_shadow_used++ == 0) {
++					IOLog("SWEET FB: frames come scaled by the GPU (surface %u for %u), copied one to one\n", shadowID, id);
++				}
++			} else {
++				sweet_fb_shadow_scaled++;
++				scaled_blit(s, src, bpe, sx, sy, dx, dy, w, h);
++				if (sweet_fb_first_present == 0) {
++					sweet_fb_first_present = mach_absolute_time();
++				}
++			}
++			OSSafeReleaseNULL(p);
++			s->release();
++			continue;
++		}
++		/*
++		 * Patch 0180: the swap noted, unscaled too -- the kernel's list of the last four surfaces shown (sysctl
++		 * sweetmali.fbshadow) is how the driver knows which of its targets the display reads, and cleans itself.
++		 */
++		(void)sweet_fb_shadow_take(id, 0);
++		/* Logical (presented) display coordinates -> panel coordinates. */
++		dx -= fOffX;
++		dy -= fOffY;
++		if (dx < 0) {
++			sx -= dx;
++			w += dx;
++			dx = 0;
++		}
++		if (dy < 0) {
++			sy -= dy;
++			h += dy;
++			dy = 0;
++		}
++		if (w > (int32_t)s->width - sx) {
++			w = (int32_t)s->width - sx;
++		}
++		if (h > (int32_t)s->height - sy) {
++			h = (int32_t)s->height - sy;
++		}
++		if (w > (int32_t)fWidth - dx) {
++			w = (int32_t)fWidth - dx;
++		}
++		if (h > (int32_t)fHeight - dy) {
++			h = (int32_t)fHeight - dy;
++		}
++		uint64_t last = (uint64_t)s->offset + (uint64_t)(sy + h - 1) * s->bytesPerRow +
++		    (uint64_t)(sx + w) * 4;
++		if (w <= 0 || h <= 0 || s->elementWidth != 1 || s->elementHeight != 1 ||
++		    s->memory == NULL || last > s->memory->getLength()) {
++			src = 0;
++		}
++		if (src != 0 && bpe == 4) {
++			for (int32_t y = 0; y < h; y++) {
++				const void *row = (const void *)(src + s->offset + (uint64_t)(sy + y) * s->bytesPerRow + (uint64_t)sx * 4);
++
++				sweet_mali_to_memory(row, (uint64_t)w * 4);     /* 0180 */
++				memcpy((void *)(base + (uint64_t)(dy + y) * baseRowBytes + (uint64_t)dx * 4), row, (size_t)w * 4);
++			}
++			if (dst == 0) {
++				flushPanel((uint32_t)dy, (uint32_t)(dy + h));
++			} else if (rects != NULL && nrects != NULL && *nrects < SWEET_FB_LAYERS) {
++				rects[*nrects][0] = dx;
++				rects[*nrects][1] = dy;
++				rects[*nrects][2] = w;
++				rects[*nrects][3] = h;
++				(*nrects)++;
++			}
++		}
++		s->release();
++	}
++}
++
++bool
++IOMobileFramebufferUserClient::initWithTask(task_t owningTask, void *securityID, UInt32 type)
++{
++	if (!IOUserClient::initWithTask(owningTask, securityID, type)) {
++		return false;
++	}
++	fTask = owningTask;
++	char who[24];
++	proc_selfname(who, sizeof(who));
++	fOpenedAt = mach_absolute_time();
++	fBackboardd = strcmp(who, "backboardd") == 0;
++	fPid = proc_selfpid();
++	return true;
++}
++
++bool
++IOMobileFramebufferUserClient::start(IOService *provider)
++{
++	fFB = OSDynamicCast(AppleCLCD, provider);
++	if (fFB == NULL || !IOUserClient::start(provider)) {
++		return false;
++	}
++	fFB->addClient(this);
++	return true;
++}
++
++IOReturn
++IOMobileFramebufferUserClient::clientClose(void)
++{
++	if (fBackboardd && !fGone) {
++		uint64_t lived = 0;
++		fGone = true;
++		absolutetime_to_nanoseconds(mach_absolute_time() - fOpenedAt, &lived);
++		sweet_bl_backboardd_gone(fPid, lived);
++	}
++	if (fFB != NULL) {
++		mach_port_t old[SWEET_FB_NOTIFY_TYPES];
++
++		fFB->removeClient(this);
++		IOLockLock(fFB->fLock);
++		memcpy(old, fPorts, sizeof(old));
++		bzero(fPorts, sizeof(fPorts));
++		bool lost = fFIMask != 0 && ++fFB->fFILost == 2;        /* 0210 */
++		fFIMask = 0;
++		if (lost) {
++			fFB->fFrameInfo = false;
++		}
++		IOLockUnlock(fFB->fLock);
++		for (uint32_t t = 0; t < SWEET_FB_NOTIFY_TYPES; t++) {
++			if (old[t] != MACH_PORT_NULL) {
++				releaseNotificationPort(old[t]);
++			}
++		}
++		if (lost) {
++			IOLog("SWEET FB: frame info (0210): the second client with it on went away; off from now on\n");
++		}
++	}
++	terminate();
++	return kIOReturnSuccess;
++}
++
++IOReturn
++IOMobileFramebufferUserClient::registerNotificationPort(mach_port_t port, UInt32 type,
++    __unused io_user_reference_t refCon)
++{
++	/*
++	 * 0210: IOMobileFramebuffer.framework makes a port for each notification type, on a run loop of its own choice. The
++	 * last one took every type's messages before.
++	 */
++	uint32_t slot = type < SWEET_FB_NOTIFY_TYPES ? type : 0;
++	mach_port_t old;
++	IOLockLock(fFB->fLock);
++	old = fPorts[slot];
++	fPorts[slot] = port;
++	fPortLast = slot;
++	IOLockUnlock(fFB->fLock);
++	if (old != MACH_PORT_NULL) {
++		releaseNotificationPort(old);
++	}
++	return kIOReturnSuccess;
++}
++
++/* Called with the framebuffer lock held. */
++void
++IOMobileFramebufferUserClient::notify(uint32_t type, const uint64_t *values, uint32_t count)
++{
++	OSAsyncReference64 ref;
++
++	if (type >= SWEET_FB_NOTIFY_TYPES || fFunc[type] == 0) {
++		return;
++	}
++	mach_port_t port = fPorts[type] != MACH_PORT_NULL ? fPorts[type] : fPorts[fPortLast];   /* 0210 */
++	if (port == MACH_PORT_NULL) {
++		return;
++	}
++	bzero(ref, sizeof(ref));
++	setAsyncReference64(ref, port, (mach_vm_address_t)fFunc[type], fRefcon[type], fTask);
++	sendAsyncResult64WithOptions(ref, kIOReturnSuccess, (io_user_reference_t *)values, count,
++	    kIOUserNotifyOptionCanDrop);
++}
++
++static uint64_t sweet_fb_logged;        /* selectors already logged (< 64) */
++
++IOReturn
++IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments *args,
++    __unused IOExternalMethodDispatch *dispatch, __unused OSObject *target,
++    __unused void *reference)
++{
++	IOReturn ret = kIOReturnSuccess;
++	uint64_t out[2] = { 0, 0 };
++	uint32_t outCount = 0;
++	const char *name0 = NULL;       /* 0210: a string for the structure output */
++
++	switch (selector) {
++	case kSweetFBGetLayerDefaultSurface:
++		out[0] = sweet_surface_port_in_task(fFB->fDefault, fTask);    /* 0189 */
++		outCount = 1;
++		break;
++	case kSweetFBSwapBegin:
++		IOLockLock(fFB->fLock);
++		out[0] = ++fFB->fSwapID;
++		IOLockUnlock(fFB->fLock);
++		outCount = 1;
++		break;
++	case kSweetFBSwapEnd: {
++		uint8_t rec[SWEET_FB_SWAP_REC_IN];
++		if (args->structureInputDescriptor != NULL ||
++		    args->structureInputSize < SWEET_FB_SWAP_REC_IN_MIN) {
++			ret = kIOReturnBadArgument;
++			break;
++		}
++		/*
++		 * iOS 27.3 (24C69) moved the record's fields: sfr_normalise() gives 27.2's shape for every build; that shape has
++		 * iOS 16's fields 0x48 further in (iOS 16's own record has a swap id at 0x50 and zeros past 0x46c). Kept in iOS
++		 * 16's shape from here on.
++		 */
++		(void)sfr_normalise(rec, sizeof(rec), (const uint8_t *)args->structureInput, (uint32_t)args->structureInputSize);
++		if (get32(rec, 0x50 + SWEET_FB_SWAP_REC_SHIFT) != 0 && get32(rec, 0x50) == 0) {
++			memmove(rec, rec + SWEET_FB_SWAP_REC_SHIFT, SWEET_FB_SWAP_REC_SIZE);
++		}
++		fFB->swap(rec);
++		if (fFB->fSync) {
++			fFB->presentNow();
++		}
++		break;
++	}
++	case kSweetFBGetID:
++		out[0] = 0;
++		outCount = 1;
++		break;
++	case kSweetFBGetDisplaySize:
++		out[0] = fFB->fLogicalW;
++		out[1] = fFB->fLogicalH;
++		outCount = 2;
++		break;
++	case kSweetFBIsMainDisplay:
++		out[0] = 1;
++		outCount = 1;
++		break;
++	case kSweetFBGetDotPitch:
++		out[0] = fFB->fDotPitch;
++		outCount = 1;
++		break;
++	case kSweetFBNotifications:
++		if (args->scalarInputCount >= 3 && args->scalarInput[2] < SWEET_FB_NOTIFY_TYPES) {
++			uint32_t type = (uint32_t)args->scalarInput[2];
++			IOLockLock(fFB->fLock);
++			fFunc[type] = args->scalarInput[0];
++			fRefcon[type] = args->scalarInput[1];
++			IOLockUnlock(fFB->fLock);
++			char name[32];
++			proc_selfname(name, sizeof(name));
++			IOLog("SWEET FB: %s notifications type %u %s\n", name, type,
++			    args->scalarInput[0] ? "on" : "off");
++		}
++		break;
++	case kSweetFBSupportedFrameInfo:
++		/* 0210: in: a key's number; out: how many keys there are, this one's name. None: no frame info, as before. */
++		if (fFB->fFrameInfo) {
++			if (args->scalarInputCount >= 1 && args->scalarInput[0] != 0) {
++				ret = kIOReturnBadArgument;
++				break;
++			}
++			out[0] = 1;
++			outCount = 1;
++			name0 = "Presentation_time";
++		}
++		break;
++	case kSweetFBChangeFrameInfo:
++		/* 0210: in: the notification type (3), the keys wanted (a bit each) */
++		if (fFB->fFrameInfo && args->scalarInputCount >= 2) {
++			uint32_t mask = (uint32_t)args->scalarInput[1] & 1;
++
++			IOLockLock(fFB->fLock);
++			fFIMask = mask;
++			if (mask != 0 && fFB->fFISince == 0) {
++				fFB->fFISince = mach_absolute_time();
++			}
++			IOLockUnlock(fFB->fLock);
++			IOLog("SWEET FB: frame info (0210) %s (asked [%llu %#llx])\n", mask != 0 ? "on" : "off", args->scalarInput[0],
++			    args->scalarInput[1]);
++		}
++		break;
++	case kSweetFBRequestPowerChange:
++		if (args->scalarInputCount >= 1) {
++			bool off = args->scalarInput[0] == 0;
++			sweet_fb_cav_power = off ? 0 : 1;
++			/* No touch or power key yet to wake the panel again: keep showing the last
++			 * frame when iOS idles the display (sweetfb_keepon=0 restores the blanking). */
++			int keepon = 1;
++			PE_parse_boot_argn("sweetfb_keepon", &keepon, sizeof(keepon));
++			if (off && keepon) {
++				IOLog("SWEET FB: display off ignored (sweetfb_keepon)\n");
++				break;
++			}
++			IOLockLock(fFB->fLock);
++			if (off != fFB->fPowerOff) {
++				fFB->fPowerOff = off;
++				fFB->fFadeStep = 0;
++				fFB->fDirty = true;     /* on: redraw the latest frame */
++				if (fFB->fAsync && !off) {
++					IOLockWakeup(fFB->fLock, &fFB->fPendingGPU, false);
++				}
++			}
++			IOLockUnlock(fFB->fLock);
++			IOLog("SWEET FB: display %s\n", off ? "off" : "on");
++		}
++		break;
++	case kSweetFBSwapWait: {
++		/*
++		 * 0190: still returns at once (CoreAnimation would wait here for a swap to be on screen, and so stop drawing
++		 * into a surface the display still reads); counted, and the first ones logged: what CoreAnimation asks for.
++		 */
++		IOLockLock(fFB->fLock);
++		fFB->fStatSwapWaits++;
++		uint32_t current = fFB->fSwapID, pending = get32(fFB->fPending, 0x50), shown = fFB->fShownSwapID;
++		bool dirty = fFB->fDirty;
++		IOLockUnlock(fFB->fLock);
++		if (sweet_fb_swapwait_logged < 8) {
++			sweet_fb_swapwait_logged++;
++			uint64_t in[4] = { 0, 0, 0, 0 };
++			for (uint32_t i = 0; i < args->scalarInputCount && i < 4; i++) {
++				in[i] = args->scalarInput[i];
++			}
++			IOLog("SWEET FB: SwapWait %u: in %u [%#llx %#llx %#llx %#llx] struct %u; last swap id %u, pending %u (%s), "
++			    "shown %u (0190)\n", sweet_fb_swapwait_logged, args->scalarInputCount, in[0], in[1], in[2], in[3],
++			    args->structureInputSize, current, pending, dirty ? "not shown yet" : "shown", shown);
++		}
++		break;
++	}
++	default:
++		break;
++	}
++
++	for (uint32_t i = 0; i < args->scalarOutputCount; i++) {
++		args->scalarOutput[i] = i < outCount ? out[i] : 0;
++	}
++	if (args->structureOutputDescriptor == NULL && args->structureOutput != NULL) {
++		bzero(args->structureOutput, args->structureOutputSize);
++		if (name0 != NULL && args->structureOutputSize >= SWEET_FB_FI_NAME_BYTES) {     /* 0210 */
++			strlcpy((char *)args->structureOutput, name0, args->structureOutputSize);
++		}
++	}
++	if (selector >= 64 || !(sweet_fb_logged & (1ULL << selector))) {
++		if (selector < 64) {
++			sweet_fb_logged |= 1ULL << selector;
++		}
++		char name[32];
++		proc_selfname(name, sizeof(name));
++		IOLog("SWEET FB: %s sel %u in %u/%u out %u/%u -> 0x%x\n", name, selector,
++		    args->scalarInputCount, args->structureInputSize,
++		    args->scalarOutputCount, args->structureOutputSize, ret);
++	}
++	return ret;
++}
++
++/* no property is taken on this board yet: as IOService::setProperties */
++IOReturn
++AppleCLCD::setProperties(OSObject *properties)
++{
++	(void)properties;
++	return kIOReturnUnsupported;
++}
++
++IOReturn
++IOMobileFramebufferUserClient::setProperties(OSObject *properties)
++{
++	(void)properties;
++	return kIOReturnUnsupported;
++}
 diff --git a/iokit/Kernel/arm/SweetMali.cpp b/iokit/Kernel/arm/SweetMali.cpp
 new file mode 100644
 index 0000000..3a238b2

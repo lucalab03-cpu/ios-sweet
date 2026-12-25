@@ -6171,6 +6171,18 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   functions' `libraryData` (nil in ours) for a C++ object. **metal53** answers all of them, tells what a stitchable function takes and returns (asked of Metal's own library class over the same
   bytes), and gives the compiler the arguments and macros Core Image wants for an app's own kernels. mtltest3d has a third test in a process of its own (a kernel from its source) and says where a crash was.
 - 25/12: kernel 0227 carried to iOS 27's kernel (xnu27/lamu.patch): there a start that stands still or a panic before the storage is up would have left nothing but the screen.
+- 25/12 10:33 (UTC+1): **iosfile on the phone** (Android, from the user): `look`: /data f2fs, 204474 MiB, 197492 free, on dm-58 over mmcblk0p52, first block 0x24f800; `test`: 256 MiB
+  made in 7 runs, 448 blocks at 7 places written three times through the file and each time found changed on the card where the list says: **passed**, the file deleted. So iOS 27's volume
+  can be a file there. Boot reasons kept by Android: three times "cold,powerkey" (08:51, 09:02 and 09:18 UTC): the hang of this morning was no reset, the user's key ended it.
+- 25/12 10:45 (UTC+1): **round 96, the last one for iOS 16 (agreed with the user: from here on iOS 27)** = payload-metal51-750sb (sha 803fd62a, kernel 0227) + drop-air83 (sha 6b32e8fe, 29 files,
+  the same list as drop-air82): drop-metal run 51764603244 = metal2 51763074323 (metal53, Core Image), mtltest3d 51763074336 (macos-15's job), air-linux 51617472862, sbar 51567074978,
+  panvk-linux 51693587187; mmtest and mmcheck (26 tests, the last one mtltest3d's scene on iOS 27's driver) and three root.cmd lines by hand. The shadow's shader is byte for byte
+  drop-air82's. To read: "MMCHECK: X of 26", the scene's fps against 23.9, "end of Core Image's process"; after a hang /sys/fs/pstore/console-ramoops-0.
+- 25/12 10:45 (UTC+1): **iOS 27's display path on this phone**, found by reading (not run): the fork's SweetFramebuffer.cpp scales 828x1844 to 720x1604 with the CPU on LAMU and shows a swap at
+  the next tick without waiting for the GPU's chains (only STARLTE does). iokit/Kernel/arm/SweetFramebufferLamu.h (in xnu27/lamu.patch) takes its place there: our iOS 16 framebuffer
+  (0140-0216: presenter thread, GPU wait, three panel frames switched in the blanking, vsync locked to the panel, frame info) with iOS 27's needs (sfr_normalise, the record's fields 0x48
+  further in, IOMFBNumLayers, IOMFBDisplayRefresh, default surface of the presented size, sweet_bl_backboardd_gone). sweetmali=4 (QEMU): the overlay engine is not touched. Checked with
+  iOS 16's headers only (clang -fsyntax-only); xnu27 run to follow. The other half, the driver drawing the scaled frame, is not written yet: until then the CPU scales, now after the GPU.
 - 25/12: source for Wi-Fi, later: github.com/efremmanac-prog/xnu-kernel-mtk-helio-coful (four files over oosexgang/xnu-kernel-mtk-helio, for the Moto G31: the same MT6768 and MT6631; its author
   says that Wi-Fi works there). From the user.
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
