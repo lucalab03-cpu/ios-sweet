@@ -6226,6 +6226,11 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   launchd starts com.apple.wifid only where the device tree has a "wlan" node (scion-kernel docs/ios27/WIFI.md; true of our root's job too): tools/ios27/phone.py puts it into a payload with
   connsys_step=, so one volume serves both starts. The imported driver's own switch "connsys_dma" (its DMA towards the radio's serial line) had the name of our memory argument: now connsys_btif_dma
   (in kernels before this commit the text of ours is read as "on", which is its default).
+- 25/12 12:45 (UTC+1): Kernel run 51776336685 (d17edae: Wi-Fi + battery, both off) linked, taken. Never started on the phone.
+  STATUS BAR: corrected (run L3, the CPU drawing, sweetfb_w=750): the time is there, at its place, 12:36. NOTE: runs W1 and L2 were made without sweetfb_w/h/ppi, so their panel was 828x1844 while the
+  device tree said 750: always give the three (as the phone's payload does). L2 (828) had no time on the home screen even with the two words: they are for 750 only.
+  LUCA (11:34 UTC): one thing at a time, each with its own test, as before. So: short start, then iOS 27 with neither battery nor Wi-Fi switched on, its GPU, then battery, Wi-Fi, audio one by one. The audio
+  research is stopped (what was found is in the project's memory: two FS1815 amplifiers on I2S3).
 - 25/12 11:40 (UTC+1): `fromapple follow` goes on with a file that was broken off (go test: broken off half-way, damaged, all there); tools/ios27/ios27.sh = the phone's steps (tried with stand-ins only).
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
