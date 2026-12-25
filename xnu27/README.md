@@ -26,3 +26,6 @@ MIT), written for another phone with this very chip and radio (MT6768, MT6631); 
 side (Scion's `hakios.sta.c`, `hakios.net.c`, `hakios.apple80211.c`) they talk to. Boot-args `connsys_step=N` (17: networks joined), `connsys_emi=ADDR,SIZE` and
 `connsys_dma=ADDR,SIZE` (the memory that Android's kernel sets aside for the radio, hex), `connsys_delay=S`. The firmware is the phone's own, from Android's /vendor/firmware into
 `/private/var/sweet/wifi`. Android's Wi-Fi and Bluetooth have to be off at the jump: the driver powers CONNSYS up from nothing.
+
+**Battery** (never on the phone yet): `mtkbatt=1` starts `bsd/dev/lamu_battery.c`, from the same source (`mtk_battery.c`, MIT + the kernel's own licence): the MT6358's fuel gauge and
+charger state, read every few seconds over the PMIC's bus. `SweetBattery.cpp` publishes it in place of the fixed 100 % that it says without; the cell is this phone's (5200 mAh).
