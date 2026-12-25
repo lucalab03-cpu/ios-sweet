@@ -8,7 +8,7 @@ nowhere else.
   the room, `fill` writes the image to the card itself (Android's encryption would otherwise be over it), `put` is for before every start. The image
   comes whole or in the compressed parts of `../ios27/pack.py`, all checked before the first write.
 - `hfsread.c`: `get`, the kernel's log and iOS's own logs out of the volume into a tar; `drop`, a package of new files into it (`../ios27/drop`; `pack` makes one
-  on the phone, of Android's own files: byte for byte what `mkdrop.py` makes, but for its number); `poke`, single words of a file where it is, if they are the
+  on the phone, of Android's own files and of other packages: byte for byte what `mkdrop.py` makes, but for its number, which comes from what is in it); `poke`, single words of a file where it is, if they are the
   old ones: a fix of a few instructions in the shared cache without another 10 GB (`../ios27/correzioni.txt`, put in by `../ios27/ios27.sh avvia`).
 - `../payload-map.py`: makes the room for the list in a payload. Until `iosfile put` has filled it the kernel refuses the root.
 - `xnu27/lamu.patch`, `bsd/dev/sweet_ufs.c`: `ufs_file_map()`. The list needs its own checksum, the partition's place, runs inside the partition and not

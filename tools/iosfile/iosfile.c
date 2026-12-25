@@ -13,7 +13,7 @@
  *   iosfile get FILE TAR [PATH...] after a start: the kernel's log and iOS's own logs (or these files and folders) out of the volume, into a tar
  *   iosfile drop FILE PACKAGE      new files for iOS (tools/ios27/drop/mkdrop.py), which it takes at its next start
  *   iosfile poke FILE /IOS/PATH OFFSET OLD NEW...   single words of a file in the volume, only if they are the old ones; read back
- *   iosfile pack PACKAGE /IOS/PATH=FILE...   such a package made on the phone, of the phone's own files (the radio's firmware)
+ *   iosfile pack PACKAGE /IOS/PATH=FILE|+PACKAGE...   such a package made on the phone, of its own files (the radio's firmware) and of other packages
  *
  * Android's userdata is f2fs over dm-default-key: what goes through the file is encrypted on its way to the card. iOS's kernel knows nothing
  * of that and reads the card, so the image has to be written to the card itself, at the file's own blocks and nowhere else. Two things say
@@ -580,17 +580,34 @@ static void sha_add(struct sha *s, const void *data, size_t n) {
 	}
 }
 
-/* A package for "drop" as tools/ios27/drop/mkdrop.py makes it, of files that Android has: { path length, mode, size, path, data } each. */
+/*
+ * A package for "drop" as tools/ios27/drop/mkdrop.py makes it, of files that Android has: { path length, mode, size, path, data } each. +PACKAGE:
+ * what another package has, whole: the volume has room for one only. Its number comes from what is in it: the same package made again is the
+ * same one, and iOS does not take it twice.
+ */
 static void pack(const char *out, int count, char **what) {
 	struct sha s = {.h = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19}};
 	uint8_t head[64] = "SWDROP01", end[72] = {0x80};
-	uint64_t number = (uint64_t)time(NULL), total;
+	uint64_t number, total;
 	int to = open(out, O_RDWR | O_CREAT | O_TRUNC, 0600);
 	if (to < 0) die("%s: %s", out, strerror(errno));
 	whole(write(to, head, sizeof head), sizeof head, out);
 	for (int i = 0; i < count; i++) {
 		char *file = strchr(what[i], '=');
 		struct stat st;
+		if (what[i][0] == '+') {
+			uint8_t other[64];
+			uint64_t size, got = 0;
+			int in = open(what[i] + 1, O_RDONLY);
+			if (in < 0 || fstat(in, &st)) die("%s: %s", what[i] + 1, strerror(errno));
+			if (read(in, other, sizeof other) != sizeof other || memcmp(other, "SWDROP01", 8)) die("%s is not a package", what[i] + 1);
+			memcpy(&size, other + 16, 8);
+			if (size + 64 != (uint64_t)st.st_size) die("%s is cut short: copy it again", what[i] + 1);
+			for (ssize_t n; got < size && (n = read(in, piece, PIECE)) > 0; got += n) whole(write(to, piece, n), n, out), sha_add(&s, piece, n);
+			if (got != size) die("%s: cut short", what[i] + 1);
+			close(in);
+			continue;
+		}
 		if (what[i][0] != '/' || !file) die("%s: not /IOS/PATH=FILE", what[i]);
 		*file++ = 0;
 		int in = open(file, O_RDONLY);
@@ -609,11 +626,12 @@ static void pack(const char *out, int count, char **what) {
 	uint64_t bits = total * 8, padding = (total % 64 < 56 ? 56 : 120) - total % 64;
 	for (int i = 0; i < 8; i++) end[padding + i] = bits >> (56 - 8 * i);
 	sha_add(&s, end, padding + 8);
-	memcpy(head + 8, &number, 8), memcpy(head + 16, &total, 8);
 	for (int i = 0; i < 32; i++) head[24 + i] = s.h[i / 4] >> (24 - 8 * (i % 4));
+	memcpy(&number, head + 24, 8);
+	memcpy(head + 8, &number, 8), memcpy(head + 16, &total, 8);
 	whole(pwrite(to, head, sizeof head, 0), sizeof head, out);
 	if (fsync(to) || close(to)) die("%s: %s", out, strerror(errno));
-	printf("%s: package %llu, %d files, %llu KiB\n", out, (unsigned long long)number, count, (unsigned long long)total >> 10);
+	printf("%s: package %llu, of %d, %llu KiB\n", out, (unsigned long long)number, count, (unsigned long long)total >> 10);
 }
 
 #include "hfsread.c"
@@ -674,7 +692,7 @@ int main(int argc, char **argv) {
 	} else if (!strcmp(what, "pack") && argc >= 4) {
 		pack(argv[2], argc - 3, argv + 3);
 	} else {
-		die("look [DIR] | test [DIR] | make FILE MIB | prove FILE | fill FILE IMAGE|PART... | check FILE | put FILE PAYLOAD | get FILE TAR [PATH...] | drop FILE PACKAGE | poke FILE /IOS/PATH OFFSET OLD NEW... | pack PACKAGE /IOS/PATH=FILE...");
+		die("look [DIR] | test [DIR] | make FILE MIB | prove FILE | fill FILE IMAGE|PART... | check FILE | put FILE PAYLOAD | get FILE TAR [PATH...] | drop FILE PACKAGE | poke FILE /IOS/PATH OFFSET OLD NEW... | pack PACKAGE /IOS/PATH=FILE|+PACKAGE...");
 	}
 	return 0;
 }

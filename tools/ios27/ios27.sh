@@ -6,7 +6,7 @@
 #   sh ios27.sh stato      how far that is
 #   sh ios27.sh metti      the 24 GB file made, and the volume written into it, checked; then ios27.img is no longer needed
 #   sh ios27.sh avvia [PAYLOAD]   the file's place into a copy of the payload, then iOS 27 starts (one with connsys_step=: with its Wi-Fi, see radio);
-#                          before that, the words of correzioni.txt go into the volume, if they are not there yet
+#                          before that, the words of correzioni.txt and the files of novita.pkg go into the volume, if they are not there yet
 #   sh ios27.sh correggi [togli]  only that; "togli" puts the old words back
 #   sh ios27.sh log        after a start: iOS 27's logs, in ios27-log.tar
 #   sh ios27.sh togli si   the 24 GB file and ios27.img deleted
@@ -36,24 +36,36 @@ words() {
 	done < correzioni.txt
 }
 
-# A payload whose kernel brings the Wi-Fi up (connsys_step=): the radio's firmware is this phone's own, from Android's vendor partition into iOS's
-# volume; its memory has to be where the payload says; and Android has to let go of the radio, which iOS powers up from nothing.
+# A payload whose kernel brings the Wi-Fi up (connsys_step=): the radio's memory has to be where the payload says, and Android has to let go of the
+# radio, which iOS powers up from nothing.
 radio() {
 	grep -aq ' connsys_emi=0xbf000000,0x400000 connsys_dma=0xbe000000,0x410000' "$1" || no "nel payload gli indirizzi della radio non sono quelli di questo telefono"
 	for R in bf000000-bf3fffff be000000-be40ffff; do
 		grep -q "$R : reserved" /proc/iomem || no "la memoria della radio non e' a $R: mandami 'grep reserved /proc/iomem'"
 	done
-	set --
-	for F in soc1_0_ram_mcu_1a_1_hdr.bin soc1_0_patch_mcu_1a_1_hdr.bin soc1_0_ram_bt_1a_1_hdr.bin soc1_0_ram_wifi_1a_1_hdr.bin WIFI_RAM_CODE_soc1_0_1a_1.bin; do
-		[ -f "/vendor/firmware/$F" ] || no "manca il firmware $F"
-		set -- "$@" "/private/var/sweet/wifi/$F=/vendor/firmware/$F"
-	done
-	./iosfile pack radio.pkg "$@" || no "firmware della radio NON pronto: mandami queste righe"
-	./iosfile drop "$FILE" radio.pkg || no "firmware della radio NON copiato: mandami queste righe"
 	svc wifi disable
 	svc bluetooth disable
 	echo "ios27: Wi-Fi e Bluetooth di Android spenti, aspetto dieci secondi"
 	sleep 10
+}
+
+# New files for iOS, which it takes as it starts: those of novita.pkg (tools/ios27/drop/mkdrop.py), if it is here, and for a payload with Wi-Fi the
+# radio's firmware, this phone's own, from Android's vendor partition. One package, because the volume has room for one; the same files make the
+# same package, and iOS takes it once.
+news() {
+	P=$1
+	set --
+	if [ -f novita.pkg ]; then set -- +novita.pkg; fi
+	if grep -aq ' connsys_step=' "$P"; then
+		for F in soc1_0_ram_mcu_1a_1_hdr.bin soc1_0_patch_mcu_1a_1_hdr.bin soc1_0_ram_bt_1a_1_hdr.bin soc1_0_ram_wifi_1a_1_hdr.bin WIFI_RAM_CODE_soc1_0_1a_1.bin; do
+			[ -f "/vendor/firmware/$F" ] || no "manca il firmware $F"
+			set -- "$@" "/private/var/sweet/wifi/$F=/vendor/firmware/$F"
+		done
+	fi
+	[ $# -gt 0 ] || return 0
+	rm -f insieme.pkg
+	./iosfile pack insieme.pkg "$@" || no "file nuovi NON pronti, NON avviato: mandami queste righe"
+	./iosfile drop "$FILE" insieme.pkg || no "file nuovi NON copiati, NON avviato: mandami queste righe"
 }
 
 case "$1" in
@@ -97,6 +109,7 @@ avvia)
 	P=${2:-payload-ios27.bin}
 	[ -f "$P" ] || no "manca $P"
 	words || no "correzioni NON messe, NON avviato: mandami queste righe"
+	news "$P"
 	if grep -aq ' connsys_step=' "$P"; then radio "$P"; fi
 	cp "$P" /data/local/tmp/ios27-start.bin || no "nessun posto per la copia"
 	./iosfile put "$FILE" /data/local/tmp/ios27-start.bin || no "NON avviato: mandami queste righe"
