@@ -17,7 +17,7 @@ In QEMU, before any phone (`xnu27/mkadt.py --qemu --card CARD --cpus 4`, `tools/
 360 600 300"`. `hfsget.py CARD PATH` reads the volume meanwhile: `/private/var/mobile/Library/Logs/CrashReporter`. The kernel's log is in the last 4100 KiB of the partition.
 
 A program that hangs or takes long: `qemu-sweet.py --ram /dev/shm/ram`, then `guestps.py /dev/shm/ram KERNEL_DIR SYMC SpringBoard` shows its threads' stacks (without a name: the
-programs that run).
+programs that run). `guestobj.py` counts the Objective-C objects of a class in it and shows one's words: which class drew this, does it have its picture.
 
 `ios27.sh` does it all on the phone, step by step: Apple's download and the volume out of it (`fromapple`), the 24 GB file (`tools/iosfile`), the start, the logs.
 

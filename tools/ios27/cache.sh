@@ -7,6 +7,7 @@
 # code that the core can't run) and patches.txt (s9/patches-24A446.txt). Needs clang and an "xcrun" that calls it on PATH; 15 minutes, 12 GB in OUT.
 set -euo pipefail
 SRC=$1; OUT=$2; TOOLS=$3; TD=$4
+WORDS=$(cd "$(dirname "$0")" && pwd)/cache-words-lamu.txt       # what only this phone's screen needs
 HERE=$TOOLS/fullroot/pipeline/cache; PY=python3
 CC_SKIP=(libcorecrypto_noasm libcorecrypto_trace)
 mkdir -p "$OUT"; cd "$OUT"; C=$OUT/c; PRE=$OUT/pre; M=$C/dyld_shared_cache_arm64e
@@ -18,7 +19,11 @@ say 1 a64e; $PY -I $TOOLS/a64e/a64e-rewrite.py cache $M --skip "${CC_SKIP[@]}" -
 $PY -I $TOOLS/a64e/a64e-rewrite.py verify $M --log "$OUT/a64e.log" | tail -3
 say 1b stub islands; $PY -I $HERE/stubscan.py $M --fix | tail -5
 say 4 a64e-rewrite2; $PY -I $TOOLS/speed/a64e-rewrite2.py cache $M --skip "${CC_SKIP[@]}" | tail -4
-if [ -f $TD/patches.txt ]; then say 5 cachepatch; while read -r va exp new rest; do [[ $va == \#* || -z $va ]] || $PY -I $TOOLS/speed/cachepatch.py $C $va $exp $new; done < $TD/patches.txt; fi
+say 5 cachepatch
+for f in "$TD/patches.txt" "$WORDS"; do
+	[ -f "$f" ] || continue
+	while read -r va exp new rest; do [[ $va == \#* || -z $va ]] || $PY -I $TOOLS/speed/cachepatch.py $C $va $exp $new; done < "$f"
+done
 say 5c swift-timebase; $PY -I $TOOLS/speed/swift-timebase.py "$C" --numer 1000 --denom 13
 say 5d audio-timebase; $PY -I $TOOLS/speed/audio-timebase.py "$C" --numer 1000 --denom 13 | tail -3
 say 5e cntfrq; $PY -I $TOOLS/speed/cntfrq-fix.py "$C" --freq 13000000 | tail -3

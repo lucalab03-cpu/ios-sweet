@@ -1,0 +1,9 @@
+# Words of iOS 27.0.1's shared cache (24A446, iPhone12,1) that the Moto G05 changes on top of scion-kernel's s9/patches-24A446.txt: ADDRESS EXPECTED NEW note,
+# unslid, applied by cache.sh with scion-kernel's cachepatch.py, which refuses a word that is not the expected one. Numbers read from the builder's own image.
+#
+# The status bar without its time (25/12/2026): SystemStatusUI has nine layouts for a screen with a notch, each for a width in pixels and a size of the notch. SpringBoard
+# lays our 375 x 835 points out as an iPhone X, whose notch (209 x 30 points) it gives to the bar, but the X's bar is for 1125 pixels (3 a point) and this screen
+# has 750 (2 a point). Nothing fits, and the bar is STUIStatusBarVisualProvider_Fallback: a battery and nothing else. The X's layout says 750 now.
+# Seen in QEMU's memory: seven Fallback, no other. The Pixel 10 had the same with its 1080 pixels (scion-kernel, docs/ios27/PIXEL10.md).
+0x224a714e8 900001a8 52805dc8 SystemStatusUI: the iPhone X's status bar is for a screen of 750 pixels (1)
+0x224a714ec fd441900 1e620100 SystemStatusUI: the iPhone X's status bar is for a screen of 750 pixels (2)

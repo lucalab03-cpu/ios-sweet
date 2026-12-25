@@ -6210,6 +6210,16 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
 - 25/12 11:55 (UTC+1): **Wi-Fi for iOS 27: a driver for this very chip exists** (github.com/oosexgang/xnu-kernel-mtk-helio, branch ios27, c408a46, MIT; MT6768 + MT6631; that repository is what the
   user's link of this morning is made from). Its CONNSYS, Wi-Fi and WPA2 files are in the fork now (xnu27/README.md), off by default, compiled only against iOS 16's headers so far. Needed from the phone:
   where Android sets the radio's memory aside, and the names of its firmware files. It also has battery (MT6358), Bluetooth, audio, camera: next to read.
+- 25/12 12:20 (UTC+1): xnu27 run 51773556090 = the fork with the Wi-Fi's files compiles and links on the Mac (artifact on a refused host: run again with the MT6358's battery, `mtkbatt=1`, d17edae:
+  51776336685, 51776597528). Neither has been on the phone.
+- 25/12 12:20 (UTC+1): QEMU run W1 (the final driver, a made-up GPU): a cold volume's first start, then all 18 apps, Spotlight, Control Center, notifications, App Library, Today, edit mode, switcher:
+  nothing refused by the driver, 491 shader files (1.4 MB) taken out of it for the phone's root. iconservicesagent stayed at 100 % of a core there and drew icons without end: a made-up GPU gives
+  empty pictures, so this may be QEMU's alone; to be looked at on the phone.
+- 25/12 12:20 (UTC+1): **the status bar without its time: found.** Not the GPU: SystemStatusUI has no layout for a notch at 750 pixels and falls back to a bar with a battery only (seven
+  STUIStatusBarVisualProvider_Fallback in SpringBoard's memory, `tools/ios27/guestobj.py`). Two words of the shared cache (tools/ios27/cache-words-lamu.txt): the iPhone X's bar takes 750. In QEMU run L2
+  now. The idea came from scion-kernel's PIXEL10.md, which had it at 1080 pixels.
+- 25/12 12:20 (UTC+1): the icons' names and the wallpaper: at the end of W1 (20 minutes of home) the label views were there without pictures (PosterLegibilityKit's image views empty,
+  MappedImageCache empty) and PosterBoard had made 273 files; scion-kernel's warm-root.sh waits for 1100 to 1400 and says the names come last, after 30 to 48 minutes. L2 runs long to see it.
 - 25/12 11:40 (UTC+1): `fromapple follow` goes on with a file that was broken off (go test: broken off half-way, damaged, all there); tools/ios27/ios27.sh = the phone's steps (tried with stand-ins only).
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
