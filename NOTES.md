@@ -6239,6 +6239,9 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   of the short start, neither battery nor Wi-Fi. NOT handed over: Luca's prova.txt comes first.
   "Settings" instead of "Impostazioni" on the home screen: our own fault: stage.py threw away the languages with a device's name ("it~iphone") from 26 of 6958 .loctable files (Settings' and Phone's names,
   keyboard, mobile network). Corrected; the 26 files taken again from Apple's disk (fromapple's APFS reader). The recipe is made once more after that.
+- 25/12 13:35 (UTC+1): Run F1: the volume that `follow` had made, from cold, with the made-up GPU: lock screen after 12 min 50 s, home; 5 shaders compiled beside the 491 it had; refused only what iOS asks for
+  "if you have it already" (binary archives) and cameracaptured's renderRect ("the Bifrost compiler gave no code": to be looked at with the camera). The last recipe, with the 26 files: d372e1d0, made in
+  202 s, followed in 82 s, every sum right. It waits on this computer for Luca's prova.txt, with payload-ios27.bin (0377527f).
 - 25/12 11:40 (UTC+1): `fromapple follow` goes on with a file that was broken off (go test: broken off half-way, damaged, all there); tools/ios27/ios27.sh = the phone's steps (tried with stand-ins only).
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
