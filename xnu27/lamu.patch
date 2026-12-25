@@ -457,10 +457,10 @@ index 0000000..77f9fb1
 +#endif /* ARM64_BOARD_CONFIG_LAMU */
 diff --git a/bsd/dev/lamu_connsys.c b/bsd/dev/lamu_connsys.c
 new file mode 100644
-index 0000000..b91d8e1
+index 0000000..60ad946
 --- /dev/null
 +++ b/bsd/dev/lamu_connsys.c
-@@ -0,0 +1,2347 @@
+@@ -0,0 +1,2345 @@
 +/*
 + * LAMU (Moto G05, MediaTek MT6768 + MT6631): imported from github.com/oosexgang/xnu-kernel-mtk-helio, branch ios27, commit c408a46 (2026-11-19),
 + * kernel/overlay/bsd/dev/mtk_connsys.c, MIT licence (LICENSES/MIT.txt there: "Everything else is under the MIT licence unless a file's header says otherwise").
@@ -2763,9 +2763,7 @@ index 0000000..b91d8e1
 +		return;
 +	}
 +	connsys_step = step;
-+	if (step >= 16) {
-+		mtk_wifi_net_early();
-+	}
++	/* (en0 is there already: sweet_wifi_init, lamu_connsys_glue.c) */
 +	spm = ml_io_map(SPM_PHYS, 0x1000);
 +	ctrl = rd(spm, SPM_TOP1_PWR_CTRL);
 +	status = rd(spm, SPM_PWR_STATUS);
@@ -2865,10 +2863,10 @@ index 0000000..cbad415
 +#endif /* _BSD_DEV_LAMU_CONNSYS_H */
 diff --git a/bsd/dev/lamu_connsys_glue.c b/bsd/dev/lamu_connsys_glue.c
 new file mode 100644
-index 0000000..d2cd5c3
+index 0000000..1c37f42
 --- /dev/null
 +++ b/bsd/dev/lamu_connsys_glue.c
-@@ -0,0 +1,126 @@
+@@ -0,0 +1,135 @@
 +/*
 + * LAMU (Moto G05, MT6768 + MT6631): between this tree and the imported Wi-Fi driver (lamu_connsys.c, lamu_wifi.c; lamu_connsys.h).
 + *
@@ -2981,16 +2979,25 @@ index 0000000..d2cd5c3
 +	thread_terminate(current_thread());
 +}
 +
-+/* from sweet_ufs_rootdev(), with the board's other drivers */
-+void sweet_wifi_init(void);
++/*
++ * From sweet_ufs_rootdev(), before the root is there. en0 is made here, 40 s before the radio: iOS's Wi-Fi program looks for it once,
++ * as soon as it runs, and with none leaves Wi-Fi out until the next start (lamu_wifi.c, "step 16"). RADIO: false in QEMU, where
++ * en0 is all there is of it: enough to try iOS's side of it.
++ */
++void sweet_wifi_init(bool radio);
 +void
-+sweet_wifi_init(void)
++sweet_wifi_init(bool radio)
 +{
 +	uint32_t step = 0;
 +	thread_t thread;
 +
-+	if (PE_parse_boot_argn("connsys_step", &step, sizeof(step)) && step > 0 &&
-+	    kernel_thread_start(connsys_later, NULL, &thread) == KERN_SUCCESS) {
++	if (!PE_parse_boot_argn("connsys_step", &step, sizeof(step)) || step == 0) {
++		return;
++	}
++	if (step >= 16 && hakios_board_wants(HAKIOS_HAS_CONNSYS_MT6631, "connsys_step")) {
++		mtk_wifi_net_early();
++	}
++	if (radio && kernel_thread_start(connsys_later, NULL, &thread) == KERN_SUCCESS) {
 +		thread_deallocate(thread);
 +	}
 +}
@@ -12384,10 +12391,10 @@ index 0000000..7dad6cb
 +#endif /* ARM64_BOARD_CONFIG_SWEET */
 diff --git a/bsd/dev/sweet_ufs.c b/bsd/dev/sweet_ufs.c
 new file mode 100644
-index 0000000..059c5cf
+index 0000000..5385adf
 --- /dev/null
 +++ b/bsd/dev/sweet_ufs.c
-@@ -0,0 +1,1985 @@
+@@ -0,0 +1,1986 @@
 +/*
 + * SWEET internal storage root device (MT6768 variant: eMMC on MSDC0).
 + *
@@ -12445,7 +12452,7 @@ index 0000000..059c5cf
 +extern void sweet_sample_start(void);
 +extern void sweet_keys_init(void);
 +extern void sweet_conn_init(void);
-+extern void sweet_wifi_init(void);    /* lamu_connsys_glue.c */
++extern void sweet_wifi_init(bool radio);    /* lamu_connsys_glue.c */
 +extern void mtk_battery_init(void);   /* lamu_battery.c: mtkbatt=1 */
 +extern void sweet_gpu_init(void);
 +extern void sweet_mali_init(void);
@@ -14071,6 +14078,7 @@ index 0000000..059c5cf
 +	}
 +	if (semi_card >= 0) {
 +		sweet_mali_nothing();
++		sweet_wifi_init(false);
 +		return 0;               /* none of the phone's other hardware is there either */
 +	}
 +	sweet_sample_start();
@@ -14078,7 +14086,7 @@ index 0000000..059c5cf
 +	sweet_keys_init();
 +	sweet_touch_init();
 +	sweet_conn_init();
-+	sweet_wifi_init();
++	sweet_wifi_init(true);
 +	mtk_battery_init();
 +	sweet_gpu_init();
 +	sweet_bus_say("before the PMIC is asked for the time");         /* 0227 */

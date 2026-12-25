@@ -13,6 +13,8 @@ runs iOS 27 on other phones is xnu-12377.121.6 (iOS 26) with Darwin 27's new sys
   0228 (one at a time on the power chip's bus). Since 25/12 evening also the interface on the two Cortex-A75s (0215, 0216;
   here the switch is `sweetclass=N`, because `sweetfast=` is this tree's map of the fast cores), whom a late picture waited for
   (0224: "SWEET LATE", also for the first picture after a finger) and who uses the processors (`bsd/dev/lamu_top.c`: "SWEET TOP").
+  0229: the cores' own bus (CCIPLL) from the 855 MHz that Android leaves to the 1187 MHz that MediaTek's table has beside A75s at
+  2 GHz, its voltages first (`sweetccimhz=N`, 1014 to 1187; 1 only says what is there, 0 nothing at all; "SWEET BUSCLK").
   What is not taken: the profiler, our HFS changes (0220, 0221).
 - **Build**: `.github/workflows/xnu27.yml` (a GitHub Mac; `build.sh`), with blacktop's darwin-xnu-build as `xnu/`. The iOS target of XNU,
   as scion-kernel's `tools/ios27/build-xnu-ios.sh`. No Kernel Debug Kit: the tree's stand-in headers (`EXTERNAL_HEADERS/scion-vmapple`).
@@ -26,7 +28,8 @@ always, and after that time the reset unit's watchdog (0227) brings the phone ba
 **Wi-Fi** (off; never on the phone yet): `bsd/dev/lamu_connsys.c`, `lamu_wifi.c`, `lamu_wpa.c` come from github.com/oosexgang/xnu-kernel-mtk-helio (branch ios27, c408a46,
 MIT), written for another phone with this very chip and radio (MT6768, MT6631); `lamu_connsys_glue.c` is between them and this tree, whose own station layer and Apple80211
 side (Scion's `hakios.sta.c`, `hakios.net.c`, `hakios.apple80211.c`) they talk to. Boot-args `connsys_step=N` (17: networks joined), `connsys_emi=ADDR,SIZE` and
-`connsys_dma=ADDR,SIZE` (the memory that Android's kernel sets aside for the radio, hex: on this phone `0xbf000000,0x400000` and `0xbe000000,0x410000`), `connsys_delay=S`. The firmware is the phone's own, from Android's /vendor/firmware into
+`connsys_dma=ADDR,SIZE` (the memory that Android's kernel sets aside for the radio, hex: on this phone `0xbf000000,0x400000` and `0xbe000000,0x410000`), `connsys_delay=S` (40: seconds from the root to the radio; `en0`
+itself is made before the root, because iOS's Wi-Fi program looks for it once, as soon as it runs). The firmware is the phone's own, from Android's /vendor/firmware into
 `/private/var/sweet/wifi` (tools/ios27/ios27.sh does it before a start with such a payload). Android's Wi-Fi and Bluetooth have to be off at the jump: the driver powers CONNSYS up from nothing.
 
 **Battery** (never on the phone yet): `mtkbatt=1` starts `bsd/dev/lamu_battery.c`, from the same source (`mtk_battery.c`, MIT + the kernel's own licence): the MT6358's fuel gauge and
