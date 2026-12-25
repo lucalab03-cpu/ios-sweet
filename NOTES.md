@@ -6223,6 +6223,9 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
 - 25/12 12:25 (UTC+1): the radio's memory and firmware names were in lamu-info.tar.gz all along (Android's boot log of 19/11: consys 0xbf000000 + 4 MB, wifi 0xbe000000 + 4160 KB; firmware-list.txt: the
   very names the driver asks for). `iosfile pack` (new) makes a drop package on the phone, and `ios27.sh avvia` with a payload that has connsys_step= puts the firmware into iOS's volume, checks the
   addresses against /proc/iomem and turns Android's Wi-Fi and Bluetooth off before the jump. Tried on a computer with stand-ins.
+  launchd starts com.apple.wifid only where the device tree has a "wlan" node (scion-kernel docs/ios27/WIFI.md; true of our root's job too): tools/ios27/phone.py puts it into a payload with
+  connsys_step=, so one volume serves both starts. The imported driver's own switch "connsys_dma" (its DMA towards the radio's serial line) had the name of our memory argument: now connsys_btif_dma
+  (in kernels before this commit the text of ours is read as "on", which is its default).
 - 25/12 11:40 (UTC+1): `fromapple follow` goes on with a file that was broken off (go test: broken off half-way, damaged, all there); tools/ios27/ios27.sh = the phone's steps (tried with stand-ins only).
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.

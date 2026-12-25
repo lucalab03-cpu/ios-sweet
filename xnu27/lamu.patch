@@ -456,7 +456,7 @@ index 0000000..77f9fb1
 +#endif /* ARM64_BOARD_CONFIG_LAMU */
 diff --git a/bsd/dev/lamu_connsys.c b/bsd/dev/lamu_connsys.c
 new file mode 100644
-index 0000000..6d4c475
+index 0000000..b91d8e1
 --- /dev/null
 +++ b/bsd/dev/lamu_connsys.c
 @@ -0,0 +1,2347 @@
@@ -1017,7 +1017,7 @@ index 0000000..6d4c475
 +
 +	if (!asked) {
 +		asked = true;
-+		(void)PE_parse_boot_argn("connsys_dma", &connsys_dma, sizeof(connsys_dma));
++		(void)PE_parse_boot_argn("connsys_btif_dma", &connsys_dma, sizeof(connsys_dma));
 +	}
 +	vm_offset_t infra = ml_io_map((vm_offset_t)hakios_board()->blocks.infracfg_ao, 0x1000);
 +
