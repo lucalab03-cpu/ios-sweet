@@ -11,6 +11,7 @@ the volume together by itself.
     fromapple follow IPSW RECIPE OUT                             the volume again, checked (SHA-256 of every 4 MiB); then `iosfile fill FILE OUT`
 
 IPSW is a file or a web address: of an address only the pieces that are needed are fetched, 10 of 11 GB. Nothing needs to fit in memory; OUT is a sparse file.
+A `follow` that was broken off is started again with the same words: the pieces that are right in OUT already are not fetched again.
 
 A block of the volume is one of: a block of one of the disks inside the restore image (the big files, the shared cache); a block of a file that Apple's disk holds
 compressed (zlib or LZBITMAP in the resource fork, or inside the attribute), opened; either of them with some 32-bit words changed (what cache.sh and tune.sh rewrite); zeros; or

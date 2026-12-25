@@ -301,15 +301,75 @@ func addUp(image io.ReaderAt, list []uint32) (map[uint32][32]byte, error) {
 	return sums, err
 }
 
-// follow makes the volume's file from a recipe and the sources.
+// missing cuts out of the runs what belongs to pieces of the volume that are right already.
+func missing(runs []Run, right func(piece uint32) bool) (left []Run) {
+	for _, x := range runs {
+		for x.Count > 0 {
+			n := min(x.Count, stride-x.To%stride)
+			if !right(x.To / stride) {
+				if k := len(left); k > 0 && left[k-1].To+left[k-1].Count == x.To && left[k-1].From+left[k-1].Count == x.From {
+					left[k-1].Count += n
+				} else {
+					left = append(left, Run{x.To, x.From, n})
+				}
+			}
+			x = Run{x.To + n, x.From + n, x.Count - n}
+		}
+	}
+	return
+}
+
+// follow makes the volume's file from a recipe and the sources. A file that an earlier run did not finish is gone on with.
 func (r *Recipe) follow(s *source, p *Patches, literal func() (*Literal, error), out *os.File) error {
 	start := time.Now()
 	s.files = r.Files
+	st, err := out.Stat()
+	if err != nil {
+		return err
+	}
+	begun := st.Size() == r.Blocks*block // a run before this one was broken off
 	if err := out.Truncate(r.Blocks * block); err != nil {
 		return err
 	}
+	// what is in none of the sources, and zeros written out where the file might have held something
+	var list []uint32
+	for {
+		x, err := literal()
+		if err != nil {
+			return err
+		}
+		if x == nil {
+			break
+		}
+		if _, err := out.WriteAt(x.Data, int64(x.To)*block); err != nil {
+			return err
+		}
+		for i := range uint32(len(x.Data) / block) {
+			list = append(list, x.To+i)
+		}
+	}
+	none := make([]byte, 1<<20)
+	for _, x := range r.Runs {
+		for i := uint32(0); x.From == zeros && i < x.Count; i += 256 {
+			if _, err := out.WriteAt(none[:min(256, x.Count-i)*block], int64(x.To+i)*block); err != nil {
+				return err
+			}
+		}
+		for i := range x.Count {
+			list = append(list, x.To+i)
+		}
+	}
+	slices.Sort(list)
 	runs := slices.Clone(r.Runs)
 	runs = slices.DeleteFunc(runs, func(x Run) bool { return x.From == zeros })
+	if begun {
+		fmt.Println("the file was begun before: looking for what is right in it")
+		sums, err := addUp(out, list)
+		if err != nil {
+			return err
+		}
+		runs = missing(runs, func(piece uint32) bool { return sums[piece] == r.Sums[piece] })
+	}
 	slices.SortFunc(runs, func(a, b Run) int { return int(int64(a.From) - int64(b.From)) })
 	var ask []uint32
 	var todo, done int64
@@ -341,7 +401,7 @@ func (r *Recipe) follow(s *source, p *Patches, literal func() (*Literal, error),
 	}
 	var mu sync.Mutex
 	var told time.Time
-	err := s.want(ask, workers(), func(b uint32, data []byte) error {
+	err = s.want(ask, workers(), func(b uint32, data []byte) error {
 		n := uint32(len(data) / block)
 		k, _ := slices.BinarySearch(reach, b+1)
 		for ; k < len(runs) && runs[k].From < b+n; k++ {
@@ -367,33 +427,12 @@ func (r *Recipe) follow(s *source, p *Patches, literal func() (*Literal, error),
 	if err != nil {
 		return err
 	}
-	// what was in none of them, and zeros written out where the file might have held something
-	for {
-		x, err := literal()
-		if err != nil {
-			return err
-		}
-		if x == nil {
-			break
-		}
-		if _, err := out.WriteAt(x.Data, int64(x.To)*block); err != nil {
-			return err
-		}
-	}
-	none := make([]byte, 1<<20)
-	for _, x := range r.Runs {
-		for i := uint32(0); x.From == zeros && i < x.Count; i += 256 {
-			if _, err := out.WriteAt(none[:min(256, x.Count-i)*block], int64(x.To+i)*block); err != nil {
-				return err
-			}
-		}
-	}
 	if err := out.Sync(); err != nil {
 		return err
 	}
 	list, total, err := used(out)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w (start it again: what is right is kept)", err)
 	}
 	if total != r.Blocks {
 		return fmt.Errorf("the volume has %d blocks instead of %d", total, r.Blocks)
@@ -410,7 +449,7 @@ func (r *Recipe) follow(s *source, p *Patches, literal func() (*Literal, error),
 		}
 	}
 	if wrong > 0 || len(sums) != len(r.Sums) {
-		return fmt.Errorf("%d of %d pieces are wrong", wrong, len(r.Sums))
+		return fmt.Errorf("%d of %d pieces are wrong (start it again: only they are fetched)", wrong, len(r.Sums))
 	}
 	fmt.Printf("done and checked: %d MiB in %.0f s\n", len(list)>>8, time.Since(start).Seconds())
 	return nil

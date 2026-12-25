@@ -6202,6 +6202,12 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
 - 25/12 11:20 (UTC+1): iOS 27 drawn at **750x1670** (375 points, as the user chose on iOS 16; canvas in the device tree + sweetfb_w=750 sweetfb_h=1670 sweetfb_ppi=326): 18 % fewer pixels than
   828x1844. In QEMU backboardd's surfaces are 750x1670 'BGRA' 3072 bytes a row now (observed).
 - 25/12 11:20 (UTC+1): tools/ios27/metal/install.sh: TEST=mmcheck runs the driver's 26 tests once on the phone, five minutes after the first start (/private/var/tmp/malitest-mm.log).
+- 25/12 11:40 (UTC+1): **iOS 27 at 750x1670 seen in QEMU** (run L1, kernel of xnu27 run 51764806040, CPU drawing, first start of a cold volume): lock screen after 13 minutes, home, Settings and the
+  whole keyboard laid out right. The first tap on a text field gave no keyboard for a minute (kbd waits for securityd, whose reads are held back behind the first start's work), the third one did.
+  Seen missing at every width: the clock in the status bar, the icons' names; widgets and dock white. No "UIStatusBarVisualProviderClassName" needed.
+- 25/12 11:40 (UTC+1): xnu27 run 51769929754 = the kernel with sweetprova (51769045335's artifact lay on a host this container may not reach). In QEMU: card read, "SWEET PROVA: 20 s ... the end". The
+  payload for the phone (payload-ios27-prova2.bin, sha 41e08d10) handed over 11:37; its result is awaited.
+- 25/12 11:40 (UTC+1): `fromapple follow` goes on with a file that was broken off (go test: broken off half-way, damaged, all there); tools/ios27/ios27.sh = the phone's steps (tried with stand-ins only).
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
 - 11:15: **CPU time of a frame** (round 80, 1980 samples of the two threads that make it): QuartzCore half; ours 44 %, of which

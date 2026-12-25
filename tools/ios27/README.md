@@ -19,5 +19,7 @@ In QEMU, before any phone (`xnu27/mkadt.py --qemu --card CARD --cpus 4`, `tools/
 A program that hangs or takes long: `qemu-sweet.py --ram /dev/shm/ram`, then `guestps.py /dev/shm/ram KERNEL_DIR SYMC SpringBoard` shows its threads' stacks (without a name: the
 programs that run).
 
+`ios27.sh` does it all on the phone, step by step: Apple's download and the volume out of it (`fromapple`), the 24 GB file (`tools/iosfile`), the start, the logs.
+
 On the phone, after the volume is there (tools/iosfile): `iosfile get FILE logs.tar` after a start, `iosfile drop FILE PACKAGE` for new files. `drop/mkdrop.py TREE PACKAGE` makes the
 package; `drop/sweet-drop.c` puts it in place at the next start, before the first daemon.
