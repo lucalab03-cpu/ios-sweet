@@ -6251,7 +6251,7 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
 - 25/12 22:40 (UTC+1): **iOS 27 IS ON THE PHONE'S CARD**, in Android's userdata: `scarica` done in 2725 s ("done and checked: 15335 MiB"), `metti`: 24064 MiB made in 8 s, 178 runs, list ce18f07a, first block
   0x24f800, proven at 24 places, 15338 MiB written and read back in under 4 minutes, "the file is where it was filled". `avvia` given to Luca at 22:38; asked for photos, ios27-log.tar and console-ramoops-0.
 - 25/12 22:45 (UTC+1): **iOS 27.0.1 RUNS ON THE MOTO G05** (photos): Apple's logo at 22:39, lock screen at 22:40 with wallpaper, date and glass clock drawn by the G52, home screen at 22:42: wallpaper, all icons,
-  Italian names, the search button and the glass dock. The touch did not answer in the first minute, then it did. Both widgets (Meteo, Calendario) were white at 22:42 and drawn by 22:43
+  Italian names, the search button and the glass dock. Touch and keys: nothing at 22:41-22:43, then "lo fa lentamente" (22:44): they arrive, late. Both widgets (Meteo, Calendario) were white at 22:42 and drawn by 22:43
   (Luca). No time and no battery at the top of the home screen in the 22:42 photo (the lock screen has the battery). Logs awaited.
 - 25/12 11:40 (UTC+1): `fromapple follow` goes on with a file that was broken off (go test: broken off half-way, damaged, all there); tools/ios27/ios27.sh = the phone's steps (tried with stand-ins only).
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
