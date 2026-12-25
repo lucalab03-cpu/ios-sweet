@@ -11,7 +11,8 @@ runs iOS 27 on other phones is xnu-12377.121.6 (iOS 26) with Darwin 27's new sys
   `SweetAccel.cpp`), the display (`iokit/Kernel/arm/SweetFramebufferLamu.h`, since 25/12: pictures shown when the GPU is done with
   them, by switching the panel's frames, 0140-0216), the counters and switches around them; 0227 (a start that stands still);
   0228 (one at a time on the power chip's bus). Since 25/12 evening also the interface on the two Cortex-A75s (0215, 0216;
-  here the switch is `sweetclass=N`, because `sweetfast=` is this tree's map of the fast cores), whom a late picture waited for
+  here the switch is `sweetclass=N`, because `sweetfast=` is this tree's map of the fast cores;
+  the two cores are that map's first two, so `sweetfast=0xc` tries it all in a QEMU with 4 processors), whom a late picture waited for
   (0224: "SWEET LATE", also for the first picture after a finger) and who uses the processors (`bsd/dev/lamu_top.c`: "SWEET TOP").
   0229: the cores' own bus (CCIPLL) from the 855 MHz that Android leaves to the 1187 MHz that MediaTek's table has beside A75s at
   2 GHz, its voltages first (`sweetccimhz=N`, 1014 to 1187; 1 only says what is there, 0 nothing at all; "SWEET BUSCLK").

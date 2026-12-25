@@ -14700,10 +14700,10 @@ index 3b9ce06..a7a07ed 100644
  	if (signum == SIGKILL && p == initproc) {
  		if (signal_reason == NULL) {
 diff --git a/bsd/kern/proc_info.c b/bsd/kern/proc_info.c
-index 23bb9d6..e102e33 100644
+index 23bb9d6..1cd350f 100644
 --- a/bsd/kern/proc_info.c
 +++ b/bsd/kern/proc_info.c
-@@ -223,6 +223,83 @@ extern bool cansignal(struct proc *, kauth_cred_t, struct proc *, int);
+@@ -223,6 +223,88 @@ extern bool cansignal(struct proc *, kauth_cred_t, struct proc *, int);
  extern bool cansignal_nomac(proc_t src, kauth_cred_t uc_src, proc_t dst, int signum);
  extern int proc_get_rusage(proc_t proc, int flavor, user_addr_t buffer, int is_zombie);
  
@@ -14738,7 +14738,12 @@ index 23bb9d6..e102e33 100644
 +	size_t length = strlen(name);
 +
 +	if (cpu == -2) {
++#if defined(ARM64_BOARD_CONFIG_LAMU)
++		extern int sweet_display_cpu;   /* osfmk/kern/sched_prim.c: 6 */
++		int c = sweet_display_cpu;
++#else
 +		int c = 6;
++#endif
 +
 +		if (!PE_parse_boot_argn("sweetbig", wanted, sizeof(wanted))) {
 +			strlcpy(wanted, "com.apple.coreanimation.display.primary", sizeof(wanted));
@@ -14787,7 +14792,7 @@ index 23bb9d6..e102e33 100644
  #define CHECK_SAME_USER         TRUE
  #define NO_CHECK_SAME_USER      FALSE
  
-@@ -3304,6 +3381,9 @@ proc_setcontrol(int pid, int flavor, uint64_t arg, user_addr_t buffer, uint32_t
+@@ -3304,6 +3386,9 @@ proc_setcontrol(int pid, int flavor, uint64_t arg, user_addr_t buffer, uint32_t
  
  		if (!error) {
  			bsd_setthreadname(ut, thread_tid(current_thread()), name_buf);
@@ -21808,10 +21813,10 @@ index 9523dba..f2f13c5 100644
  	processor->current_sfi_class = thread->sfi_class;
  	processor->current_recommended_pset_type = recommended_pset_type(thread);
 diff --git a/osfmk/kern/processor.h b/osfmk/kern/processor.h
-index 1c2b26f..ba08d8c 100644
+index 1c2b26f..d4ab3f7 100644
 --- a/osfmk/kern/processor.h
 +++ b/osfmk/kern/processor.h
-@@ -607,6 +607,25 @@ bool pset_is_primary(pset_id_t);
+@@ -607,6 +607,27 @@ bool pset_is_primary(pset_id_t);
  /* Boot (and default) pset */
  extern processor_set_t          sched_boot_pset;
  
@@ -21824,8 +21829,10 @@ index 1c2b26f..ba08d8c 100644
 +#define SWEET_CLASS_DISPLAY     4       /* 0216: ... the window server's threads that put the frames together (0170) */
 +#define SWEET_CLASS_KERNEL      5       /* kernel threads and real time: placed as before (from sweetfast=3 on an A55) */
 +#define SWEET_CLASS_IS_UI(c)    ((c) >= SWEET_CLASS_UI && (c) <= SWEET_CLASS_DISPLAY)
-+#define SWEET_DISPLAY_CPU       6
-+#define SWEET_FAST_CPU          7
++/* the two of "sweetfast=": CPUs 6 and 7; others on a computer with fewer, to try this there (sweetfast=0xc: 2 and 3 of 4) */
++extern int              sweet_display_cpu;
++#define SWEET_DISPLAY_CPU       (sweet_display_cpu)
++#define SWEET_FAST_CPU          (sweet_display_cpu + 1)
 +/* 0 as before, 1 the interface on the A75s, 2 work too on an idle one, 3 0216: by class, and called back from the A55s */
 +extern int              sweet_fast_mode;
 +extern uint8_t          sweet_core_class[MAX_CPUS];       /* of the thread each CPU runs */
@@ -22030,7 +22037,7 @@ index 098fc1c..e0276b0 100644
  			sched_clutch_root_t pset_clutch_root = sched_clutch_processor_root_clutch(processor);
  			sched_clutch_thread_remove(pset_clutch_root, thread, mach_absolute_time(), SCHED_CLUTCH_BUCKET_OPTIONS_NONE);
 diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
-index b7af9e3..1ea7d13 100644
+index b7af9e3..5138e0d 100644
 --- a/osfmk/kern/sched_prim.c
 +++ b/osfmk/kern/sched_prim.c
 @@ -139,7 +139,7 @@
@@ -22042,19 +22049,20 @@ index b7af9e3..1ea7d13 100644
  /*
   * From syncmodz/ios-s9 (Galaxy S9). Galaxy S7 (Exynos 8890): XNU sees the
   * eight cores as one homogeneous cluster, but cpus 4-7 are Mongoose M1 at
-@@ -153,7 +153,11 @@ bool sched_stats_active;
+@@ -153,7 +153,12 @@ bool sched_stats_active;
   * an idle slow core first, keeping the fast ones free.
   */
  /* Not static: sched_rt.c picks realtime CPUs with it too. */
 +#if defined(ARM64_BOARD_CONFIG_LAMU)
 +cpumap_t sweet_fast_map = 0xc0;         /* cpus 6 and 7 are the Cortex-A75s, 0-5 the A55s */
++int sweet_display_cpu = 6;              /* 0215: the first of them */
 +#else
  cpumap_t sweet_fast_map = 0xf0;
 +#endif
  
  static inline bool
  sweet_wants_fast(thread_t thread)
-@@ -170,7 +174,7 @@ sweet_pick_idle(cpumap_t idle_map, thread_t thread)
+@@ -170,7 +175,7 @@ sweet_pick_idle(cpumap_t idle_map, thread_t thread)
  	cpumap_t first = sweet_wants_fast(thread) ? fast : slow;
  	return lsb_first(first ? first : idle_map);
  }
@@ -22063,7 +22071,7 @@ index b7af9e3..1ea7d13 100644
  
  TUNABLE(bool, cpulimit_affects_quantum, "cpulimit_affects_quantum", true);
  
-@@ -416,6 +420,16 @@ csw_check_locked(
+@@ -416,6 +421,16 @@ csw_check_locked(
  	processor_set_t pset,
  	ast_t           check_reason);
  
@@ -22080,7 +22088,7 @@ index b7af9e3..1ea7d13 100644
  static void processor_setrun(
  	processor_t                    processor,
  	thread_t                       thread,
-@@ -560,13 +574,16 @@ sched_init(void)
+@@ -560,15 +575,23 @@ sched_init(void)
  #if __arm64__
  	clock_interval_to_absolutetime_interval(expecting_ipi_wfe_timeout_usec, NSEC_PER_USEC, &expecting_ipi_wfe_timeout_mt);
  #endif /* __arm64__ */
@@ -22097,8 +22105,15 @@ index b7af9e3..1ea7d13 100644
 +#if defined(ARM64_BOARD_CONFIG_HEROLTE) || defined(ARM64_BOARD_CONFIG_LAMU)
  	PE_parse_boot_argn("sweetfast", &sweet_fast_map, sizeof(sweet_fast_map));
  	kprintf("Scheduler: SWEET fast cores 0x%llx\n", (unsigned long long)sweet_fast_map);
++#if defined(ARM64_BOARD_CONFIG_LAMU)
++	if (sweet_fast_map != 0 && lsb_first(sweet_fast_map) + 1 < MAX_CPUS) {
++		sweet_display_cpu = lsb_first(sweet_fast_map);
++	}
++#endif /* ARM64_BOARD_CONFIG_LAMU */
  #endif
-@@ -942,6 +959,9 @@ thread_unblock(
+ 
+ #if DEVELOPMENT || DEBUG
+@@ -942,6 +965,9 @@ thread_unblock(
  		timer_start(&thread->runnable_timer, ctime);
  
  		ready_for_runq = TRUE;
@@ -22108,7 +22123,7 @@ index b7af9e3..1ea7d13 100644
  
  		if (old_thread_state & TH_WAIT_REPORT) {
  			(*thread->sched_call)(SCHED_CALL_UNBLOCK, thread);
-@@ -2889,6 +2909,11 @@ send_followup_ipi_before_idle:
+@@ -2889,6 +2915,11 @@ send_followup_ipi_before_idle:
  					}
  				}
  #endif /* CONFIG_SCHED_SMT */
@@ -22120,7 +22135,7 @@ index b7af9e3..1ea7d13 100644
  
  				pset_unlock(pset);
  
-@@ -3016,9 +3041,19 @@ send_followup_ipi_before_idle:
+@@ -3016,9 +3047,19 @@ send_followup_ipi_before_idle:
  
  	clear_pending_AST_bits(pset, processor, select_outcome);
  
@@ -22140,7 +22155,7 @@ index b7af9e3..1ea7d13 100644
  
  	KTRC(MACHDBG_CODE(DBG_MACH_SCHED, MACH_SCHED_THREAD_SELECT) | DBG_FUNC_END,
  	    (uintptr_t)thread_tid(processor->idle_thread), pset->pending_AST_URGENT_cpu_mask, loop_count, select_outcome);
-@@ -3473,6 +3508,623 @@ thread_csw_callout(
+@@ -3473,6 +3514,623 @@ thread_csw_callout(
  }
  
  
@@ -22185,7 +22200,7 @@ index b7af9e3..1ea7d13 100644
 + *   often is an A55: with room on a fast core it goes there;
 + * - kernel threads go to an idle A55 first, and the presenter (SweetFramebuffer.cpp) is not bound to CPU 7 any more.
 + */
-+#define SWEET_FAST_MAP          ((cpumap_t)0xc0)        /* CPUs 6 and 7: SWEET_DISPLAY_CPU and SWEET_FAST_CPU, processor.h */
++#define SWEET_FAST_MAP          ((cpumap_t)3 << SWEET_DISPLAY_CPU)      /* CPUs 6 and 7: SWEET_DISPLAY_CPU and SWEET_FAST_CPU, processor.h */
 +
 +int sweet_fast_mode = 3;
 +static _Atomic uint64_t sweet_fast_ran[SWEET_CLASS_KERNEL + 1][3];      /* class; on the A55s, on CPU 6, on CPU 7 */
@@ -22334,7 +22349,7 @@ index b7af9e3..1ea7d13 100644
 +sweet_fast_note(int cpu, thread_t thread, int64_t ran)
 +{
 +	if (ran > 0) {
-+		os_atomic_add(&sweet_fast_ran[sweet_thread_class(thread)][cpu < SWEET_DISPLAY_CPU ? 0 : cpu - SWEET_DISPLAY_CPU + 1],
++		os_atomic_add(&sweet_fast_ran[sweet_thread_class(thread)][cpu < SWEET_DISPLAY_CPU ? 0 : cpu == SWEET_DISPLAY_CPU ? 1 : 2],
 +		    (uint64_t)ran, relaxed);
 +	}
 +}
@@ -22764,7 +22779,7 @@ index b7af9e3..1ea7d13 100644
  /*
   *	thread_dispatch:
   *
-@@ -3495,6 +4147,18 @@ thread_dispatch(
+@@ -3495,6 +4153,18 @@ thread_dispatch(
  	processor_t             processor = self->last_processor;
  	bool was_idle = false;
  	bool processor_bootstrap = (thread == THREAD_NULL);
@@ -22783,7 +22798,7 @@ index b7af9e3..1ea7d13 100644
  
  	assert(processor == current_processor());
  	assert(self == current_thread_volatile());
-@@ -3562,6 +4226,9 @@ thread_dispatch(
+@@ -3562,6 +4232,9 @@ thread_dispatch(
  			}
  
  			consumed = thread->quantum_remaining - remainder;
@@ -22793,7 +22808,7 @@ index b7af9e3..1ea7d13 100644
  
  			if ((thread->reason & AST_LEDGER) == 0) {
  				/*
-@@ -3686,6 +4353,9 @@ thread_dispatch(
+@@ -3686,6 +4359,9 @@ thread_dispatch(
  
  				machine_thread_going_off_core(thread, FALSE, processor->last_dispatch, TRUE);
  
@@ -22803,7 +22818,7 @@ index b7af9e3..1ea7d13 100644
  				ast_t reason = thread->reason;
  				sched_options_t options = SCHED_NONE;
  
-@@ -3746,6 +4416,9 @@ thread_dispatch(
+@@ -3746,6 +4422,9 @@ thread_dispatch(
  					thread_state |= TH_TERMINATE2;
  				}
  
@@ -22813,7 +22828,7 @@ index b7af9e3..1ea7d13 100644
  				timer_stop(&thread->runnable_timer, processor->last_dispatch);
  
  				thread_state &= ~TH_RUN;
-@@ -3829,6 +4502,13 @@ thread_dispatch(
+@@ -3829,6 +4508,13 @@ thread_dispatch(
  
  		latency = processor->last_dispatch - self->last_made_runnable_time;
  		assert(latency >= self->same_pri_latency);
@@ -22827,7 +22842,7 @@ index b7af9e3..1ea7d13 100644
  
  		urgency = thread_get_urgency(self, &arg1, &arg2);
  
-@@ -4631,6 +5311,17 @@ processor_setrun(
+@@ -4631,6 +5317,17 @@ processor_setrun(
  		 */
  		preempt |= AST_PREEMPT;
  	}
@@ -22845,7 +22860,7 @@ index b7af9e3..1ea7d13 100644
  
  	SCHED(processor_enqueue)(processor, thread, options);
  	SCHED(update_pset_load_average)(pset, 0);
-@@ -4678,6 +5369,11 @@ processor_setrun(
+@@ -4678,6 +5375,11 @@ processor_setrun(
  			}
  		} else {
  			sched_ipi_event_t event = (options & SCHED_REBALANCE) ? SCHED_IPI_EVENT_REBALANCE : SCHED_IPI_EVENT_PREEMPT;
@@ -22857,7 +22872,7 @@ index b7af9e3..1ea7d13 100644
  			ipi_type = sched_ipi_action(processor, thread, event);
  		}
  	}
-@@ -5157,6 +5853,15 @@ choose_processor(
+@@ -5157,6 +5859,15 @@ choose_processor(
  
  	assert3u(thread->sched_pri, <=, MAXPRI);
  
@@ -22873,7 +22888,7 @@ index b7af9e3..1ea7d13 100644
  	/*
  	 * At this point, we may have a processor hint, and we may have
  	 * an initial starting pset. If the hint is not in the pset, or
-@@ -5184,7 +5889,7 @@ choose_processor(
+@@ -5184,7 +5895,7 @@ choose_processor(
  				 * idle processor. The platform layer had an opportunity to provide
  				 * the "least cost idle" processor above.
  				 */
@@ -22882,7 +22897,7 @@ index b7af9e3..1ea7d13 100644
  				/* ...unless it is of the wrong speed class and the right one has an idle CPU. */
  				if (sweet_fast_map != 0) {
  					/* No SMT here: every CPU is primary (primary_map is CONFIG_SCHED_SMT only). */
-@@ -5310,7 +6015,7 @@ choose_processor(
+@@ -5310,7 +6021,7 @@ choose_processor(
  		 * Fall back to any remaining idle cores if none of the preferred ones and non-avoided ones are available.
  		 */
  #if defined(ARM64_BOARD_CONFIG_A5XELTE) || defined(ARM64_BOARD_CONFIG_SWEET)
@@ -22891,7 +22906,7 @@ index b7af9e3..1ea7d13 100644
  		cpuid = sweet_fast_map != 0 ? sweet_pick_idle(idle_map, thread) : lsb_first(idle_map);
  		if (cpuid >= 0 && sweet_fast_map != 0 && sweet_wants_fast(thread) &&
  		    !bit_test(sweet_fast_map, cpuid)) {
-@@ -5765,8 +6470,23 @@ csw_check(
+@@ -5765,8 +6476,23 @@ csw_check(
  		atomic_bit_clear(&pset->pending_AST_PREEMPT_cpu_mask, processor->cpu_id, memory_order_relaxed);
  	}
  
@@ -22915,7 +22930,7 @@ index b7af9e3..1ea7d13 100644
  	return update_pending_nonurgent_preemption(processor, preempt);
  }
  
-@@ -5890,6 +6610,11 @@ csw_check_locked(
+@@ -5890,6 +6616,11 @@ csw_check_locked(
  	 * TODO: Should these set AST_REBALANCE?
  	 */
  	if (SCHED(avoid_processor_enabled) && SCHED(thread_avoid_processor)(processor, thread, check_reason)) {
@@ -22927,7 +22942,7 @@ index b7af9e3..1ea7d13 100644
  		return check_reason | AST_PREEMPT;
  	}
  
-@@ -6278,6 +7003,9 @@ thread_prepare_for_handoff(thread_t thread, thread_handoff_option_t option)
+@@ -6278,6 +7009,9 @@ thread_prepare_for_handoff(thread_t thread, thread_handoff_option_t option)
  		    && ((thread->th_bound_pset_id == THREAD_BOUND_PSET_NONE) ||
  		    processor->processor_set->pset_id == thread->th_bound_pset_id)
  #endif /* __AMP__ */
