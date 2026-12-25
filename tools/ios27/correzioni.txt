@@ -1,0 +1,4 @@
+# iOS 27.0.1 (24A446), the shared cache of our recipe ios27.rec: words put into the volume that is already on the phone (ios27.sh, iosfile poke).
+# The same as in cache-words-lamu.txt, by file and offset (scion-kernel's cachepatch.py --dry-run says them), for a volume made before they were there.
+# CA::EDRClient::client() answers "none" instead of asking for 5 seconds, at every frame (25/12/2026):
+/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.01 4387f88 d503237f 52800000 4387f8c d10143ff d65f03c0

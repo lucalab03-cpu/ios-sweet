@@ -5,7 +5,9 @@
 #   sh ios27.sh scarica    Apple's restore image, and the volume put together of it (ios27.img): in the background, can be gone on with
 #   sh ios27.sh stato      how far that is
 #   sh ios27.sh metti      the 24 GB file made, and the volume written into it, checked; then ios27.img is no longer needed
-#   sh ios27.sh avvia [PAYLOAD]   the file's place into a copy of the payload, then iOS 27 starts (one with connsys_step=: with its Wi-Fi, see radio)
+#   sh ios27.sh avvia [PAYLOAD]   the file's place into a copy of the payload, then iOS 27 starts (one with connsys_step=: with its Wi-Fi, see radio);
+#                          before that, the words of correzioni.txt go into the volume, if they are not there yet
+#   sh ios27.sh correggi [togli]  only that; "togli" puts the old words back
 #   sh ios27.sh log        after a start: iOS 27's logs, in ios27-log.tar
 #   sh ios27.sh togli si   the 24 GB file and ios27.img deleted
 URL=https://updates.cdn-apple.com/2026FallFCS/0ff99efa-0099-463a-85d0-8d0c83b3a7a1/iPhone12,1_27.0.1_24A446_Restore.ipsw
@@ -16,6 +18,23 @@ FILE=$HERE/ios27.file
 no() { echo "ios27: $*"; exit 1; }
 [ "$(id -u)" = 0 ] || no "serve root: prima 'adb root'"
 running() { [ -f scarica.pid ] && grep -aq fromapple "/proc/$(cat scarica.pid)/cmdline" 2>/dev/null; }
+
+# Fixes of a few instructions, without another 10 GB: correzioni.txt, a line for each, "/IOS/PATH OFFSET OLD NEW [OFFSET OLD NEW...]" (iosfile poke).
+# With "togli" the old and the new words change places.
+words() {
+	[ -f correzioni.txt ] || return 0
+	while read -r LINE; do
+		case "$LINE" in "" | \#*) continue ;; esac
+		set -- $LINE
+		W=$1 LIST=
+		shift
+		while [ $# -ge 3 ]; do
+			if [ "$BACK" = togli ]; then LIST="$LIST $1 $3 $2"; else LIST="$LIST $1 $2 $3"; fi
+			shift 3
+		done
+		./iosfile poke "$FILE" "$W" $LIST < /dev/null || return 1
+	done < correzioni.txt
+}
 
 # A payload whose kernel brings the Wi-Fi up (connsys_step=): the radio's firmware is this phone's own, from Android's vendor partition into iOS's
 # volume; its memory has to be where the payload says; and Android has to let go of the radio, which iOS powers up from nothing.
@@ -77,11 +96,17 @@ metti)
 avvia)
 	P=${2:-payload-ios27.bin}
 	[ -f "$P" ] || no "manca $P"
+	words || no "correzioni NON messe, NON avviato: mandami queste righe"
 	if grep -aq ' connsys_step=' "$P"; then radio "$P"; fi
 	cp "$P" /data/local/tmp/ios27-start.bin || no "nessun posto per la copia"
 	./iosfile put "$FILE" /data/local/tmp/ios27-start.bin || no "NON avviato: mandami queste righe"
 	sync
 	exec sh /data/local/tmp/start-ios.sh ios27-start.bin
+	;;
+correggi)
+	BACK=$2
+	words || no "NON messe: mandami queste righe"
+	sync
 	;;
 log)
 	rm -f ios27-log.tar
@@ -95,6 +120,6 @@ togli)
 	echo "ios27: tolto. $(df -h /data | tail -n 1)"
 	;;
 *)
-	no "scarica | stato | metti | avvia | log | togli"
+	no "scarica | stato | metti | avvia | correggi | log | togli"
 	;;
 esac

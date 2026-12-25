@@ -6253,6 +6253,19 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
 - 25/12 22:45 (UTC+1): **iOS 27.0.1 RUNS ON THE MOTO G05** (photos): Apple's logo at 22:39, lock screen at 22:40 with wallpaper, date and glass clock drawn by the G52, home screen at 22:42: wallpaper, all icons,
   Italian names, the search button and the glass dock. Touch and keys: nothing at 22:41-22:43, then "lo fa lentamente" (22:44): they arrive, late. Both widgets (Meteo, Calendario) were white at 22:42 and drawn by 22:43
   (Luca). No time and no battery at the top of the home screen in the 22:42 photo (the lock screen has the battery). Logs awaited.
+- 25/12 23:25 (UTC+1): **THE LOGS OF THE FIRST REAL START** (ios27-log.tar): the G52's driver is right on the real chip: mmcheck 26 of 26 (the 3D scene that was black under iOS 16: 72.1 fps), mtl27test PASS, 0 faults,
+  0 resets, 900 MHz. backboardd and SpringBoard never ended. Ended by the 5 s below, most likely: the posters ("scene-create watchdog transgression"). Not looked into yet: WeatherPoster (an exception while it reads
+  an XPC message), AegirPoster (an assertion), duetexpertd (a null read), chronod once at the start.
+  **ONE IMAGE EVERY 5 SECONDS** (Luca; the log: 1-2 swaps in 10 s for 15 minutes, 13 ms of GPU each, the frames' first jobs 5.00-5.02 or 10.01 s apart): QuartzCore's CA::EDRClient::client() asks backboardd's own server
+  com.apple.libEDR.Notification for a client; nobody answers. Read in the code: the answer's block takes the client's lock and calls reload_potential_headroom_locked under it, a request that waits 5000 ms; the
+  render thread calls client() at every frame (IOMFBServer::set_edr_enabled) and waits for that lock; with no client the next frame asks again. Found first on the Galaxy S9 with the same 24A446 (scion-kernel,
+  docs/ios27/GPU-PATH.md; userland/src/sbca.c makes it return 0). Every caller of ours takes a 0 (cbz). Two words: 0x184787f88 -> mov w0, #0; ret (tools/ios27/cache-words-lamu.txt).
+  In QEMU (made-up GPU, k7, 750x1670): run G1 without them: libEDR's worker in every stack of backboardd taken (guestps.py), once inside reload_potential_headroom; runs F1 and W1 without them: under one swap in 2 s for
+  98 % and 94 % of the time; run G2 with them: libEDR in none of the stacks, 195-212 swaps in every 10 s, minutes on end, backboardd and SpringBoard stay.
+  INTO THE VOLUME THAT IS ON THE PHONE, without another 10 GB: new `iosfile poke FILE /IOS/PATH OFFSET OLD NEW...` (single words in a file's own blocks, only if all are the old ones; read back; tried on a small volume, over
+  a hard link, and on QEMU's card with 1488 sectors in its journal), tools/ios27/correzioni.txt, put in by `ios27.sh avvia`; `ios27.sh correggi togli` takes them out. The cache's page hashes need nothing (75 % are
+  wrong anyway since the rewrite, cs_enforcement_disable=1). HANDED OVER 23:24: iosfile f85518a9, ios27.sh 63d06647, correzioni.txt 67586a6a, in Downloads\ios27. Asked: how it moves, time and battery on the home
+  screen (both there in QEMU's run L3), ios27-log.tar.
 - 25/12 11:40 (UTC+1): `fromapple follow` goes on with a file that was broken off (go test: broken off half-way, damaged, all there); tools/ios27/ios27.sh = the phone's steps (tried with stand-ins only).
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.

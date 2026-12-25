@@ -12,6 +12,7 @@
  *                                  (/sweet-ufs "map", bsd/dev/sweet_ufs.c; tools/payload-map.py makes the room). Before every start.
  *   iosfile get FILE TAR [PATH...] after a start: the kernel's log and iOS's own logs (or these files and folders) out of the volume, into a tar
  *   iosfile drop FILE PACKAGE      new files for iOS (tools/ios27/drop/mkdrop.py), which it takes at its next start
+ *   iosfile poke FILE /IOS/PATH OFFSET OLD NEW...   single words of a file in the volume, only if they are the old ones; read back
  *   iosfile pack PACKAGE /IOS/PATH=FILE...   such a package made on the phone, of the phone's own files (the radio's firmware)
  *
  * Android's userdata is f2fs over dm-default-key: what goes through the file is encrypted on its way to the card. iOS's kernel knows nothing
@@ -666,10 +667,14 @@ int main(int argc, char **argv) {
 		open_file(argv[2]);
 		check();
 		drop(argv[3]);
+	} else if (!strcmp(what, "poke") && argc >= 7 && (argc - 4) % 3 == 0) {
+		open_file(argv[2]);
+		check();
+		poke(argv[3], argc - 4, argv + 4);
 	} else if (!strcmp(what, "pack") && argc >= 4) {
 		pack(argv[2], argc - 3, argv + 3);
 	} else {
-		die("look [DIR] | test [DIR] | make FILE MIB | prove FILE | fill FILE IMAGE|PART... | check FILE | put FILE PAYLOAD | get FILE TAR [PATH...] | drop FILE PACKAGE | pack PACKAGE /IOS/PATH=FILE...");
+		die("look [DIR] | test [DIR] | make FILE MIB | prove FILE | fill FILE IMAGE|PART... | check FILE | put FILE PAYLOAD | get FILE TAR [PATH...] | drop FILE PACKAGE | poke FILE /IOS/PATH OFFSET OLD NEW... | pack PACKAGE /IOS/PATH=FILE...");
 	}
 	return 0;
 }

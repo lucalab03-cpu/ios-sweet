@@ -1,6 +1,6 @@
 /*
  * Files out of iOS's volume (journaled HFS+) into a tar, from Android: the kernel's log and the crash reports of the boot before. Included by
- * iosfile.c. "get" only reads; "drop" writes a package into one file's blocks. What the journal holds and is not in its place yet is taken from there, as the kernel's replay_journal() would
+ * iosfile.c. "get" only reads; "drop" writes a package into one file's blocks and "poke" single words into a file's. What the journal holds and is not in its place yet is taken from there, as the kernel's replay_journal() would
  * (bsd/sweet_hfs/core/hfs_journal.c): a phone that was reset has its newest files only there. The same as tools/ios27/hfsget.py.
  */
 
@@ -397,6 +397,15 @@ static void open_volume(int count, char **paths) {
 	free(catalogue);
 }
 
+/* The file that a hard link stands for, or NULL. */
+static const struct hfs_file *linked(const struct hfs_file *f) {
+	char inode[32];
+	snprintf(inode, sizeof inode, "iNode%u", f->special);
+	for (size_t k = 0; k < file_count; k++)
+		if (files[k].parent == links_folder && !strcmp(names + files[k].name, inode)) return &files[k];
+	return NULL;
+}
+
 static void get(const char *tar, int count, char **paths) {
 	static char *usual[] = {"/private/var/mobile/Library/Logs", "/private/var/root/Library/Logs", "/private/var/logs", "/private/var/log",
 	                        "/private/var/tmp", "/private/var/sweet", "/private/var/db/PanicReporter", "/Library/Logs"};
@@ -420,17 +429,11 @@ static void get(const char *tar, int count, char **paths) {
 	uint64_t bytes = 0;
 	for (size_t i = 0; i < file_count; i++) {
 		const struct hfs_file *f = &files[i], *body = f;
-		char path[2048], inode[32];
+		char path[2048];
 		if (f->parent == links_folder || !folder_path(f->parent, path, sizeof path)) continue;
 		size_t at = strlen(path);
 		snprintf(path + at, sizeof path - at, "/%s", names + f->name);
-		if (f->link) {
-			body = NULL;
-			snprintf(inode, sizeof inode, "iNode%u", f->special);
-			for (size_t k = 0; k < file_count && !body; k++)
-				if (files[k].parent == links_folder && !strcmp(names + files[k].name, inode)) body = &files[k];
-			if (!body) continue;
-		}
+		if (f->link && !(body = linked(f))) continue;
 		if (!strcmp(path, DROPBOX)) continue;
 		if (body->size > FILE_LIMIT) {
 			printf("left out, %llu MiB: %s\n", (unsigned long long)body->size >> 20, path);
@@ -495,4 +498,64 @@ static void drop(const char *package) {
 		if (fsync(card)) die("fsync: %s", strerror(errno));
 	}
 	printf("package %llu is in the volume: iOS takes it at its next start\n", (unsigned long long)number);
+}
+
+/*
+ * Words of a file of iOS's changed where they are: OFFSET OLD NEW, hexadecimal, each a 32-bit word as the processor reads it. For a fix of a few
+ * instructions in the shared cache, which would otherwise be another 10 GB. Only the file's own blocks are written, and nothing at all unless every
+ * word is the old one or already the new one. The volume's lists and journal do not know: neither size, place nor date of the file change.
+ */
+static void poke(char *path, int count, char **words) {
+	struct word {
+		uint64_t at, block; /* in the file; which block of the volume's */
+		uint32_t in, old, new;
+		bool done;
+	} *w = calloc(count / 3, sizeof *w);
+	uint32_t n, left = 0;
+	if (!w) die("memory");
+	count /= 3;
+	open_volume(1, &path);
+	const struct hfs_file *f = NULL;
+	for (size_t i = 0; i < file_count; i++)
+		if (files[i].parent != links_folder) f = &files[i];
+	if (f && f->link) f = linked(f);
+	if (!f) die("no file %s in the volume", path);
+	struct extent *all = all_extents(f->id, f->ext, &n);
+	for (int i = 0; i < count; i++) {
+		char *end[3];
+		w[i].at = strtoull(words[3 * i], &end[0], 16);
+		w[i].old = strtoul(words[3 * i + 1], &end[1], 16);
+		w[i].new = strtoul(words[3 * i + 2], &end[2], 16);
+		if (*end[0] || *end[1] || *end[2] || w[i].at % 4 || w[i].at + 4 > f->size) die("%s %s %s: OFFSET OLD NEW, inside the file", words[3 * i], words[3 * i + 1], words[3 * i + 2]);
+		uint64_t at = w[i].at, place = 0;
+		for (uint32_t k = 0; k < n && !place; k++) {
+			uint64_t have = (uint64_t)all[k].blocks * hfs_block;
+			if (at < have) place = (uint64_t)all[k].start * hfs_block + at;
+			else at -= have;
+		}
+		if (!place) die("a file of the volume is shorter than it says");
+		w[i].block = place / BLOCK, w[i].in = place % BLOCK;
+		if (w[i].block >= map.nblocks - 1 - LOG_BLOCKS) die("the volume points outside the file");
+		for (size_t k = 0; k < late_count; k++)
+			if (late[k].at / (BLOCK / 512) == w[i].block) die("the journal still has something for this place: start iOS once more, then again");
+		uint32_t now;
+		read_card(hfs_card, w[i].block, 1, piece);
+		memcpy(&now, piece + w[i].in, 4);
+		w[i].done = now == w[i].new;
+		if (!w[i].done && now != w[i].old) die("%s +%llx: %08x, not %08x: nothing changed", path, (unsigned long long)w[i].at, now, w[i].old);
+		left += !w[i].done;
+	}
+	int card = open(part_path, O_RDWR | O_DIRECT);
+	if (card < 0) die("%s: %s", part_path, strerror(errno));
+	for (int i = 0; i < count; i++) {
+		if (!w[i].done) {
+			read_card(card, w[i].block, 1, piece);
+			memcpy(piece + w[i].in, &w[i].new, 4);
+			write_card(card, w[i].block, 1);
+		}
+		printf("%s +%llx: %08x %s\n", path, (unsigned long long)w[i].at, w[i].new, w[i].done ? "was there already" : "written and read back");
+	}
+	if (fsync(card)) die("fsync: %s", strerror(errno));
+	close(card);
+	printf("%u of %d words changed\n", left, count);
 }

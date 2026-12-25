@@ -7,3 +7,10 @@
 # Seen in QEMU's memory: seven Fallback, no other. The Pixel 10 had the same with its 1080 pixels (scion-kernel, docs/ios27/PIXEL10.md).
 0x224a714e8 900001a8 52805dc8 SystemStatusUI: the iPhone X's status bar is for a screen of 750 pixels (1)
 0x224a714ec fd441900 1e620100 SystemStatusUI: the iPhone X's status bar is for a screen of 750 pixels (2)
+#
+# One image every 5 seconds (25/12/2026, the phone's first start: 1 or 2 swaps in 10 s, the GPU idle): CA::EDRClient::client() asks backboardd's own server
+# com.apple.libEDR.Notification for a client, nobody answers, and every frame waits the 5000 ms that libEDR gives it. It says "none" now (mov w0, #0; ret), as
+# without libEDR; this panel has no extended range to manage. Found on the Galaxy S9 with the same iOS (scion-kernel, docs/ios27/GPU-PATH.md, userland/src/sbca.c).
+# A volume that is already on the phone gets them with "ios27.sh avvia" (correzioni.txt, iosfile poke).
+0x184787f88 d503237f 52800000 QuartzCore: no client for the extended range (1)
+0x184787f8c d10143ff d65f03c0 QuartzCore: no client for the extended range (2)
