@@ -21886,7 +21886,7 @@ index 098fc1c..e0276b0 100644
  			sched_clutch_root_t pset_clutch_root = sched_clutch_processor_root_clutch(processor);
  			sched_clutch_thread_remove(pset_clutch_root, thread, mach_absolute_time(), SCHED_CLUTCH_BUCKET_OPTIONS_NONE);
 diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
-index b7af9e3..ee4300e 100644
+index b7af9e3..1ea7d13 100644
 --- a/osfmk/kern/sched_prim.c
 +++ b/osfmk/kern/sched_prim.c
 @@ -139,7 +139,7 @@
@@ -22713,9 +22713,9 @@ index b7af9e3..ee4300e 100644
  			ipi_type = sched_ipi_action(processor, thread, event);
  		}
  	}
-@@ -4752,6 +5448,15 @@ choose_processor_smt(
- 		processor = processor->processor_primary;
- 	}
+@@ -5157,6 +5853,15 @@ choose_processor(
+ 
+ 	assert3u(thread->sched_pri, <=, MAXPRI);
  
 +#if defined(ARM64_BOARD_CONFIG_LAMU)
 +	if (sweet_fast_mode != 0 && pset->online_processor_count) {     /* 0215 */
@@ -22727,8 +22727,8 @@ index b7af9e3..ee4300e 100644
 +#endif /* ARM64_BOARD_CONFIG_LAMU */
 +
  	/*
- 	 * Only consult platform layer if pset is active, which
- 	 * it may not be in some cases when a multi-set system
+ 	 * At this point, we may have a processor hint, and we may have
+ 	 * an initial starting pset. If the hint is not in the pset, or
 @@ -5184,7 +5889,7 @@ choose_processor(
  				 * idle processor. The platform layer had an opportunity to provide
  				 * the "least cost idle" processor above.
