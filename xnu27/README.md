@@ -16,3 +16,7 @@ runs iOS 27 on other phones is xnu-12377.121.6 (iOS 26) with Darwin 27's new sys
   as scion-kernel's `tools/ios27/build-xnu-ios.sh`. No Kernel Debug Kit: the tree's stand-in headers (`EXTERNAL_HEADERS/scion-vmapple`).
 
 Not taken from scion-kernel: anything about Apple's sign-in, store or DRM.
+
+**A start without a system**: `sweetprova=SECONDS` (with `rd=ufsroot0`). The card is only read, the keys, the touch screen and the GPU start as
+always, and after that time the reset unit's watchdog (0227) brings the phone back to Android. The whole text of the start is then in Android's
+`/sys/fs/pstore/console-ramoops-0` (root). For a kernel that has not been on the phone before.

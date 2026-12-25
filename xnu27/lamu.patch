@@ -1271,10 +1271,10 @@ index 0000000..6bb5c49
 +#endif /* ARM64_BOARD_CONFIG_SWEET */
 diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
 new file mode 100644
-index 0000000..8a9d1cb
+index 0000000..14c101b
 --- /dev/null
 +++ b/bsd/dev/sweet_mali.c
-@@ -0,0 +1,4580 @@
+@@ -0,0 +1,4588 @@
 +/*
 + * Moto G05 (MT6768 "lamu") Mali-G52 MC2 bring-up from XNU, steps 1 to 6.
 + *
@@ -1673,6 +1673,14 @@ index 0000000..8a9d1cb
 +static int exec_mode;
 +static uint64_t exec_first = EXEC_ADDRESS_FIRST, exec_end = GPU_ADDRESS_END;      /* the executable part */
 +static uint64_t data_first = GPU_ADDRESS_FIRST, data_end = GPU_ADDRESS_END;      /* the rest: next_address in it */
++
++/* sweet_ufs.c's sweetprova: how far the GPU got */
++unsigned int sweet_mali_step(void);
++unsigned int
++sweet_mali_step(void)
++{
++	return reached;
++}
 +
 +bool
 +sweet_mali_ready(void)
@@ -6628,10 +6636,10 @@ index 0000000..7dad6cb
 +#endif /* ARM64_BOARD_CONFIG_SWEET */
 diff --git a/bsd/dev/sweet_ufs.c b/bsd/dev/sweet_ufs.c
 new file mode 100644
-index 0000000..d65b50a
+index 0000000..91de641
 --- /dev/null
 +++ b/bsd/dev/sweet_ufs.c
-@@ -0,0 +1,1943 @@
+@@ -0,0 +1,1976 @@
 +/*
 + * SWEET internal storage root device (MT6768 variant: eMMC on MSDC0).
 + *
@@ -6684,6 +6692,7 @@ index 0000000..d65b50a
 +extern int hz;
 +static void sweet_log_start(void);
 +extern void sweet_boot_watchdog(int on);        /* pexpert/arm/pe_serial.c, 0227 */
++extern unsigned int sweet_mali_step(void);      /* sweet_mali.c: how far the GPU got, 0-6 */
 +extern void sweet_bus_say(const char *who);
 +extern void sweet_sample_start(void);
 +extern void sweet_keys_init(void);
@@ -8205,6 +8214,10 @@ index 0000000..d65b50a
 +	PE_parse_boot_argn("ufsroot", want, sizeof(want));
 +	uint32_t rw = 0;
 +	PE_parse_boot_argn("ufsrw", &rw, sizeof(rw));
++	uint32_t prova = 0;
++	if (PE_parse_boot_argn("sweetprova", &prova, sizeof(prova)) && prova != 0) {
++		rw = 0;
++	}
 +	uint32_t cache = 0, wait = 0;
 +	PE_parse_boot_argn("ufscache", &cache, sizeof(cache));
 +	PE_parse_boot_argn("ufswait", &wait, sizeof(wait));
@@ -8559,12 +8572,40 @@ index 0000000..d65b50a
 +	}
 +}
 +
++/*
++ * A start without a system (boot-arg sweetprova=SECONDS): the card is only read, whatever ufsrw says, the keys, the touch screen and the GPU
++ * start as always, and after that time nothing is told to the reset unit any more: 31 s later the phone goes back to Android by itself. The
++ * console's text is then in Android's /sys/fs/pstore/console-ramoops-0 (0227). For a kernel that has not been on this phone before.
++ */
++static void
++sweet_prova(uint32_t secs, int error)
++{
++	static int chan;
++
++	printf("SWEET PROVA: the card: %d; nothing is written; %u s, then back to Android by the watchdog\n", error, secs);
++	for (uint32_t s = 0;; s++) {
++		if (s <= secs) {
++			sweet_boot_watchdog(1);
++		}
++		if (s % 5 == 0 || s == secs) {
++			printf("SWEET PROVA: %u s, the GPU is at step %u%s\n", s, sweet_mali_step(), s == secs ? ": the end, the watchdog has 31 s" : "");
++		}
++		(void)tsleep(&chan, PZERO, "sweetprova", hz);
++	}
++}
++
 +/* Root device for rd=ufsroot0 (IOFindBSDRoot). */
 +int sweet_ufs_rootdev(dev_t *dev);
 +
 +int
 +sweet_ufs_rootdev(dev_t *dev)
 +{
++	uint32_t prova = 0;
++
++	(void)PE_parse_boot_argn("sweetprova", &prova, sizeof(prova));
++	if (prova != 0) {
++		sweet_prova(MIN(prova, 600), su.ready ? 0 : sweet_ufs_init());
++	}
 +	if (!su.ready) {
 +		int error = sweet_ufs_init();
 +		if (error) {
