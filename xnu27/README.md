@@ -9,9 +9,11 @@ runs iOS 27 on other phones is xnu-12377.121.6 (iOS 26) with Darwin 27's new sys
 - **Ours**: `lamu.patch` on top of it: the board LAMU (the MT6768's facts, `pexpert/pexpert/arm64/SWEET.h`), and this phone's drivers from
   the iOS 16 kernel: storage (`bsd/dev/sweet_ufs.c`: the eMMC), keys and power chip, touch, GPU (`sweet_mali.c`, `SweetMali.cpp`,
   `SweetAccel.cpp`), the display (`iokit/Kernel/arm/SweetFramebufferLamu.h`, since 25/12: pictures shown when the GPU is done with
-  them, by switching the panel's frames, 0140-0216), the counters and switches around them; 0227 (a start that stands still).
-  What is not taken yet, because the new kernel's own version is enough: our scheduler changes (0192, 0215-0217), the late
-  frames' report (0224), the profiler, our HFS changes (0220, 0221).
+  them, by switching the panel's frames, 0140-0216), the counters and switches around them; 0227 (a start that stands still);
+  0228 (one at a time on the power chip's bus). Since 25/12 evening also the interface on the two Cortex-A75s (0215, 0216;
+  here the switch is `sweetclass=N`, because `sweetfast=` is this tree's map of the fast cores), whom a late picture waited for
+  (0224: "SWEET LATE", also for the first picture after a finger) and who uses the processors (`bsd/dev/lamu_top.c`: "SWEET TOP").
+  What is not taken: the profiler, our HFS changes (0220, 0221).
 - **Build**: `.github/workflows/xnu27.yml` (a GitHub Mac; `build.sh`), with blacktop's darwin-xnu-build as `xnu/`. The iOS target of XNU,
   as scion-kernel's `tools/ios27/build-xnu-ios.sh`. No Kernel Debug Kit: the tree's stand-in headers (`EXTERNAL_HEADERS/scion-vmapple`).
 

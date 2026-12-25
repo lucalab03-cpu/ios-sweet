@@ -6274,6 +6274,14 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   xnu/patches/0228, built here: payload-metal52-750sb.bin (e28e1a3b, = metal51 + 0228), /mnt/project-files/giro99, not handed over yet.
   iOS 27's kernel k9 = run 51857556484, linked in 4 minutes (217f4161; k8 + 0228, Wi-Fi and battery off as before); in QEMU it starts launchd, SpringBoard and backboardd (run G3; the time is not read there). HANDED OVER 23:36:
   payload-ios27-2.bin (82ffb1fe = payload-ios27.bin's tree and boot-args + k9), `ios27.sh avvia payload-ios27-2.bin`.
+- 25/12 23:55 (UTC+1): **THE THIRD START IS GOOD** (23:36, payload-ios27-2.bin = 0228 + the two EDR words; ios27-log3.tar, photo of 23:38): it starts at once, apps open, time and battery with the bolt are at the top, Impostazioni
+  drawn well. Both corrections are so confirmed on the phone (0228 by one start so far). Still wrong: "lagga un casino nelle animazioni, le salta completamente e passa alla schermata" (Luca); Wi-Fi's and Bluetooth's icons in
+  Impostazioni are blue squares without a symbol (minor); callservicesd, chronod, contextstored ended once (not looked into).
+  **THE LAG, WHAT THE LOG SAYS**: not the GPU: 100-400 ms of work a second at most, 0 faults, 900 MHz. Once an animation runs it runs at 60 (94 of 138 pictures one refresh after the last), but the first picture comes 171-627 ms after
+  the finger. The 10 pictures a second at rest are the second hand of the Clock's icon, not a fault. Not the kernel's stand-ins for arm64e's instructions either (tools: counters in the guest's memory, all 0). In the stackshots that iOS
+  itself keeps in its crash reports (first start): ~1700 threads in 443 programs, the default ones (priority 31) beside the interface; of the idle time CPUs 6 and 7 have half as much as the others.
+  CAUSE, READ IN THE CODE, NOT PROVEN YET: this tree sends every thread of priority 31 and more to the two A75s (the Galaxy S9's rule: four fast cores there) and never makes room for the interface: 0215 and 0216, which made iOS 16
+  "piu fluido", were never brought over. Now they are, with 0194 (how long the display's thread waits) and 0224 (whom a late picture waited for, up to 700 ms back) and a list of who uses the processors: commit after 9661995, run 51859972889.
 - 25/12 11:40 (UTC+1): `fromapple follow` goes on with a file that was broken off (go test: broken off half-way, damaged, all there); tools/ios27/ios27.sh = the phone's steps (tried with stand-ins only).
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
