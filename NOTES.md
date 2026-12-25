@@ -6282,6 +6282,27 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   itself keeps in its crash reports (first start): ~1700 threads in 443 programs, the default ones (priority 31) beside the interface; of the idle time CPUs 6 and 7 have half as much as the others.
   CAUSE, READ IN THE CODE, NOT PROVEN YET: this tree sends every thread of priority 31 and more to the two A75s (the Galaxy S9's rule: four fast cores there) and never makes room for the interface: 0215 and 0216, which made iOS 16
   "piu fluido", were never brought over. Now they are, with 0194 (how long the display's thread waits) and 0224 (whom a late picture waited for, up to 700 ms back) and a list of who uses the processors: commit after 9661995, run 51859972889.
+- 26/12 00:45 (UTC+1): **THE LAG'S REAL CAUSE, SEEN** (Luca sent the Metal driver's own text, mtl2.log, at 23:59): the window server's thread stands still while mali-metal compiles a shader that is asked for the first time, 2 to 7 s
+  each, ~90 s in two starts ("new to commit 7733.9 (... compiles 6 in 7230.9)"); a picture without a compile takes 1-15 ms on the processor. Almost all of it is one shader of QuartzCore's, `fixed_frag_lph_cph`, each time with another set
+  of ~60 function constants. What the entry above gives as the cause (the scheduler) is a real difference to iOS 16, but not this. In that same entry's kernel 0215's hook sat in a function that this board never calls; moved (ed2d594).
+  **Cured in three ways**, all in tools/ios27/metal:
+  1. The translator (tools/mesa/air): the shader's constants go into one struct written by a static initializer, and the reads of it became known only after everything had been translated (79,000 instructions for nothing). Now what an
+     initializer writes is followed while translating, so dead branches are never translated: 543 ms to 28 on a computer for one of them, and with parsed modules kept, 8. The 131 pipelines of a QEMU journal: 27.9 s to 0.6. Checked:
+     of 113 binaries 104 are the same byte for byte, 9 differ in order only (read by eye); 94 of 94 of iconservicesagent's the same; `make test` 21319 checks. On the phone expect tens of ms in place of seconds.
+  2. The ready-made cache, 491 files before: a run of all of iOS in QEMU (J1: 17 apps, Library, Today, Settings, keyboard, Spotlight, Control Centre, menus, edit mode, switcher, posters) with the journal on; every pipeline also in the other
+     colour formats that iOS uses (journal-cross.py: RenderBox keeps the format in its first function constant); `cache.sh`: 2294 files. Found on the way: PencilKit has an `uber_fragment` too, and the tool took that one for
+     RenderBox's: the first library that has the name AND the constants, now.
+  3. Not switched on, for later: QuartzCore and RenderBox first ask for a general pipeline that can draw anything ("only if you have it": options 4), draw with it and compile the special one in the background (read in
+     `CA::OGL::MetalContext::draw`, 0x18448d880-0x18448dab0). They get a no, so they wait. It can be made (28,096 instructions, 356 KB, about 990 cycles a pixel at worst), but nobody has seen it drawn on this GPU.
+- 26/12 00:45 (UTC+1): **WHAT LUCA ASKED FOR TONIGHT** (gone to bed 00:13): "a sto punto aggiungi wifi batteria" (so both now, not one at a time), "audio lascia stare per ora se è da scrivere", and other fixes found on the way are welcome. Audio stays frozen.
+  - Kernel 0229: Android leaves the cores' bus (CCIPLL) at 855 MHz, MediaTek's table has 1187 beside A75s at 2 GHz; its two voltages first, then the hop (FHCTL channel 8). `sweetccimhz=1` only says. Run 51860764711 (3b6c140, 20 min). Not on the phone yet.
+  - Wi-Fi, a fault found by reading before its first run: iOS's Wi-Fi program looks for `en0` once, as soon as it runs; the import made it 40 s later, with the radio. Now before the root (48dab9f, run 51865376920).
+  - Battery (lamu_battery.c): read again whole; all its talk with the power chip is under 0228's lock. No fault found.
+  - 8 processors in QEMU on a computer with 4: the run queue's lock is waited for by everybody (the same with the phone's kernel k9, seen by sampling: thread_quantum_expire, csw_check), so such a run is slow and says nothing of the phone.
+  - `ios27.sh avvia` puts novita.pkg (new files) and, for a payload with Wi-Fi, the radio's firmware into the volume as one package (there is room for one); the same package has the same number, iOS takes it once.
+    `ios27.sh log` brings mtl2.log and the journals too.
+  - Programs that ended by themselves in the third start: chronod, callservicesd, contextstored stop in QuartzCore's `query_displays` because the window server did not answer (the same standstill); MercuryPosterExtension is ended by
+    its watchdog in the same call; AegirPoster wants tile shaders (not there); WeatherPoster an exception, not read.
 - 25/12 11:40 (UTC+1): `fromapple follow` goes on with a file that was broken off (go test: broken off half-way, damaged, all there); tools/ios27/ios27.sh = the phone's steps (tried with stand-ins only).
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
