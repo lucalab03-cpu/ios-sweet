@@ -6380,10 +6380,10 @@ index 0000000..03c575c
 +#endif /* ARM64_BOARD_CONFIG_SWEET */
 diff --git a/bsd/dev/sweet_keys.c b/bsd/dev/sweet_keys.c
 new file mode 100644
-index 0000000..586ae91
+index 0000000..876bc26
 --- /dev/null
 +++ b/bsd/dev/sweet_keys.c
-@@ -0,0 +1,522 @@
+@@ -0,0 +1,658 @@
 +/*
 + * Moto G05 (MT6768 "lamu") hardware keys, polled; read-only access.
 + *
@@ -6772,6 +6772,141 @@ index 0000000..586ae91
 +	    pll_mhz(con1), con1, p, step_mv(p), (vsram >> 8) & 0x7fu, step_mv((vsram >> 8) & 0x7fu));
 +}
 +
++/*
++ * ios-sweet 0229 (2026-12-25): the bus between the cores, the third cache and the memory (CCIPLL) with the cores' own clock.
++ * Android's clock firmware leaves it at 855 MHz: its table for "A55s at the top, A75s at the bottom" (0193: that is how the
++ * A75s come over), and since 0193 the A75s run at 2.0 GHz on a bus slower than MediaTek ever gives them: 1014 MHz in its
++ * normal map, 1187 MHz in the one for speed (drivers/misc/mediatek/cpufreq_v2/src/plat_k68/mtk_cpufreq_opp_pv_table.h,
++ * CCI_6768Tbl; this phone's own table, lamu-info/live.dts dvfsp CCI-table: 0x4a3 = 1187 MHz /2 at the top, 856 MHz /2 the
++ * seventh). A load that misses the caches took 154-175 ns (0211).
++ *
++ * The bus shares Vproc12 and VSRAM12 with the A55s (plat_k68/mtk_cpufreq_platform.c). The firmware's own word for it was
++ * 881 mV, what this chip needs for the A55s at 1700 MHz; MediaTek's tables give 1187 MHz steps 71 and 72 (944 and 950 mV)
++ * before the chip's own correction, and the A55s' top 74. So first the voltage to step 72 (never down), VSRAM12 as much as
++ * 100 mV over it, then the clock, by the frequency hopper (FHCTL channel 8, CFG 0xdc; 0198 has the source and the order):
++ * the post divider stays /2, so there is no gap in the clock. Then CON1 says the same, and the hopper lets go; if CON1 does not
++ * keep it (as MFGPLL's, 0199), the hopper stays on it.
++ * MT6358: BUCK_VPROC12_DBG0 0x141e, _ELR0 0x1426, LDO_VSRAM_PROC12_DBG0 0x1ba2, _TRACKING_CON0 0x1b6c, LDO_VSRAM_CON1 0x1bf0
++ * (include/linux/mfd/mt6358/registers.h). Boot-arg sweetccimhz: 1187 (default), 1014 to 1187, 1 only say, 0 off.
++ */
++#define FHCTL_PA                0x1000ce00u
++#define CCIPLL_CON1             0x22cu
++#define CCI_FH_BIT              (1u << 8)
++#define CCI_FH_CFG              0xdcu
++#define CCI_FH_DDS              0xe4u
++#define CCI_FH_DVFS             0xe8u
++#define CCI_FH_MON              0xecu
++#define MT6358_VPROC12_DBG0     0x141eu
++#define MT6358_VPROC12_ELR0     0x1426u
++#define MT6358_VSRAM12_DBG0     0x1ba2u
++#define MT6358_VSRAM12_TRACK    0x1b6cu
++#define MT6358_VSRAM_CON1       0x1bf0u
++#define CCI_STEP                72u             /* 0.950 V */
++
++static bool
++bus_clock_hop(vm_offset_t fh, uint32_t dds, uint32_t con1, unsigned *us)
++{
++	uint32_t mon = 0;
++
++	wr32(fh, 0x08u, rd32(fh, 0x08u) | CCI_FH_BIT);          /* CLK_CON, RST_CON: the channel on and out of reset */
++	wr32(fh, 0x0cu, rd32(fh, 0x0cu) | CCI_FH_BIT);
++	if (!(rd32(fh, 0x04u) & CCI_FH_BIT)) {                  /* HP_EN: it starts from where the PLL is */
++		wr32(fh, CCI_FH_DDS, (con1 & 0x3fffffu) | (1u << 31));
++	}
++	wr32(fh, CCI_FH_CFG, rd32(fh, CCI_FH_CFG) | (1u << 2) | (1u << 0));
++	wr32(fh, 0x10u, 0x6003c97u);                            /* SLOPE0, SLOPE1 */
++	wr32(fh, 0x14u, 0x6003c97u);
++	wr32(fh, 0x04u, rd32(fh, 0x04u) | CCI_FH_BIT);
++	wr32(fh, CCI_FH_DVFS, dds | (1u << 31));
++	for (*us = 0; *us <= 2000; *us += 10) {
++		mon = rd32(fh, CCI_FH_MON) & 0x3fffffu;
++		if (mon == dds) {
++			return true;
++		}
++		delay(10);
++	}
++	return false;
++}
++
++static void
++bus_clock(void)
++{
++	uint32_t want_mhz = 1187, vproc = 0, vsram = 0, track = 0, elr = 0, vcon = 0, con1, dds;
++	vm_offset_t apmixed, fh;
++	unsigned us = 0;
++
++	(void)PE_parse_boot_argn("sweetccimhz", &want_mhz, sizeof(want_mhz));
++	if (want_mhz == 0) {
++		printf("SWEET BUSCLK: off (sweetccimhz=0) (0229)\n");
++		return;
++	}
++	apmixed = ml_io_map(APMIXED_PA, 0x1000);
++	fh = ml_io_map(FHCTL_PA, 0x200);
++	if (apmixed == 0 || fh == 0) {
++		printf("SWEET BUSCLK: the clocks' registers not mapped (0229)\n");
++		return;
++	}
++	con1 = rd32(apmixed, CCIPLL_CON1);
++	if (pmic_read(MT6358_VPROC12_DBG0, &vproc) || pmic_read(MT6358_VPROC12_ELR0, &elr) ||
++	    pmic_read(MT6358_VSRAM12_DBG0, &vsram) || pmic_read(MT6358_VSRAM12_TRACK, &track) ||
++	    pmic_read(MT6358_VSRAM_CON1, &vcon)) {
++		printf("SWEET BUSCLK: the PMIC does not answer; left as it is (0229)\n");
++		return;
++	}
++	uint32_t p = vproc & 0x7fu, sr = (vsram >> 8) & 0x7fu;
++
++	printf("SWEET BUSCLK: bus at %u MHz (CON1 %#x), Vproc12 step %u (%u mV, set %u), VSRAM12 step %u (%u mV, set %u), "
++	    "tracking %#x; hopper HP_EN %#x CLK_CON %#x RST_CON %#x (0229)\n", pll_mhz(con1), con1, p, step_mv(p), elr & 0x7fu, sr,
++	    step_mv(sr), vcon & 0x7fu, track, rd32(fh, 0x04u), rd32(fh, 0x08u), rd32(fh, 0x0cu));
++	if (want_mhz == 1) {
++		return;                         /* said only */
++	}
++	if (want_mhz < 1014 || want_mhz > 1187 || ((con1 >> 24) & 7u) != 1 || pll_mhz(con1) < 500 ||
++	    pll_mhz(con1) >= want_mhz || p < 48 || p > VSRAM_STEP_MAX || (elr & 0x7fu) != p || sr < p || sr > VSRAM_STEP_MAX) {
++		printf("SWEET BUSCLK: not as expected (/2, 500 MHz to %u, step 48-99); left as it is (0229)\n", want_mhz);
++		return;
++	}
++	if (p < CCI_STEP) {
++		uint32_t ns = CCI_STEP + 16u;   /* 88: 1.050 V, 100 mV over */
++
++		if (!(track & 1u) && sr < ns) {
++			if (pmic_write(MT6358_VSRAM_CON1, (vcon & ~0x7fu) | ns)) {
++				printf("SWEET BUSCLK: VSRAM12 could not be set to step %u; left as it is (0229)\n", ns);
++				return;
++			}
++			delay(1000);
++		}
++		if (pmic_read(MT6358_VSRAM12_DBG0, &vsram) || (!(track & 1u) && ((vsram >> 8) & 0x7fu) < CCI_STEP) ||
++		    pmic_write(MT6358_VPROC12_ELR0, (elr & ~0x7fu) | CCI_STEP)) {
++			printf("SWEET BUSCLK: VSRAM12 reads step %u; Vproc12 and the clock left as they are (0229)\n", (vsram >> 8) & 0x7fu);
++			return;
++		}
++		delay(1000);
++		if (pmic_read(MT6358_VPROC12_DBG0, &vproc) || pmic_read(MT6358_VSRAM12_DBG0, &vsram) ||
++		    (vproc & 0x7fu) != CCI_STEP || ((vsram >> 8) & 0x7fu) < CCI_STEP) {
++			printf("SWEET BUSCLK: read back Vproc12 step %u, VSRAM12 step %u; clock left as it is (0229)\n", vproc & 0x7fu,
++			    (vsram >> 8) & 0x7fu);
++			return;
++		}
++	}
++	dds = (uint32_t)((((uint64_t)want_mhz * 2u) << 14) / 26u) & 0x3fffffu;
++	bool there = bus_clock_hop(fh, dds, con1, &us);
++	uint32_t mon = rd32(fh, CCI_FH_MON) & 0x3fffffu, was = con1;
++
++	wr32(apmixed, CCIPLL_CON1, (con1 & ~0x3fffffu) | (1u << 31) | mon);
++	delay(30);
++	con1 = rd32(apmixed, CCIPLL_CON1);
++	bool kept = (con1 & 0x3fffffu) == mon;
++	if (kept) {
++		wr32(fh, 0x04u, rd32(fh, 0x04u) & ~CCI_FH_BIT);
++		delay(30);
++	}
++	printf("SWEET BUSCLK: bus now at %u MHz (%s in %u us, hopper at %#x), CON1 %#x (was %#x)%s, Vproc12 step %u (%u mV), VSRAM12 step "
++	    "%u (%u mV) (0229)\n", pll_mhz((con1 & ~0x3fffffu) | mon), there ? "there" : "NOT there", us, mon, con1, was,
++	    kept ? "" : ": not kept, held by the hopper", vproc & 0x7fu, step_mv(vproc & 0x7fu), (vsram >> 8) & 0x7fu,
++	    step_mv((vsram >> 8) & 0x7fu));
++}
++
 +/* Hardware key n of the keypad: bit (n % 16) of KP_MEM(n / 16 + 1); 0 = pressed. */
 +static bool
 +kpd_down(const uint16_t mem[5], int key)
@@ -6802,6 +6937,7 @@ index 0000000..586ae91
 +		uint64_t start = mach_absolute_time(), waited_ns;
 +
 +		big_cores_clock(false);         /* 0193 */
++		bus_clock();                    /* 0229 */
 +		absolutetime_to_nanoseconds(mach_absolute_time() - start, &waited_ns);
 +		if (waited_ns / NSEC_PER_MSEC < delay_s * 1000ull) {
 +			keys_wait(delay_s * 1000u - (unsigned)(waited_ns / NSEC_PER_MSEC));
