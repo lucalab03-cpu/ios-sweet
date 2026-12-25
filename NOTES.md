@@ -6185,6 +6185,17 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   iOS 16's headers only (clang -fsyntax-only); xnu27 run to follow. The other half, the driver drawing the scaled frame, is not written yet: until then the CPU scales, now after the GPU.
 - 25/12: source for Wi-Fi, later: github.com/efremmanac-prog/xnu-kernel-mtk-helio-coful (four files over oosexgang/xnu-kernel-mtk-helio, for the Moto G31: the same MT6768 and MT6631; its author
   says that Wi-Fi works there). From the user.
+- 25/12 11:15 (UTC+1): **ROUND 96's FIRST BOOT** (fetch100, log-area100; the user need not send the second): mtltest3d 28 ok, 0 WRONG, the scene 24.4 frames a second (23.9); Core Image's
+  process ends with 1 ok (metal53: filters work), a Core Image kernel from an app's own source stays WRONG ("Cannot find a valid stitchable Metal function"): minor. Kernel 0227 is on in the log.
+  **iOS 27's driver 25 of 26**: Depth16 and BGR10_XR right now; the 3D scene black, each frame's fragment job "exception 0x59, tile range fault".
+- 25/12 11:15 (UTC+1): **why the scene was black on iOS 27's driver** (tools/ios27/metal/scion-v7.patch): scratch was sized by THREAD_MAX_THREADS (768 a core), the G52 lays it out by
+  THREAD_TLS_ALLOC: **0x400 = 1024 a core on this phone** (malitest's own line, in 39 old fetches; SweetMali already answers it, Mesa's kmod asks it, mali-metal never did). A pass whose shaders
+  spill then wrote its last quarter over what lies behind: here the pass's framebuffer descriptor. Seen in the hang report: the words behind the scratch read 1.0f 1.0f, which nobody packed.
+  Corrected for passes and kernels, unknown = 1024; test: scratch by THREAD_TLS_ALLOC and no descriptor in it. The hang report read the render targets without the depth extension's 64 bytes:
+  corrected. The made-up G52 (drm/) says 0x209 and 1024 now. Host: all checks passed (their number varies by a few between runs). The phone has to confirm it (iOS 27's first start has mmcheck too).
+- 25/12 11:15 (UTC+1): **iOS 27's window server drew 64 bits a pixel** ('w40a', seen in QEMU's "SWEET FB: swap" lines; iOS 16: 'BGRA'): HasExtendedColorDisplay (MobileGestalt) sets the
+  display's flag, IOMFBDisplay::framebuffer_pixel_format() then takes 'w40a'. Apple's switch: CAEnableDeepFramebuffer = false in the global domain (read by every program), now in tune.py.
+  Twice the memory traffic of a frame saved, and the driver's pass into the panel's frames takes 32-bit surfaces only.
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
 - 11:15: **CPU time of a frame** (round 80, 1980 samples of the two threads that make it): QuartzCore half; ours 44 %, of which

@@ -3,6 +3,9 @@
 
   - Italian first, English behind it; Italy's region and time zone
   - no data migration: nothing to bring over, the apps it would install are staged, and it takes minutes before the first picture
+  - surfaces of 32 bits a pixel. HasExtendedColorDisplay is the iPhone 11's own answer, and CoreAnimation then gives the window server
+    'w40a' surfaces: 64 bits a pixel, twice the memory traffic of each frame on this GPU, for colours the G05's panel does not have.
+    CAEnableDeepFramebuffer is Apple's switch for it (as on iOS 16, tools/sweetgl)
   - the media library's directory
   - more memory for every program with a limit: the Metal driver compiles shaders and keeps its buffers inside the program that draws (Apple's
     does it in a service and in the kernel), and this phone has 8 GB, the iPhone 11 4. With Apple's 15 MB iconservicesagent, which draws the
@@ -36,7 +39,8 @@ def edit(path, change, owner=(0, 0), mode=0o644):
 
 def main():
     edit('/private/var/mobile/Library/Preferences/.GlobalPreferences.plist', lambda d: d.update(
-        AppleLanguages=['it-IT', 'en-IT'], AppleLocale='it_IT', AppleLanguagesDidMigrate='24A446'), (501, 501), 0o600)
+        AppleLanguages=['it-IT', 'en-IT'], AppleLocale='it_IT', AppleLanguagesDidMigrate='24A446',
+        CAEnableDeepFramebuffer=False), (501, 501), 0o600)
 
     # backboardd compares the build with the last one that ran here; launchd's own list keeps the migrator from starting
     build = plistlib.load(open(ROOT + '/System/Library/CoreServices/SystemVersion.plist', 'rb'))['ProductBuildVersion']

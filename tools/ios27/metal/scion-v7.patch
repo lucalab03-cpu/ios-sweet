@@ -2514,7 +2514,7 @@ index 2b05e6c..c36f77e 100644
     _mesa_blake3_update(&b, &gpu_id, sizeof(gpu_id));
     _mesa_blake3_update(&b, &stage, sizeof(stage));
 diff --git a/mali-metal/src/drm_gpu.c b/mali-metal/src/drm_gpu.c
-index 04f7517..fe8b982 100644
+index 04f7517..d8bc840 100644
 --- a/mali-metal/src/drm_gpu.c
 +++ b/mali-metal/src/drm_gpu.c
 @@ -518,6 +518,11 @@ static const struct mm_gpu_ops drm_ops = {
@@ -2529,8 +2529,18 @@ index 04f7517..fe8b982 100644
  };
  
  struct mm_gpu *
+@@ -558,6 +563,9 @@ mm_drm_gpu_open(void)
+    p = (struct drm_panfrost_get_param){.param = DRM_PANFROST_PARAM_MAX_THREADS};
+    if (!drmIoctl(g->fd, DRM_IOCTL_PANFROST_GET_PARAM, &p))
+       g->gpu.max_threads_per_core = (uint32_t)p.value;
++   p = (struct drm_panfrost_get_param){.param = DRM_PANFROST_PARAM_THREAD_TLS_ALLOC};
++   if (!drmIoctl(g->fd, DRM_IOCTL_PANFROST_GET_PARAM, &p))
++      g->gpu.max_tls_per_core = (uint32_t)p.value;
+    p = (struct drm_panfrost_get_param){.param = DRM_PANFROST_PARAM_THREAD_MAX_WORKGROUP_SZ};
+    if (!drmIoctl(g->fd, DRM_IOCTL_PANFROST_GET_PARAM, &p))
+       g->gpu.max_threads_per_wg = (uint32_t)p.value;
 diff --git a/mali-metal/src/encoder.c b/mali-metal/src/encoder.c
-index 5b494b7..d6d1b7d 100644
+index 5b494b7..9d4de5e 100644
 --- a/mali-metal/src/encoder.c
 +++ b/mali-metal/src/encoder.c
 @@ -354,7 +354,7 @@ mm_device_new(struct mm_gpu *gpu)
@@ -2889,7 +2899,60 @@ index 5b494b7..d6d1b7d 100644
        }
        if (lo < hi)
           mm_uses_add(&pass->uses, d->vertex_buffers[b] + lo, hi - lo, false, MM_USE_VERTEX, b);
-@@ -3399,16 +3502,20 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
+@@ -3075,12 +3178,28 @@ mm_pass_scratch(struct mm_pass *pass)
+    }
+    pass->tls_info.tls.size = pass->max_tls;
+    pass->tls_info.tls.ptr = pass->scratch = scratch.gpu;
++   pass->scratch_bytes = size;
+    GENX(pan_emit_tls)(&pass->tls_info, pass->tls.cpu);
+    return true;
+ }
+ 
+ static void mm_pass_fold_stats(struct mm_pass *pass);
+ 
++/* Where a pass's render targets lie in its framebuffer: with a depth or stencil attachment the ZS_CRC_EXTENSION sits
++ * between the two (panvk_vX_cmd_buffer.c). */
++static unsigned
++mm_fbd_zs_offset(void)
++{
++   return ALIGN_POT(pan_size(FRAMEBUFFER), pan_alignment(ZS_CRC_EXTENSION));
++}
++
++static unsigned
++mm_fbd_rts_offset(const struct mm_pass *pass)
++{
++   return ALIGN_POT(pan_fb_has_zs(&pass->layout) ? mm_fbd_zs_offset() + pan_size(ZS_CRC_EXTENSION)
++                                                 : pan_size(FRAMEBUFFER), pan_alignment(RENDER_TARGET));
++}
++
+ bool
+ mm_pass_end(struct mm_pass *pass, uint64_t *vtc_jc, uint64_t *frag_jc)
+ {
+@@ -3125,11 +3244,8 @@ mm_pass_end(struct mm_pass *pass, uint64_t *vtc_jc, uint64_t *frag_jc)
+    }
+ 
+    /* The framebuffer descriptor and its render target, by Mesa's own emitter (as panvk_vX_cmd_buffer.c). */
+-   /* with a depth or stencil attachment the ZS_CRC_EXTENSION sits between the two (panvk_vX_cmd_buffer.c) */
+    const bool has_zs = pan_fb_has_zs(&pass->layout);
+-   const unsigned zs_offset = ALIGN_POT(pan_size(FRAMEBUFFER), pan_alignment(ZS_CRC_EXTENSION));
+-   const unsigned rts_offset =
+-      ALIGN_POT(has_zs ? zs_offset + pan_size(ZS_CRC_EXTENSION) : pan_size(FRAMEBUFFER), pan_alignment(RENDER_TARGET));
++   const unsigned zs_offset = mm_fbd_zs_offset(), rts_offset = mm_fbd_rts_offset(pass);
+    const unsigned fbd_size = rts_offset + pass->layout.rt_count * pan_size(RENDER_TARGET);
+    pass->fbd = pan_pool_alloc_aligned(&pass->pool.base, fbd_size, pan_alignment(FRAMEBUFFER));
+    pass->frag_job = pan_pool_alloc_desc(&pass->pool.base, FRAGMENT_JOB);
+@@ -3246,6 +3362,10 @@ mm_wls_props(const struct mm_gpu *gpu)
+       .max_tasks_per_core = MAX2(gpu->max_tasks_per_core, 1),
+    };
+    p.max_threads_per_wg = gpu->max_threads_per_wg ? gpu->max_threads_per_wg : p.max_threads_per_core;
++   /* Scratch is laid out by THREAD_TLS_ALLOC, not by the threads that run: sized by the latter (768 for 1024 on the
++    * G52), the last threads of the last core spilled over whatever lay behind the scratch. In a 750x1670 pass that was
++    * its framebuffer descriptor: every fragment job ended with a tile range fault. Unknown: the most a v7 part has. */
++   p.max_tls_instance_per_core = MAX2(gpu->max_tls_per_core ? gpu->max_tls_per_core : 1024, p.max_threads_per_core);
+    return p;
+ }
+ 
+@@ -3399,16 +3519,20 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
           const unsigned level = img->view.first_level;
           const struct pan_image_slice_layout *slice = &img->plane.layout.slices[level];
           const unsigned hw = GENX(pan_format_from_pipe_format)(format)->hw;
@@ -2914,7 +2977,7 @@ index 5b494b7..d6d1b7d 100644
           pan_pack(&attr[i], ATTRIBUTE, cfg) {
              cfg.buffer_index = 2 * i;
              cfg.offset_enable = false;
-@@ -3416,17 +3523,18 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
+@@ -3416,17 +3540,18 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
           }
           pan_pack(&bufs[2 * i], ATTRIBUTE_BUFFER, cfg) {
              cfg.type = MALI_ATTRIBUTE_TYPE_3D_LINEAR;
@@ -2936,7 +2999,7 @@ index 5b494b7..d6d1b7d 100644
           }
        }
        attributes = mm_image_mutation == 2 ? 0 : a.gpu;
-@@ -3596,6 +3704,44 @@ mm_pass_heap_used(const struct mm_pass *pass)
+@@ -3596,6 +3721,44 @@ mm_pass_heap_used(const struct mm_pass *pass)
     return bottom - h->gpu;
  }
  
@@ -2981,7 +3044,7 @@ index 5b494b7..d6d1b7d 100644
  /* GPU_DONE: the pass's jobs completed cleanly (or never ran), so its buffers may serve the next passes. */
  void
  mm_pass_destroy_done(struct mm_pass *pass, bool gpu_done)
-@@ -3610,6 +3756,7 @@ mm_pass_destroy_done(struct mm_pass *pass, bool gpu_done)
+@@ -3610,6 +3773,7 @@ mm_pass_destroy_done(struct mm_pass *pass, bool gpu_done)
        mm_device_heap_drop(pass->dev, used);
     free(pass->expect);
     free(pass->notes);
@@ -2989,7 +3052,16 @@ index 5b494b7..d6d1b7d 100644
     free(pass->uses.ranges);
     free(pass);
  }
-@@ -3992,7 +4139,7 @@ mm_pass_same_targets(const struct mm_pass *pass, const struct mm_pass *next)
+@@ -3775,7 +3939,7 @@ mm_pass_rt_report(const struct mm_pass *pass, unsigned rt, struct mm_rt_report *
+ {
+    if (!pass->fbd.cpu || rt >= pass->layout.rt_count)
+       return false;
+-   const char *rts = (const char *)pass->fbd.cpu + ALIGN_POT(pan_size(FRAMEBUFFER), pan_alignment(RENDER_TARGET));
++   const char *rts = (const char *)pass->fbd.cpu + mm_fbd_rts_offset(pass);
+    pan_unpack((const struct mali_rgb_render_target_packed *)(rts + rt * pan_size(RENDER_TARGET)), RGB_RENDER_TARGET,
+               r);
+    *out = (struct mm_rt_report){
+@@ -3992,7 +4156,7 @@ mm_pass_same_targets(const struct mm_pass *pass, const struct mm_pass *next)
        return false;
     for (unsigned rt = 0; rt < pass->layout.rt_count; rt++)
        if (pass->target_base[rt] != next->target_base[rt] || pass->target_level[rt] != next->target_level[rt] ||
@@ -2997,6 +3069,15 @@ index 5b494b7..d6d1b7d 100644
 +          pass->target_slice[rt] != next->target_slice[rt] || pass->target_format[rt] != next->target_format[rt])
           return false;
     return true;
+ }
+@@ -4314,6 +4478,6 @@ mm_pass_hang_report(const struct mm_pass *pass, const char *what, uint64_t vtc_j
+           "0x%llx; frame shader 0x%llx", (unsigned long long)h->gpu, (unsigned long long)(h->gpu + h->size),
+           (unsigned long long)(h->size >> 10), (unsigned long long)bottom, (unsigned long long)top,
+           (unsigned long long)plist, (unsigned long long)pass->frame_shader_code);
+-   mm_log("mali-metal: hang:   thread storage 0x%llx: scratch %u bytes a thread at 0x%llx", (unsigned long long)pass->tls.gpu,
+-          pass->max_tls, (unsigned long long)pass->scratch);
++   mm_log("mali-metal: hang:   thread storage 0x%llx: scratch %u bytes a thread at 0x%llx, %u bytes in all",
++          (unsigned long long)pass->tls.gpu, pass->max_tls, (unsigned long long)pass->scratch, pass->scratch_bytes);
  }
 diff --git a/mali-metal/src/frame.c b/mali-metal/src/frame.c
 index e71c5d9..2e3213b 100644
@@ -3024,7 +3105,7 @@ index e71c5d9..2e3213b 100644
        pass->zs_frame_shader_code = fs->code;
     else
 diff --git a/mali-metal/src/mm_private.h b/mali-metal/src/mm_private.h
-index 23d3bb4..67d18a2 100644
+index 23d3bb4..be6a3e1 100644
 --- a/mali-metal/src/mm_private.h
 +++ b/mali-metal/src/mm_private.h
 @@ -22,7 +22,7 @@
@@ -3050,7 +3131,15 @@ index 23d3bb4..67d18a2 100644
     unsigned sample_count; /* MM_MSAA: 1 or 4 */
     bool alpha_to_coverage; /* render target 0's alpha masks the samples covered (Metal's alphaToCoverageEnabled) */
     /* MM_DEPTH: the depth and the stencil attachment's formats (NONE: none) the pipeline draws with */
-@@ -245,6 +246,12 @@ struct mm_pass {
+@@ -224,6 +225,7 @@ struct mm_pass {
+    uint32_t rt_read_mask;    /* bit rt: at least one draw blends or framebuffer-fetches attachment rt */
+    uint32_t max_tls; /* the most scratch a thread of the pass's draws spills, bytes (0: none) */
+    uint64_t scratch; /* its scratch memory, sized at the end of the pass (0: none) */
++   unsigned scratch_bytes;
+    uint32_t jobs;
+    bool ended;
+    bool compute;        /* mm_compute_begin: dispatches, no targets */
+@@ -245,6 +247,12 @@ struct mm_pass {
     struct mm_draw_zs zs_last;
     uint64_t zs_last_rsd;
     uint32_t zs_states;
@@ -3063,7 +3152,7 @@ index 23d3bb4..67d18a2 100644
     struct mm_job_expect *expect;                     /* P3: every job's header as the encoder left it (mm_pass_record_jobs) */
     unsigned nr_expect;
     /* N1d, --verbose: the first draws' position buffers (filled with 0xee before the GPU writes them), for the dump */
-@@ -263,7 +270,7 @@ struct mm_pass {
+@@ -263,7 +271,7 @@ struct mm_pass {
      * format, its load action, and the load and store before mm_pass_end's hygiene -- so an ended pass can take the
      * draws of a later encoder on the same attachments; the stats already folded into the device's; encoders merged. */
     uint64_t target_base[PAN_MAX_RTS];
@@ -3072,7 +3161,7 @@ index 23d3bb4..67d18a2 100644
     uint8_t target_load[PAN_MAX_RTS], target_store[PAN_MAX_RTS];
     uint32_t target_memoryless; /* bit rt: attachment rt is memoryless (the tile buffer only) */
     struct pan_fb_load load0;
-@@ -308,6 +315,7 @@ bool mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *
+@@ -308,6 +316,7 @@ bool mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *
  struct nir_shader;
  bool mm_lower_srgb_images(struct nir_shader *nir, int table);
  extern unsigned mm_srgb_mutation;
@@ -4010,10 +4099,10 @@ index df04aaa..6bfbc3e 100644
                 rz.multisample_misc.depth_write_mask, rz.stencil_mask_misc.stencil_enable, rz.depth_units);
        }
 diff --git a/mali-metal/tests/test_drm.c b/mali-metal/tests/test_drm.c
-index 4931029..9505286 100644
+index 4931029..beed64f 100644
 --- a/mali-metal/tests/test_drm.c
 +++ b/mali-metal/tests/test_drm.c
-@@ -158,8 +158,8 @@ drmIoctl(int fd, unsigned long request, void *arg)
+@@ -158,12 +158,13 @@ drmIoctl(int fd, unsigned long request, void *arg)
        struct drm_panfrost_get_param *p = arg;
        K.params++;
        switch (p->param) {
@@ -4024,15 +4113,64 @@ index 4931029..9505286 100644
        case DRM_PANFROST_PARAM_TILER_FEATURES: p->value = 0x809; return 0;
        /* what a kernel's threadgroup memory is sized by: the stand-in's own values, not read off the phone */
        case DRM_PANFROST_PARAM_SHADER_PRESENT: p->value = 0x3f3f3f; return 0;
-@@ -338,7 +338,7 @@ test_failures(void)
+       case DRM_PANFROST_PARAM_MAX_THREADS: p->value = 384; return 0;
++      case DRM_PANFROST_PARAM_THREAD_TLS_ALLOC: p->value = 1024; return 0;
+       case DRM_PANFROST_PARAM_THREAD_MAX_WORKGROUP_SZ: p->value = 384; return 0;
+       case DRM_PANFROST_PARAM_THREAD_FEATURES: p->value = 0x02000000 | 0x8000; return 0;
+       default: return errno = EINVAL, -1;
+@@ -301,7 +302,7 @@ test_frame_on_drm(void)
+    k_reset();
+    mm_test_frame("panfrost", kernel_memory);
+ 
+-   CHECK(K.params == 7, "GET_PARAM: product, revision, tiler features, then cores and thread limits (%u)", K.params);
++   CHECK(K.params == 8, "GET_PARAM: product, revision, tiler features, then cores, thread and stack limits (%u)", K.params);
+    CHECK(K.bad == 0, "%u requests the kernel would refuse", K.bad);
+    CHECK(K.imports == 1 && K.misaligned == 0, "one IMPORT_HOST, 16 KiB aligned (%u, %u misaligned)", K.imports,
+          K.misaligned);
+@@ -338,7 +339,8 @@ test_failures(void)
  
     k_reset();
     struct mm_gpu *g = mm_drm_gpu_open();
 -   CHECK(g && g->gpu_id == 0x62210010 && g->tiler_features == 0x809, "the G72's id and tiler features");
 +   CHECK(g && g->gpu_id == 0x74021000 && g->tiler_features == 0x809, "the G72's id and tiler features");
++   CHECK(g && g->max_tls_per_core == 1024, "THREAD_TLS_ALLOC as the kernel says it");
     if (!g)
        return;
     struct mm_bo bo;
+diff --git a/mali-metal/tests/test_encoder.c b/mali-metal/tests/test_encoder.c
+index afde80e..004991e 100644
+--- a/mali-metal/tests/test_encoder.c
++++ b/mali-metal/tests/test_encoder.c
+@@ -1752,6 +1752,15 @@ scratch_pass(struct fixture *x, struct mm_pipeline *a, struct mm_pipeline *b, st
+          PROBLEM(c, "the pass's shaders spill %u bytes a thread, and the pass has no scratch", spill);
+       else
+          at(c, scratch, size, "scratch for every thread");
++      /* THREAD_TLS_ALLOC can say more than THREAD_MAX_THREADS (MT6768's G52: 1024, 768): 128 bytes for a spill of 80 */
++      const unsigned stacks = x->f->gpu.max_tls_per_core;
++      if (stacks) {
++         const unsigned all = (unsigned)util_next_power_of_two(spill) * stacks * util_last_bit64(props.shader_present);
++         if (pass->scratch_bytes < all)
++            PROBLEM(c, "%u bytes of scratch, and the cores lay out %u", pass->scratch_bytes, all);
++         if (pass->fbd.gpu + 256 > scratch && pass->fbd.gpu < scratch + all)
++            PROBLEM(c, "the framebuffer descriptor lies in the scratch");
++      }
+    }
+    struct mali_local_storage_packed want;
+    GENX(pan_emit_tls)(&tls, &want);
+@@ -1948,6 +1957,13 @@ test_scratch(void)
+    c.problems = 0;
+    CHECK(scratch_pass(&x, spills, plain, &c, false) == 80 && c.problems == 0,
+          "a pass whose first draw spills: %u problems", c.problems);
++   /* the phone's GPU as its registers say: a stack for 1024 threads of a core, 768 running at once */
++   x.f->gpu.shader_present = 0x3;
++   x.f->gpu.max_threads_per_core = 768;
++   x.f->gpu.max_tls_per_core = 1024;
++   c.problems = 0;
++   CHECK(scratch_pass(&x, plain, spills, &c, false) == 80 && c.problems == 0,
++         "scratch by THREAD_TLS_ALLOC, not by the threads that run: %u problems", c.problems);
+    /* twin: scratch left out (the descriptor as before) is seen */
+    struct checker t = {.f = x.f, .quiet = true};
+    scratch_pass(&x, plain, spills, &t, true);
 diff --git a/mali-metal/tests/test_m3.c b/mali-metal/tests/test_m3.c
 index 8d44f6b..8ae96b4 100644
 --- a/mali-metal/tests/test_m3.c
@@ -4931,7 +5069,7 @@ index 0a4d4d3..bcee1df 100755
          break
  else:
 diff --git a/native-metal/include/mm_gpu.h b/native-metal/include/mm_gpu.h
-index 74ed912..6d14484 100644
+index 74ed912..08ffa5b 100644
 --- a/native-metal/include/mm_gpu.h
 +++ b/native-metal/include/mm_gpu.h
 @@ -37,6 +37,18 @@ enum { MM_USE_TARGET, MM_USE_TEXTURE, MM_USE_INDEX, MM_USE_VERTEX, MM_USE_VS_CON
@@ -4970,6 +5108,17 @@ index 74ed912..6d14484 100644
  };
  
  struct mm_gpu {
+@@ -71,6 +93,10 @@ struct mm_gpu {
+     * part has, which can only over-allocate). */
+    uint64_t shader_present;
+    uint32_t max_threads_per_core, max_threads_per_wg, max_tasks_per_core;
++   /* Threads of a core that have a stack of their own (THREAD_TLS_ALLOC). It can be more than run at once: the G52 of
++    * MT6768 says 1024 there and 768 above, and a pass whose shaders spill then needs scratch for 1024. 0: the kernel
++    * did not say. */
++   uint32_t max_tls_per_core;
+ };
+ /* What the backend did (mmtest --verbose, the host tests). host_sync_bytes: imported (cached, caller-owned) memory whose
+  * processor cache lines were cleaned and invalidated (DC CIVAC) around the GPU's use of it: the Mali does not snoop the
 diff --git a/native-metal/include/mm_image.h b/native-metal/include/mm_image.h
 index 71eb992..18e2dcc 100644
 --- a/native-metal/include/mm_image.h

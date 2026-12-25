@@ -18,7 +18,7 @@ over Mesa's Panfrost libraries, without metal2vulkan and PanVK. Written there fo
   up a G52 whose jobs all end at once with nothing drawn. The system compiles its shaders and sends its frames; the screen
   stays black. What a program asks for and does not get is in `/private/var/local/mtl2.log` ("refused").
 - Files in `/private/var/local` change it on the phone: see the head of `install.sh`.
-- The panel (720x1604) is smaller than what iOS 27 draws for (828x1792). A command buffer of the window server that draws a
+- The panel (720x1604) is smaller than what iOS 27 draws for (828x1844 or 750x1670: boot-args sweetfb_w, sweetfb_h). A command buffer of the window server that draws a
   surface the display shows gets one pass more: that surface through a linear filter into one of the panel's own frames,
   which the kernel then shows without a copy (`native-metal/src/queue/display.c`, `mali-metal/src/panel.c`; the kernel's
   sysctls `sweetmali.fbshadow` and `.fbscanout`). `MM_PANEL=0` turns it off: the kernel scales with the processor then.
