@@ -4,7 +4,8 @@
 A journal (SWEET_MTL2_LOG_PIPELINES=1: m2v-cache/u<user>/pipelines.log) holds what one run asked for. The colour attachments' formats
 are part of a shader's key, and the same layer is drawn into another format for another screen or widget: each pipeline once, and
 once more for every other format that iOS uses.
-  ca   Core Animation's: colour 0 in the four formats of the screen and of the layers behind it
+  ca   Core Animation's: colour 0 in the four formats of the screen and of the layers behind it; and each layer with every way of
+       using its image that the journals show (fc_image_function0, 1: blend modes, luminance, one channel ...)
   rb   RenderBox's: its first function constant holds the format too (a word with the format in the low ten bits, a word whose bits 0xc
        go with it), and colour 2 follows colour 0
 Left out: the two frameworks' general pipelines (VfxXgh, uber_vertex), which nobody has seen drawn on this GPU yet.
@@ -39,6 +40,25 @@ if mode=='ca':
         if not m or int(m[1]) not in CA: continue
         for f in CA:
             if f!=int(m[1]): emit(l.replace(m[0],f' c0={f}:',1))
+    # fixed_frag_lph_cph's image functions (what a layer's blend mode does with its texture) are one number of its own: each with each layer
+    alias={}
+    for l in S:
+        m=re.search(r' name=(\S+)->(\S+) k=(.*?)( \||$)',l)
+        if m: alias[m[2]]=(m[1],m[3])
+    im=[re.compile(r'(fc_image_function%d:49:)([0-9a-f]{2})'%i) for i in (0,1)]
+    kinds=[{m[2] for l in R for m in im[i].finditer(l)} for i in (0,1)]
+    made=set()
+    for l in list(out):
+        m=re.search(r' c0=(\d+):.*? \| f (\S+) .*?fc_image_count:49:0([12]) ',l)
+        if not m or m[2] not in alias or int(m[1]) not in CA: continue
+        base,k=alias[m[2]]
+        for i in range(int(m[3])):
+            for n in sorted(kinds[i]-{im[i].search(l)[2]}):
+                new=f'{m[2]}_i{i}{n}'
+                if len(new)>95: continue
+                if new not in made:
+                    made.add(new); extra.append(f'S t=0 us=0 ok=1 name={base}->{new} k={im[i].sub(lambda x:x[1]+n,k)} | x')
+                emit(im[i].sub(lambda x:x[1]+n,l).replace(f'| f {m[2]} ',f'| f {new} ',1))
 else:
     aliases={}
     for l in S:
