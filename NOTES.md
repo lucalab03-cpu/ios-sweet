@@ -6196,6 +6196,12 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
 - 25/12 11:15 (UTC+1): **iOS 27's window server drew 64 bits a pixel** ('w40a', seen in QEMU's "SWEET FB: swap" lines; iOS 16: 'BGRA'): HasExtendedColorDisplay (MobileGestalt) sets the
   display's flag, IOMFBDisplay::framebuffer_pixel_format() then takes 'w40a'. Apple's switch: CAEnableDeepFramebuffer = false in the global domain (read by every program), now in tune.py.
   Twice the memory traffic of a frame saved, and the driver's pass into the panel's frames takes 32-bit surfaces only.
+- 25/12 11:20 (UTC+1): **iOS 27's kernel gets `sweetprova=SECONDS`** (xnu27/README.md): a start on the phone without a system. The card is only read, keys, touch and GPU start as always, then the
+  watchdog brings the phone back to Android, where the whole text is in /sys/fs/pstore/console-ramoops-0. For the new kernel's first time on this phone, before anyone downloads 10 GB for it.
+  The payload for it has no "map" in /sweet-ufs. xnu27 run 51769045335. `iosfile put` writes Android's time into the boot-args (tried on a computer).
+- 25/12 11:20 (UTC+1): iOS 27 drawn at **750x1670** (375 points, as the user chose on iOS 16; canvas in the device tree + sweetfb_w=750 sweetfb_h=1670 sweetfb_ppi=326): 18 % fewer pixels than
+  828x1844. In QEMU backboardd's surfaces are 750x1670 'BGRA' 3072 bytes a row now (observed).
+- 25/12 11:20 (UTC+1): tools/ios27/metal/install.sh: TEST=mmcheck runs the driver's 26 tests once on the phone, five minutes after the first start (/private/var/tmp/malitest-mm.log).
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
 - 11:15: **CPU time of a frame** (round 80, 1980 samples of the two threads that make it): QuartzCore half; ours 44 %, of which
