@@ -6170,6 +6170,7 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   `newLibraryWithDescriptorSPI:error:`, which ends in `newLibraryWithStitchedDescriptor:destinationBinaryArchive:error:`; our driver had only the public one, so Metal's own code took the
   functions' `libraryData` (nil in ours) for a C++ object. **metal53** answers all of them, tells what a stitchable function takes and returns (asked of Metal's own library class over the same
   bytes), and gives the compiler the arguments and macros Core Image wants for an app's own kernels. mtltest3d has a third test in a process of its own (a kernel from its source) and says where a crash was.
+- 25/12: kernel 0227 carried to iOS 27's kernel (xnu27/lamu.patch): there a start that stands still or a panic before the storage is up would have left nothing but the screen.
 - 25/12: source for Wi-Fi, later: github.com/efremmanac-prog/xnu-kernel-mtk-helio-coful (four files over oosexgang/xnu-kernel-mtk-helio, for the Moto G31: the same MT6768 and MT6631; its author
   says that Wi-Fi works there). From the user.
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward

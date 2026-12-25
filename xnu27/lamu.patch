@@ -6633,10 +6633,10 @@ index 0000000..7dad6cb
 +#endif /* ARM64_BOARD_CONFIG_SWEET */
 diff --git a/bsd/dev/sweet_ufs.c b/bsd/dev/sweet_ufs.c
 new file mode 100644
-index 0000000..15a104b
+index 0000000..d65b50a
 --- /dev/null
 +++ b/bsd/dev/sweet_ufs.c
-@@ -0,0 +1,1845 @@
+@@ -0,0 +1,1943 @@
 +/*
 + * SWEET internal storage root device (MT6768 variant: eMMC on MSDC0).
 + *
@@ -6688,6 +6688,8 @@ index 0000000..15a104b
 +extern void thread_deallocate(thread_t);
 +extern int hz;
 +static void sweet_log_start(void);
++extern void sweet_boot_watchdog(int on);        /* pexpert/arm/pe_serial.c, 0227 */
++extern void sweet_bus_say(const char *who);
 +extern void sweet_sample_start(void);
 +extern void sweet_keys_init(void);
 +extern void sweet_conn_init(void);
@@ -8314,6 +8316,7 @@ index 0000000..15a104b
 +	sweet_touch_init();
 +	sweet_conn_init();
 +	sweet_gpu_init();
++	sweet_bus_say("before the PMIC is asked for the time");         /* 0227 */
 +	sweet_mali_init();
 +	/* MT6768: the Qualcomm keys/touch/usb drivers would hit unmapped buses; not started. */
 +	return 0;
@@ -8341,6 +8344,45 @@ index 0000000..15a104b
 +static int sweet_log_chan;
 +static uint32_t sweet_log_secs = SWEET_LOG_SECS;
 +
++/*
++ * 0227 (2026-12-25): the same text also where Android keeps its own last words. A boot that stops before the storage is there, or a panic
++ * that stops the storage, left nothing but a photo. Android's ramoops (lamu's command line: ramoops.mem_address=0x4d010000
++ * ramoops.mem_size=0xe0000 ramoops.pmsg_size=0x80000 ramoops.console_size=0x40000) is a piece of memory that XNU does not use; what lies
++ * in its console part when the phone starts again is /sys/fs/pstore/console-ramoops-0. Whether the memory keeps it over a reset of the
++ * G05 is not known yet. The place: after the parts for crashes, 0x1f000 or 0x20000 (with or without one for ftrace), told apart by the
++ * header Android itself left: "DBGC", start, size (fs/pstore/ram.c and ram_core.c of Linux 6.6). sweetpstore=0: off.
++ */
++#define SWEET_PS_PA             0x4d010000u
++#define SWEET_PS_SIZE           0xe0000u
++#define SWEET_PS_CONSOLE        0x40000u
++#define SWEET_PS_SIG            0x43474244u
++#define SWEET_PS_CAP            (SWEET_PS_CONSOLE - 12u)
++
++extern vm_offset_t ml_io_map_wcomb(vm_offset_t phys_addr, vm_size_t size);
++void sweet_pstore_init(void);
++void sweet_pstore_say(void);
++
++static volatile uint32_t *sweet_ps;             /* sig, start, size, then the text */
++static uint32_t sweet_ps_at, sweet_ps_seen[2][3];
++
++static void
++sweet_ps_put(uint64_t at, const char *c, int size)
++{
++	volatile uint32_t *ps = sweet_ps;
++	volatile char *text = (volatile char *)(ps + 3);
++	uint32_t i = (uint32_t)(at % SWEET_PS_CAP);
++
++	at += (uint64_t)size;
++	while (size-- > 0) {
++		text[i] = *c++;
++		if (++i == SWEET_PS_CAP) {
++			i = 0;
++		}
++	}
++	ps[1] = i;
++	ps[2] = at < SWEET_PS_CAP ? (uint32_t)at : SWEET_PS_CAP;
++}
++
 +/* Called for all console output, any context: never blocks. */
 +void sweet_log_append(const char *c, int size);
 +
@@ -8354,6 +8396,52 @@ index 0000000..15a104b
 +	for (int i = 0; i < size; i++) {
 +		sweet_log_ring[(at + (uint64_t)i) % SWEET_LOG_SIZE] = c[i];
 +	}
++	if (sweet_ps != NULL) {
++		sweet_ps_put(at, c, size);              /* 0227 */
++	}
++}
++
++/* 0227, from pexpert/arm/pe_serial.c, as early as anything can be mapped */
++void
++sweet_pstore_init(void)
++{
++	static const uint32_t at[2] = { 0x20000u, 0x1f000u };
++	volatile uint32_t *base;
++	uint32_t on = 1;
++
++	(void)PE_parse_boot_argn("sweetpstore", &on, sizeof(on));
++	if (on == 0 || (base = (volatile uint32_t *)ml_io_map_wcomb(SWEET_PS_PA, SWEET_PS_SIZE)) == NULL) {
++		return;
++	}
++	for (unsigned int i = 0; i < 2; i++) {
++		volatile uint32_t *p = base + at[i] / 4;
++
++		for (unsigned int k = 0; k < 3; k++) {
++			sweet_ps_seen[i][k] = p[k];
++		}
++		/* Android's console part holds more than one of the 4 KB parts before it can */
++		if (sweet_ps == NULL && p[0] == SWEET_PS_SIG && p[2] > 0x1000u && p[2] <= SWEET_PS_CAP && p[1] <= p[2]) {
++			uint64_t total = os_atomic_load(&sweet_log_total, relaxed);
++
++			sweet_ps_at = at[i];
++			p[1] = 0;
++			p[2] = 0;
++			sweet_ps = p;
++			if (total > 0 && total < SWEET_PS_CAP) {
++				sweet_ps_put(0, sweet_log_ring, (int)total);    /* what was said before */
++			}
++		}
++	}
++}
++
++void
++sweet_pstore_say(void)
++{
++	const uint32_t (*s)[3] = (const uint32_t (*)[3])sweet_ps_seen;
++
++	printf("SWEET PSTORE: %s at %#x (0x20000: %#x %u %u; 0x1f000: %#x %u %u) (0227)\n",
++	    sweet_ps != NULL ? "this text goes where Android keeps its own," : "no place of Android's for this text:",
++	    sweet_ps != NULL ? SWEET_PS_PA + sweet_ps_at : 0, s[0][0], s[0][1], s[0][2], s[1][0], s[1][1], s[1][2]);
 +}
 +
 +/*
@@ -8398,6 +8486,7 @@ index 0000000..15a104b
 +	uint64_t base = su.first_block + su.nblocks - SWEET_LOG_BLOCKS;
 +	uint64_t flushed = 0, seq = 0;
 +	void *bounce = (void *)(su.dma + DMA_BOUNCE);
++	int guard = sweet_log_secs <= 10 ? (int)(120 / sweet_log_secs) : 0;     /* 0227: rounds the start is watched for */
 +
 +	printf("SWEET LOG: console log to the last %u KiB of the partition (block 0x%llx)\n",
 +	    SWEET_LOG_BLOCKS * UFS_BLOCK >> 10, base);
@@ -8405,7 +8494,7 @@ index 0000000..15a104b
 +		(void)tsleep(&sweet_log_chan, PZERO, "sweetlog", hz * (int)sweet_log_secs);
 +		ufs_say();
 +		uint64_t total = os_atomic_load(&sweet_log_total, relaxed);
-+		if (total == flushed) {
++		if (total == flushed && guard == 0) {
 +			continue;
 +		}
 +		uint64_t pos = total - flushed >= SWEET_LOG_SIZE ? total - SWEET_LOG_SIZE : flushed;
@@ -8440,8 +8529,12 @@ index 0000000..15a104b
 +			ufs_card_give(&turn);
 +		}
 +		if (error) {
++			sweet_boot_watchdog(0);
 +			printf("SWEET LOG: write failed (%d), stopping\n", error);
 +			return;
++		}
++		if (guard > 0) {
++			sweet_boot_watchdog(--guard > 0);       /* 0227 */
 +		}
 +		flushed = total;
 +	}
@@ -8461,8 +8554,13 @@ index 0000000..15a104b
 +	if (sweet_log_secs == 0 || sweet_log_secs > 60) {
 +		sweet_log_secs = SWEET_LOG_SECS;
 +	}
++	if (sweet_log_secs <= 10) {
++		sweet_boot_watchdog(1);                 /* 0227: until the log's thread has written for two minutes */
++	}
 +	if (kernel_thread_start(sweet_log_thread, NULL, &thread) == KERN_SUCCESS) {
 +		thread_deallocate(thread);
++	} else {
++		sweet_boot_watchdog(0);
 +	}
 +}
 +
@@ -12324,6 +12422,27 @@ index 0000000..7718198
 +    "sweetfast=0xc0";
 +
 +#endif /* _ARM_LAMU_BOOTARGS_H_ */
+diff --git a/osfmk/arm/model_dep.c b/osfmk/arm/model_dep.c
+index be2252c..98f57d8 100644
+--- a/osfmk/arm/model_dep.c
++++ b/osfmk/arm/model_dep.c
+@@ -886,6 +886,16 @@ print_all_panic_info(const char *message, uint64_t panic_options, const char *pa
+ 	 */
+ 	not_in_kdp = 0;
+ 	do_print_all_panic_info(message, panic_options, panic_initiator);
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	{
++		/* 0227, pexpert/arm/pe_serial.c: last, so that it stays on the screen and cannot take the text above with it */
++		extern void sweet_bus_report(int (*say)(const char *format, ...));
++		extern void sweet_boot_watchdog(int on);
++
++		sweet_bus_report(&paniclog_append_noflush);
++		sweet_boot_watchdog(-1);
++	}
++#endif
+ 
+ 	not_in_kdp = initial_not_in_kdp;
+ 
 diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
 index 58d0c44..54ca691 100644
 --- a/osfmk/arm/pmap/pmap.c
@@ -12910,10 +13029,10 @@ index c447d95..b96b11c 100644
  		return starlte_boot_line;
  	}
 diff --git a/pexpert/arm/pe_serial.c b/pexpert/arm/pe_serial.c
-index 88720b2..07d92a2 100644
+index 88720b2..a07e65f 100644
 --- a/pexpert/arm/pe_serial.c
 +++ b/pexpert/arm/pe_serial.c
-@@ -969,6 +969,63 @@ SECURITY_READ_ONLY_LATE(static struct pe_serial_functions) sweet_fbcon_serial_fu
+@@ -969,6 +969,200 @@ SECURITY_READ_ONLY_LATE(static struct pe_serial_functions) sweet_fbcon_serial_fu
  	.device = SERIAL_SWEET_FBCON
  };
  
@@ -12932,6 +13051,9 @@ index 88720b2..07d92a2 100644
 +#define SWEET_RGU_REQ_SSPM      (1u << 16)
 +
 +static volatile uint32_t *sweet_rgu_base;
++static void sweet_bus_watch(void);              /* 0227 */
++void sweet_pstore_init(void);                   /* bsd/dev/sweet_ufs.c, 0227 */
++void sweet_pstore_say(void);
 +static uint32_t sweet_rgu_was[8];
 +static int sweet_rgu_arg = 1;
 +static const uint8_t sweet_rgu_at[8] = { 0x00, 0x04, 0x0c, 0x20, 0x24, 0x30, 0x34, 0x40 };
@@ -12972,16 +13094,152 @@ index 88720b2..07d92a2 100644
 +	printf("SWEET RGU: the SSPM %s ask for a reset (list now %#x, heat: chip %s, SPM %s; sweetrgu=%d) (0225)\n",
 +	    (now & SWEET_RGU_REQ_SSPM) != 0 ? "may still" : "can no longer", now, (now & (1u << 18)) != 0 ? "yes" : "no",
 +	    (now & 1u) != 0 ? "yes" : "no", sweet_rgu_arg);
++	sweet_bus_watch();
++	sweet_pstore_say();
++}
++
++/*
++ * 0227 (2026-12-25): on 25/12 a boot stood still for minutes just before the clock was read from the PMIC (a photo): the program that reads
++ * it gives up after 20 ms, the storage no longer took the log, and 30 s later the touch screen's thread stopped at its first look at
++ * SPI2. The memory and the screen went on. So a read on the chip's own bus had no answer, and nothing on that bus answered any more.
++ * On 24/12 the same first seconds had ended in "SSPM_reboot"; 0225 took that way out. Three things here:
++ *
++ * - The chip has a unit for this (bus_dbg-v2 in lamu's device tree, 0x10208000, switched on at 0x100012fc): it keeps the addresses of
++ *   what the processors asked for and, when one has waited too long, answers with an error, which XNU turns into a panic that names the
++ *   place. It is set up only when the loader left it on, so that nothing is touched here that was not in use. sweetbus=0: off.
++ * - The reset unit as a watchdog while the system starts: 31 s without the log's thread having written to the storage and the phone goes
++ *   back to Android by itself. Off once the log was written for two minutes, or after a panic. sweetbootwdt=0: off.
++ * - What the bus's clocks and protections say, before anything waits for the PMIC.
++ *
++ * Registers: systracker_v2.h and systracker_interface_v2.c of MediaTek's kernel for the MT6768 (github.com/realme-kernel-opensource/
++ * realmeC3-narzo10A-narzo10-6i-kernel-source), clk-mt6768.c (the gates), mtk_wdt.c in Linux.
++ */
++#define SWEET_BUS_INFRA_PA      0x10001000u
++#define SWEET_BUS_DBG_PA        0x10208000u
++#define SWEET_BUS_CON           0x2fcu          /* in infracfg; its state is at 0 of the unit */
++#define SWEET_BUS_ON            (1u << 0)
++#define SWEET_BUS_TIMEOUT       (1u << 1)
++#define SWEET_BUS_ERROR         (1u << 2)       /* the one who waits gets an error */
++#define SWEET_BUS_HALT          (1u << 13)      /* keeps the addresses after it */
++#define SWEET_BUS_OT            (1u << 14)
++#define SWEET_BUS_LATE          ((1u << 8) | (1u << 9) | (1u << 20) | (1u << 21))
++#define SWEET_BUS_DEBUGTOP      (1u << 24)      /* gate, 1 = no clock: status 0x94, cleared at 0x8c */
++#define SWEET_BUS_TICKS_MS      (266u * 1000u / 16u)
++
++static volatile uint32_t *sweet_infra, *sweet_bus;
++static int sweet_bus_arg = 1, sweet_wdt_arg = 1;
++static bool sweet_wdt_on;
++
++static void
++sweet_bus_init(void)
++{
++	(void)PE_parse_boot_argn("sweetbus", &sweet_bus_arg, sizeof(sweet_bus_arg));
++	(void)PE_parse_boot_argn("sweetbootwdt", &sweet_wdt_arg, sizeof(sweet_wdt_arg));
++	sweet_infra = (volatile uint32_t *)ml_io_map(SWEET_BUS_INFRA_PA, 0x1000);
++}
++
++/* who: the place it is said from */
++void sweet_bus_say(const char *who);
++void
++sweet_bus_say(const char *who)
++{
++	volatile uint32_t *r = sweet_infra;
++
++	if (r == NULL) {
++		return;
++	}
++	printf("SWEET BUS: %s: gates %#x %#x %#x %#x, protection %#x %#x (answers %#x %#x), watch %#x (0227)\n", who, r[0x90 / 4], r[0x94 / 4],
++	    r[0xac / 4], r[0xc8 / 4], r[0x220 / 4], r[0x250 / 4], r[0x228 / 4], r[0x258 / 4], r[SWEET_BUS_CON / 4]);
++}
++
++static void
++sweet_bus_watch(void)
++{
++	uint32_t con;
++
++	if (sweet_infra == NULL) {
++		return;
++	}
++	sweet_bus_say("at the start");
++	con = sweet_infra[SWEET_BUS_CON / 4];
++	if (sweet_bus_arg == 0 || (sweet_bus_arg == 1 && (con & SWEET_BUS_ON) == 0) ||
++	    (sweet_infra[0x94 / 4] & SWEET_BUS_DEBUGTOP) != 0) {
++		printf("SWEET BUS: the unit that watches the bus is left as it is (sweetbus=%d) (0227)\n", sweet_bus_arg);
++		return;
++	}
++	sweet_bus = (volatile uint32_t *)ml_io_map(SWEET_BUS_DBG_PA, 0x1000);
++	if (sweet_bus == NULL) {
++		return;
++	}
++	printf("SWEET BUS: the unit that watches the bus: state %#x, waits %#x %#x", sweet_bus[0], sweet_bus[1], sweet_bus[2]);
++	sweet_bus[1] = SWEET_BUS_TICKS_MS * 200u;
++	sweet_bus[2] = SWEET_BUS_TICKS_MS * 400u;
++	__builtin_arm_dsb(DSB_SY);
++	sweet_infra[SWEET_BUS_CON / 4] = SWEET_BUS_ON | SWEET_BUS_OT | SWEET_BUS_TIMEOUT | SWEET_BUS_ERROR | SWEET_BUS_HALT;
++	__builtin_arm_dsb(DSB_SY);
++	printf("; now %#x, %#x %#x: an error after 200 ms without an answer (0227)\n", sweet_infra[SWEET_BUS_CON / 4], sweet_bus[1],
++	    sweet_bus[2]);
++}
++
++/* in a panic: what had no answer, if that is what it was */
++void sweet_bus_report(int (*say)(const char *format, ...));
++void
++sweet_bus_report(int (*say)(const char *format, ...))
++{
++	static bool said;
++
++	if (sweet_bus == NULL || said) {
++		return;
++	}
++	said = true;
++	uint32_t con = sweet_bus[0];
++	(void)say("SWEET BUS: state %#x: %s (0227)\n", con, (con & SWEET_BUS_LATE) != 0 ? "something had no answer" : "nothing was late");
++	if ((con & SWEET_BUS_LATE) == 0) {
++		return;
++	}
++	for (unsigned int i = 0; i < 8; i++) {
++		(void)say("SWEET BUS: read %#x (%#x %#x), write %#x (%#x %#x)\n", sweet_bus[0x100 / 4 + 2 * i], sweet_bus[0x104 / 4 + 2 * i],
++		    sweet_bus[0x180 / 4 + i], sweet_bus[0x200 / 4 + 2 * i], sweet_bus[0x204 / 4 + 2 * i], sweet_bus[0x280 / 4 + i]);
++	}
++}
++
++/* 1: on, or once more 31 s; 0: off; -1: off without a word, in a panic */
++void sweet_boot_watchdog(int on);
++void
++sweet_boot_watchdog(int on)
++{
++	if (sweet_rgu_base == NULL || sweet_wdt_arg == 0 || (on <= 0 && !sweet_wdt_on)) {
++		return;
++	}
++	if (on > 0) {
++		sweet_rgu_base[0x08 / 4] = 0x1971u;                     /* counts from the start again */
++		if (sweet_wdt_on) {
++			return;
++		}
++		sweet_rgu_base[0x04 / 4] = (1984u << 5) | 0x8u;         /* 1984 / 64 s = 31 s */
++		sweet_rgu_base[0x08 / 4] = 0x1971u;
++	}
++	/* its mode as it was, with a reset at the end of the time and not first an interrupt (bits 3 and 6) */
++	sweet_rgu_base[0] = 0x22000000u | (on > 0 ? ((sweet_rgu_was[0] & 0x1ffu & ~((1u << 3) | (1u << 6))) | 1u) : (sweet_rgu_was[0] & 0x1feu));
++	__builtin_arm_dsb(DSB_SY);
++	sweet_wdt_on = on > 0;
++	if (on < 0) {
++		return;
++	}
++	printf("SWEET RGU: the watchdog of the start is %s, mode %#x (sweetbootwdt=%d) (0227)\n", on ? "on, 31 s" : "off", sweet_rgu_base[0],
++	    sweet_wdt_arg);
 +}
 +
  static void
  fbcon_probe(void)
  {
-@@ -1008,6 +1065,7 @@ fbcon_probe(void)
+@@ -1008,6 +1202,9 @@ fbcon_probe(void)
  		}
  		register_serial_functions(&sweet_fbcon_serial_functions);
  	}
 +	sweet_rgu_init();
++	sweet_bus_init();
++	sweet_pstore_init();
  }
  
  /*
