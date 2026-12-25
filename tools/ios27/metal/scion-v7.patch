@@ -1,5 +1,5 @@
 diff --git a/mali-metal/Makefile b/mali-metal/Makefile
-index 326c352..832eafb 100644
+index 326c352..fc7dac5 100644
 --- a/mali-metal/Makefile
 +++ b/mali-metal/Makefile
 @@ -22,7 +22,7 @@ MESA_LIBS   = $(shell cat $(MESA_OUT)/mali-metal.libs 2>/dev/null)
@@ -11,6 +11,42 @@ index 326c352..832eafb 100644
  SAN       ?= address,undefined
  ifneq ($(SAN),)
  override CFLAGS += -fsanitize=$(SAN) -fno-omit-frame-pointer -fno-sanitize-recover=all
+@@ -47,7 +47,7 @@ INCS  = -I$(BRIDGE) -I$(GEN) -Itables/include
+ DRM   = ../tools/ios27/mesa-ios/starbite-drm
+ DRM_FLAGS = -I$(DRM) -DMM_DRM_MMAP_IS_ADDRESS=1
+ 
+-MMTEST_OBJS = $(patsubst %.c,$(OUT)/%.o,$(SRC) mmtest/mmtest.c mmtest/depth.c mmtest/no_drm.c) $(SHARED_OBJS) $(OUT)/gen/stubs.o
++MMTEST_OBJS = $(patsubst %.c,$(OUT)/%.o,$(SRC) mmtest/mmtest.c mmtest/depth.c mmtest/more.c mmtest/no_drm.c) $(SHARED_OBJS) $(OUT)/gen/stubs.o
+ PIPELINES_OBJS = $(patsubst %.c,$(OUT)/%.o,$(SRC) mmtest/pipelines.c mmtest/isolate.c mmtest/kernel_isolate.c \
+ 	mmtest/no_drm.c tests/decode.c) $(SHARED_OBJS) $(OUT)/gen/stubs.o
+ 
+@@ -75,7 +75,7 @@ LLVM_AS ?= $(shell for t in llvm-as llvm-as-19 llvm-as-18 llvm-as-17 llvm-as-16
+ LLVM23 = shaders/llvm23/mm_tri_vs.bc shaders/llvm23/mm_tri_fs.bc shaders/llvm23/mm_tint_vs.bc shaders/llvm23/mm_tint_fs.bc
+ $(GEN)/mm_tri_air.h: shaders/mm_tri_vs.ll shaders/mm_tri_fs.ll shaders/mm_tint_vs.ll shaders/mm_tint_fs.ll shaders/mm_fc_fs.ll \
+                     shaders/mm_mrt_fs.ll shaders/mm_fetch_fs.ll shaders/mm_tg_cs.ll shaders/mm_sample_cs.ll \
+-                    shaders/mm_texw_cs.ll shaders/mm_stitch_cs.ll shaders/mm_visible_fn.ll shaders/mm_ballot_cs.ll shaders/mm_scratch_cs.ll shaders/mm_sample1d_cs.ll shaders/mm_vid_vs.ll shaders/mm_np_fs.ll shaders/mm_sm_fs.ll shaders/mm_fcfold_fs.ll shaders/mm_devbuf_vs.ll shaders/mm_devbuf_fs.ll shaders/mm_devbuf_unused_fs.ll shaders/mm_fcscratch_fs.ll shaders/mm_txs_fs.ll shaders/mm_ctex_fs.ll shaders/mm_tex3_fs.ll shaders/mm_hole_vs.ll shaders/mm_tex3d_fs.ll shaders/mm_ahole_vs.ll shaders/mm_psiz_vs.ll shaders/mm_ptint_vs.ll shaders/mm_ptint_fs.ll shaders/mm_cube_fs.ll shaders/mm_texsz_cs.ll shaders/mm_linked_fs.ll shaders/mm_tile_cs.ll shaders/mm_fcvary_vs.ll shaders/mm_fcvary_fs.ll shaders/mm_vtex_vs.ll shaders/mm_clip_vs.ll shaders/embed.py $(LLVM23)
++                    shaders/mm_texw_cs.ll shaders/mm_stitch_cs.ll shaders/mm_visible_fn.ll shaders/mm_ballot_cs.ll shaders/mm_scratch_cs.ll shaders/mm_sample1d_cs.ll shaders/mm_vid_vs.ll shaders/mm_np_fs.ll shaders/mm_sm_fs.ll shaders/mm_fcfold_fs.ll shaders/mm_devbuf_vs.ll shaders/mm_devbuf_fs.ll shaders/mm_devbuf_unused_fs.ll shaders/mm_fcscratch_fs.ll shaders/mm_txs_fs.ll shaders/mm_ctex_fs.ll shaders/mm_tex3_fs.ll shaders/mm_hole_vs.ll shaders/mm_tex3d_fs.ll shaders/mm_ahole_vs.ll shaders/mm_psiz_vs.ll shaders/mm_ptint_vs.ll shaders/mm_ptint_fs.ll shaders/mm_cube_fs.ll shaders/mm_texsz_cs.ll shaders/mm_linked_fs.ll shaders/mm_tile_cs.ll shaders/mm_fcvary_vs.ll shaders/mm_fcvary_fs.ll shaders/mm_vtex_vs.ll shaders/mm_clip_vs.ll shaders/mm_atomic_cs.ll shaders/mm_half_cs.ll shaders/embed.py $(LLVM23)
+ 	@mkdir -p $(GEN)
+ 	@[ -n "$(LLVM_AS)" ] || { echo "mali-metal: no llvm-as (LLVM's assembler) for shaders/*.ll: install LLVM or set LLVM_AS="; exit 1; }
+ 	$(LLVM_AS) shaders/mm_tri_vs.ll -o $(GEN)/mm_tri_vs.bc
+@@ -85,7 +85,7 @@ $(GEN)/mm_tri_air.h: shaders/mm_tri_vs.ll shaders/mm_tri_fs.ll shaders/mm_tint_v
+ 	$(LLVM_AS) shaders/mm_fc_fs.ll -o $(GEN)/mm_fc_fs.bc
+ 	$(LLVM_AS) shaders/mm_mrt_fs.ll -o $(GEN)/mm_mrt_fs.bc
+ 	$(LLVM_AS) shaders/mm_fetch_fs.ll -o $(GEN)/mm_fetch_fs.bc
+-	for k in mm_tg_cs mm_sample_cs mm_texw_cs mm_stitch_cs mm_visible_fn mm_ballot_cs mm_scratch_cs mm_sample1d_cs mm_vid_vs mm_np_fs mm_sm_fs mm_fcfold_fs mm_devbuf_vs mm_devbuf_fs mm_devbuf_unused_fs mm_fcscratch_fs mm_txs_fs mm_ctex_fs mm_tex3_fs mm_hole_vs mm_tex3d_fs mm_ahole_vs mm_psiz_vs mm_ptint_vs mm_ptint_fs mm_cube_fs mm_texsz_cs mm_linked_fs mm_tile_cs mm_fcvary_vs mm_fcvary_fs mm_vtex_vs mm_clip_vs; do $(LLVM_AS) shaders/$$k.ll -o $(GEN)/$$k.bc || exit 1; done
++	for k in mm_tg_cs mm_sample_cs mm_texw_cs mm_stitch_cs mm_visible_fn mm_ballot_cs mm_scratch_cs mm_sample1d_cs mm_vid_vs mm_np_fs mm_sm_fs mm_fcfold_fs mm_devbuf_vs mm_devbuf_fs mm_devbuf_unused_fs mm_fcscratch_fs mm_txs_fs mm_ctex_fs mm_tex3_fs mm_hole_vs mm_tex3d_fs mm_ahole_vs mm_psiz_vs mm_ptint_vs mm_ptint_fs mm_cube_fs mm_texsz_cs mm_linked_fs mm_tile_cs mm_fcvary_vs mm_fcvary_fs mm_vtex_vs mm_clip_vs mm_atomic_cs mm_half_cs; do $(LLVM_AS) shaders/$$k.ll -o $(GEN)/$$k.bc || exit 1; done
+ 	python3 shaders/embed.py $@ mm_tri_vs_bc=$(GEN)/mm_tri_vs.bc mm_tri_fs_bc=$(GEN)/mm_tri_fs.bc \
+ 		mm_tint_vs_bc=$(GEN)/mm_tint_vs.bc mm_tint_fs_bc=$(GEN)/mm_tint_fs.bc mm_fc_fs_bc=$(GEN)/mm_fc_fs.bc \
+ 		mm_mrt_fs_bc=$(GEN)/mm_mrt_fs.bc mm_fetch_fs_bc=$(GEN)/mm_fetch_fs.bc \
+@@ -94,7 +94,7 @@ $(GEN)/mm_tri_air.h: shaders/mm_tri_vs.ll shaders/mm_tri_fs.ll shaders/mm_tint_v
+ 		mm_ballot_cs_bc=$(GEN)/mm_ballot_cs.bc \
+ 		mm_scratch_cs_bc=$(GEN)/mm_scratch_cs.bc mm_sample1d_cs_bc=$(GEN)/mm_sample1d_cs.bc \
+ 		mm_vid_vs_bc=$(GEN)/mm_vid_vs.bc mm_np_fs_bc=$(GEN)/mm_np_fs.bc mm_sm_fs_bc=$(GEN)/mm_sm_fs.bc mm_fcfold_fs_bc=$(GEN)/mm_fcfold_fs.bc mm_devbuf_vs_bc=$(GEN)/mm_devbuf_vs.bc mm_devbuf_fs_bc=$(GEN)/mm_devbuf_fs.bc mm_devbuf_unused_fs_bc=$(GEN)/mm_devbuf_unused_fs.bc mm_fcscratch_fs_bc=$(GEN)/mm_fcscratch_fs.bc mm_txs_fs_bc=$(GEN)/mm_txs_fs.bc mm_ctex_fs_bc=$(GEN)/mm_ctex_fs.bc mm_tex3_fs_bc=$(GEN)/mm_tex3_fs.bc mm_hole_vs_bc=$(GEN)/mm_hole_vs.bc mm_tex3d_fs_bc=$(GEN)/mm_tex3d_fs.bc mm_ahole_vs_bc=$(GEN)/mm_ahole_vs.bc mm_psiz_vs_bc=$(GEN)/mm_psiz_vs.bc mm_ptint_vs_bc=$(GEN)/mm_ptint_vs.bc mm_ptint_fs_bc=$(GEN)/mm_ptint_fs.bc mm_cube_fs_bc=$(GEN)/mm_cube_fs.bc mm_texsz_cs_bc=$(GEN)/mm_texsz_cs.bc mm_linked_fs_bc=$(GEN)/mm_linked_fs.bc mm_tile_cs_bc=$(GEN)/mm_tile_cs.bc mm_fcvary_vs_bc=$(GEN)/mm_fcvary_vs.bc mm_fcvary_fs_bc=$(GEN)/mm_fcvary_fs.bc \
+-		mm_vtex_vs_bc=$(GEN)/mm_vtex_vs.bc mm_clip_vs_bc=$(GEN)/mm_clip_vs.bc \
++		mm_vtex_vs_bc=$(GEN)/mm_vtex_vs.bc mm_clip_vs_bc=$(GEN)/mm_clip_vs.bc mm_atomic_cs_bc=$(GEN)/mm_atomic_cs.bc mm_half_cs_bc=$(GEN)/mm_half_cs.bc \
+ 		mm_tri_vs_llvm23_bc=shaders/llvm23/mm_tri_vs.bc mm_tri_fs_llvm23_bc=shaders/llvm23/mm_tri_fs.bc \
+ 		mm_tint_vs_llvm23_bc=shaders/llvm23/mm_tint_vs.bc mm_tint_fs_llvm23_bc=shaders/llvm23/mm_tint_fs.bc
+ 
 diff --git a/mali-metal/include/mali_metal.h b/mali-metal/include/mali_metal.h
 index 8871b68..a6e317a 100644
 --- a/mali-metal/include/mali_metal.h
@@ -58,10 +94,18 @@ index eacf615..2bad631 100644
  /* A colour attachment's blending, as mali-metal/tables translates Metal's (fixed function only; set: false is blending
   * off with every channel written). */
 diff --git a/mali-metal/mmtest/mmtest.c b/mali-metal/mmtest/mmtest.c
-index 782b048..56581dd 100644
+index 782b048..f156bb8 100644
 --- a/mali-metal/mmtest/mmtest.c
 +++ b/mali-metal/mmtest/mmtest.c
-@@ -729,7 +729,7 @@ cmd_features(NmbDevice *dev, NmbQueue *q, uint32_t w, uint32_t h, bool fake)
+@@ -70,6 +70,7 @@
+ static bool use_builtin, use_m2, use_hole, target_texture;
+ 
+ int mmtest_depth(NmbDevice *dev, NmbQueue *q, uint32_t w, uint32_t h, bool fake);
++int mmtest_more(NmbDevice *dev, NmbQueue *q, const char *name, bool fake);
+ 
+ enum { FMT_RGBA8 = 70, FMT_BGRA8 = 80, LOAD_CLEAR = 2, STORE_STORE = 1, PRIM_TRIANGLE = 3, FLOAT2 = 29 };
+ 
+@@ -729,7 +730,7 @@ cmd_features(NmbDevice *dev, NmbQueue *q, uint32_t w, uint32_t h, bool fake)
     static const float tri[] = {-1, 1, 0, 0, 1, 1, 1, 0, -1, -1, 0, 1};
     static const float full[] = {-1, 1, 0, 0, 3, 1, 2, 0, -1, -3, 0, 2};
     int faults = 0, rc = 1;
@@ -70,7 +114,7 @@ index 782b048..56581dd 100644
     struct target t;
     uint32_t *tex_px = malloc(64 * 64 * 4), *want = NULL;
     NmbLibrary *lv = mmd_library_new(dev, mm_tri_vs_bc, mm_tri_vs_bc_size, true);
-@@ -932,11 +932,93 @@ cmd_features(NmbDevice *dev, NmbQueue *q, uint32_t w, uint32_t h, bool fake)
+@@ -932,11 +933,93 @@ cmd_features(NmbDevice *dev, NmbQueue *q, uint32_t w, uint32_t h, bool fake)
               "pixels wrong%s\n", bad_levels, level_px, nothing);
        mmd_command_buffer_release(cb);
     }
@@ -165,6 +209,1365 @@ index 782b048..56581dd 100644
     target_free(&t);
  out:
     mmd_fence_release(fence);
+@@ -972,6 +1055,8 @@ usage(void)
+                    "              triangle W H [out.bgra]\n"
+                    "       mmtest [--backend panfrost|fake] [--verbose] [--target buffer|texture] features W H\n"
+                    "       MM_DEPTH=1 mmtest [--backend panfrost|fake] depth W H   (depth and stencil against the CPU's)\n"
++                   "       MM_VISIBLE=1 MM_MSAA=1 mmtest [--backend panfrost|fake] more all|compute|atomics|images|blend|msaa|\n"
++                   "              samplers|shapes|draws|formats|copies   (the rest of the driver against the CPU's)\n"
+                    "       mmtest --reference triangle W H out.bgra\n"
+                    "       mmtest [--backend panfrost|fake] [--target buffer|texture] stress W H PASSES [MAXDRAWS [IDLE_US\n"
+                    "              [TRIM_EVERY [SEED]]]] (defaults 300 2000 8 1)\n"
+@@ -1064,6 +1149,8 @@ main(int argc, char **argv)
+                       left > 6 ? (uint32_t)strtoul(argv[i + 6], NULL, 0) : 1, fake);
+    } else if (strcmp(cmd, "depth") == 0 && left == 2 && dims(argv[i], argv[i + 1], &w, &h)) {
+       rc = mmtest_depth(dev, q, w, h, fake); /* mmtest/depth.c: MM_DEPTH=1's phone test */
++   } else if (strcmp(cmd, "more") == 0 && left == 1) {
++      rc = mmtest_more(dev, q, argv[i], fake); /* mmtest/more.c */
+    } else if (strcmp(cmd, "features") == 0 && left == 2 && dims(argv[i], argv[i + 1], &w, &h)) {
+       rc = cmd_features(dev, q, w, h, fake);
+    } else {
+diff --git a/mali-metal/mmtest/more.c b/mali-metal/mmtest/more.c
+new file mode 100644
+index 0000000..95585d6
+--- /dev/null
++++ b/mali-metal/mmtest/more.c
+@@ -0,0 +1,1335 @@
++/* SPDX-License-Identifier: MIT */
++/*
++ * mmtest more NAME | mmtest more all: what `triangle`, `features` and `depth` leave out, each picture and sum against the
++ * CPU's. Run it as `MM_VISIBLE=1 MM_MSAA=1 mmtest more NAME`: without the switches the driver refuses texture writes,
++ * linked functions and multisampled passes, and says so.
++ *
++ * Pictures are 128 x 64 and made of rectangles whose edges lie on pixel edges, in one colour each or sampled at texel
++ * centres, so that neither the rasterisation rule nor the filter's rounding decides a pixel. What the hardware may round
++ * (a blend, an average, a format of few bits) gets the smallest margin that covers it, and the margin is printed.
++ */
++#include <math.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include "mali_metal.h"
++#include "mm_tri_air.h"
++#include "mmd_abi.h"
++
++int mmtest_more(NmbDevice *dev, NmbQueue *q, const char *name, bool fake);
++
++enum { W = 128, H = 64, PX = W * H };
++enum { M_RGBA8 = 70, M_BGRA8 = 80, M_BGRA8_SRGB = 81, M_RGBA16F = 115, M_R32U = 53, M_R32F = 55, M_RGBA32U = 123 };
++enum { POINT = 0, TRIANGLES = 3, STRIP = 4 };
++enum { T_1D = 0, T_2D = 2, T_2D_ARRAY = 3, T_2D_MS = 4, T_CUBE = 5, T_3D = 7 };
++enum { VERTEX = 1, FRAGMENT = 2 };
++
++struct more {
++   NmbDevice *dev;
++   NmbQueue *q;
++   bool fake;
++   NmbTexture *white;            /* 4x4 */
++   NmbTexture *pattern;          /* 64x64 RGBA8, more_pattern() in each texel */
++   NmbSampler *nearest, *linear; /* clamped */
++   unsigned wrong, refused, checks;
++};
++
++/* ---- making things ----------------------------------------------------------------------------------------------- */
++
++#define FN(m, name) more_function(m, name##_bc, name##_bc_size, #name)
++
++static NmbFunction *
++more_function(struct more *m, const unsigned char *bc, unsigned long size, const char *name)
++{
++   NmbLibrary *l = mmd_library_new(m->dev, bc, size, true);
++   NmbFunction *f = l ? mmd_function_new(l, name) : NULL;
++   mmd_library_release(l);
++   if (!f)
++      printf("mali-metal: more: function %s: %s\n", name, mmd_last_error());
++   return f;
++}
++
++static NmbComputePipeline *
++more_kernel(struct more *m, NmbFunction *f)
++{
++   NmbComputePipeline *p = f ? mmd_compute_pipeline_new(m->dev, f) : NULL;
++   mmd_function_release(f);
++   return p;
++}
++
++static NmbTexture *
++more_texture(struct more *m, uint64_t type, uint64_t format, uint64_t w, uint64_t h, uint64_t depth, uint64_t levels,
++             uint64_t samples, uint64_t slices)
++{
++   const struct NmbTextureDescriptor d = {.type = type, .format = format, .width = w, .height = h, .depth = depth,
++                                          .levels = levels, .samples = samples, .array_length = slices, .usage = 7};
++   return mmd_texture_new(m->dev, &d);
++}
++
++static NmbSampler *
++more_sampler(struct more *m, uint64_t filter, uint64_t mip, uint64_t address, uint64_t border)
++{
++   const struct NmbSamplerDescriptor d = {.min_filter = filter, .mag_filter = filter, .mip_filter = mip, .s_address = address,
++                                          .t_address = address, .r_address = address, .border_color = border,
++                                          .normalized = 1, .max_anisotropy = 1, .lod_max = 1000};
++   return mmd_sampler_new(m->dev, &d);
++}
++
++struct more_pipe {
++   NmbFunction *vs, *fs;
++   uint64_t format, samples;
++   struct NmbColorAttachment blend; /* its format is `format` */
++   NmbFunction *linked;
++};
++
++static NmbRenderPipeline *
++more_pipeline(struct more *m, const struct more_pipe *p)
++{
++   struct NmbRenderPipelineDescriptor *d = calloc(1, sizeof(*d));
++   if (!d || !p->vs || !p->fs) {
++      free(d);
++      return NULL;
++   }
++   d->vertex = p->vs;
++   d->fragment = p->fs;
++   d->colors[0] = p->blend;
++   d->colors[0].format = p->format;
++   if (!p->blend.blending && !p->blend.write_mask)
++      d->colors[0].write_mask = 0xf;
++   d->samples = p->samples;
++   d->vertex_inputs = 1;
++   d->attributes[0] = (struct NmbVertexAttribute){29 /* float2 */, 0, 0};
++   d->attributes[1] = (struct NmbVertexAttribute){29, 8, 0};
++   d->layouts[0] = (struct NmbVertexLayout){16, 1, 1};
++   if (p->linked) {
++      d->fragment_linked.functions = &p->linked;
++      d->fragment_linked.function_count = 1;
++   }
++   NmbRenderPipeline *r = mmd_render_pipeline_new(m->dev, d);
++   free(d);
++   return r;
++}
++
++/* four vertices of a strip: a rectangle in pixels of a W x H picture and its corners' uv */
++static void
++more_rect(float v[16], const float r[4], const float uv[4])
++{
++   for (unsigned k = 0; k < 4; k++) {
++      v[k * 4 + 0] = 2.0f * r[k & 1 ? 2 : 0] / W - 1.0f;
++      v[k * 4 + 1] = 1.0f - 2.0f * r[k & 2 ? 3 : 1] / H;
++      v[k * 4 + 2] = uv[k & 1 ? 2 : 0];
++      v[k * 4 + 3] = uv[k & 2 ? 3 : 1];
++   }
++}
++
++struct more_draw {
++   NmbRenderPipeline *p;
++   float rect[4], uv[4];
++   NmbTexture *tex, *tex1; /* fragment textures 0 and 1 (tex1 null: the same at both) */
++   NmbTexture *vtex;       /* vertex texture 0 */
++   NmbSampler *smp;
++   float tint[4];
++};
++
++static NmbEncoder *
++more_begin(NmbCommandBuffer *cb, NmbTexture *target, NmbTexture *resolve, const double clear[4], uint64_t w, uint64_t h)
++{
++   struct NmbRenderPassDescriptor *d = calloc(1, sizeof(*d));
++   if (!d)
++      return NULL;
++   d->width = w;
++   d->height = h;
++   d->colors[0] = (struct NmbPassAttachment){.texture = target, .load = 2, .store = resolve ? 2 : 1, .resolve_texture = resolve};
++   memcpy(d->colors[0].clear, clear, sizeof(d->colors[0].clear));
++   NmbEncoder *e = mmd_render_encoder_new(cb, d);
++   free(d);
++   if (e) {
++      const double vp[6] = {0, 0, w, h, 0, 1};
++      if (!mmd_render_set_viewport(e, vp))
++         return NULL;
++   }
++   return e;
++}
++
++/* what every draw here needs: pipeline, textures 0 and 1, sampler 0, the tint (fragment buffer 0) */
++static bool
++more_state(struct more *m, NmbEncoder *e, const struct more_draw *d)
++{
++   NmbTexture *t = d->tex ? d->tex : m->white;
++   NmbSampler *s = d->smp ? d->smp : m->nearest;
++   return e && d->p && mmd_render_set_pipeline(e, d->p) && mmd_encoder_set_texture(e, FRAGMENT, t, 0) &&
++          mmd_encoder_set_texture(e, FRAGMENT, d->tex1 ? d->tex1 : t, 1) && mmd_encoder_set_sampler(e, FRAGMENT, s, 0) &&
++          mmd_encoder_set_bytes(e, FRAGMENT, d->tint, sizeof(d->tint), 0) &&
++          (!d->vtex || (mmd_encoder_set_texture(e, VERTEX, d->vtex, 0) && mmd_encoder_set_sampler(e, VERTEX, m->nearest, 0)));
++}
++
++static bool
++more_draws(struct more *m, NmbEncoder *e, const struct more_draw *d, unsigned n)
++{
++   bool ok = e != NULL;
++   for (unsigned i = 0; ok && i < n; i++) {
++      float v[16];
++      more_rect(v, d[i].rect, d[i].uv);
++      ok = more_state(m, e, &d[i]) && mmd_encoder_set_bytes(e, VERTEX, v, sizeof(v), 0) &&
++           mmd_render_draw(e, STRIP, 0, 4, 1, 0);
++   }
++   return ok;
++}
++
++static bool
++more_run(NmbCommandBuffer *cb)
++{
++   if (!mmd_command_buffer_commit(cb) || mmd_command_buffer_wait(cb, 5000) != 0) {
++      printf("mali-metal: more: commit: %s\n", mmd_last_error());
++      return false;
++   }
++   if (mmd_command_buffer_status(cb) != 4) {
++      char err[256] = "";
++      mmd_command_buffer_error(cb, err, sizeof(err));
++      printf("mali-metal: more: the command buffer failed (status %llu): %s\n",
++             (unsigned long long)mmd_command_buffer_status(cb), err);
++      return false;
++   }
++   return true;
++}
++
++/* ---- comparing --------------------------------------------------------------------------------------------------- */
++
++static void
++more_say(struct more *m, const char *what, unsigned wrong, unsigned total, const char *more)
++{
++   printf("mali-metal: more: %s: %u of %u wrong%s%s\n", what, wrong, total, more, m->fake ? " (fake GPU: nothing executes)" : "");
++   m->checks++;
++   m->wrong += wrong != 0;
++}
++
++static void
++more_refused(struct more *m, const char *what)
++{
++   printf("mali-metal: more: %s: NOT MADE: %s\n", what, mmd_last_error());
++   m->refused++;
++}
++
++/* A BGRA8 picture against floats (r, g, b, a) in 0..1, a step of `margin` allowed. */
++static void
++more_picture(struct more *m, const char *what, NmbTexture *t, const float (*want)[4], unsigned margin)
++{
++   const uint64_t all[6] = {0, 0, 0, W, H, 1};
++   uint8_t *got = malloc(PX * 4);
++   if (!got || !mmd_texture_get_bytes(t, got, W * 4, PX * 4, PX * 4, all, 0, 0)) {
++      more_refused(m, what);
++      free(got);
++      return;
++   }
++   static const unsigned at[4] = {2, 1, 0, 3};
++   unsigned wrong = 0, worst = 0, first = 0;
++   for (unsigned i = 0; i < PX; i++) {
++      unsigned off = 0;
++      for (unsigned c = 0; c < 4; c++) {
++         const float w = want[i][c] < 0 ? 0 : want[i][c] > 1 ? 1 : want[i][c];
++         const int d = (int)got[i * 4 + at[c]] - (int)lrintf(w * 255.0f);
++         off = (unsigned)abs(d) > off ? (unsigned)abs(d) : off;
++      }
++      if (off > margin && !wrong++)
++         first = i;
++      worst = off > worst ? off : worst;
++   }
++   char text[240];
++   int n = snprintf(text, sizeof(text), " (farthest %u, allowed %u)", worst, margin);
++   if (wrong)
++      snprintf(text + n, sizeof(text) - (size_t)n, "; first at %u,%u: got %u %u %u %u, not %.0f %.0f %.0f %.0f", first % W,
++               first / W, got[first * 4 + 2], got[first * 4 + 1], got[first * 4], got[first * 4 + 3], want[first][0] * 255,
++               want[first][1] * 255, want[first][2] * 255, want[first][3] * 255);
++   more_say(m, what, wrong, PX, text);
++   free(got);
++}
++
++static void
++more_fill(float (*want)[4], const float r[4], float red, float green, float blue, float alpha)
++{
++   for (unsigned y = (unsigned)r[1]; y < (unsigned)r[3]; y++)
++      for (unsigned x = (unsigned)r[0]; x < (unsigned)r[2]; x++) {
++         want[y * W + x][0] = red;
++         want[y * W + x][1] = green;
++         want[y * W + x][2] = blue;
++         want[y * W + x][3] = alpha;
++      }
++}
++
++/* The pattern's texel: no two alike, alpha opaque. */
++static uint32_t
++more_texel(unsigned x, unsigned y)
++{
++   return 0xff000000u | ((y * 64u + x) * 2654435761u >> 9 & 0xffffffu);
++}
++
++static void
++more_unpack(uint32_t rgba, float out[4])
++{
++   for (unsigned c = 0; c < 4; c++)
++      out[c] = (float)(rgba >> (8 * c) & 0xff) / 255.0f;
++}
++
++/* ---- the cases: compute ------------------------------------------------------------------------------------------ */
++
++static NmbEncoder *
++more_compute(NmbCommandBuffer *cb, NmbComputePipeline *p)
++{
++   NmbEncoder *e = p ? mmd_compute_encoder_new(cb) : NULL;
++   return e && mmd_compute_set_pipeline(e, p) ? e : NULL;
++}
++
++/* threadgroup memory, a barrier, a private array, the crossed 16-bit sums */
++static void
++more_case_compute(struct more *m)
++{
++   NmbComputePipeline *tg = more_kernel(m, FN(m, mm_tg_cs)), *scratch = more_kernel(m, FN(m, mm_scratch_cs));
++   NmbComputePipeline *half = more_kernel(m, FN(m, mm_half_cs));
++   NmbBuffer *out = mmd_buffer_new(m->dev, 4096, 0, NULL), *info = mmd_buffer_new(m->dev, 64, 0, NULL);
++   NmbBuffer *sout = mmd_buffer_new(m->dev, 4096, 0, NULL), *iout = mmd_buffer_new(m->dev, 4096, 0, NULL);
++   uint16_t *hin = malloc(256 * 8);
++   int16_t *sin_ = malloc(256 * 8);
++   float (*hf)[4] = malloc(256 * sizeof(*hf));
++   uint32_t *o = out ? mmd_buffer_contents(out) : NULL, *f = info ? mmd_buffer_contents(info) : NULL;
++   if (!tg || !scratch || !half || !o || !f || !sout || !iout || !hin || !sin_ || !hf) {
++      more_refused(m, "compute");
++      goto out;
++   }
++   const uint32_t c = 7;
++   {
++      const uint64_t groups[3] = {16, 1, 1}, each[3] = {16, 1, 1};
++      memset(o, 0x5a, 4096);
++      NmbCommandBuffer *cb = mmd_command_buffer_new(m->q);
++      NmbEncoder *e = more_compute(cb, tg);
++      const bool ok = e && mmd_encoder_set_buffer(e, 0, out, 0, 0) && mmd_encoder_set_bytes(e, 0, &c, 4, 1) &&
++                      mmd_encoder_set_buffer(e, 0, info, 0, 2) && mmd_compute_set_threadgroup_memory(e, 2048, 0) &&
++                      mmd_compute_dispatch(e, groups, each, false) && mmd_encoder_end(e) && more_run(cb);
++      unsigned wrong = ok ? 0 : 512;
++      for (unsigned g = 0; ok && g < 256; g++) {
++         const uint32_t n = (g % 16 + 1) % 16;
++         wrong += (o[g * 2] != n + c) + (o[g * 2 + 1] != n + 2000);
++      }
++      char text[120];
++      snprintf(text, sizeof(text), " (threadgroups %u, threads in one %u)", f[0], f[1]);
++      more_say(m, "threadgroup memory and a barrier", wrong + (f[0] != 16) + (f[1] != 16), 514, text);
++      mmd_command_buffer_release(cb);
++   }
++   {
++      const uint64_t threads[3] = {256, 1, 1}, each[3] = {32, 1, 1};
++      memset(o, 0x5a, 4096);
++      NmbCommandBuffer *cb = mmd_command_buffer_new(m->q);
++      NmbEncoder *e = more_compute(cb, scratch);
++      const bool ok = e && mmd_encoder_set_buffer(e, 0, out, 0, 0) && mmd_encoder_set_bytes(e, 0, &c, 4, 1) &&
++                      mmd_compute_dispatch(e, threads, each, true) && mmd_encoder_end(e) && more_run(cb);
++      unsigned wrong = ok ? 0 : 256;
++      for (unsigned g = 0; ok && g < 256; g++)
++         wrong += o[g] != (g & 15) * c;
++      more_say(m, "a private array", wrong, 256, "");
++      mmd_command_buffer_release(cb);
++   }
++   {
++      /* small whole numbers, which half holds exactly: 0..15 as bits */
++      static const uint16_t whole[16] = {0x0000, 0x3c00, 0x4000, 0x4200, 0x4400, 0x4500, 0x4600, 0x4700,
++                                         0x4800, 0x4880, 0x4900, 0x4980, 0x4a00, 0x4a80, 0x4b00, 0x4b80};
++      for (unsigned g = 0; g < 256; g++)
++         for (unsigned k = 0; k < 4; k++) {
++            const unsigned v = (g * 7 + k * 5 + (g >> (2 * k))) & 15;
++            hin[g * 4 + k] = whole[v];
++            hf[g][k] = (float)v;
++            sin_[g * 4 + k] = (int16_t)(g * 91 + k * 1000 - 9000);
++         }
++      const uint64_t threads[3] = {256, 1, 1}, each[3] = {32, 1, 1};
++      memset(o, 0x5a, 4096);
++      NmbBuffer *bh = mmd_buffer_new(m->dev, 256 * 8, 0, hin), *bs = mmd_buffer_new(m->dev, 256 * 8, 0, sin_);
++      NmbCommandBuffer *cb = mmd_command_buffer_new(m->q);
++      NmbEncoder *e = more_compute(cb, half);
++      const bool ok = e && bh && bs && mmd_encoder_set_buffer(e, 0, bh, 0, 0) && mmd_encoder_set_buffer(e, 0, bs, 0, 1) &&
++                      mmd_encoder_set_buffer(e, 0, out, 0, 2) && mmd_encoder_set_buffer(e, 0, sout, 0, 3) &&
++                      mmd_encoder_set_buffer(e, 0, iout, 0, 4) &&
++                      mmd_compute_dispatch(e, threads, each, true) && mmd_encoder_end(e) && more_run(cb);
++      const uint16_t *ho = (const uint16_t *)o;
++      const int16_t *so = mmd_buffer_contents(sout);
++      const uint32_t *io = mmd_buffer_contents(iout);
++      unsigned wh = ok ? 0 : 1024, ws = ok ? 0 : 1024, wi = ok ? 0 : 512;
++      for (unsigned g = 0; ok && g < 256; g++) {
++         const float *h = hf[g];
++         const float hw[4] = {h[1] * h[3], h[2] * h[3], h[2] + h[0], h[1] + h[3]};
++         const int16_t *s = &sin_[g * 4];
++         const int sw[4] = {s[1] + s[0] + s[1], s[0] + s[0] + s[2], s[3] - s[2] + s[3], s[2] - s[2] + s[0]};
++         wi += io[g * 2] != g + (uint16_t)s[0] * 0x10001u;
++         wi += io[g * 2 + 1] != g - (uint16_t)s[3] * 0x10001u;
++         for (unsigned k = 0; k < 4; k++) {
++            /* a whole number up to 225 as half: its bits from float's */
++            union { float f; uint32_t u; } u = {hw[k]};
++            const uint16_t bits = hw[k] == 0 ? 0 : (uint16_t)((u.u >> 13) - ((127 - 15) << 10));
++            wh += ho[g * 4 + k] != bits;
++            ws += so[g * 4 + k] != (int16_t)sw[k];
++         }
++      }
++      more_say(m, "half: crossed and repeated halves", wh, 1024, "");
++      more_say(m, "short: crossed and repeated halves", ws, 1024, "");
++      more_say(m, "a half repeated in a 32-bit sum", wi, 512, "");
++      mmd_command_buffer_release(cb);
++      mmd_buffer_release(bh);
++      mmd_buffer_release(bs);
++   }
++out:
++   free(hin);
++   free(sin_);
++   free(hf);
++   mmd_buffer_release(out);
++   mmd_buffer_release(info);
++   mmd_buffer_release(sout);
++   mmd_buffer_release(iout);
++   mmd_compute_pipeline_release(tg);
++   mmd_compute_pipeline_release(scratch);
++   mmd_compute_pipeline_release(half);
++}
++
++static int
++more_pair(const void *a, const void *b)
++{
++   const uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
++   return x < y ? -1 : x > y;
++}
++
++static void
++more_case_atomics(struct more *m)
++{
++   NmbComputePipeline *p = more_kernel(m, FN(m, mm_atomic_cs));
++   NmbBuffer *a = mmd_buffer_new(m->dev, 64, 0, NULL), *out = mmd_buffer_new(m->dev, 1024 * 12, 0, NULL);
++   uint32_t *av = a ? mmd_buffer_contents(a) : NULL, *o = out ? mmd_buffer_contents(out) : NULL;
++   uint32_t (*pairs)[2] = malloc(1024 * sizeof(*pairs));
++   if (!p || !av || !o || !pairs) {
++      more_refused(m, "atomics");
++      goto out;
++   }
++   av[0] = 1000;
++   av[1] = 0;
++   av[2] = 0xffffffffu;
++   av[3] = 0x12345678u;
++   const uint64_t threads[3] = {1024, 1, 1}, each[3] = {16, 1, 1};
++   NmbCommandBuffer *cb = mmd_command_buffer_new(m->q);
++   NmbEncoder *e = more_compute(cb, p);
++   const bool ok = e && mmd_encoder_set_buffer(e, 0, a, 0, 0) && mmd_encoder_set_buffer(e, 0, out, 0, 1) &&
++                   mmd_compute_set_threadgroup_memory(e, 16, 0) && mmd_compute_dispatch(e, threads, each, true) &&
++                   mmd_encoder_end(e) && more_run(cb);
++   uint32_t bits = 0x12345678u;
++   for (uint32_t g = 0; g < 1024; g++)
++      bits ^= g * 0x9e3779b1u;
++   unsigned wrong = ok ? (av[0] != 1000 + 1024 * 1025 / 2) + (av[1] != 1023) + (av[2] != 5) + (av[3] != bits) : 4;
++   char text[160];
++   snprintf(text, sizeof(text), " (add %u, max %u, min %u, xor %08x, not %u 1023 5 %08x)", av[0], av[1], av[2], av[3],
++            1000 + 1024 * 1025 / 2, bits);
++   more_say(m, "atomics: the sums", wrong, 4, text);
++   /* the values atomic_fetch_add returned: in some order they are the running sums, none twice and none left out */
++   for (uint32_t g = 0; g < 1024; g++) {
++      pairs[g][0] = o[g * 3];
++      pairs[g][1] = g + 1;
++   }
++   qsort(pairs, 1024, sizeof(*pairs), more_pair);
++   wrong = ok ? pairs[0][0] != 1000 : 1024;
++   for (uint32_t g = 1; ok && g < 1024; g++)
++      wrong += pairs[g][0] != pairs[g - 1][0] + pairs[g - 1][1];
++   more_say(m, "atomics: the value before, device memory", wrong, 1024, "");
++   /* threadgroup memory: four sums of four threads each */
++   unsigned wl = ok ? 0 : 1024, wb = ok ? 0 : 255;
++   for (uint32_t g = 0; ok && g < 1024; g++) {
++      const uint32_t base = g & ~15u, s = g & 3;
++      wl += o[g * 3 + 2] != 4 * base + 4 * s + 24;
++   }
++   for (uint32_t i = 1; ok && i < 256; i++) { /* sum 0 is left out: thread 0 adds nothing, so two values are alike */
++      uint32_t four[4][2], run = 0;
++      for (uint32_t k = 0; k < 4; k++) {
++         four[k][1] = i / 4 * 16 + i % 4 + 4 * k; /* the thread, and what it adds */
++         four[k][0] = o[four[k][1] * 3 + 1];
++      }
++      qsort(four, 4, sizeof(four[0]), more_pair);
++      bool good = true;
++      for (uint32_t k = 0; k < 4; k++) {
++         good = good && four[k][0] == run;
++         run += four[k][1];
++      }
++      wb += !good;
++   }
++   more_say(m, "atomics: threadgroup memory's sums", wl, 1024, "");
++   more_say(m, "atomics: the value before, threadgroup memory", wb, 255, "");
++   mmd_command_buffer_release(cb);
++out:
++   free(pairs);
++   mmd_buffer_release(a);
++   mmd_buffer_release(out);
++   mmd_compute_pipeline_release(p);
++}
++
++/* textures in a kernel: sampled (2D and 1D), written, asked their size */
++static void
++more_case_images(struct more *m)
++{
++   NmbComputePipeline *sample = more_kernel(m, FN(m, mm_sample_cs)), *row = more_kernel(m, FN(m, mm_sample1d_cs));
++   NmbBuffer *out = mmd_buffer_new(m->dev, 64 * 64 * 16, 0, NULL);
++   float *o = out ? mmd_buffer_contents(out) : NULL;
++   float *line = malloc(1024 * 4);
++   uint32_t *px = malloc(64 * 32 * 16);
++   NmbTexture *t1 = more_texture(m, T_1D, M_R32F, 1024, 1, 1, 1, 1, 1);
++   if (!sample || !row || !o || !line || !px || !t1) {
++      more_refused(m, "images");
++      goto out;
++   }
++   for (unsigned i = 0; i < 1024; i++)
++      line[i] = (float)i * 0.75f - 100.0f;
++   const uint64_t r1[6] = {0, 0, 0, 1024, 1, 1};
++   if (!mmd_texture_replace(t1, r1, 0, 0, line, 4096, 0, 4096)) {
++      more_refused(m, "a 1D texture's bytes");
++      goto out;
++   }
++   {
++      memset(o, 0x5a, 64 * 64 * 16);
++      const uint64_t threads[3] = {64, 64, 1}, each[3] = {8, 8, 1};
++      NmbCommandBuffer *cb = mmd_command_buffer_new(m->q);
++      NmbEncoder *e = more_compute(cb, sample);
++      const bool ok = e && mmd_encoder_set_texture(e, 0, m->pattern, 0) && mmd_encoder_set_sampler(e, 0, m->nearest, 0) &&
++                      mmd_encoder_set_buffer(e, 0, out, 0, 0) && mmd_compute_dispatch(e, threads, each, true) &&
++                      mmd_encoder_end(e) && more_run(cb);
++      unsigned wrong = ok ? 0 : 4096;
++      for (unsigned i = 0; ok && i < 4096; i++) {
++         float w[4];
++         more_unpack(more_texel(i % 64, i / 64), w);
++         bool good = true;
++         for (unsigned c = 0; c < 4; c++)
++            good = good && fabsf(o[i * 4 + c] - w[c]) < 1.0f / 1024;
++         wrong += !good;
++      }
++      more_say(m, "a kernel samples a texture", wrong, 4096, "");
++      mmd_command_buffer_release(cb);
++   }
++   {
++      memset(o, 0x5a, 64 * 64 * 16);
++      const uint64_t threads[3] = {1024, 1, 1}, each[3] = {64, 1, 1};
++      NmbCommandBuffer *cb = mmd_command_buffer_new(m->q);
++      NmbEncoder *e = more_compute(cb, row);
++      const bool ok = e && mmd_encoder_set_texture(e, 0, t1, 0) && mmd_encoder_set_sampler(e, 0, m->nearest, 0) &&
++                      mmd_encoder_set_buffer(e, 0, out, 0, 0) && mmd_compute_dispatch(e, threads, each, true) &&
++                      mmd_encoder_end(e) && more_run(cb);
++      unsigned wrong = ok ? 0 : 1024;
++      for (unsigned i = 0; ok && i < 1024; i++)
++         wrong += o[i * 4] != line[i] || o[i * 4 + 1] != 0 || o[i * 4 + 2] != 0 || o[i * 4 + 3] != 1;
++      more_say(m, "a kernel samples a 1D texture", wrong, 1024, "");
++      mmd_command_buffer_release(cb);
++   }
++   NmbComputePipeline *write = more_kernel(m, FN(m, mm_texw_cs)), *size = more_kernel(m, FN(m, mm_texsz_cs));
++   if (!write || !size)
++      more_refused(m, "a kernel that writes a texture");
++   static const struct { uint64_t format; unsigned words; const char *name; } fmt[] = {
++      {M_RGBA32U, 4, "a kernel writes a texture, RGBA32Uint"},
++      {M_R32U, 1, "a kernel writes a texture, R32Uint"},
++   };
++   for (unsigned i = 0; write && size && i < 2; i++) {
++      const uint32_t c = 0x1234567u;
++      const uint64_t all[6] = {0, 0, 0, 64, 32, 1}, threads[3] = {64, 32, 1}, one[3] = {8, 8, 1};
++      const size_t bytes = (size_t)64 * 32 * 4 * fmt[i].words;
++      NmbTexture *t = more_texture(m, T_2D, fmt[i].format, 64, 32, 1, 1, 1, 1);
++      for (unsigned pass = 0; t && pass < 2; pass++) {
++         NmbCommandBuffer *cb = mmd_command_buffer_new(m->q);
++         NmbEncoder *e = more_compute(cb, pass ? size : write);
++         const bool ok = e && mmd_encoder_set_texture(e, 0, t, 0) && (pass || mmd_encoder_set_bytes(e, 0, &c, 4, 0)) &&
++                         mmd_compute_dispatch(e, pass ? one : threads, one, true) && mmd_encoder_end(e) && more_run(cb);
++         memset(px, 0x5a, bytes);
++         const bool read = mmd_texture_get_bytes(t, px, 64 * 4 * fmt[i].words, bytes, bytes, all, 0, 0);
++         unsigned wrong = ok && read ? 0 : 2048;
++         for (unsigned k = 0; ok && read && k < 2048; k++) {
++            const uint32_t x = k % 64, y = k / 64, *g = &px[k * fmt[i].words];
++            /* the second kernel overwrites 8 x 8 pixels with the texture's size; the rest is the first one's. Its third word
++             * is the width of a level that the texture does not have, which is nobody's to say. */
++            const bool sized = pass && x < 8 && y < 8;
++            const uint32_t want4[4] = {sized ? 64 : k * 0x9e3779b1u + c, sized ? 32 : x, sized && fmt[i].words == 4 ? g[2] : y,
++                                       sized ? 0xbeef : 0xdead};
++            wrong += memcmp(g, want4, 4 * fmt[i].words) != 0;
++         }
++         char text[120];
++         snprintf(text, sizeof(text), " (at 0,0: %08x)", px[0]);
++         more_say(m, pass ? "a kernel asks a texture its size" : fmt[i].name, wrong, 2048, text);
++         mmd_command_buffer_release(cb);
++      }
++      if (!t)
++         more_refused(m, fmt[i].name);
++      mmd_texture_release(t);
++   }
++   mmd_compute_pipeline_release(write);
++   mmd_compute_pipeline_release(size);
++out:
++   free(line);
++   free(px);
++   mmd_texture_release(t1);
++   mmd_buffer_release(out);
++   mmd_compute_pipeline_release(sample);
++   mmd_compute_pipeline_release(row);
++}
++
++/* ---- the cases: draws -------------------------------------------------------------------------------------------- */
++
++struct more_scene {
++   NmbTexture *target;
++   float (*want)[4];
++   double clear[4];
++};
++
++static bool
++more_scene_new(struct more *m, struct more_scene *s, uint64_t format, double r, double g, double b, double a)
++{
++   *s = (struct more_scene){.target = more_texture(m, T_2D, format, W, H, 1, 1, 1, 1), .want = malloc(PX * sizeof(*s->want)),
++                            .clear = {r, g, b, a}};
++   if (!s->target || !s->want)
++      return false;
++   const float all[4] = {0, 0, W, H};
++   more_fill(s->want, all, (float)r, (float)g, (float)b, (float)a);
++   return true;
++}
++
++static void
++more_scene_free(struct more_scene *s)
++{
++   mmd_texture_release(s->target);
++   free(s->want);
++}
++
++/* one pass of rectangles, read back and compared */
++static void
++more_scene_run(struct more *m, struct more_scene *s, const char *what, const struct more_draw *d, unsigned n, unsigned margin)
++{
++   NmbCommandBuffer *cb = mmd_command_buffer_new(m->q);
++   NmbEncoder *e = more_begin(cb, s->target, NULL, s->clear, W, H);
++   if (more_draws(m, e, d, n) && mmd_encoder_end(e) && more_run(cb))
++      more_picture(m, what, s->target, s->want, margin);
++   else
++      more_refused(m, what);
++   mmd_command_buffer_release(cb);
++}
++
++enum { ZERO, ONE, SRC, INV_SRC, SRC_A, INV_SRC_A, DST, INV_DST, DST_A, INV_DST_A, SRC_A_SAT, CONST, INV_CONST, CONST_A,
++       INV_CONST_A };
++enum { ADD, SUB, REV_SUB, MIN, MAX };
++
++static float
++more_factor(unsigned f, unsigned c, const float s[4], const float d[4], const float k[4])
++{
++   switch (f) {
++   case ZERO: return 0;
++   case ONE: return 1;
++   case SRC: return s[c];
++   case INV_SRC: return 1 - s[c];
++   case SRC_A: return s[3];
++   case INV_SRC_A: return 1 - s[3];
++   case DST: return d[c];
++   case INV_DST: return 1 - d[c];
++   case DST_A: return d[3];
++   case INV_DST_A: return 1 - d[3];
++   case SRC_A_SAT: return c == 3 ? 1 : s[3] < 1 - d[3] ? s[3] : 1 - d[3];
++   case CONST: return k[c];
++   case INV_CONST: return 1 - k[c];
++   case CONST_A: return k[3];
++   default: return 1 - k[3];
++   }
++}
++
++static float
++more_blend(const struct NmbColorAttachment *b, unsigned c, const float s[4], const float d[4], const float k[4])
++{
++   if (!b->blending)
++      return s[c];
++   const unsigned op = (unsigned)(c == 3 ? b->alpha_operation : b->rgb_operation);
++   const float x = s[c] * more_factor((unsigned)(c == 3 ? b->source_alpha : b->source_rgb), c, s, d, k);
++   const float y = d[c] * more_factor((unsigned)(c == 3 ? b->destination_alpha : b->destination_rgb), c, s, d, k);
++   switch (op) {
++   case ADD: return x + y;
++   case SUB: return x - y;
++   case REV_SUB: return y - x;
++   case MIN: return s[c] < d[c] ? s[c] : d[c];
++   default: return s[c] > d[c] ? s[c] : d[c];
++   }
++}
++
++static float
++more_half(uint16_t h)
++{
++   const int e = h >> 10 & 31;
++   const float f = (float)(h & 1023) / 1024.0f;
++   const float v = e ? ldexpf(1 + f, e - 15) : ldexpf(f, -14);
++   return h & 0x8000 ? -v : v;
++}
++
++/* sixteen blends, a column each, over a cleared target: BGRA8 (the blend unit) and RGBA16Float */
++static void
++more_case_blend(struct more *m)
++{
++   static const struct { const char *name; struct NmbColorAttachment b; } blends[16] = {
++      {"off", {.write_mask = 0xf}},
++      {"premultiplied over", {0, 0xf, 1, ONE, INV_SRC_A, ADD, ONE, INV_SRC_A, ADD}},
++      {"over", {0, 0xf, 1, SRC_A, INV_SRC_A, ADD, ONE, INV_SRC_A, ADD}},
++      {"add", {0, 0xf, 1, ONE, ONE, ADD, ONE, ONE, ADD}},
++      {"multiply", {0, 0xf, 1, DST, ZERO, ADD, DST_A, ZERO, ADD}},
++      {"screen", {0, 0xf, 1, ONE, INV_SRC, ADD, ONE, INV_SRC_A, ADD}},
++      {"by the constant", {0, 0xf, 1, CONST, INV_CONST, ADD, CONST_A, INV_CONST_A, ADD}},
++      {"subtract", {0, 0xf, 1, ONE, ONE, SUB, ONE, ZERO, ADD}},
++      {"reverse subtract", {0, 0xf, 1, ONE, ONE, REV_SUB, ONE, ZERO, ADD}},
++      {"min", {0, 0xf, 1, ONE, ONE, MIN, ONE, ONE, MIN}},
++      {"max", {0, 0xf, 1, ONE, ONE, MAX, ONE, ONE, MAX}},
++      {"red and blue only", {0, 10, 0, ONE, ZERO, ADD, ONE, ZERO, ADD}},
++      {"under", {0, 0xf, 1, INV_DST_A, ONE, ADD, INV_DST_A, ONE, ADD}},
++      {"saturated", {0, 0xf, 1, SRC_A_SAT, ONE, ADD, ONE, ONE, ADD}},
++      {"over, alpha only", {0, 1, 1, SRC_A, INV_SRC_A, ADD, ONE, INV_SRC_A, ADD}},
++      {"invert", {0, 0xf, 1, INV_DST, ZERO, ADD, ZERO, ONE, ADD}},
++   };
++   static const float tint[4] = {1.0f, 0.5f, 0.25f, 0.5f}, k[4] = {0.25f, 0.5f, 0.75f, 0.375f};
++   NmbFunction *vs = FN(m, mm_tri_vs), *fs = FN(m, mm_tint_fs);
++   for (unsigned pass = 0; pass < 2; pass++) {
++      const uint64_t format = pass ? M_RGBA16F : M_BGRA8;
++      const char *what = pass ? "16 blends on RGBA16Float" : "16 blends on BGRA8";
++      struct more_scene s;
++      NmbRenderPipeline *p[16] = {0};
++      if (!more_scene_new(m, &s, format, 0.2, 0.4, 0.6, 0.8)) {
++         more_refused(m, what);
++         more_scene_free(&s);
++         continue;
++      }
++      const float d[4] = {0.2f, 0.4f, 0.6f, 0.8f};
++      NmbCommandBuffer *cb = mmd_command_buffer_new(m->q);
++      NmbEncoder *e = more_begin(cb, s.target, NULL, s.clear, W, H);
++      bool ok = e && mmd_render_set_blend_color(e, k);
++      for (unsigned i = 0; i < 16; i++) {
++         const struct more_pipe mp = {.vs = vs, .fs = fs, .format = format, .samples = 1, .blend = blends[i].b};
++         const float r[4] = {i * 8.0f, 0, i * 8.0f + 8, H};
++         struct more_draw dr = {.p = p[i] = more_pipeline(m, &mp), .rect = {r[0], r[1], r[2], r[3]}};
++         memcpy(dr.tint, tint, sizeof(tint));
++         if (!p[i])
++            printf("mali-metal: more: the blend \"%s\": NOT MADE: %s\n", blends[i].name, mmd_last_error());
++         ok = ok && (!p[i] || more_draws(m, e, &dr, 1));
++         float w[4];
++         static const unsigned bit[4] = {8, 4, 2, 1};
++         for (unsigned c = 0; c < 4; c++)
++            w[c] = blends[i].b.write_mask & bit[c] ? more_blend(&blends[i].b, c, tint, d, k) : d[c];
++         more_fill(s.want, r, w[0], w[1], w[2], w[3]);
++      }
++      if (!(ok && mmd_encoder_end(e) && more_run(cb))) {
++         more_refused(m, what);
++      } else if (!pass) {
++         more_picture(m, what, s.target, s.want, 1);
++      } else {
++         const uint64_t all[6] = {0, 0, 0, W, H, 1};
++         uint16_t *got = malloc(PX * 8);
++         unsigned wrong = 0, columns = 0;
++         float worst = 0;
++         if (got && mmd_texture_get_bytes(s.target, got, W * 8, PX * 8, PX * 8, all, 0, 0))
++            for (unsigned i = 0; i < PX; i++) {
++               float off = 0;
++               for (unsigned c = 0; c < 4; c++)
++                  off = fmaxf(off, fabsf(more_half(got[i * 4 + c]) - s.want[i][c]));
++               if (off > 0.004f) {
++                  wrong++;
++                  columns |= 1u << (i % W / 8);
++               }
++               worst = fmaxf(worst, off);
++            }
++         char text[100];
++         snprintf(text, sizeof(text), " (farthest %.4f, allowed 0.0040; blends %04x)", worst, columns);
++         more_say(m, what, got ? wrong : PX, PX, text);
++         free(got);
++      }
++      mmd_command_buffer_release(cb);
++      for (unsigned i = 0; i < 16; i++)
++         mmd_render_pipeline_release(p[i]);
++      more_scene_free(&s);
++   }
++   mmd_function_release(vs);
++   mmd_function_release(fs);
++}
++
++/* four samples a pixel: edges at a quarter, a half and three quarters of a pixel cover one, two and three samples */
++static void
++more_case_msaa(struct more *m)
++{
++   NmbFunction *vs = FN(m, mm_tri_vs), *fs = FN(m, mm_tint_fs);
++   const struct more_pipe mp = {.vs = vs, .fs = fs, .format = M_BGRA8, .samples = 4};
++   NmbRenderPipeline *p = more_pipeline(m, &mp);
++   NmbTexture *ms = more_texture(m, T_2D_MS, M_BGRA8, W, H, 1, 1, 4, 1);
++   struct more_scene s;
++   if (!more_scene_new(m, &s, M_BGRA8, 0, 0, 1, 1) || !p || !ms) {
++      more_refused(m, "four samples a pixel");
++   } else {
++      struct more_draw d[4];
++      for (unsigned i = 0; i < 4; i++) {
++         d[i] = (struct more_draw){.p = p, .rect = {8, i * 16.0f, 40.0f + 0.25f * i, i * 16.0f + 16}, .tint = {1, 0, 0, 1}};
++         const float in[4] = {8, i * 16.0f, 40, i * 16.0f + 16}, edge[4] = {40, i * 16.0f, 41, i * 16.0f + 16};
++         more_fill(s.want, in, 1, 0, 0, 1);
++         more_fill(s.want, edge, 0.25f * i, 0, 1 - 0.25f * i, 1);
++      }
++      NmbCommandBuffer *cb = mmd_command_buffer_new(m->q);
++      NmbEncoder *e = more_begin(cb, ms, s.target, s.clear, W, H);
++      if (more_draws(m, e, d, 4) && mmd_encoder_end(e) && more_run(cb))
++         more_picture(m, "four samples a pixel, averaged", s.target, s.want, 1);
++      else
++         more_refused(m, "four samples a pixel, averaged");
++      mmd_command_buffer_release(cb);
++   }
++   more_scene_free(&s);
++   mmd_texture_release(ms);
++   mmd_render_pipeline_release(p);
++   mmd_function_release(vs);
++   mmd_function_release(fs);
++}
++
++/* samplers: addresses outside 0..1, the linear filter, levels chosen by the size on screen */
++static void
++more_case_samplers(struct more *m)
++{
++   NmbFunction *vs = FN(m, mm_tri_vs), *fs = FN(m, mm_tri_fs);
++   const struct more_pipe mp = {.vs = vs, .fs = fs, .format = M_BGRA8, .samples = 1};
++   NmbRenderPipeline *p = more_pipeline(m, &mp);
++   NmbTexture *t4 = more_texture(m, T_2D, M_RGBA8, 4, 4, 1, 1, 1, 1), *t2 = more_texture(m, T_2D, M_RGBA8, 2, 1, 1, 1, 1, 1);
++   NmbTexture *lv = more_texture(m, T_2D, M_RGBA8, 64, 64, 1, 7, 1, 1);
++   uint32_t px[16], two[2] = {0xff000000u, 0xffffffffu}, *grey = malloc(64 * 64 * 4);
++   for (unsigned i = 0; i < 16; i++)
++      px[i] = more_texel(i % 4, i / 4) & (i & 1 ? 0x80ffffffu : 0xffffffffu);
++   const uint64_t r4[6] = {0, 0, 0, 4, 4, 1}, r2[6] = {0, 0, 0, 2, 1, 1};
++   bool ok = p && t4 && t2 && lv && grey && mmd_texture_replace(t4, r4, 0, 0, px, 16, 0, 64) &&
++             mmd_texture_replace(t2, r2, 0, 0, two, 8, 0, 8);
++   for (unsigned l = 0; ok && l < 7; l++) {
++      const uint64_t n = 64u >> l, r[6] = {0, 0, 0, n, n, 1};
++      for (unsigned i = 0; i < n * n; i++)
++         grey[i] = 0xff000000u | (l * 32 + 16) * 0x10101u;
++      ok = mmd_texture_replace(lv, r, l, 0, grey, n * 4, 0, n * n * 4);
++   }
++   struct more_scene s = {0};
++   if (!ok || !more_scene_new(m, &s, M_BGRA8, 0, 0, 0, 1)) {
++      more_refused(m, "samplers");
++      goto out;
++   }
++   {
++      /* clamp to edge, mirror once, repeat, mirror, clamp to zero, clamp to the border (opaque white) */
++      struct more_draw d[6];
++      NmbSampler *smp[6];
++      for (unsigned a = 0; a < 6; a++) {
++         smp[a] = more_sampler(m, 0, 0, a, 2);
++         const float y = a * 10.0f;
++         d[a] = (struct more_draw){.p = p, .rect = {0, y, W, y + 10}, .uv = {-1, 0.625f, 3, 0.625f}, .tex = t4, .smp = smp[a]};
++         for (unsigned i = 0; i < 16; i++) {
++            const int u = (int)i - 4, mirrored = (u + 8) % 8, once = u < 0 ? -1 - u : u;
++            const int at = a == 0 ? (u < 0 ? 0 : u > 3 ? 3 : u) : a == 1 ? (once > 3 ? 3 : once) : a == 2 ? (u + 8) % 4
++                           : mirrored > 3 ? 7 - mirrored : mirrored;
++            float c[4];
++            more_unpack(a >= 4 && (u < 0 || u > 3) ? (a == 4 ? 0 : 0xffffffffu) : px[2 * 4 + (a >= 4 ? u & 3 : at)], c);
++            const float r[4] = {i * 8.0f, y, i * 8.0f + 8, y + 10};
++            more_fill(s.want, r, c[0], c[1], c[2], c[3]);
++         }
++      }
++      more_scene_run(m, &s, "six ways of addressing", d, 6, 0);
++      for (unsigned a = 0; a < 6; a++)
++         mmd_sampler_release(smp[a]);
++   }
++   {
++      const float all[4] = {0, 0, W, H};
++      more_fill(s.want, all, 0, 0, 0, 1);
++      const struct more_draw d = {.p = p, .rect = {0, 0, W, H}, .uv = {0, 0.5f, 1, 0.5f}, .tex = t2, .smp = m->linear};
++      for (unsigned i = 0; i < PX; i++) {
++         const float at = ((float)(i % W) + 0.5f) / W * 2 - 0.5f, v = at < 0 ? 0 : at > 1 ? 1 : at;
++         s.want[i][0] = s.want[i][1] = s.want[i][2] = v;
++      }
++      more_scene_run(m, &s, "the linear filter", &d, 1, 2);
++   }
++   {
++      /* 16 pixels show 16 << l texels: level l; and halfway between two levels with a linear filter between them */
++      const float all[4] = {0, 0, W, H};
++      more_fill(s.want, all, 0, 0, 0, 1);
++      NmbSampler *near_level = more_sampler(m, 0, 1, 2, 0), *between = more_sampler(m, 0, 2, 2, 0);
++      const struct NmbSamplerDescriptor sd = {.mip_filter = 1, .s_address = 2, .t_address = 2, .normalized = 1,
++                                              .max_anisotropy = 1, .lod_min = 3, .lod_max = 4};
++      NmbSampler *kept = mmd_sampler_new(m->dev, &sd);
++      struct more_draw d[24];
++      for (unsigned row = 0; row < 3; row++)
++         for (unsigned l = 0; l < 6; l++) {
++            const float span = 0.25f * (float)(1u << l) * (row == 1 ? 1.41421356f : 1), x = l * 20.0f, y = row * 20.0f;
++            d[row * 6 + l] = (struct more_draw){.p = p, .rect = {x, y, x + 16, y + 16}, .uv = {0, 0, span, span}, .tex = lv,
++                                                .smp = row == 0 ? near_level : row == 1 ? between : kept};
++            const float level = row == 0 ? l : row == 1 ? l + 0.5f : l < 3 ? 3 : l > 4 ? 4 : l;
++            const float v = (level * 32 + 16) / 255.0f, r[4] = {x, y, x + 16, y + 16};
++            more_fill(s.want, r, v, v, v, 1);
++         }
++      more_scene_run(m, &s, "levels by size, between levels, within limits", d, 18, 2);
++      mmd_sampler_release(near_level);
++      mmd_sampler_release(between);
++      mmd_sampler_release(kept);
++   }
++out:
++   more_scene_free(&s);
++   free(grey);
++   mmd_texture_release(t4);
++   mmd_texture_release(t2);
++   mmd_texture_release(lv);
++   mmd_render_pipeline_release(p);
++   mmd_function_release(vs);
++   mmd_function_release(fs);
++}
++
++/* cubes and 3D textures */
++static void
++more_case_shapes(struct more *m)
++{
++   NmbFunction *vs = FN(m, mm_tri_vs), *cf = FN(m, mm_cube_fs), *vf = FN(m, mm_tex3d_fs);
++   const struct more_pipe mc = {.vs = vs, .fs = cf, .format = M_BGRA8, .samples = 1}, mv = {.vs = vs, .fs = vf, .format = M_BGRA8, .samples = 1};
++   NmbRenderPipeline *pc = more_pipeline(m, &mc), *pv = more_pipeline(m, &mv);
++   NmbTexture *cube = more_texture(m, T_CUBE, M_RGBA8, 2, 2, 1, 1, 1, 1), *deep = more_texture(m, T_3D, M_RGBA8, 4, 4, 3, 1, 1, 1);
++   struct more_scene s = {0};
++   uint32_t px[48];
++   bool ok = pc && pv && cube && deep && more_scene_new(m, &s, M_BGRA8, 0, 0, 0, 1);
++   const uint64_t r2[6] = {0, 0, 0, 2, 2, 1}, r3[6] = {0, 0, 0, 4, 4, 3};
++   for (unsigned f = 0; ok && f < 6; f++) {
++      for (unsigned i = 0; i < 4; i++)
++         px[i] = more_texel(f, i);
++      ok = mmd_texture_replace(cube, r2, 0, f, px, 8, 16, 16);
++   }
++   if (!ok) {
++      more_refused(m, "cubes and 3D textures");
++      goto out;
++   }
++   {
++      /* the direction is (u, v, 1): +Z inside, and beyond 1 the faces +X -X +Y -Y; four texels of each */
++      static const struct { float u, v; unsigned face, x, y; } at[20] = {
++         {-0.5f, 0.5f, 4, 0, 0}, {0.5f, 0.5f, 4, 1, 0}, {-0.5f, -0.5f, 4, 0, 1}, {0.5f, -0.5f, 4, 1, 1},
++         /* +X, u = 4: s = -z / x, t = -y / x: z is 1, so the left half */
++         {4, 2, 0, 0, 0}, {4, -2, 0, 0, 1}, {2, 1, 0, 0, 0}, {2, -1, 0, 0, 1},
++         /* -X, u = -4: s = z / |x|, the right half */
++         {-4, 2, 1, 1, 0}, {-4, -2, 1, 1, 1}, {-2, 1, 1, 1, 0}, {-2, -1, 1, 1, 1},
++         /* +Y, v = 4: s = x / y, t = z / y, the lower half */
++         {-2, 4, 2, 0, 1}, {2, 4, 2, 1, 1}, {-1, 2, 2, 0, 1}, {1, 2, 2, 1, 1},
++         /* -Y, v = -4: t = -z / |y|, the upper half */
++         {-2, -4, 3, 0, 0}, {2, -4, 3, 1, 0}, {-1, -2, 3, 0, 0}, {1, -2, 3, 1, 0},
++      };
++      struct more_draw d[20];
++      for (unsigned i = 0; i < 20; i++) {
++         const float r[4] = {i * 6.0f, 0, i * 6.0f + 6, H};
++         d[i] = (struct more_draw){.p = pc, .rect = {r[0], r[1], r[2], r[3]}, .uv = {at[i].u, at[i].v, at[i].u, at[i].v}, .tex = cube};
++         float c[4];
++         more_unpack(more_texel(at[i].face, at[i].y * 2 + at[i].x), c);
++         more_fill(s.want, r, c[0], c[1], c[2], c[3]);
++      }
++      more_scene_run(m, &s, "five faces of a cube", d, 20, 0);
++   }
++   {
++      for (unsigned i = 0; i < 48; i++)
++         px[i] = more_texel(i, 40);
++      const float all[4] = {0, 0, W, H};
++      more_fill(s.want, all, 0, 0, 0, 1);
++      if (!mmd_texture_replace(deep, r3, 0, 0, px, 16, 64, 192)) {
++         more_refused(m, "a 3D texture's bytes");
++         goto out;
++      }
++      const struct more_draw d = {.p = pv, .rect = {0, 0, W, H}, .uv = {0, 0, 1, 1}, .tex = deep};
++      for (unsigned i = 0; i < PX; i++)
++         more_unpack(px[16 + i / W / 16 * 4 + i % W / 32], s.want[i]); /* z 0.5: the middle one of three */
++      more_scene_run(m, &s, "a 3D texture", &d, 1, 0);
++   }
++out:
++   more_scene_free(&s);
++   mmd_texture_release(cube);
++   mmd_texture_release(deep);
++   mmd_render_pipeline_release(pc);
++   mmd_render_pipeline_release(pv);
++   mmd_function_release(vs);
++   mmd_function_release(cf);
++   mmd_function_release(vf);
++}
++
++/* indices of both sizes, base vertices, a strip cut in two; points; clip distances; the scissor; a texture read by the
++ * vertex function; a linked function; a sampler of the function's own; what a draw covers, counted */
++static void
++more_case_draws(struct more *m)
++{
++   NmbFunction *vs = FN(m, mm_tri_vs), *fs = FN(m, mm_tint_fs), *pvs = FN(m, mm_psiz_vs), *cvs = FN(m, mm_clip_vs);
++   NmbFunction *tvs = FN(m, mm_vtex_vs), *tfs = FN(m, mm_tri_fs), *lfs = FN(m, mm_linked_fs), *xfs = FN(m, mm_ctex_fs);
++   NmbFunction *vis = FN(m, mm_visible_fn);
++   const struct more_pipe mp[6] = {
++      {.vs = vs, .fs = fs, .format = M_BGRA8, .samples = 1}, {.vs = pvs, .fs = fs, .format = M_BGRA8, .samples = 1},
++      {.vs = cvs, .fs = fs, .format = M_BGRA8, .samples = 1}, {.vs = tvs, .fs = tfs, .format = M_BGRA8, .samples = 1},
++      {.vs = vs, .fs = lfs, .format = M_BGRA8, .samples = 1, .linked = vis}, {.vs = vs, .fs = xfs, .format = M_BGRA8, .samples = 1},
++   };
++   static const char *const names[6] = {"indexed draws", "points", "clip distances", "a texture read by the vertex function",
++                                        "a linked function", "a sampler of the function's own"};
++   NmbRenderPipeline *p[6];
++   struct more_scene s[6] = {0};
++   for (unsigned i = 0; i < 6; i++) {
++      p[i] = more_pipeline(m, &mp[i]);
++      if (!p[i] || !more_scene_new(m, &s[i], M_BGRA8, 0, 0, 0, 1)) {
++         more_refused(m, names[i]);
++         mmd_render_pipeline_release(p[i]);
++         p[i] = NULL;
++      }
++   }
++   const float full[4] = {0, 0, W, H};
++   if (p[0]) {
++      /* eight rectangles of 16 pixels, vertices 4 i to 4 i + 3; the first is not drawn */
++      float v[8 * 16];
++      for (unsigned i = 0; i < 8; i++) {
++         const float r[4] = {i * 16.0f, 0, i * 16.0f + 16, H}, uv[4] = {0.5f, 0.5f, 0.5f, 0.5f};
++         more_rect(&v[i * 16], r, uv);
++      }
++      const uint16_t i16[] = {99, 99, 0, 1, 2, 2, 1, 3, 12, 13, 14, 15, 0xffff, 16, 17, 18, 19, 128, 129, 130, 130, 129, 131};
++      const uint32_t i32[] = {0, 1, 2, 2, 1, 3, 20, 21, 22, 23, 0xffffffffu, 24, 25, 26, 27};
++      static const float tints[5][4] = {{1, 0, 0, 1}, {0, 1, 0, 1}, {0, 0, 1, 1}, {1, 1, 0, 1}, {0, 1, 1, 1}};
++      static const struct { uint64_t type; uint32_t count, wide; uint64_t offset; int32_t base; unsigned first, last; } dr[5] = {
++         {TRIANGLES, 6, 0, 4, 4, 1, 1}, {TRIANGLES, 6, 1, 0, 8, 2, 2}, {STRIP, 9, 0, 16, 0, 3, 4}, {STRIP, 9, 1, 24, 0, 5, 6},
++         {TRIANGLES, 6, 0, 34, -100, 7, 7},
++      };
++      NmbBuffer *vb = mmd_buffer_new(m->dev, sizeof(v), 0, v), *b16 = mmd_buffer_new(m->dev, sizeof(i16), 0, i16);
++      NmbBuffer *b32 = mmd_buffer_new(m->dev, sizeof(i32), 0, i32);
++      NmbCommandBuffer *cb = mmd_command_buffer_new(m->q);
++      NmbEncoder *e = more_begin(cb, s[0].target, NULL, s[0].clear, W, H);
++      bool ok = vb && b16 && b32 && e;
++      for (unsigned i = 0; ok && i < 5; i++) {
++         struct more_draw d = {.p = p[0]};
++         memcpy(d.tint, tints[i], sizeof(d.tint));
++         ok = more_state(m, e, &d) && mmd_encoder_set_buffer(e, VERTEX, vb, 0, 0) &&
++              mmd_render_draw_indexed(e, dr[i].type, dr[i].count, dr[i].wide, dr[i].wide ? b32 : b16, dr[i].offset, 1,
++                                      dr[i].base, 0);
++         const float r[4] = {dr[i].first * 16.0f, 0, dr[i].last * 16.0f + 16, H};
++         more_fill(s[0].want, r, tints[i][0], tints[i][1], tints[i][2], 1);
++      }
++      if (ok && mmd_encoder_end(e) && more_run(cb))
++         more_picture(m, names[0], s[0].target, s[0].want, 0);
++      else
++         more_refused(m, names[0]);
++      mmd_command_buffer_release(cb);
++      mmd_buffer_release(vb);
++      mmd_buffer_release(b16);
++      mmd_buffer_release(b32);
++   }
++   if (p[1]) {
++      static const float at[3][2] = {{10, 10}, {50, 20}, {100, 40}};
++      float v[12];
++      for (unsigned i = 0; i < 3; i++) {
++         v[i * 4] = 2 * at[i][0] / W - 1;
++         v[i * 4 + 1] = 1 - 2 * at[i][1] / H;
++         v[i * 4 + 2] = v[i * 4 + 3] = 0.5f;
++         const float r[4] = {at[i][0] - 4, at[i][1] - 4, at[i][0] + 4, at[i][1] + 4};
++         more_fill(s[1].want, r, 1, 0, 1, 1);
++      }
++      const struct more_draw d = {.p = p[1], .tint = {1, 0, 1, 1}};
++      NmbCommandBuffer *cb = mmd_command_buffer_new(m->q);
++      NmbEncoder *e = more_begin(cb, s[1].target, NULL, s[1].clear, W, H);
++      if (more_state(m, e, &d) && mmd_encoder_set_bytes(e, VERTEX, v, sizeof(v), 0) && mmd_render_draw(e, POINT, 0, 3, 1, 0) &&
++          mmd_encoder_end(e) && more_run(cb))
++         more_picture(m, "points of eight pixels", s[1].target, s[1].want, 0);
++      else
++         more_refused(m, names[1]);
++      mmd_command_buffer_release(cb);
++   }
++   if (p[2]) {
++      const struct more_draw d = {.p = p[2], .rect = {0, 0, W, H}, .tint = {1, 0.5f, 0, 1}};
++      const float r[4] = {W / 2, 0, W, H / 2}; /* x and y above 0 */
++      more_fill(s[2].want, r, 1, 0.5f, 0, 1);
++      more_scene_run(m, &s[2], names[2], &d, 1, 1);
++   }
++   if (p[3]) {
++      /* the strip's corners read their uv from a 2x2 texture, so the pattern covers the picture: two pixels a texel */
++      const uint32_t corner[4] = {0xff000000u, 0xff0000ffu, 0xff00ff00u, 0xff00ffffu};
++      const uint64_t r2[6] = {0, 0, 0, 2, 2, 1};
++      NmbTexture *t = more_texture(m, T_2D, M_RGBA8, 2, 2, 1, 1, 1, 1);
++      const struct more_draw d = {.p = p[3], .rect = {0, 0, W, H}, .uv = {0.25f, 0.25f, 0.75f, 0.75f}, .tex = m->pattern, .vtex = t};
++      for (unsigned i = 0; i < PX; i++)
++         more_unpack(more_texel(i % W / 2, i / W), s[3].want[i]);
++      if (t && mmd_texture_replace(t, r2, 0, 0, corner, 8, 0, 16))
++         more_scene_run(m, &s[3], names[3], &d, 1, 0);
++      else
++         more_refused(m, names[3]);
++      mmd_texture_release(t);
++   }
++   if (p[4]) {
++      const struct more_draw d = {.p = p[4], .rect = {0, 0, W, H}, .tint = {0, 0.5f, 0, 0}};
++      more_fill(s[4].want, full, 0.5f, 0.5f, 0.5f, 0.5f);
++      more_scene_run(m, &s[4], names[4], &d, 1, 1);
++   }
++   if (p[5]) {
++      uint32_t one = 0x00102040u;
++      const uint64_t r1[6] = {0, 0, 0, 1, 1, 1};
++      NmbTexture *t = more_texture(m, T_2D, M_RGBA8, 1, 1, 1, 1, 1, 1);
++      const struct more_draw d = {.p = p[5], .rect = {0, 0, W, H}, .uv = {0, 0, 1, 1}, .tex = t, .tex1 = m->pattern};
++      float a[4];
++      more_unpack(one, a);
++      for (unsigned i = 0; i < PX; i++) {
++         more_unpack(more_texel(i % W / 2, i / W), s[5].want[i]);
++         for (unsigned c = 0; c < 4; c++)
++            s[5].want[i][c] += a[c];
++      }
++      if (t && mmd_texture_replace(t, r1, 0, 0, &one, 4, 0, 4))
++         more_scene_run(m, &s[5], names[5], &d, 1, 1);
++      else
++         more_refused(m, names[5]);
++      mmd_texture_release(t);
++   }
++   if (p[0]) {
++      /* the scissor, and what each draw covers: 256 pixels, none (outside the scissor), some */
++      NmbBuffer *seen = mmd_buffer_new(m->dev, 64, 0, NULL);
++      uint64_t *n = seen ? mmd_buffer_contents(seen) : NULL;
++      struct NmbRenderPassDescriptor *pd = calloc(1, sizeof(*pd));
++      NmbCommandBuffer *cb = mmd_command_buffer_new(m->q);
++      if (n && pd) {
++         memset(n, 0x5a, 64);
++         pd->width = W;
++         pd->height = H;
++         pd->colors[0] = (struct NmbPassAttachment){.texture = s[0].target, .load = 2, .store = 1, .clear = {0, 0, 0, 1}};
++         pd->visibility = seen;
++         NmbEncoder *e = mmd_render_encoder_new(cb, pd);
++         const double vp[6] = {0, 0, W, H, 0, 1};
++         const uint64_t cut[4] = {10, 5, 50, 20}, whole[4] = {0, 0, W, H};
++         const struct more_draw a = {.p = p[0], .rect = {64, 32, 80, 48}, .tint = {1, 0, 0, 1}};
++         const struct more_draw b = {.p = p[0], .rect = {100, 40, 110, 50}, .tint = {0, 1, 0, 1}};
++         const struct more_draw c = {.p = p[0], .rect = {0, 0, W, H}, .tint = {0, 0, 1, 1}};
++         const bool counted = e && mmd_render_set_visibility_mode(e, 2, 0);
++         if (!counted)
++            more_refused(m, "what a draw covers, counted");
++         const bool ok = e && mmd_render_set_viewport(e, vp) && more_draws(m, e, &a, 1) && mmd_render_set_scissor(e, cut) &&
++                         (!counted || mmd_render_set_visibility_mode(e, 2, 8)) && more_draws(m, e, &b, 1) &&
++                         (!counted || mmd_render_set_visibility_mode(e, 1, 16)) && more_draws(m, e, &c, 1) &&
++                         (!counted || mmd_render_set_visibility_mode(e, 0, 0)) && mmd_render_set_scissor(e, whole) &&
++                         mmd_encoder_end(e) && more_run(cb);
++         const float ra[4] = {64, 32, 80, 48}, rc[4] = {10, 5, 60, 25};
++         more_fill(s[0].want, full, 0, 0, 0, 1);
++         more_fill(s[0].want, ra, 1, 0, 0, 1);
++         more_fill(s[0].want, rc, 0, 0, 1, 1);
++         if (ok) {
++            more_picture(m, "the scissor", s[0].target, s[0].want, 0);
++            char text[120];
++            snprintf(text, sizeof(text), " (counted %llu, %llu, seen %llu; not 256, 0, any)", (unsigned long long)n[0],
++                     (unsigned long long)n[1], (unsigned long long)n[2]);
++            if (counted)
++               more_say(m, "what a draw covers, counted", (n[0] != 256) + (n[1] != 0) + (n[2] == 0), 3, text);
++         } else {
++            more_refused(m, "the scissor");
++         }
++      }
++      mmd_command_buffer_release(cb);
++      free(pd);
++      mmd_buffer_release(seen);
++   }
++   for (unsigned i = 0; i < 6; i++) {
++      mmd_render_pipeline_release(p[i]);
++      more_scene_free(&s[i]);
++   }
++   NmbFunction *const all[] = {vs, fs, pvs, cvs, tvs, tfs, lfs, xfs, vis};
++   for (unsigned i = 0; i < sizeof(all) / sizeof(all[0]); i++)
++      mmd_function_release(all[i]);
++}
++
++/* Every colour format that programs draw into: the left half drawn, the right half cleared, then a kernel samples it in
++ * the same command buffer. bits: of red, green, blue, alpha (0 none; 16 and more: a float or as good as one). */
++static void
++more_case_formats(struct more *m)
++{
++   static const struct { uint64_t format; const char *name; uint8_t bits[4]; bool only_alpha; } f[] = {
++      {1, "A8Unorm", {0, 0, 0, 8}, true}, {10, "R8Unorm", {8}}, {11, "R8Unorm_sRGB", {8}}, {20, "R16Unorm", {16}}, {25, "R16Float", {11}},
++      {30, "RG8Unorm", {8, 8}}, {40, "B5G6R5Unorm", {5, 6, 5}}, {42, "ABGR4Unorm", {4, 4, 4, 4}},
++      {43, "BGR5A1Unorm", {5, 5, 5, 1}}, {55, "R32Float", {16}}, {60, "RG16Unorm", {16, 16}}, {65, "RG16Float", {11, 11}},
++      {70, "RGBA8Unorm", {8, 8, 8, 8}}, {71, "RGBA8Unorm_sRGB", {8, 8, 8, 8}}, {80, "BGRA8Unorm", {8, 8, 8, 8}},
++      {81, "BGRA8Unorm_sRGB", {8, 8, 8, 8}}, {90, "RGB10A2Unorm", {10, 10, 10, 2}}, {92, "RG11B10Float", {6, 6, 5}},
++      {93, "RGB9E5Float", {8, 8, 8}}, {94, "BGR10A2Unorm", {10, 10, 10, 2}}, {105, "RG32Float", {16, 16}},
++      {110, "RGBA16Unorm", {16, 16, 16, 16}}, {115, "RGBA16Float", {11, 11, 11, 11}}, {125, "RGBA32Float", {16, 16, 16, 16}},
++      {552, "BGRA10_XR", {10, 10, 10, 10}}, {553, "BGRA10_XR_sRGB", {10, 10, 10, 10}}, {554, "BGR10_XR", {10, 10, 10}},
++      {555, "BGR10_XR_sRGB", {10, 10, 10}},
++   };
++   enum { N = sizeof(f) / sizeof(f[0]), S = 16 };
++   static const float drawn[4] = {0.25f, 0.5f, 0.75f, 0.6f};
++   static const double cleared[4] = {0.75, 0.125, 0.5, 0.4};
++   NmbFunction *vs = FN(m, mm_tri_vs), *fs = FN(m, mm_tint_fs);
++   NmbComputePipeline *sample = more_kernel(m, FN(m, mm_sample_cs));
++   NmbBuffer *out = mmd_buffer_new(m->dev, S * S * 16, 0, NULL);
++   const float *o = out ? mmd_buffer_contents(out) : NULL;
++   for (unsigned i = 0; i < N && vs && fs && sample && o; i++) {
++      const struct more_pipe mp = {.vs = vs, .fs = fs, .format = f[i].format, .samples = 1};
++      NmbTexture *t = more_texture(m, T_2D, f[i].format, S, S, 1, 1, 1, 1);
++      NmbRenderPipeline *p = t ? more_pipeline(m, &mp) : NULL;
++      char what[60];
++      snprintf(what, sizeof(what), "draws into %s", f[i].name);
++      if (!p) {
++         more_refused(m, what);
++         mmd_texture_release(t);
++         continue;
++      }
++      memset(mmd_buffer_contents(out), 0x5a, S * S * 16);
++      const uint64_t threads[3] = {S, S, 1}, each[3] = {8, 8, 1};
++      NmbCommandBuffer *cb = mmd_command_buffer_new(m->q);
++      NmbEncoder *e = more_begin(cb, t, NULL, cleared, S, S);
++      /* rectangles are in 128ths of the picture's width: the left half */
++      struct more_draw d = {.p = p, .rect = {0, 0, W / 2, H}};
++      memcpy(d.tint, drawn, sizeof(drawn));
++      bool ok = more_draws(m, e, &d, 1) && mmd_encoder_end(e);
++      NmbEncoder *c = ok ? more_compute(cb, sample) : NULL;
++      ok = c && mmd_encoder_set_texture(c, 0, t, 0) && mmd_encoder_set_sampler(c, 0, m->nearest, 0) &&
++           mmd_encoder_set_buffer(c, 0, out, 0, 0) && mmd_compute_dispatch(c, threads, each, true) && mmd_encoder_end(c) &&
++           more_run(cb);
++      if (!ok) {
++         more_refused(m, what);
++      } else {
++         unsigned wrong = 0;
++         for (unsigned k = 0; k < S * S; k++) {
++            bool good = true;
++            for (unsigned ch = 0; ch < 4; ch++) {
++               const unsigned bits = f[i].bits[ch];
++               const float w = k % S < S / 2 ? drawn[ch] : (float)cleared[ch];
++               const float want = bits ? w : ch == 3 ? 1.0f : 0.0f, off = fabsf(o[k * 4 + ch] - want);
++               good = good && off <= (bits ? 1.0f / (float)((1u << bits) - 1) : 0.0f);
++            }
++            wrong += !good;
++         }
++         char text[200];
++         const float *a = o, *b = o + (S - 1) * 4;
++         snprintf(text, sizeof(text), " (drawn %.4f %.4f %.4f %.4f, cleared %.4f %.4f %.4f %.4f)", a[0], a[1], a[2], a[3], b[0],
++                  b[1], b[2], b[3]);
++         more_say(m, what, wrong, S * S, text);
++      }
++      mmd_command_buffer_release(cb);
++      mmd_render_pipeline_release(p);
++      mmd_texture_release(t);
++   }
++   if (!vs || !fs || !sample || !o)
++      more_refused(m, "formats");
++   mmd_buffer_release(out);
++   mmd_compute_pipeline_release(sample);
++   mmd_function_release(vs);
++   mmd_function_release(fs);
++}
++
++/* copies between textures and buffers, levels made from the first one, the slices of an array */
++static void
++more_case_copies(struct more *m)
++{
++   NmbTexture *a = more_texture(m, T_2D, M_RGBA8, 64, 64, 1, 4, 1, 1), *b = more_texture(m, T_2D, M_RGBA8, 64, 64, 1, 1, 1, 1);
++   NmbTexture *arr = more_texture(m, T_2D_ARRAY, M_RGBA8, 16, 16, 1, 1, 1, 4);
++   NmbBuffer *buf = mmd_buffer_new(m->dev, 64 * 256, 0, NULL);
++   uint32_t *px = malloc(4096 * 4), *got = malloc(4096 * 4), *o = buf ? mmd_buffer_contents(buf) : NULL;
++   const uint64_t all[6] = {0, 0, 0, 64, 64, 1};
++   if (!a || !b || !arr || !buf || !px || !got) {
++      more_refused(m, "copies");
++      goto out;
++   }
++   for (unsigned i = 0; i < 4096; i++)
++      px[i] = more_texel(i % 64, i / 64);
++   memset(got, 0, 4096 * 4);
++   if (!mmd_texture_replace(a, all, 0, 0, px, 256, 0, 16384) || !mmd_texture_replace(b, all, 0, 0, got, 256, 0, 16384)) {
++      more_refused(m, "copies: the textures' bytes");
++      goto out;
++   }
++   memset(o, 0x5a, 64 * 256);
++   {
++      const uint64_t from[3] = {3, 5, 0}, size[3] = {20, 10, 1}, to[3] = {30, 7, 0}, zero[3] = {0, 0, 0}, whole[3] = {64, 64, 1};
++      NmbCommandBuffer *cb = mmd_command_buffer_new(m->q);
++      NmbEncoder *e = mmd_blit_encoder_new(cb);
++      const bool ok = e && mmd_blit_generate_mipmaps(e, a) && mmd_blit_copy_texture(e, a, 0, 0, from, size, b, 0, 0, to) &&
++                      mmd_blit_texture_to_buffer(e, b, 0, 0, zero, whole, buf, 0, 256, 16384) &&
++                      mmd_encoder_end(e) && more_run(cb);
++      unsigned wrong = ok ? 0 : 4096;
++      for (unsigned i = 0; ok && i < 4096; i++) {
++         const unsigned x = i % 64, y = i / 64;
++         const bool in = x >= 30 && x < 50 && y >= 7 && y < 17;
++         wrong += o[i] != (in ? more_texel(x - 27, y - 2) : 0);
++      }
++      more_say(m, "texture to texture to buffer", wrong, 4096, "");
++      const uint64_t r1[6] = {0, 0, 0, 32, 32, 1};
++      const bool read = ok && mmd_texture_get_bytes(a, got, 128, 4096, 4096, r1, 1, 0);
++      wrong = read ? 0 : 1024;
++      unsigned worst = 0;
++      for (unsigned i = 0; read && i < 1024; i++) {
++         unsigned far = 0;
++         for (unsigned c = 0; c < 32; c += 8) {
++            unsigned sum = 0;
++            for (unsigned k = 0; k < 4; k++)
++               sum += more_texel(i % 32 * 2 + (k & 1), i / 32 * 2 + (k >> 1)) >> c & 0xff;
++            const int d = (int)(got[i] >> c & 0xff) * 4 - (int)sum;
++            far = (unsigned)abs(d) > far ? (unsigned)abs(d) : far;
++         }
++         worst = far > worst ? far : worst;
++         wrong += far > 6;
++      }
++      char text[80];
++      snprintf(text, sizeof(text), " (farthest %u quarters of a step, allowed 6)", worst);
++      more_say(m, "level 1 made from level 0", wrong, 1024, text);
++      mmd_command_buffer_release(cb);
++   }
++   {
++      NmbCommandBuffer *cb = mmd_command_buffer_new(m->q);
++      struct NmbRenderPassDescriptor *d = calloc(1, sizeof(*d));
++      bool ok = d != NULL;
++      for (unsigned i = 0; ok && i < 4; i++) {
++         d->width = d->height = 16;
++         d->colors[0] = (struct NmbPassAttachment){.texture = arr, .slice = i, .load = 2, .store = 1, .clear = {i / 3.0, 1 - i / 3.0, 1, 1}};
++         NmbEncoder *e = mmd_render_encoder_new(cb, d);
++         ok = e && mmd_encoder_end(e);
++      }
++      free(d);
++      ok = ok && more_run(cb);
++      const uint64_t r[6] = {0, 0, 0, 16, 16, 1};
++      unsigned wrong = ok ? 0 : 1024;
++      for (unsigned i = 0; ok && i < 4; i++) {
++         if (!mmd_texture_get_bytes(arr, got, 64, 1024, 1024, r, 0, i)) {
++            wrong += 256;
++            continue;
++         }
++         const uint32_t w = 0xffff0000u | (255 - i * 85) << 8 | i * 85;
++         for (unsigned k = 0; k < 256; k++)
++            wrong += got[k] != w;
++      }
++      more_say(m, "the slices of an array, each its own target", wrong, 1024, "");
++      mmd_command_buffer_release(cb);
++   }
++out:
++   free(px);
++   free(got);
++   mmd_buffer_release(buf);
++   mmd_texture_release(a);
++   mmd_texture_release(b);
++   mmd_texture_release(arr);
++}
++
++int
++mmtest_more(NmbDevice *dev, NmbQueue *q, const char *name, bool fake)
++{
++   static const struct { const char *name; void (*run)(struct more *); } cases[] = {
++      {"compute", more_case_compute}, {"atomics", more_case_atomics}, {"images", more_case_images}, {"blend", more_case_blend},
++      {"msaa", more_case_msaa}, {"samplers", more_case_samplers}, {"shapes", more_case_shapes}, {"draws", more_case_draws},
++      {"formats", more_case_formats}, {"copies", more_case_copies},
++   };
++   struct more m = {.dev = dev, .q = q, .fake = fake};
++   uint32_t ones[16], *px = malloc(4096 * 4);
++   memset(ones, 0xff, sizeof(ones));
++   const uint64_t r4[6] = {0, 0, 0, 4, 4, 1}, r64[6] = {0, 0, 0, 64, 64, 1};
++   m.white = more_texture(&m, T_2D, M_RGBA8, 4, 4, 1, 1, 1, 1);
++   m.pattern = more_texture(&m, T_2D, M_RGBA8, 64, 64, 1, 1, 1, 1);
++   m.nearest = more_sampler(&m, 0, 0, 0, 0);
++   m.linear = more_sampler(&m, 1, 0, 0, 0);
++   for (unsigned i = 0; px && i < 4096; i++)
++      px[i] = more_texel(i % 64, i / 64);
++   bool found = false;
++   if (!px || !m.white || !m.pattern || !m.nearest || !m.linear || !mmd_texture_replace(m.white, r4, 0, 0, ones, 16, 0, 64) ||
++       !mmd_texture_replace(m.pattern, r64, 0, 0, px, 256, 0, 16384)) {
++      more_refused(&m, "setup");
++      found = true;
++   } else {
++      for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
++         if (!strcmp(name, "all") || !strcmp(name, cases[i].name)) {
++            found = true;
++            cases[i].run(&m);
++            fflush(stdout);
++         }
++   }
++   free(px);
++   mmd_sampler_release(m.nearest);
++   mmd_sampler_release(m.linear);
++   mmd_texture_release(m.white);
++   mmd_texture_release(m.pattern);
++   if (!found) {
++      fprintf(stderr, "mali-metal: more: no case \"%s\"\n", name);
++      return 2;
++   }
++   printf("mali-metal: more %s: %u checks, %u wrong, %u not made\n", name, m.checks, m.wrong, m.refused);
++   return !fake && (m.wrong || m.refused);
++}
 diff --git a/mali-metal/mmtest/pipelines.c b/mali-metal/mmtest/pipelines.c
 index f277c9c..54cb68b 100644
 --- a/mali-metal/mmtest/pipelines.c
@@ -250,6 +1653,230 @@ index f277c9c..54cb68b 100644
     for (unsigned i = 0; i < nr_seen; i++)
        free(seen[i]);
     free(seen);
+diff --git a/mali-metal/shaders/mm_atomic_cs.ll b/mali-metal/shaders/mm_atomic_cs.ll
+new file mode 100644
+index 0000000..2f27fc5
+--- /dev/null
++++ b/mali-metal/shaders/mm_atomic_cs.ll
+@@ -0,0 +1,86 @@
++; mm_atomic_cs: atomics on device and on threadgroup memory, the values they return in use, as the LLVM IR a Metal
++; compiler would emit for
++;
++;     kernel void mm_atomic_cs(device atomic_uint *a [[buffer(0)]], device uint *out [[buffer(1)]],
++;                              threadgroup atomic_uint *t [[threadgroup(0)]],
++;                              uint gid [[thread_position_in_grid]], uint lid [[thread_position_in_threadgroup]])
++;     {
++;       if (lid < 4) atomic_store_explicit(&t[lid], 0, memory_order_relaxed);
++;       threadgroup_barrier(mem_flags::mem_threadgroup);
++;       uint old = atomic_fetch_add_explicit(&a[0], gid + 1, memory_order_relaxed);
++;       atomic_fetch_max_explicit(&a[1], gid, memory_order_relaxed);
++;       atomic_fetch_min_explicit(&a[2], gid + 5, memory_order_relaxed);
++;       atomic_fetch_xor_explicit(&a[3], gid * 0x9e3779b1u, memory_order_relaxed);
++;       uint before = atomic_fetch_add_explicit(&t[lid & 3], gid, memory_order_relaxed);
++;       threadgroup_barrier(mem_flags::mem_threadgroup);
++;       out[gid * 3] = old;
++;       out[gid * 3 + 1] = before;
++;       out[gid * 3 + 2] = atomic_load_explicit(&t[lid & 3], memory_order_relaxed);
++;     }
++;
++; Hand-written, ours, MIT.
++source_filename = "mm_atomic_cs"
++target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
++target triple = "air64-apple-ios17.0.0"
++
++declare i32 @air.atomic.global.add.u.i32(ptr addrspace(1), i32, i32, i32, i1)
++declare i32 @air.atomic.global.max.u.i32(ptr addrspace(1), i32, i32, i32, i1)
++declare i32 @air.atomic.global.min.u.i32(ptr addrspace(1), i32, i32, i32, i1)
++declare i32 @air.atomic.global.xor.u.i32(ptr addrspace(1), i32, i32, i32, i1)
++declare i32 @air.atomic.local.add.u.i32(ptr addrspace(3), i32, i32, i32, i1)
++declare i32 @air.atomic.local.load.i32(ptr addrspace(3), i32, i32, i1)
++declare void @air.atomic.local.store.i32(ptr addrspace(3), i32, i32, i32, i1)
++declare void @air.wg.barrier(i32, i32) convergent
++
++define void @mm_atomic_cs(ptr addrspace(1) %a, ptr addrspace(1) %out, ptr addrspace(3) %t, i32 %gid, i32 %lid) local_unnamed_addr {
++entry:
++  %small = icmp ult i32 %lid, 4
++  br i1 %small, label %zero, label %go
++
++zero:
++  %tz = getelementptr inbounds i32, ptr addrspace(3) %t, i32 %lid
++  tail call void @air.atomic.local.store.i32(ptr addrspace(3) %tz, i32 0, i32 0, i32 1, i1 true)
++  br label %go
++
++go:
++  tail call void @air.wg.barrier(i32 2, i32 1)
++  %g1 = add i32 %gid, 1
++  %old = tail call i32 @air.atomic.global.add.u.i32(ptr addrspace(1) %a, i32 %g1, i32 0, i32 2, i1 true)
++  %a1 = getelementptr inbounds i32, ptr addrspace(1) %a, i64 1
++  %r1 = tail call i32 @air.atomic.global.max.u.i32(ptr addrspace(1) %a1, i32 %gid, i32 0, i32 2, i1 true)
++  %a2 = getelementptr inbounds i32, ptr addrspace(1) %a, i64 2
++  %g5 = add i32 %gid, 5
++  %r2 = tail call i32 @air.atomic.global.min.u.i32(ptr addrspace(1) %a2, i32 %g5, i32 0, i32 2, i1 true)
++  %a3 = getelementptr inbounds i32, ptr addrspace(1) %a, i64 3
++  %gm = mul i32 %gid, -1640531535
++  %r3 = tail call i32 @air.atomic.global.xor.u.i32(ptr addrspace(1) %a3, i32 %gm, i32 0, i32 2, i1 true)
++  %s = and i32 %lid, 3
++  %ts = getelementptr inbounds i32, ptr addrspace(3) %t, i32 %s
++  %before = tail call i32 @air.atomic.local.add.u.i32(ptr addrspace(3) %ts, i32 %gid, i32 0, i32 1, i1 true)
++  tail call void @air.wg.barrier(i32 2, i32 1)
++  %after = tail call i32 @air.atomic.local.load.i32(ptr addrspace(3) %ts, i32 0, i32 1, i1 true)
++  %o0 = mul i32 %gid, 3
++  %z0 = zext i32 %o0 to i64
++  %p0 = getelementptr inbounds i32, ptr addrspace(1) %out, i64 %z0
++  store i32 %old, ptr addrspace(1) %p0, align 4
++  %p1 = getelementptr inbounds i32, ptr addrspace(1) %p0, i64 1
++  store i32 %before, ptr addrspace(1) %p1, align 4
++  %p2 = getelementptr inbounds i32, ptr addrspace(1) %p0, i64 2
++  store i32 %after, ptr addrspace(1) %p2, align 4
++  ret void
++}
++
++!air.version = !{!0}
++!air.language_version = !{!1}
++!air.kernel = !{!2}
++
++!0 = !{i32 2, i32 5, i32 0}
++!1 = !{!"Metal", i32 3, i32 0, i32 0}
++!2 = !{ptr @mm_atomic_cs, !3, !4}
++!3 = !{}
++!4 = !{!5, !6, !7, !8, !9}
++!5 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"atomic_uint", !"air.arg_name", !"a"}
++!6 = !{i32 1, !"air.buffer", !"air.location_index", i32 1, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"out"}
++!7 = !{i32 2, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.address_space", i32 3, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"atomic_uint", !"air.arg_name", !"t"}
++!8 = !{i32 3, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"gid"}
++!9 = !{i32 4, !"air.thread_position_in_threadgroup", !"air.arg_type_name", !"uint", !"air.arg_name", !"lid"}
+diff --git a/mali-metal/shaders/mm_half_cs.ll b/mali-metal/shaders/mm_half_cs.ll
+new file mode 100644
+index 0000000..141f27f
+--- /dev/null
++++ b/mali-metal/shaders/mm_half_cs.ll
+@@ -0,0 +1,73 @@
++; mm_half_cs: 16-bit sums on halves of a vector, crossed and repeated: the shapes Mesa's Bifrost compiler got wrong for
++; iOS 27's RenderBox and MPSImage (a 16-bit .yz is halves of two registers; IADD.v2s16 with both sources swizzled), as the
++; LLVM IR a Metal compiler would emit for
++;
++;     kernel void mm_half_cs(device const half4 *m [[buffer(0)]], device const short4 *n [[buffer(1)]],
++;                            device half4 *hout [[buffer(2)]], device short4 *sout [[buffer(3)]],
++;                            device uint2 *iout [[buffer(4)]],
++;                            uint gid [[thread_position_in_grid]])
++;     {
++;       half4 h = m[gid]; short4 s = n[gid];
++;       hout[gid] = half4(h.yz * h.ww, h.zy + h.xw);
++;       sout[gid] = short4(s.yx + s.xx, s.wz - s.zz) + s.yzwx;
++;       iout[gid] = uint2(gid + as_type<uint>(s.xx), gid - as_type<uint>(s.ww));   // a half repeated, not one widened
++;     }
++;
++; Hand-written, ours, MIT.
++source_filename = "mm_half_cs"
++target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
++target triple = "air64-apple-ios17.0.0"
++
++define void @mm_half_cs(ptr addrspace(1) %m, ptr addrspace(1) %n, ptr addrspace(1) %hout, ptr addrspace(1) %sout, ptr addrspace(1) %iout, i32 %gid) local_unnamed_addr {
++  %z = zext i32 %gid to i64
++  %pm = getelementptr inbounds <4 x half>, ptr addrspace(1) %m, i64 %z
++  %h = load <4 x half>, ptr addrspace(1) %pm, align 8
++  %yz = shufflevector <4 x half> %h, <4 x half> undef, <2 x i32> <i32 1, i32 2>
++  %ww = shufflevector <4 x half> %h, <4 x half> undef, <2 x i32> <i32 3, i32 3>
++  %r0 = fmul <2 x half> %yz, %ww
++  %zy = shufflevector <4 x half> %h, <4 x half> undef, <2 x i32> <i32 2, i32 1>
++  %xw = shufflevector <4 x half> %h, <4 x half> undef, <2 x i32> <i32 0, i32 3>
++  %r1 = fadd <2 x half> %zy, %xw
++  %r = shufflevector <2 x half> %r0, <2 x half> %r1, <4 x i32> <i32 0, i32 1, i32 2, i32 3>
++  %ph = getelementptr inbounds <4 x half>, ptr addrspace(1) %hout, i64 %z
++  store <4 x half> %r, ptr addrspace(1) %ph, align 8
++  %pn = getelementptr inbounds <4 x i16>, ptr addrspace(1) %n, i64 %z
++  %s = load <4 x i16>, ptr addrspace(1) %pn, align 8
++  %yx = shufflevector <4 x i16> %s, <4 x i16> undef, <2 x i32> <i32 1, i32 0>
++  %xx = shufflevector <4 x i16> %s, <4 x i16> undef, <2 x i32> <i32 0, i32 0>
++  %q0 = add <2 x i16> %yx, %xx
++  %wz = shufflevector <4 x i16> %s, <4 x i16> undef, <2 x i32> <i32 3, i32 2>
++  %zz = shufflevector <4 x i16> %s, <4 x i16> undef, <2 x i32> <i32 2, i32 2>
++  %q1 = sub <2 x i16> %wz, %zz
++  %q = shufflevector <2 x i16> %q0, <2 x i16> %q1, <4 x i32> <i32 0, i32 1, i32 2, i32 3>
++  %rot = shufflevector <4 x i16> %s, <4 x i16> undef, <4 x i32> <i32 1, i32 2, i32 3, i32 0>
++  %o = add <4 x i16> %q, %rot
++  %ps = getelementptr inbounds <4 x i16>, ptr addrspace(1) %sout, i64 %z
++  store <4 x i16> %o, ptr addrspace(1) %ps, align 8
++  %xi = bitcast <2 x i16> %xx to i32
++  %i0 = add i32 %gid, %xi
++  %ww16 = shufflevector <4 x i16> %s, <4 x i16> undef, <2 x i32> <i32 3, i32 3>
++  %wi = bitcast <2 x i16> %ww16 to i32
++  %i1 = sub i32 %gid, %wi
++  %v0 = insertelement <2 x i32> undef, i32 %i0, i32 0
++  %v1 = insertelement <2 x i32> %v0, i32 %i1, i32 1
++  %pi = getelementptr inbounds <2 x i32>, ptr addrspace(1) %iout, i64 %z
++  store <2 x i32> %v1, ptr addrspace(1) %pi, align 8
++  ret void
++}
++
++!air.version = !{!0}
++!air.language_version = !{!1}
++!air.kernel = !{!2}
++
++!0 = !{i32 2, i32 5, i32 0}
++!1 = !{!"Metal", i32 3, i32 0, i32 0}
++!2 = !{ptr @mm_half_cs, !3, !4}
++!3 = !{}
++!4 = !{!5, !6, !7, !8, !10, !9}
++!5 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read", !"air.address_space", i32 1, !"air.arg_type_size", i32 8, !"air.arg_type_align_size", i32 8, !"air.arg_type_name", !"half4", !"air.arg_name", !"m"}
++!6 = !{i32 1, !"air.buffer", !"air.location_index", i32 1, i32 1, !"air.read", !"air.address_space", i32 1, !"air.arg_type_size", i32 8, !"air.arg_type_align_size", i32 8, !"air.arg_type_name", !"short4", !"air.arg_name", !"n"}
++!7 = !{i32 2, !"air.buffer", !"air.location_index", i32 2, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 8, !"air.arg_type_align_size", i32 8, !"air.arg_type_name", !"half4", !"air.arg_name", !"hout"}
++!8 = !{i32 3, !"air.buffer", !"air.location_index", i32 3, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 8, !"air.arg_type_align_size", i32 8, !"air.arg_type_name", !"short4", !"air.arg_name", !"sout"}
++!9 = !{i32 5, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"gid"}
++!10 = !{i32 4, !"air.buffer", !"air.location_index", i32 4, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 8, !"air.arg_type_align_size", i32 8, !"air.arg_type_name", !"uint2", !"air.arg_name", !"iout"}
+diff --git a/mali-metal/src/air.c b/mali-metal/src/air.c
+index 2b05e6c..d6a2c22 100644
+--- a/mali-metal/src/air.c
++++ b/mali-metal/src/air.c
+@@ -26,6 +26,7 @@
+ #include "compiler/nir/nir_format_convert.h"
+ #include "lib/pan_blend.h"
+ #include "lib/pan_shader.h"
++#include "util/build_id.h"
+ #include "util/hash_table.h"
+ #include "util/mesa-blake3.h"
+ #include "util/ralloc.h"
+@@ -403,6 +404,24 @@ mm_device_set_cache(struct mm_device *dev, const char *dir)
+ 
+ /* ---- compiling ------------------------------------------------------------------------------------------- */
+ 
++/* The build that compiles is part of the key (Mach-O's LC_UUID, ELF's build-id), as in Mesa's own disk cache: what a
++ * version with a bug in the compiler left on the disk is not what the corrected one takes. */
++bool mm_cache_any_build;
++
++static void
++mm_hash_build(struct mesa_blake3 *b)
++{
++   if (mm_cache_any_build)
++      return;
++#if HAVE_BUILD_ID
++   const struct build_id_note *note = build_id_find_nhdr_for_addr(mm_hash_build);
++   if (note)
++      _mesa_blake3_update(b, build_id_data(note), build_id_length(note));
++#else
++   (void)b;
++#endif
++}
++
+ static bool
+ lower_viewport(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+ {
+@@ -845,6 +864,7 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
+    const uint32_t sizes[3] = {MM_CACHE_VERSION, sizeof(struct pan_shader_info), sizeof(struct pan_varying_layout)};
+    _mesa_blake3_init(&b);
+    _mesa_blake3_update(&b, "mali-metal air", 14);
++   mm_hash_build(&b);
+    _mesa_blake3_update(&b, sizes, sizeof(sizes));
+    _mesa_blake3_update(&b, &gpu_id, sizeof(gpu_id));
+    _mesa_blake3_update(&b, &stage, sizeof(stage));
+@@ -1114,6 +1134,7 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
+    const mesa_shader_stage stage = MESA_SHADER_COMPUTE;
+    _mesa_blake3_init(&b);
+    _mesa_blake3_update(&b, "mali-metal air kernel", 21);
++   mm_hash_build(&b);
+    _mesa_blake3_update(&b, sizes, sizeof(sizes));
+    _mesa_blake3_update(&b, &gpu_id, sizeof(gpu_id));
+    _mesa_blake3_update(&b, &stage, sizeof(stage));
 diff --git a/mali-metal/src/encoder.c b/mali-metal/src/encoder.c
 index 5b494b7..0586e1f 100644
 --- a/mali-metal/src/encoder.c
@@ -473,7 +2100,7 @@ index e71c5d9..2e3213b 100644
        pass->zs_frame_shader_code = fs->code;
     else
 diff --git a/mali-metal/src/mm_private.h b/mali-metal/src/mm_private.h
-index 23d3bb4..1b6527a 100644
+index 23d3bb4..62b6383 100644
 --- a/mali-metal/src/mm_private.h
 +++ b/mali-metal/src/mm_private.h
 @@ -22,7 +22,7 @@
@@ -499,6 +2126,14 @@ index 23d3bb4..1b6527a 100644
     unsigned sample_count; /* MM_MSAA: 1 or 4 */
     bool alpha_to_coverage; /* render target 0's alpha masks the samples covered (Metal's alphaToCoverageEnabled) */
     /* MM_DEPTH: the depth and the stencil attachment's formats (NONE: none) the pipeline draws with */
+@@ -308,6 +309,7 @@ bool mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *
+ struct nir_shader;
+ bool mm_lower_srgb_images(struct nir_shader *nir, int table);
+ extern unsigned mm_srgb_mutation;
++extern bool mm_cache_any_build; /* tests: the shader cache's keys without the build that compiled */
+ extern unsigned mm_swizzle_mutation; /* tests: 1 drops a texture's swizzle (the frontend before it had one) */
+ 
+ /* src/frame.c: the pre-frame DRAW for the pass's colour loads (none: dcd_pointer 0) */
 diff --git a/mali-metal/src/shaders.c b/mali-metal/src/shaders.c
 index 8b7b355..50ca263 100644
 --- a/mali-metal/src/shaders.c
@@ -627,10 +2262,10 @@ index 4c96497..983bbac 100644
           "mutation: dithered clear must differ from undithered pan_fb clear");
  }
 diff --git a/mali-metal/tests/test_compute.c b/mali-metal/tests/test_compute.c
-index 9e6133e..d27c71b 100644
+index 9e6133e..df0d19c 100644
 --- a/mali-metal/tests/test_compute.c
 +++ b/mali-metal/tests/test_compute.c
-@@ -242,7 +242,7 @@ test_compute_abi(void)
+@@ -242,12 +242,18 @@ test_compute_abi(void)
  
     NmbComputePipeline *cp = pipeline_of(dev, mm_tg_cs_bc, mm_tg_cs_bc_size, "mm_tg_cs");
     uint64_t req[3] = {1, 1, 1};
@@ -639,6 +2274,17 @@ index 9e6133e..d27c71b 100644
              mmd_compute_pipeline_static_threadgroup_memory(cp) == 256 && mmd_compute_pipeline_required_threads(cp, req) &&
              !req[0] && !req[1] && !req[2] && cs_refusal.calls == 0,
           "mm_tg_cs's pipeline and its answers: %s", mmd_last_error());
+    NmbComputePipeline *sp = pipeline_of(dev, mm_sample_cs_bc, mm_sample_cs_bc_size, "mm_sample_cs");
+    CHECK(sp && cs_refusal.calls == 0, "mm_sample_cs (a texture and a sampler): %s", mmd_last_error());
++   /* what Mesa's compiler stopped at with assertions on: swizzled pairs of 16-bit sums, atomics whose value is used */
++   NmbComputePipeline *hp = pipeline_of(dev, mm_half_cs_bc, mm_half_cs_bc_size, "mm_half_cs");
++   NmbComputePipeline *ap = pipeline_of(dev, mm_atomic_cs_bc, mm_atomic_cs_bc_size, "mm_atomic_cs");
++   CHECK(hp && ap && cs_refusal.calls == 0, "crossed halves and atomics compile: %s", mmd_last_error());
++   mmd_compute_pipeline_release(hp);
++   mmd_compute_pipeline_release(ap);
+ 
+    CHECK(!pipeline_of(dev, mm_texw_cs_bc, mm_texw_cs_bc_size, "mm_texw_cs") && cs_refusal.calls == 1 &&
+             !strcmp(cs_refusal.call, "compute_pipeline_new") && strstr(cs_refusal.reason, "texture writes"),
 diff --git a/mali-metal/tests/test_depth.c b/mali-metal/tests/test_depth.c
 index c627574..e63d60b 100644
 --- a/mali-metal/tests/test_depth.c
@@ -869,7 +2515,7 @@ index f6f007c..ba38fd1 100644
     /* the known gaps, refused by name (docs/ios27/NATIVE-METAL.md, N13 item 6), so that a change shows: the bfloat
      * formats (the bridge holds them raw; no texture of them here), the depth formats over a surface plane, and the
 diff --git a/mali-metal/tests/test_n5.c b/mali-metal/tests/test_n5.c
-index 22e27b0..761ca05 100644
+index 22e27b0..bc2b30b 100644
 --- a/mali-metal/tests/test_n5.c
 +++ b/mali-metal/tests/test_n5.c
 @@ -33,8 +33,13 @@
@@ -886,7 +2532,53 @@ index 22e27b0..761ca05 100644
  #include "cache_golden.h"
  
  #include "nir_air.h"
-@@ -982,7 +987,7 @@ test_cache_portable(void)
+@@ -876,6 +881,35 @@ cache_pipeline(const char *dir, struct NmbShaderCacheStats *c)
+    return ok;
+ }
+ 
++/* the same function, compiled by this build, has another key than without the build in it */
++static void
++test_cache_build(void)
++{
++   char a[] = "/tmp/mm-cache-e-XXXXXX";
++   struct NmbShaderCacheStats s1 = {0}, s2 = {0}, s3 = {0};
++   if (!mkdtemp(a)) {
++      CHECK(false, "a cache directory");
++      return;
++   }
++   mm_cache_any_build = true;
++   CHECK(cache_pipeline(a, &s1) && s1.writes == 2, "a cache of any build: %llu written", (unsigned long long)s1.writes);
++   mm_cache_any_build = false;
++   CHECK(cache_pipeline(a, &s2) && s2.hits == 0 && s2.writes == 2,
++         "another build's entries are not taken: %llu found, %llu written", (unsigned long long)s2.hits,
++         (unsigned long long)s2.writes);
++   CHECK(cache_pipeline(a, &s3) && s3.hits == 2 && s3.writes == 0, "its own are: %llu found",
++         (unsigned long long)s3.hits);
++   char names[8][80], path[200];
++   const unsigned n = cache_entries(a, names);
++   for (unsigned i = 0; i < n; i++) {
++      snprintf(path, sizeof(path), "%s/mali-metal/%s", a, names[i]);
++      unlink(path);
++   }
++   snprintf(path, sizeof(path), "%s/mali-metal", a);
++   rmdir(path);
++   rmdir(a);
++}
++
+ static void
+ test_cache_portable(void)
+ {
+@@ -894,7 +928,8 @@ test_cache_portable(void)
+    /* The names are the keys, and the keys are content: these two are what the G72 (gpu_id 0x62210010), this
+     * fixture, MM_CACHE_VERSION 8 and these struct sizes give -- on this host, on the Mac mini and on the phone. A
+     * build that puts a path, a pointer, a time or anything of the machine into a key moves them, and the phone's
+-    * first launch would then find nothing of a cache made at the desk: change them only with MM_CACHE_VERSION. */
++    * first launch would then find nothing of a cache made at the desk: change them only with MM_CACHE_VERSION.
++    * (The build that compiles is in the key too; it is left out here: test_cache_build.) */
+    static const char *const golden[2] = {
+       MM_TEST_CACHE_KEY_0,
+       MM_TEST_CACHE_KEY_1,
+@@ -982,7 +1017,7 @@ test_cache_portable(void)
           }
        }
        struct NmbShaderCacheStats s5 = {0};
@@ -895,6 +2587,15 @@ index 22e27b0..761ca05 100644
              "entries made by another build on another machine (x86-64, gcc): both found, nothing compiled (%llu "
              "found, %llu compiled)", (unsigned long long)s5.hits, (unsigned long long)s5.misses);
        cache_rm(g);
+@@ -1008,5 +1043,8 @@ mm_test_n5(void)
+    test_blend_shaders();
+    test_n5_calls();
+    test_fold_through_scratch();
++   mm_cache_any_build = true;
+    test_cache_portable();
++   mm_cache_any_build = false;
++   test_cache_build();
+ }
 diff --git a/mali-metal/tests/test_n8.c b/mali-metal/tests/test_n8.c
 index 614b7bc..ff46306 100644
 --- a/mali-metal/tests/test_n8.c
@@ -1571,20 +3272,27 @@ index 55f0d38..c6b9517 100644
                             .compare = (uint32_t)desc->compare, .max_anisotropy = 1,
 diff --git a/tools/ios27/mesa-ios/bifrost-atomics-and-swizzles.patch b/tools/ios27/mesa-ios/bifrost-atomics-and-swizzles.patch
 new file mode 100644
-index 0000000..696b2ef
+index 0000000..5405141
 --- /dev/null
 +++ b/tools/ios27/mesa-ios/bifrost-atomics-and-swizzles.patch
-@@ -0,0 +1,103 @@
-+Bifrost: three cases the compiler packed wrongly (sweet, 24 December 2026)
+@@ -0,0 +1,186 @@
++Bifrost: five cases the compiler packed or translated wrongly (sweet, 24 and 25 December 2026)
 +
-+Found with the compute kernels of iOS 27's MPSImage and CMImaging on v7. With assertions the compiler stops; without them
-+(a release build) the program that comes out is wrong.
++Found with the compute kernels of iOS 27's MPSImage and CMImaging on v7, 4 and 5 with a test of our own (mm_half_cs). With
++assertions the compiler stops at 1 to 4; without them (a release build) the program that comes out is wrong. Number 5 is
++wrong in both. Mesa 26.3.2 has all five.
 +
 +1. SEG_ADD.i64, an atomic's address in threadgroup memory, has one destination and becomes *SEG_ADD and +SEG_ADD, which
 +   write two registers. The scheduler counted one, so the pair could be the last tuple of a clause, which can write one.
 +2. ATOM_RETURN's value is a staging source, which costs no register port. But it becomes *ATOM_C and +ATOM_CX, and
 +   *ATOM_C reads the value through a port. Uncounted, a tuple that reads three followed one that writes two.
 +3. +IADD.v2s16, .v2u16 and ISUB's take .h10 on the first source or a replicated/widened half on the second one, not both.
++4. The copy propagation after that takes each source alone too, and folded the SWZ.v2i16 of 3 into the instruction again.
++   It asks bi_instr_supports_swizzle now, which knows the pairs. (All pairs of all instructions tried against the packer:
++   no others that the compiler can make.)
++5. The same propagation folded a word that repeats a half (SWZ.v2i16 x.h00) into the second source of IADD.s32, IADD.u32 or
++   ISUB, where .h00 is the low half extended to a word: a + (x.xx as one uint) became a + int(x.x). .b0011 in a 16-bit
++   instruction likewise.
 +
 +--- a/src/panfrost/compiler/bifrost/bifrost/bi_schedule.c
 ++++ b/src/panfrost/compiler/bifrost/bifrost/bi_schedule.c
@@ -1624,29 +3332,47 @@ index 0000000..696b2ef
 +          continue;
 +--- a/src/panfrost/compiler/bifrost/bi_lower_swizzle.c
 ++++ b/src/panfrost/compiler/bifrost/bi_lower_swizzle.c
-+@@ -158,6 +158,44 @@
++@@ -158,6 +158,62 @@
 +    ins->src[src].swizzle = BI_SWIZZLE_H01;
 + }
 + 
-++/* +IADD.v2s16 and its family take .h10 on the first source, and a replicated or
-++ * widened half on the second one, but not both at once (three encodings in
-++ * ISA.xml); each source alone passes bi_op_supports_swizzle. */
-++static void
-++lower_iadd_v2_swizzles(bi_context *ctx, bi_instr *ins)
+++/* Whether a source of this instruction takes a swizzle with the other sources
+++ * as they are. +IADD.v2s16 and its family take .h10 on the first source, and a
+++ * replicated or widened half on the second one, but not both at once (three
+++ * encodings in ISA.xml); each source alone passes bi_op_supports_swizzle. */
+++bool
+++bi_instr_supports_swizzle(const bi_instr *I, unsigned src,
+++                          enum bi_swizzle swizzle, unsigned arch)
 ++{
-++   switch (ins->op) {
+++   if (!bi_op_supports_swizzle(I->op, src, swizzle, arch))
+++      return false;
+++
+++   switch (I->op) {
 ++   case BI_OPCODE_IADD_V2S16:
 ++   case BI_OPCODE_IADD_V2U16:
 ++   case BI_OPCODE_ISUB_V2S16:
 ++   case BI_OPCODE_ISUB_V2U16:
 ++      break;
 ++   default:
-++      return;
+++      return true;
 ++   }
 ++
-++   if (ctx->arch >= 9 || ins->src[0].swizzle != BI_SWIZZLE_H10 ||
-++       ins->src[1].swizzle == BI_SWIZZLE_H01 ||
-++       ins->src[1].swizzle == BI_SWIZZLE_H10)
+++   enum bi_swizzle swz0 = src == 0 ? swizzle : I->src[0].swizzle;
+++   enum bi_swizzle swz1 = src == 1 ? swizzle : I->src[1].swizzle;
+++
+++   return arch >= 9 || swz0 != BI_SWIZZLE_H10 || swz1 == BI_SWIZZLE_H01 ||
+++          swz1 == BI_SWIZZLE_H10;
+++}
+++
+++/* Take apart the pairs of swizzles that bi_instr_supports_swizzle refuses,
+++ * once lower_swizzle has seen each source alone. */
+++static void
+++lower_swizzle_pair(bi_context *ctx, bi_instr *ins)
+++{
+++   if (ins->nr_srcs < 2 || bi_is_null(ins->src[0]) || bi_is_null(ins->src[1]) ||
+++       !bi_op_supports_swizzle(ins->op, 0, ins->src[0].swizzle, ctx->arch) ||
+++       !bi_op_supports_swizzle(ins->op, 1, ins->src[1].swizzle, ctx->arch) ||
+++       bi_instr_supports_swizzle(ins, 0, ins->src[0].swizzle, ctx->arch))
 ++      return;
 ++
 ++   if (ins->src[1].type == BI_INDEX_CONSTANT &&
@@ -1669,15 +3395,73 @@ index 0000000..696b2ef
 + static bool
 + bi_instr_replicates(bi_instr *I, BITSET_WORD *replicates_16)
 + {
-+@@ -239,6 +277,8 @@
++@@ -239,6 +295,8 @@
 + 
 +          lower_swizzle(ctx, ins, s);
 +       }
 ++
-++      lower_iadd_v2_swizzles(ctx, ins);
+++      lower_swizzle_pair(ctx, ins);
 +    }
 + 
 +    /* Now that we've lowered swizzles, clean up the mess */
++--- a/src/panfrost/compiler/bifrost/bi_opt_copy_prop.c
+++++ b/src/panfrost/compiler/bifrost/bi_opt_copy_prop.c
++@@ -285,6 +285,30 @@
++    }
++ }
++ 
+++/* Whether a swizzle that repeats halves or bytes would be read as one that
+++ * widens them. The second source of +IADD.i32 is a whole word, or a half or a
+++ * byte to extend: x.h00 there is the low half of x, not the word that has it
+++ * twice, which is what SWZ.v2i16 x.h00 makes. The same with .b0011 and .b2233
+++ * for the 16-bit instructions, which are .b01 and .b23 there. Whoever wrote the
+++ * instruction to widen has said so in its source already. */
+++static bool
+++swizzle_becomes_widen(const bi_instr *I, enum bi_swizzle old,
+++                      enum bi_swizzle swizzle)
+++{
+++   if (old != BI_SWIZZLE_H01 || swizzle == BI_SWIZZLE_H01)
+++      return false;
+++
+++   switch (bi_get_opcode_props(I)->size) {
+++   case BI_SIZE_32:
+++      return true;
+++   case BI_SIZE_16:
+++      return swizzle != BI_SWIZZLE_H00 && swizzle != BI_SWIZZLE_H10 &&
+++             swizzle != BI_SWIZZLE_H11;
+++   default:
+++      return false;
+++   }
+++}
+++
++ static void
++ byte_chase_instr_srcs(bi_context *ctx, bi_instr *I, struct hash_table *ht)
++ {
++@@ -301,7 +325,11 @@
++       if (bi_is_null(repl))
++          continue;
++ 
++-      if (!bi_op_supports_swizzle(I->op, s, repl.swizzle, ctx->arch))
+++      if (!bi_instr_supports_swizzle(I, s, repl.swizzle, ctx->arch))
+++         continue;
+++
+++      if (ctx->arch < 9 && swizzle_becomes_widen(I, I->src[s].swizzle,
+++                                                 repl.swizzle))
++          continue;
++ 
++       if (bi_is_staging_src(I, s) && repl.type != BI_INDEX_NORMAL)
++--- a/src/panfrost/compiler/bifrost/compiler.h
+++++ b/src/panfrost/compiler/bifrost/compiler.h
++@@ -775,6 +775,9 @@
++    const nir_instr_debug_info *debug_info;
++ } bi_instr;
++ 
+++bool bi_instr_supports_swizzle(const bi_instr *I, unsigned src,
+++                               enum bi_swizzle swizzle, unsigned arch);
+++
++ /*
++  * Helpers to set opcode and to get properties related to
++  * the opcode. In principle this would allow different
 diff --git a/tools/ios27/mesa-ios/bifrost-late-alu-width.patch b/tools/ios27/mesa-ios/bifrost-late-alu-width.patch
 new file mode 100644
 index 0000000..5538e18
@@ -1719,6 +3503,38 @@ index 3d642a4..c7a26cb 100755
  # mesa26-bifrost-ra-livelist (17 December, on: a compile-time fix, the same binaries): the register allocator's interference
  # pass walked every node of the shader for every value an instruction writes, to find the live ones. QuartzCore's Liquid Glass
  # fragment shaders (Control Centre, the switcher) are ~40k nodes and ~40k writes: 1.6e9 steps, about 1.2 s of a 1.8 s compile on
+diff --git a/tools/ios27/metal2/mk-mmtest.sh b/tools/ios27/metal2/mk-mmtest.sh
+index 03a9b9b..baf011c 100755
+--- a/tools/ios27/metal2/mk-mmtest.sh
++++ b/tools/ios27/metal2/mk-mmtest.sh
+@@ -36,7 +36,7 @@ FLAGS="-std=c11 -O2 -g -Wall -Werror -Wno-unused-function -DPAN_ARCH=6 -I$MM/inc
+ # llvm-as: LLVM_AS names one (Homebrew's LLVM by default).
+ LLVM_AS=${LLVM_AS:-/opt/homebrew/opt/llvm/bin/llvm-as}
+ [ -x "$LLVM_AS" ] || command -v "$LLVM_AS" >/dev/null 2>&1 || { echo "mk-mmtest: no llvm-as at $LLVM_AS (set LLVM_AS=)"; exit 1; }
+-for s in mm_tri_vs mm_tri_fs mm_tint_vs mm_tint_fs mm_fc_fs mm_mrt_fs mm_fetch_fs mm_tg_cs mm_sample_cs mm_texw_cs mm_ballot_cs mm_scratch_cs mm_sample1d_cs mm_vid_vs mm_np_fs mm_sm_fs mm_fcfold_fs mm_devbuf_vs mm_devbuf_fs mm_devbuf_unused_fs mm_fcscratch_fs mm_ahole_vs; do
++for s in mm_tri_vs mm_tri_fs mm_tint_vs mm_tint_fs mm_fc_fs mm_mrt_fs mm_fetch_fs mm_tg_cs mm_sample_cs mm_texw_cs mm_ballot_cs mm_scratch_cs mm_sample1d_cs mm_vid_vs mm_np_fs mm_sm_fs mm_fcfold_fs mm_devbuf_vs mm_devbuf_fs mm_devbuf_unused_fs mm_fcscratch_fs mm_ahole_vs mm_texsz_cs mm_atomic_cs mm_half_cs mm_cube_fs mm_tex3d_fs mm_clip_vs mm_vtex_vs mm_psiz_vs mm_linked_fs mm_visible_fn mm_ctex_fs; do
+ 	"$LLVM_AS" "$MM/shaders/$s.ll" -o "$O/gen/$s.bc"
+ done
+ python3 "$MM/shaders/embed.py" "$O/gen/mm_tri_air.h" mm_tri_vs_bc="$O/gen/mm_tri_vs.bc" mm_tri_fs_bc="$O/gen/mm_tri_fs.bc" \
+@@ -46,7 +46,8 @@ python3 "$MM/shaders/embed.py" "$O/gen/mm_tri_air.h" mm_tri_vs_bc="$O/gen/mm_tri
+ 	mm_ballot_cs_bc="$O/gen/mm_ballot_cs.bc" \
+ 	mm_scratch_cs_bc="$O/gen/mm_scratch_cs.bc" mm_sample1d_cs_bc="$O/gen/mm_sample1d_cs.bc" \
+ 	mm_vid_vs_bc="$O/gen/mm_vid_vs.bc" mm_np_fs_bc="$O/gen/mm_np_fs.bc" mm_sm_fs_bc="$O/gen/mm_sm_fs.bc" mm_fcfold_fs_bc="$O/gen/mm_fcfold_fs.bc" mm_devbuf_vs_bc="$O/gen/mm_devbuf_vs.bc" mm_devbuf_fs_bc="$O/gen/mm_devbuf_fs.bc" mm_devbuf_unused_fs_bc="$O/gen/mm_devbuf_unused_fs.bc" mm_fcscratch_fs_bc="$O/gen/mm_fcscratch_fs.bc" \
+-	mm_ahole_vs_bc="$O/gen/mm_ahole_vs.bc"
++	mm_ahole_vs_bc="$O/gen/mm_ahole_vs.bc" \
++	mm_texsz_cs_bc="$O/gen/mm_texsz_cs.bc" mm_atomic_cs_bc="$O/gen/mm_atomic_cs.bc" mm_half_cs_bc="$O/gen/mm_half_cs.bc" mm_cube_fs_bc="$O/gen/mm_cube_fs.bc" mm_tex3d_fs_bc="$O/gen/mm_tex3d_fs.bc" mm_clip_vs_bc="$O/gen/mm_clip_vs.bc" mm_vtex_vs_bc="$O/gen/mm_vtex_vs.bc" mm_psiz_vs_bc="$O/gen/mm_psiz_vs.bc" mm_linked_fs_bc="$O/gen/mm_linked_fs.bc" mm_visible_fn_bc="$O/gen/mm_visible_fn.bc" mm_ctex_fs_bc="$O/gen/mm_ctex_fs.bc"
+ TARGETS=${TARGETS:-mmtest}
+ objs=""
+ for f in "$MM/src/encoder.c" "$MM/src/frame.c" "$MM/src/shaders.c" "$MM/src/air.c" "$NM"/src/*/*.c "$MM/src/states.c" "$MM/src/gpu.c" "$MM/src/pass_report.c" "$MM/src/fake_gpu.c" "$MM/src/drm_gpu.c" \
+@@ -65,6 +66,8 @@ drv_objs=$objs
+ compile "$MM/mmtest/mmtest.c" "$O/mmtest.o" $FLAGS $MESA_CFLAGS
+ # shellcheck disable=SC2086
+ compile "$MM/mmtest/depth.c" "$O/mmtest-depth.o" $FLAGS $MESA_CFLAGS
++# shellcheck disable=SC2086
++compile "$MM/mmtest/more.c" "$O/mmtest-more.o" $FLAGS $MESA_CFLAGS
+ if [ -n "${SYNTAX_ONLY:-}" ]; then
+ 	echo "mk-mmtest: every file compiles for iOS arm64 (syntax only)"
+ 	rm -rf "$O"
 diff --git a/tools/mesa/air/air_private.h b/tools/mesa/air/air_private.h
 index 6c228ab..03327f2 100644
 --- a/tools/mesa/air/air_private.h

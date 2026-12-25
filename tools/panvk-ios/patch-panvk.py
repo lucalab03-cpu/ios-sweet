@@ -1344,8 +1344,9 @@ sub_once('src/panfrost/libpan/draw_helper.cl',
          cfg.offset -= draw->vertex.raw_offset * (int32_t)info.first_stride;
 """)
 
-# 3q. The Bifrost compiler: three cases it packs wrongly (atomics, 16-bit pairs), found with iOS 27's image kernels. The
-#     same file is in tools/ios27/metal/scion-v7.patch.
+# 3q, 3t. The Bifrost compiler: five cases it packs or folds wrongly (atomics, 16-bit pairs, a repeated half read as a
+#     half to extend), found with iOS 27's image kernels and our own mm_half_cs. The same file is in
+#     tools/ios27/metal/scion-v7.patch.
 for name in ('bifrost-atomics-and-swizzles.patch',
              'bifrost-late-alu-width.patch'):   # 3r. 16-bit sources that are halves of two registers
     subprocess.run(['patch', '-s', '-p1', '--fuzz=0', '-d', mesa, '-i',

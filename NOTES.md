@@ -6113,6 +6113,20 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   - chronod ends once at the start (CADisplay finds no display yet) and is started again: the slow QEMU, nothing to correct for now;
   - the driver's log grew without end: sweet-drop starts a new one past 8 MB, before anything draws.
   PanVK 3s built: panvk-linux run 51681834867, metal2 run 51681834987 (530a0ca).
+- 25/12 01:15: **two more faults in Mesa's Bifrost compiler, in PanVK (metal2, iOS 16) and in iOS 27's driver** (tools/panvk-ios/bifrost-atomics-and-swizzles.patch, 3t). Found by writing a
+  wider test, mm_half_cs; Mesa 26.3.2 has both (bi_opt_copy_prop.c is the same file):
+  - the copy propagation asks for each source alone whether a swizzle fits, so it folded back what 3q had taken apart (`IADD.v2s16 a.h10, b.h00`, which has no encoding: a release build
+    packs something else). All pairs of swizzles of all instructions tried against the packer (a small program around bi_packer.c): IADD/ISUB.v2 are the only ones the compiler can make;
+  - it folded a word that repeats a half (`SWZ.v2i16 x.h00`) into the second source of IADD.s32/u32 or ISUB, where .h00 means "the low half, extended": `a + as_type<uint>(x.xx)` came out
+    as `a + int(x.x)`. Seen in the compiler's own listing before, gone after.
+  Air's Mesa (25.0.7) has no such pass. 20,816 checks pass.
+  - **mmtest more** (mali-metal/mmtest/more.c, ten groups, 57 checks): threadgroup memory, 16-bit sums, atomics and the values they return, kernels that sample and write textures, 16 blends on
+    BGRA8 and RGBA16Float, 4x MSAA, addressing/linear/levels, cube faces, 3D, indices/restart/base vertex, points, clip distances, vertex textures, linked functions, a function's own
+    sampler, scissor, 28 colour formats (XR too), copies, mipmaps, array slices. Against the CPU's values, for the G05's GPU; mmcheck runs each group in a process of its own (24 tests now). Here
+    only the encoding is checked (the fake GPU draws nothing), so the expected values themselves are new: a "WRONG" has to be read before it is believed.
+  - the shader cache's names hold the build now: shaders that a faulty compiler had made stayed in use after the driver was replaced (they were named by GPU and source only).
+  - drop-air81 (drop-metal run 51689032921 = drop-air80 + PanVK 3r + 3s, mtltest3d 51681834865) was built and not handed over: 3t takes its place in the next one.
+  - What the driver still refuses that games use: occlusion queries, a cube's face or a 3D texture's slice as a target, depth attachments with slices. Next.
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
 - 11:15: **CPU time of a frame** (round 80, 1980 samples of the two threads that make it): QuartzCore half; ours 44 %, of which

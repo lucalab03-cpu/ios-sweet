@@ -38,6 +38,16 @@ static const struct { const char *name; int seconds; const char *env; const char
 	{ "a large triangle", 30, NULL, { "--m2", "triangle", "1440", "720" } },
 	{ "loads, several targets, levels, compute", 60, NULL, { "features", "256", "128" } },
 	{ "depth and stencil", 60, "MM_DEPTH=1", { "depth", "128", "64" } },
+	{ "threadgroup memory, 16-bit sums", 30, "MM_VISIBLE=1", { "more", "compute" } },
+	{ "atomics", 30, "MM_VISIBLE=1", { "more", "atomics" } },
+	{ "kernels that read and write textures", 30, "MM_VISIBLE=1", { "more", "images" } },
+	{ "blends", 30, "MM_VISIBLE=1", { "more", "blend" } },
+	{ "four samples a pixel", 30, "MM_MSAA=1", { "more", "msaa" } },
+	{ "samplers", 30, "MM_VISIBLE=1", { "more", "samplers" } },
+	{ "cubes and 3D textures", 30, "MM_VISIBLE=1", { "more", "shapes" } },
+	{ "indices, points, clipping, linked functions", 30, "MM_VISIBLE=1", { "more", "draws" } },
+	{ "colour formats", 60, "MM_VISIBLE=1", { "more", "formats" } },
+	{ "copies and slices", 30, "MM_VISIBLE=1", { "more", "copies" } },
 	{ "many passes in a row", 60, NULL, { "stress", "256", "128", "200", "300", "2000", "8", "1" } },
 };
 

@@ -1,13 +1,20 @@
-Bifrost: three cases the compiler packed wrongly (sweet, 24 December 2026)
+Bifrost: five cases the compiler packed or translated wrongly (sweet, 24 and 25 December 2026)
 
-Found with the compute kernels of iOS 27's MPSImage and CMImaging on v7. With assertions the compiler stops; without them
-(a release build) the program that comes out is wrong.
+Found with the compute kernels of iOS 27's MPSImage and CMImaging on v7, 4 and 5 with a test of our own (mm_half_cs). With
+assertions the compiler stops at 1 to 4; without them (a release build) the program that comes out is wrong. Number 5 is
+wrong in both. Mesa 26.3.2 has all five.
 
 1. SEG_ADD.i64, an atomic's address in threadgroup memory, has one destination and becomes *SEG_ADD and +SEG_ADD, which
    write two registers. The scheduler counted one, so the pair could be the last tuple of a clause, which can write one.
 2. ATOM_RETURN's value is a staging source, which costs no register port. But it becomes *ATOM_C and +ATOM_CX, and
    *ATOM_C reads the value through a port. Uncounted, a tuple that reads three followed one that writes two.
 3. +IADD.v2s16, .v2u16 and ISUB's take .h10 on the first source or a replicated/widened half on the second one, not both.
+4. The copy propagation after that takes each source alone too, and folded the SWZ.v2i16 of 3 into the instruction again.
+   It asks bi_instr_supports_swizzle now, which knows the pairs. (All pairs of all instructions tried against the packer:
+   no others that the compiler can make.)
+5. The same propagation folded a word that repeats a half (SWZ.v2i16 x.h00) into the second source of IADD.s32, IADD.u32 or
+   ISUB, where .h00 is the low half extended to a word: a + (x.xx as one uint) became a + int(x.x). .b0011 in a 16-bit
+   instruction likewise.
 
 --- a/src/panfrost/compiler/bifrost/bifrost/bi_schedule.c
 +++ b/src/panfrost/compiler/bifrost/bifrost/bi_schedule.c
@@ -47,29 +54,47 @@ Found with the compute kernels of iOS 27's MPSImage and CMImaging on v7. With as
           continue;
 --- a/src/panfrost/compiler/bifrost/bi_lower_swizzle.c
 +++ b/src/panfrost/compiler/bifrost/bi_lower_swizzle.c
-@@ -158,6 +158,44 @@
+@@ -158,6 +158,62 @@
     ins->src[src].swizzle = BI_SWIZZLE_H01;
  }
  
-+/* +IADD.v2s16 and its family take .h10 on the first source, and a replicated or
-+ * widened half on the second one, but not both at once (three encodings in
-+ * ISA.xml); each source alone passes bi_op_supports_swizzle. */
-+static void
-+lower_iadd_v2_swizzles(bi_context *ctx, bi_instr *ins)
++/* Whether a source of this instruction takes a swizzle with the other sources
++ * as they are. +IADD.v2s16 and its family take .h10 on the first source, and a
++ * replicated or widened half on the second one, but not both at once (three
++ * encodings in ISA.xml); each source alone passes bi_op_supports_swizzle. */
++bool
++bi_instr_supports_swizzle(const bi_instr *I, unsigned src,
++                          enum bi_swizzle swizzle, unsigned arch)
 +{
-+   switch (ins->op) {
++   if (!bi_op_supports_swizzle(I->op, src, swizzle, arch))
++      return false;
++
++   switch (I->op) {
 +   case BI_OPCODE_IADD_V2S16:
 +   case BI_OPCODE_IADD_V2U16:
 +   case BI_OPCODE_ISUB_V2S16:
 +   case BI_OPCODE_ISUB_V2U16:
 +      break;
 +   default:
-+      return;
++      return true;
 +   }
 +
-+   if (ctx->arch >= 9 || ins->src[0].swizzle != BI_SWIZZLE_H10 ||
-+       ins->src[1].swizzle == BI_SWIZZLE_H01 ||
-+       ins->src[1].swizzle == BI_SWIZZLE_H10)
++   enum bi_swizzle swz0 = src == 0 ? swizzle : I->src[0].swizzle;
++   enum bi_swizzle swz1 = src == 1 ? swizzle : I->src[1].swizzle;
++
++   return arch >= 9 || swz0 != BI_SWIZZLE_H10 || swz1 == BI_SWIZZLE_H01 ||
++          swz1 == BI_SWIZZLE_H10;
++}
++
++/* Take apart the pairs of swizzles that bi_instr_supports_swizzle refuses,
++ * once lower_swizzle has seen each source alone. */
++static void
++lower_swizzle_pair(bi_context *ctx, bi_instr *ins)
++{
++   if (ins->nr_srcs < 2 || bi_is_null(ins->src[0]) || bi_is_null(ins->src[1]) ||
++       !bi_op_supports_swizzle(ins->op, 0, ins->src[0].swizzle, ctx->arch) ||
++       !bi_op_supports_swizzle(ins->op, 1, ins->src[1].swizzle, ctx->arch) ||
++       bi_instr_supports_swizzle(ins, 0, ins->src[0].swizzle, ctx->arch))
 +      return;
 +
 +   if (ins->src[1].type == BI_INDEX_CONSTANT &&
@@ -92,12 +117,70 @@ Found with the compute kernels of iOS 27's MPSImage and CMImaging on v7. With as
  static bool
  bi_instr_replicates(bi_instr *I, BITSET_WORD *replicates_16)
  {
-@@ -239,6 +277,8 @@
+@@ -239,6 +295,8 @@
  
           lower_swizzle(ctx, ins, s);
        }
 +
-+      lower_iadd_v2_swizzles(ctx, ins);
++      lower_swizzle_pair(ctx, ins);
     }
  
     /* Now that we've lowered swizzles, clean up the mess */
+--- a/src/panfrost/compiler/bifrost/bi_opt_copy_prop.c
++++ b/src/panfrost/compiler/bifrost/bi_opt_copy_prop.c
+@@ -285,6 +285,30 @@
+    }
+ }
+ 
++/* Whether a swizzle that repeats halves or bytes would be read as one that
++ * widens them. The second source of +IADD.i32 is a whole word, or a half or a
++ * byte to extend: x.h00 there is the low half of x, not the word that has it
++ * twice, which is what SWZ.v2i16 x.h00 makes. The same with .b0011 and .b2233
++ * for the 16-bit instructions, which are .b01 and .b23 there. Whoever wrote the
++ * instruction to widen has said so in its source already. */
++static bool
++swizzle_becomes_widen(const bi_instr *I, enum bi_swizzle old,
++                      enum bi_swizzle swizzle)
++{
++   if (old != BI_SWIZZLE_H01 || swizzle == BI_SWIZZLE_H01)
++      return false;
++
++   switch (bi_get_opcode_props(I)->size) {
++   case BI_SIZE_32:
++      return true;
++   case BI_SIZE_16:
++      return swizzle != BI_SWIZZLE_H00 && swizzle != BI_SWIZZLE_H10 &&
++             swizzle != BI_SWIZZLE_H11;
++   default:
++      return false;
++   }
++}
++
+ static void
+ byte_chase_instr_srcs(bi_context *ctx, bi_instr *I, struct hash_table *ht)
+ {
+@@ -301,7 +325,11 @@
+       if (bi_is_null(repl))
+          continue;
+ 
+-      if (!bi_op_supports_swizzle(I->op, s, repl.swizzle, ctx->arch))
++      if (!bi_instr_supports_swizzle(I, s, repl.swizzle, ctx->arch))
++         continue;
++
++      if (ctx->arch < 9 && swizzle_becomes_widen(I, I->src[s].swizzle,
++                                                 repl.swizzle))
+          continue;
+ 
+       if (bi_is_staging_src(I, s) && repl.type != BI_INDEX_NORMAL)
+--- a/src/panfrost/compiler/bifrost/compiler.h
++++ b/src/panfrost/compiler/bifrost/compiler.h
+@@ -775,6 +775,9 @@
+    const nir_instr_debug_info *debug_info;
+ } bi_instr;
+ 
++bool bi_instr_supports_swizzle(const bi_instr *I, unsigned src,
++                               enum bi_swizzle swizzle, unsigned arch);
++
+ /*
+  * Helpers to set opcode and to get properties related to
+  * the opcode. In principle this would allow different
