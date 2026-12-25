@@ -6266,6 +6266,12 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   a hard link, and on QEMU's card with 1488 sectors in its journal), tools/ios27/correzioni.txt, put in by `ios27.sh avvia`; `ios27.sh correggi togli` takes them out. The cache's page hashes need nothing (75 % are
   wrong anyway since the rewrite, cs_enforcement_disable=1). HANDED OVER 23:24: iosfile f85518a9, ios27.sh 63d06647, correzioni.txt 67586a6a, in Downloads\ios27. Asked: how it moves, time and battery on the home
   screen (both there in QEMU's run L3), ios27-log.tar.
+- 25/12 23:35 (UTC+1): **THE START THAT STANDS STILL: CAUSE FOUND** (two in a row, 23:25 and 23:28, `avvia` with the new correzioni.txt; the phone came back by itself, reboot reason hw_reboot; console-ramoops-0 of both). They
+  stop at the same place, before anything of iOS runs: "SWEET BIGCLK: A75s at 849 MHz ..." said, then never "SWEET RTC", never "A75s now at 1999 MHz", none of their time-outs; the display and, 30 s later, the touch
+  screen's thread still speak; 31 s after the mount the watchdog resets (0227, which did just what it was made for). rtc_set_calendar (0143) uses the PMIC wrapper's channel WACS2 without the lock of its other users (0195), and since
+  0193 the A75s' voltage goes up over it in the same moment. In 80 kept logs the time came first 75 times and after the A75s' first line 5 times, all well; in these two they were at it together. Same place as the start of 25/12 09:50
+  under iOS 16. Inference, not seen directly: the wrapper stops answering, and who reads it stands still. **0228**: the time read under the same lock (sweet_pmic_read). iOS 27: run 51857556484 (435304e). iOS 16, for the reserve:
+  xnu/patches/0228, built here: payload-metal52-750sb.bin (e28e1a3b, = metal51 + 0228), /mnt/project-files/giro99, not handed over yet.
 - 25/12 11:40 (UTC+1): `fromapple follow` goes on with a file that was broken off (go test: broken off half-way, damaged, all there); tools/ios27/ios27.sh = the phone's steps (tried with stand-ins only).
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.

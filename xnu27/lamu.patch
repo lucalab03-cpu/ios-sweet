@@ -6776,10 +6776,10 @@ index 0000000..586ae91
 +#endif /* ARM64_BOARD_CONFIG_SWEET */
 diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
 new file mode 100644
-index 0000000..002fe01
+index 0000000..1482523
 --- /dev/null
 +++ b/bsd/dev/sweet_mali.c
-@@ -0,0 +1,4562 @@
+@@ -0,0 +1,4563 @@
 +/*
 + * Moto G05 (MT6768 "lamu") Mali-G52 MC2 bring-up from XNU, steps 1 to 6.
 + *
@@ -10422,9 +10422,10 @@ index 0000000..002fe01
 + *
 + * 0228 (2026-12-25): with the keys driver's lock. The channel holds one transfer; this code used it by itself, "before the
 + * keys driver starts polling", but since 0193 that driver's thread raises the A75s' voltage over the same channel as soon as
-+ * all CPUs are up, which is now. In every start that went well the time was there first ("SWEET RTC" before "SWEET BIGCLK").
-+ * In the one that stood still (iOS 27, 25/12 22:25) the A75s' five reads were done and the time's seven were not: the
-+ * wrapper never answered again, and with it the whole bus. The start of 25/12 09:50 under iOS 16 stood in this very read.
++ * all CPUs are up, which is now. In 75 of the 80 starts kept the time came first ("SWEET RTC" before "SWEET BIGCLK"), in 5
++ * after, all well. In the two that stood still (iOS 27, 25/12 22:25 and 22:28) the A75s' first five reads were done and
++ * neither thread said another word, not even their own time-outs, while the others went on until the watchdog: the wrapper
++ * answered nobody any more. The start of 25/12 09:50 under iOS 16 stood in this very read.
 + */
 +#define RTC_BASE            0x0588u
 +#define RTC_TC_SEC          0x000au
