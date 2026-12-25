@@ -8,7 +8,7 @@
 #   sh ios27.sh avvia [PAYLOAD]   the file's place into a copy of the payload, then iOS 27 starts (one with connsys_step=: with its Wi-Fi, see radio);
 #                          before that, the words of correzioni.txt and the files of novita.pkg go into the volume, if they are not there yet
 #   sh ios27.sh correggi [togli]  only that; "togli" puts the old words back
-#   sh ios27.sh log        after a start: iOS 27's logs, in ios27-log.tar
+#   sh ios27.sh log        after a start: iOS 27's logs, in ios27-log.tar; and Android's Wi-Fi and Bluetooth on again, if "avvia" switched them off
 #   sh ios27.sh togli si   the 24 GB file and ios27.img deleted
 URL=https://updates.cdn-apple.com/2026FallFCS/0ff99efa-0099-463a-85d0-8d0c83b3a7a1/iPhone12,1_27.0.1_24A446_Restore.ipsw
 MIB=24064 # the volume's 24000 and the kernel's log
@@ -43,10 +43,22 @@ radio() {
 	for R in bf000000-bf3fffff be000000-be40ffff; do
 		grep -q "$R : reserved" /proc/iomem || no "la memoria della radio non e' a $R: mandami 'grep reserved /proc/iomem'"
 	done
+	# what was on, for the way back (radio_back)
+	[ -f radio.era ] || echo "$(settings get global wifi_on) $(settings get global bluetooth_on)" > radio.era
 	svc wifi disable
 	svc bluetooth disable
 	echo "ios27: Wi-Fi e Bluetooth di Android spenti, aspetto dieci secondi"
 	sleep 10
+}
+
+# Back in Android: its Wi-Fi and Bluetooth as they were before "avvia" switched them off
+radio_back() {
+	[ -f radio.era ] || return 0
+	read -r W B < radio.era
+	case "$W" in 0 | null) ;; *) svc wifi enable ;; esac
+	case "$B" in 0 | null) ;; *) svc bluetooth enable ;; esac
+	rm -f radio.era
+	echo "ios27: Wi-Fi e Bluetooth di Android di nuovo come prima"
 }
 
 # New files for iOS, which it takes as it starts: those of novita.pkg (tools/ios27/drop/mkdrop.py), if it is here, and for a payload with Wi-Fi the
@@ -122,6 +134,7 @@ correggi)
 	sync
 	;;
 log)
+	radio_back
 	rm -f ios27-log.tar
 	# iosfile's own list, the Metal driver's text (how long each step of a picture takes) and its lists of the pipelines made
 	./iosfile get "$FILE" ios27-log.tar /private/var/mobile/Library/Logs /private/var/root/Library/Logs /private/var/logs /private/var/log \
