@@ -8,7 +8,7 @@ jobs:
       - name: Download Mesa 25.0.7 and pack the parts to read
         run: |
           set -e
-          curl -sL --fail --retry 5 -o mesa.tar.xz https://archive.mesa3d.org/mesa-25.0.7.tar.xz
+          curl -sL --fail --connect-timeout 30 --max-time 180 --retry 8 --retry-all-errors --retry-delay 15 -o mesa.tar.xz https://archive.mesa3d.org/mesa-25.0.7.tar.xz
           echo "592272df3cf01e85e7db300c449df5061092574d099da275d19e97ef0510f8a6  mesa.tar.xz" | sha256sum -c
           tar xJf mesa.tar.xz
           cd mesa-25.0.7

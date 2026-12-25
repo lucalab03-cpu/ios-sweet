@@ -25,7 +25,7 @@ jobs:
           pkg-config --modversion LLVMSPIRVLib SPIRV-Tools || true
       - name: Mesa 26.2.7
         run: |
-          curl -sL --fail --retry 5 -o mesa.tar.xz https://archive.mesa3d.org/mesa-26.2.7.tar.xz
+          curl -sL --fail --connect-timeout 30 --max-time 180 --retry 8 --retry-all-errors --retry-delay 15 -o mesa.tar.xz https://archive.mesa3d.org/mesa-26.2.7.tar.xz
           echo "04294f75d22e9f61cd1e050206bc48b3d39366e788f1803a3368e3d5a872ce18  mesa.tar.xz" | shasum -a 256 -c
           tar xJf mesa.tar.xz
           python3 -I tools/panvk-ios/patch-panvk.py "$PWD/mesa-26.2.7" "$PWD/tools/panvk-ios/sweet-drm"

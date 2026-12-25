@@ -6127,6 +6127,20 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   - the shader cache's names hold the build now: shaders that a faulty compiler had made stayed in use after the driver was replaced (they were named by GPU and source only).
   - drop-air81 (drop-metal run 51689032921 = drop-air80 + PanVK 3r + 3s, mtltest3d 51681834865) was built and not handed over: 3t takes its place in the next one.
   - What the driver still refuses that games use: occlusion queries, a cube's face or a 3D texture's slice as a target, depth attachments with slices. Next.
+- 25/12 01:30: **iOS 27's driver, what games ask and it refused** (tools/ios27/metal/scion-v7.patch):
+  - **visibility results** (occlusion queries, Boolean and Counting): a DRAW names its counters (a 64-bit number for each shader core, in the pass's own memory, zero to begin with), a counted
+    draw has its own RENDERER_STATE from Mesa's early-Z table "with a query", as Gallium does it; the sum goes into the application's buffer when the command buffer has finished, before
+    anybody is told. A later pass of the same command buffer that reads the buffer with the GPU would not find it yet; a pass with a result buffer is never merged;
+  - **slices as targets**: cube faces, planes of 3D textures, slices of depth arrays and depth cubes (cascaded shadows, point lights), any level; multisample resolves into slices;
+  - **views of slices** (an array's slice as 2D, some as an array, six as a cube), blits from and to any slice, mipmaps of arrays and cubes. A 3D texture's mipmaps are still refused;
+  - a fault of the original found on the way: two passes on two slices of one array, the second loading, could be made one pass on the first slice (MM_PASS_MERGE compared base, level, format).
+  Host tests play the GPU: they write where the writeback descriptor says and read back with getBytes, for every face, level and plane. mmtest `more targets` (5 checks) and "what a draw
+  covers, counted" are the phone's. Still refused: layered rendering, tile shaders, kernels that write arrays or 3D textures, a multisampled depth that is stored.
+- 25/12 01:30: **run m9 read** (QEMU, cold card, dylib with the build in the cache's names): 17 apps opened one after the other, then Spotlight, Control Center, notifications, App Library, Today,
+  the switcher. No refusal but the camera's. The shader cache on the volume: 230 files (1.1 MB) of u501, 150 (0.8 MB) of u276 -- the names hold GPU and build, so the final driver's own files
+  made this way can go into the volume for the phone. backboardd was ended once by our watchdog (its queue still for 30 s while this computer was also compiling): do not compile during
+  such a run, and give it MM_WATCHDOG_S=120 in QEMU.
+- 25/12 01:30: archive.mesa3d.org did not answer GitHub's runner for 14 minutes (curl 28, panvk-linux run 51691494966); the workflows now give each try 30 s to connect and 3 minutes in all.
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
 - 11:15: **CPU time of a frame** (round 80, 1980 samples of the two threads that make it): QuartzCore half; ours 44 %, of which

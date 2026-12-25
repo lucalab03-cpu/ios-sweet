@@ -26,7 +26,7 @@ jobs:
           echo "$(brew --prefix)/opt/bison/bin:$(brew --prefix)/opt/flex/bin" >> $GITHUB_PATH
       - name: Mesa 25.0.7
         run: |
-          curl -sL --fail --retry 5 -o mesa.tar.xz https://archive.mesa3d.org/mesa-25.0.7.tar.xz
+          curl -sL --fail --connect-timeout 30 --max-time 180 --retry 8 --retry-all-errors --retry-delay 15 -o mesa.tar.xz https://archive.mesa3d.org/mesa-25.0.7.tar.xz
           echo "592272df3cf01e85e7db300c449df5061092574d099da275d19e97ef0510f8a6  mesa.tar.xz" | shasum -a 256 -c
           tar xJf mesa.tar.xz
           python3 -I tools/mesa-ios/patch-mesa.py "$PWD/mesa-25.0.7" "$PWD/tools/mesa-ios"

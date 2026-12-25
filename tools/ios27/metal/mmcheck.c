@@ -48,6 +48,7 @@ static const struct { const char *name; int seconds; const char *env; const char
 	{ "indices, points, clipping, linked functions", 30, "MM_VISIBLE=1", { "more", "draws" } },
 	{ "colour formats", 60, "MM_VISIBLE=1", { "more", "formats" } },
 	{ "copies and slices", 30, "MM_VISIBLE=1", { "more", "copies" } },
+	{ "cubes, 3D textures and depth arrays drawn into", 30, "MM_DEPTH=1", { "more", "targets" } },
 	{ "many passes in a row", 60, NULL, { "stress", "256", "128", "200", "300", "2000", "8", "1" } },
 };
 
