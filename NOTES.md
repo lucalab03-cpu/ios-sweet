@@ -6207,6 +6207,9 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   Seen missing at every width: the clock in the status bar, the icons' names; widgets and dock white. No "UIStatusBarVisualProviderClassName" needed.
 - 25/12 11:40 (UTC+1): xnu27 run 51769929754 = the kernel with sweetprova (51769045335's artifact lay on a host this container may not reach). In QEMU: card read, "SWEET PROVA: 20 s ... the end". The
   payload for the phone (payload-ios27-prova2.bin, sha 41e08d10) handed over 11:37; its result is awaited.
+- 25/12 11:55 (UTC+1): **Wi-Fi for iOS 27: a driver for this very chip exists** (github.com/oosexgang/xnu-kernel-mtk-helio, branch ios27, c408a46, MIT; MT6768 + MT6631; that repository is what the
+  user's link of this morning is made from). Its CONNSYS, Wi-Fi and WPA2 files are in the fork now (xnu27/README.md), off by default, compiled only against iOS 16's headers so far. Needed from the phone:
+  where Android sets the radio's memory aside, and the names of its firmware files. It also has battery (MT6358), Bluetooth, audio, camera: next to read.
 - 25/12 11:40 (UTC+1): `fromapple follow` goes on with a file that was broken off (go test: broken off half-way, damaged, all there); tools/ios27/ios27.sh = the phone's steps (tried with stand-ins only).
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.

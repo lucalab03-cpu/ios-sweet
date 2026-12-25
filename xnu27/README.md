@@ -20,3 +20,9 @@ Not taken from scion-kernel: anything about Apple's sign-in, store or DRM.
 **A start without a system**: `sweetprova=SECONDS` (with `rd=ufsroot0`). The card is only read, the keys, the touch screen and the GPU start as
 always, and after that time the reset unit's watchdog (0227) brings the phone back to Android. The whole text of the start is then in Android's
 `/sys/fs/pstore/console-ramoops-0` (root). For a kernel that has not been on the phone before.
+
+**Wi-Fi** (off; never on the phone yet): `bsd/dev/lamu_connsys.c`, `lamu_wifi.c`, `lamu_wpa.c` come from github.com/oosexgang/xnu-kernel-mtk-helio (branch ios27, c408a46,
+MIT), written for another phone with this very chip and radio (MT6768, MT6631); `lamu_connsys_glue.c` is between them and this tree, whose own station layer and Apple80211
+side (Scion's `hakios.sta.c`, `hakios.net.c`, `hakios.apple80211.c`) they talk to. Boot-args `connsys_step=N` (17: networks joined), `connsys_emi=ADDR,SIZE` and
+`connsys_dma=ADDR,SIZE` (the memory that Android's kernel sets aside for the radio, hex), `connsys_delay=S`. The firmware is the phone's own, from Android's /vendor/firmware into
+`/private/var/sweet/wifi`. Android's Wi-Fi and Bluetooth have to be off at the jump: the driver powers CONNSYS up from nothing.
