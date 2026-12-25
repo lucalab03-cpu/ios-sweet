@@ -6220,6 +6220,9 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   now. The idea came from scion-kernel's PIXEL10.md, which had it at 1080 pixels.
 - 25/12 12:20 (UTC+1): the icons' names and the wallpaper: at the end of W1 (20 minutes of home) the label views were there without pictures (PosterLegibilityKit's image views empty,
   MappedImageCache empty) and PosterBoard had made 273 files; scion-kernel's warm-root.sh waits for 1100 to 1400 and says the names come last, after 30 to 48 minutes. L2 runs long to see it.
+- 25/12 12:25 (UTC+1): the radio's memory and firmware names were in lamu-info.tar.gz all along (Android's boot log of 19/11: consys 0xbf000000 + 4 MB, wifi 0xbe000000 + 4160 KB; firmware-list.txt: the
+  very names the driver asks for). `iosfile pack` (new) makes a drop package on the phone, and `ios27.sh avvia` with a payload that has connsys_step= puts the firmware into iOS's volume, checks the
+  addresses against /proc/iomem and turns Android's Wi-Fi and Bluetooth off before the jump. Tried on a computer with stand-ins.
 - 25/12 11:40 (UTC+1): `fromapple follow` goes on with a file that was broken off (go test: broken off half-way, damaged, all there); tools/ios27/ios27.sh = the phone's steps (tried with stand-ins only).
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.

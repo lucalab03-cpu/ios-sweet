@@ -12,6 +12,7 @@
  *                                  (/sweet-ufs "map", bsd/dev/sweet_ufs.c; tools/payload-map.py makes the room). Before every start.
  *   iosfile get FILE TAR [PATH...] after a start: the kernel's log and iOS's own logs (or these files and folders) out of the volume, into a tar
  *   iosfile drop FILE PACKAGE      new files for iOS (tools/ios27/drop/mkdrop.py), which it takes at its next start
+ *   iosfile pack PACKAGE /IOS/PATH=FILE...   such a package made on the phone, of the phone's own files (the radio's firmware)
  *
  * Android's userdata is f2fs over dm-default-key: what goes through the file is encrypted on its way to the card. iOS's kernel knows nothing
  * of that and reads the card, so the image has to be written to the card itself, at the file's own blocks and nowhere else. Two things say
@@ -527,6 +528,93 @@ static void put(const char *path) {
 	close(fd);
 }
 
+/* SHA-256 (FIPS 180-4) of what goes into a package. */
+struct sha {
+	uint32_t h[8];
+	uint8_t block[64];
+	uint64_t length;
+};
+
+static uint32_t ror(uint32_t x, int n) {
+	return x >> n | x << (32 - n);
+}
+
+static void sha_block(struct sha *s) {
+	static uint32_t k[64];
+	uint32_t w[64], v[8];
+	if (!k[0]) { /* the first 32 bits of the cube roots' fractions of the first 64 primes, by whole numbers: floor(cbrt(p * 2^96)) */
+		for (unsigned p = 2, n = 0; n < 64; p++) {
+			unsigned d = 2;
+			while (d * d <= p && p % d) d++;
+			if (d * d <= p) continue;
+			uint64_t low = 0, high = 8ull << 32;
+			while (high - low > 1) {
+				uint64_t m = (low + high) / 2;
+				/* m^3 <= p * 2^96? m < 2^35: m^2 < 2^70 */
+				unsigned __int128 q = (unsigned __int128)m * m;
+				unsigned __int128 top = (q >> 32) * m + (((q & 0xffffffff) * m) >> 32); /* m^3 / 2^32 */
+				if (top < ((unsigned __int128)p << 64)) low = m;
+				else high = m;
+			}
+			k[n++] = (uint32_t)low;
+		}
+	}
+	for (int i = 0; i < 16; i++) w[i] = (uint32_t)s->block[4 * i] << 24 | s->block[4 * i + 1] << 16 | s->block[4 * i + 2] << 8 | s->block[4 * i + 3];
+	for (int i = 16; i < 64; i++)
+		w[i] = w[i - 16] + (ror(w[i - 15], 7) ^ ror(w[i - 15], 18) ^ w[i - 15] >> 3) + w[i - 7] + (ror(w[i - 2], 17) ^ ror(w[i - 2], 19) ^ w[i - 2] >> 10);
+	memcpy(v, s->h, sizeof v);
+	for (int i = 0; i < 64; i++) {
+		uint32_t t1 = v[7] + (ror(v[4], 6) ^ ror(v[4], 11) ^ ror(v[4], 25)) + ((v[4] & v[5]) ^ (~v[4] & v[6])) + k[i] + w[i];
+		uint32_t t2 = (ror(v[0], 2) ^ ror(v[0], 13) ^ ror(v[0], 22)) + ((v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]));
+		memmove(v + 1, v, 7 * sizeof v[0]);
+		v[4] += t1, v[0] = t1 + t2;
+	}
+	for (int i = 0; i < 8; i++) s->h[i] += v[i];
+}
+
+static void sha_add(struct sha *s, const void *data, size_t n) {
+	for (const uint8_t *d = data; n--; d++) {
+		s->block[s->length++ % 64] = *d;
+		if (s->length % 64 == 0) sha_block(s);
+	}
+}
+
+/* A package for "drop" as tools/ios27/drop/mkdrop.py makes it, of files that Android has: { path length, mode, size, path, data } each. */
+static void pack(const char *out, int count, char **what) {
+	struct sha s = {.h = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19}};
+	uint8_t head[64] = "SWDROP01", end[72] = {0x80};
+	uint64_t number = (uint64_t)time(NULL), total;
+	int to = open(out, O_RDWR | O_CREAT | O_TRUNC, 0600);
+	if (to < 0) die("%s: %s", out, strerror(errno));
+	whole(write(to, head, sizeof head), sizeof head, out);
+	for (int i = 0; i < count; i++) {
+		char *file = strchr(what[i], '=');
+		struct stat st;
+		if (what[i][0] != '/' || !file) die("%s: not /IOS/PATH=FILE", what[i]);
+		*file++ = 0;
+		int in = open(file, O_RDONLY);
+		if (in < 0 || fstat(in, &st) || !S_ISREG(st.st_mode)) die("%s: %s", file, errno ? strerror(errno) : "not a file");
+		uint32_t length = strlen(what[i]), mode = 0644;
+		uint64_t size = st.st_size, got = 0;
+		uint8_t record[16];
+		memcpy(record, &length, 4), memcpy(record + 4, &mode, 4), memcpy(record + 8, &size, 8);
+		whole(write(to, record, 16), 16, out), sha_add(&s, record, 16);
+		whole(write(to, what[i], length), length, out), sha_add(&s, what[i], length);
+		for (ssize_t n; got < size && (n = read(in, piece, PIECE)) > 0; got += n) whole(write(to, piece, n), n, out), sha_add(&s, piece, n);
+		if (got != size) die("%s: cut short", file);
+		close(in);
+	}
+	total = s.length;
+	uint64_t bits = total * 8, padding = (total % 64 < 56 ? 56 : 120) - total % 64;
+	for (int i = 0; i < 8; i++) end[padding + i] = bits >> (56 - 8 * i);
+	sha_add(&s, end, padding + 8);
+	memcpy(head + 8, &number, 8), memcpy(head + 16, &total, 8);
+	for (int i = 0; i < 32; i++) head[24 + i] = s.h[i / 4] >> (24 - 8 * (i % 4));
+	whole(pwrite(to, head, sizeof head, 0), sizeof head, out);
+	if (fsync(to) || close(to)) die("%s: %s", out, strerror(errno));
+	printf("%s: package %llu, %d files, %llu KiB\n", out, (unsigned long long)number, count, (unsigned long long)total >> 10);
+}
+
 #include "hfsread.c"
 
 int main(int argc, char **argv) {
@@ -578,8 +666,10 @@ int main(int argc, char **argv) {
 		open_file(argv[2]);
 		check();
 		drop(argv[3]);
+	} else if (!strcmp(what, "pack") && argc >= 4) {
+		pack(argv[2], argc - 3, argv + 3);
 	} else {
-		die("look [DIR] | test [DIR] | make FILE MIB | prove FILE | fill FILE IMAGE|PART... | check FILE | put FILE PAYLOAD | get FILE TAR [PATH...] | drop FILE PACKAGE");
+		die("look [DIR] | test [DIR] | make FILE MIB | prove FILE | fill FILE IMAGE|PART... | check FILE | put FILE PAYLOAD | get FILE TAR [PATH...] | drop FILE PACKAGE | pack PACKAGE /IOS/PATH=FILE...");
 	}
 	return 0;
 }

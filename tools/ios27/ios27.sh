@@ -5,7 +5,7 @@
 #   sh ios27.sh scarica    Apple's restore image, and the volume put together of it (ios27.img): in the background, can be gone on with
 #   sh ios27.sh stato      how far that is
 #   sh ios27.sh metti      the 24 GB file made, and the volume written into it, checked; then ios27.img is no longer needed
-#   sh ios27.sh avvia [PAYLOAD]   the file's place into a copy of the payload, then iOS 27 starts
+#   sh ios27.sh avvia [PAYLOAD]   the file's place into a copy of the payload, then iOS 27 starts (one with connsys_step=: with its Wi-Fi, see radio)
 #   sh ios27.sh log        after a start: iOS 27's logs, in ios27-log.tar
 #   sh ios27.sh togli si   the 24 GB file and ios27.img deleted
 URL=https://updates.cdn-apple.com/2026FallFCS/0ff99efa-0099-463a-85d0-8d0c83b3a7a1/iPhone12,1_27.0.1_24A446_Restore.ipsw
@@ -16,6 +16,26 @@ FILE=$HERE/ios27.file
 no() { echo "ios27: $*"; exit 1; }
 [ "$(id -u)" = 0 ] || no "serve root: prima 'adb root'"
 running() { [ -f scarica.pid ] && grep -aq fromapple "/proc/$(cat scarica.pid)/cmdline" 2>/dev/null; }
+
+# A payload whose kernel brings the Wi-Fi up (connsys_step=): the radio's firmware is this phone's own, from Android's vendor partition into iOS's
+# volume; its memory has to be where the payload says; and Android has to let go of the radio, which iOS powers up from nothing.
+radio() {
+	grep -aq ' connsys_emi=0xbf000000,0x400000 connsys_dma=0xbe000000,0x410000' "$1" || no "nel payload gli indirizzi della radio non sono quelli di questo telefono"
+	for R in bf000000-bf3fffff be000000-be40ffff; do
+		grep -q "$R : reserved" /proc/iomem || no "la memoria della radio non e' a $R: mandami 'grep reserved /proc/iomem'"
+	done
+	set --
+	for F in soc1_0_ram_mcu_1a_1_hdr.bin soc1_0_patch_mcu_1a_1_hdr.bin soc1_0_ram_bt_1a_1_hdr.bin soc1_0_ram_wifi_1a_1_hdr.bin WIFI_RAM_CODE_soc1_0_1a_1.bin; do
+		[ -f "/vendor/firmware/$F" ] || no "manca il firmware $F"
+		set -- "$@" "/private/var/sweet/wifi/$F=/vendor/firmware/$F"
+	done
+	./iosfile pack radio.pkg "$@" || no "firmware della radio NON pronto: mandami queste righe"
+	./iosfile drop "$FILE" radio.pkg || no "firmware della radio NON copiato: mandami queste righe"
+	svc wifi disable
+	svc bluetooth disable
+	echo "ios27: Wi-Fi e Bluetooth di Android spenti, aspetto dieci secondi"
+	sleep 10
+}
 
 case "$1" in
 scarica)
@@ -57,6 +77,7 @@ metti)
 avvia)
 	P=${2:-payload-ios27.bin}
 	[ -f "$P" ] || no "manca $P"
+	if grep -aq ' connsys_step=' "$P"; then radio "$P"; fi
 	cp "$P" /data/local/tmp/ios27-start.bin || no "nessun posto per la copia"
 	./iosfile put "$FILE" /data/local/tmp/ios27-start.bin || no "NON avviato: mandami queste righe"
 	sync
