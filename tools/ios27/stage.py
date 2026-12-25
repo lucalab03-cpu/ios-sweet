@@ -53,10 +53,10 @@ def wanted(path, is_dir):
 
 
 def prune_strings(path):
-    """A .loctable is one property list with every language in it: keep ours."""
+    """A .loctable is one property list with every language in it: keep ours, also a device's own ("it~iphone": Settings' name)."""
     with open(path, 'rb') as f:
         data = plistlib.load(f)
-    kept = {k: v for k, v in data.items() if k in LANGUAGES or not isinstance(v, dict) or k == 'LocProvenance'}
+    kept = {k: v for k, v in data.items() if k.split('~')[0] in LANGUAGES or not isinstance(v, dict) or k == 'LocProvenance'}
     with open(path, 'wb') as f:
         plistlib.dump(kept, f, fmt=plistlib.FMT_BINARY)
 

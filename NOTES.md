@@ -6237,6 +6237,8 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   THE PHONE'S VOLUME IS MADE: install.sh + tune.py CA_SOFTWARE=0 (MM_WATCHDOG_S=30), 491 compiled shaders in it, cold card, `fromapple make`: recipe 103 MB in 316 s; `fromapple follow` made the
   volume again from Apple's server, every sum right, 190 s. That very volume (not the card it came from) now starts in QEMU (run F1, made-up GPU). Payload: tools/ios27/phone.py with kernel 51769929754, the one
   of the short start, neither battery nor Wi-Fi. NOT handed over: Luca's prova.txt comes first.
+  "Settings" instead of "Impostazioni" on the home screen: our own fault: stage.py threw away the languages with a device's name ("it~iphone") from 26 of 6958 .loctable files (Settings' and Phone's names,
+  keyboard, mobile network). Corrected; the 26 files taken again from Apple's disk (fromapple's APFS reader). The recipe is made once more after that.
 - 25/12 11:40 (UTC+1): `fromapple follow` goes on with a file that was broken off (go test: broken off half-way, damaged, all there); tools/ios27/ios27.sh = the phone's steps (tried with stand-ins only).
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
