@@ -31,7 +31,7 @@ python3 "$MM/shaders/embed.py" "$O/gen/mm_tri_air.h" "$@"
 
 rm -f "$O/jobs"
 job() { src=$1; shift; echo "$SDK/cc $* -c $src -o $O/$(basename "$src" .c).o" >> "$O/jobs"; }
-for f in encoder frame shaders air states gpu pass_report fake_gpu drm_gpu; do job "$MM/src/$f.c" $FLAGS $MESA; done
+for f in encoder frame shaders air states gpu pass_report fake_gpu drm_gpu panel; do job "$MM/src/$f.c" $FLAGS $MESA; done
 for f in "$NM"/src/*/*.c "$MM"/tables/src/mmt_raster.c "$MM"/tables/src/mmt_blend.c "$MM"/tables/src/mmt_format.c \
 	"$MM"/tables/src/mmt_sampler.c "$MM"/tables/src/mmt_depth.c "$MM"/tables/src/mmt_pass.c; do job "$f" $FLAGS $MESA; done
 for f in air_atomics air_groups air_bitcode air_fc air_layout air_metallib air_module air_print air_stitch air_lower_nir air_to_nir air_intrinsics; do
@@ -52,7 +52,7 @@ for l in src/panfrost/lib/libpan-arch-v7.a src/panfrost/lib/libpan-format-v7.a s
 	src/util/blake3/libblake3.a src/c11/impl/libmesa_util_c11.a; do
 	LIBS="$LIBS $MB/$l"
 done
-# CoreFoundation's names trim.c takes, beside the ones tools/air/linux/sdk.sh writes for the iOS 16 driver
+# CoreFoundation's names trim.c and panel.c take, beside the ones tools/air/linux/sdk.sh writes for the iOS 16 driver
 F=$O/frameworks/CoreFoundation.framework
 mkdir -p "$F"
 cat > "$F/CoreFoundation.tbd" <<'TBD'
@@ -62,7 +62,8 @@ targets: [ arm64-ios ]
 install-name: '/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation'
 exports:
   - targets: [ arm64-ios ]
-    symbols: [ '_CFNotificationCenterGetLocalCenter', '_CFNotificationCenterAddObserver', '_CFNotificationCenterRemoveEveryObserver', '___CFConstantStringClassReference' ]
+    symbols: [ '_CFNotificationCenterGetLocalCenter', '_CFNotificationCenterAddObserver', '_CFNotificationCenterRemoveEveryObserver', '___CFConstantStringClassReference',
+      '_CFDictionaryCreate', '_CFNumberCreate', '_CFRelease', '_kCFTypeDictionaryKeyCallBacks', '_kCFTypeDictionaryValueCallBacks' ]
 ...
 TBD
 printf '_mmd_abi\n_mmd_abi_count\n_mm_set_refusal_hook\n_mm_set_log_hook\n_mm_texture_swizzle\n' > "$O/exports"
