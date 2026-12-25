@@ -6231,6 +6231,12 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   device tree said 750: always give the three (as the phone's payload does). L2 (828) had no time on the home screen even with the two words: they are for 750 only.
   LUCA (11:34 UTC): one thing at a time, each with its own test, as before. So: short start, then iOS 27 with neither battery nor Wi-Fi switched on, its GPU, then battery, Wi-Fi, audio one by one. The audio
   research is stopped (what was found is in the project's memory: two FS1815 amplifiers on I2S3).
+- 25/12 13:15 (UTC+1): NAMES UNDER THE ICONS: nothing is broken: iOS draws them last. Run L3 (second start of a card, the CPU drawing): all icons after 5 minutes of home screen, the names between 11 and 15
+  minutes (files in Caches/MappedImageCache/com.apple.springboard-*), 786 poster files. iconservicesagent's 100 % of a core is the first drawing of every icon in every look, each saved once
+  (systemgroup.com.apple.lsd.iconscache, 134 files in 30 minutes and still going; about 10 s each by QEMU's CPU). Still black or white there: wallpaper, widgets, dock (materials: the GPU's work).
+  THE PHONE'S VOLUME IS MADE: install.sh + tune.py CA_SOFTWARE=0 (MM_WATCHDOG_S=30), 491 compiled shaders in it, cold card, `fromapple make`: recipe 103 MB in 316 s; `fromapple follow` made the
+  volume again from Apple's server, every sum right, 190 s. That very volume (not the card it came from) now starts in QEMU (run F1, made-up GPU). Payload: tools/ios27/phone.py with kernel 51769929754, the one
+  of the short start, neither battery nor Wi-Fi. NOT handed over: Luca's prova.txt comes first.
 - 25/12 11:40 (UTC+1): `fromapple follow` goes on with a file that was broken off (go test: broken off half-way, damaged, all there); tools/ios27/ios27.sh = the phone's steps (tried with stand-ins only).
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
