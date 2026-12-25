@@ -4,8 +4,9 @@
  * volume textures, ASTC, shadow comparison, stencil, multisampling, instances and data that steps by them, compute into
  * vertices, blending, indirect draws, half floats, visibility counts, argument buffers, a pass encoded by two threads, a
  * view with its channels swapped, an app's screen), each compared pixel by pixel; then a scene at the size of the screen
- * for 240 frames: a shadow map, 600 crates with a draw call each, a ground of 32768 triangles, 2000 sparks. Last, in a
- * process of its own because the driver asks Apple's compiler for it and that is new, a shader from its source.
+ * for 240 frames: a shadow map, 600 crates with a draw call each, a ground of 32768 triangles, 2000 sparks. Last, each in a
+ * process of its own because the driver asks Apple's compiler for them: a shader from its source, Core Image's filters, a
+ * Core Image kernel from its source.
  *
  * Log: /var/tmp/sweetmtl3d.log and the kernel's log, one line a test, "ok" or "WRONG", and at the end "mtltest3d: RESULT ...".
  * The last frame, a quarter of its size, as a PPM in base64: /var/tmp/sweetmtl3d-picture.txt. Runs from root.cmd once for each
@@ -19,6 +20,7 @@
 #import <Metal/Metal.h>
 #import <objc/runtime.h>
 #include <dlfcn.h>
+#include <execinfo.h>
 #include <fcntl.h>
 #include <mach-o/dyld.h>
 #include <signal.h>
@@ -80,6 +82,19 @@ static void on_signal(int sig)
 	snprintf(line, sizeof(line), "RESULT %s (signal %d) during \"%s\"; before it %d ok, %d WRONG",
 		 sig == SIGALRM ? "timeout" : "crashed", sig, g_step, g_ok, g_wrong);
 	line_out(line);
+	/* where, so that the next one is found without another round (round 95: Core Image's was looked for in Apple's code) */
+	for (int i = 0; i < 6; i++)                 /* (a second crash, in here: the process ends as it would have) */
+		signal((const int[]){ SIGALRM, SIGSEGV, SIGBUS, SIGILL, SIGABRT, SIGTRAP }[i], SIG_DFL);
+	void *at[24];
+	const int n = backtrace(at, 24);
+	for (int i = 1; i < n; i++) {
+		Dl_info info = { 0 };
+		dladdr(at[i], &info);
+		const char *image = info.dli_fname ? strrchr(info.dli_fname, '/') : NULL;
+		snprintf(line, sizeof(line), "  %d %s+0x%lx %s+0x%lx", i, image ? image + 1 : "?", (long)at[i] - (long)info.dli_fbase,
+			 info.dli_sname ? info.dli_sname : "?", info.dli_saddr ? (long)at[i] - (long)info.dli_saddr : 0);
+		line_out(line);
+	}
 	_exit(3);
 }
 
@@ -951,6 +966,41 @@ static void test_core_image(void)
 							     px[0], px[3], (now() - t0) * 1000]);
 }
 
+/* A Core Image kernel of an app's own, from its source: Core Image puts its header before it, has it compiled, asks what the function
+ * takes and returns, and stitches it. Red and blue change places */
+static void test_core_image_kernel(void)
+{
+	g_step = "a Core Image kernel of our own";
+	const double t0 = now();
+	NSString *text = @"#include <CoreImage/CoreImage.h>\n"
+			  "using namespace metal;\n"
+			  "[[ stitchable ]] half4 changed(coreimage::sample_h s, float green) { return half4(s.b, s.g * green, s.r, s.a); }\n";
+	NSError *err = nil;
+	NSArray<CIKernel *> *kernels = [CIKernel kernelsWithMetalString:text error:&err];
+	if (!kernels.count)
+		return verdict(NO, [NSString stringWithFormat:@"no kernel after %.0f ms: %@", (now() - t0) * 1000, err]);
+	const CGRect all = CGRectMake(0, 0, SIZE, SIZE);
+	CIImage *image = [[CIImage imageWithColor:[CIColor colorWithRed:0.8 green:0.6 blue:0.1]] imageByCroppingToRect:all];
+	CIKernel *kernel = kernels[0];
+	image = [kernel isKindOfClass:[CIColorKernel class]] ? [(CIColorKernel *)kernel applyWithExtent:all arguments:@[ image, @0.0 ]]
+		: [kernel applyWithExtent:all roiCallback:^CGRect(int index, CGRect rect) { return rect; } arguments:@[ image, @0.0 ]];
+	if (!image)
+		return verdict(NO, [NSString stringWithFormat:@"%@ (%s) makes no image", kernel, object_getClassName(kernel)]);
+	MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:SIZE height:SIZE mipmapped:NO];
+	d.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+	id<MTLTexture> t = [dev newTextureWithDescriptor:d];
+	id<MTLCommandBuffer> cb = [queue commandBuffer];
+	CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+	[[CIContext contextWithMTLDevice:dev] render:image toMTLTexture:t commandBuffer:cb bounds:all colorSpace:space];
+	CGColorSpaceRelease(space);
+	if (!done(cb))
+		return;
+	uint8_t px[4] = { 0 };
+	[t getBytes:px bytesPerRow:SIZE * 4 fromRegion:MTLRegionMake2D(SIZE / 2, SIZE / 2, 1, 1) mipmapLevel:0];
+	verdict(px[0] > 190 && px[1] < 10 && px[2] < 40, [NSString stringWithFormat:@"%@: red %d green %d blue %d alpha %d after %.0f ms", kernel.name, px[2],
+							  px[1], px[0], px[3], (now() - t0) * 1000]);
+}
+
 /* ---- the scene ---- */
 
 #define WIDE 750
@@ -1215,7 +1265,8 @@ static BOOL running(const char *name)
 	return found;
 }
 
-/* a test in a process of its own ("1": a shader from its source, "2": Core Image): a crash there is not this process's, and it is waited for */
+/* a test in a process of its own ("1": a shader from its source, "2" and "3": Core Image): a crash there is not this process's, and it is
+ * waited for */
 static void child_with(const char *number, const char *name)
 {
 	char path[1024];
@@ -1262,8 +1313,8 @@ int main(int argc, char **argv)
 		return posix_spawn(&child, path, &files, NULL, argv, environ) != 0;
 	}
 	const char *alone = getenv("SWEET_MTL3D_SOURCE");
-	const size_t only = alone ? strtoul(alone, NULL, 10) : 0;             /* one of the last two tests, by its number from 1 */
-	const BOOL only_source = only == 1 || only == 2;
+	const size_t only = alone ? strtoul(alone, NULL, 10) : 0;             /* one of the last three tests, by its number from 1 */
+	const BOOL only_source = only >= 1 && only <= 3;
 	signal(SIGPIPE, SIG_IGN);
 	for (int i = 0; i < 120 && !running("SpringBoard"); i++)
 		sleep(1);
@@ -1297,19 +1348,20 @@ int main(int argc, char **argv)
 						^{ test_shadow_and_stencil(); }, ^{ test_multisampling(); }, ^{ test_many(); }, ^{ test_steps(); }, ^{ test_blending(); },
 						^{ test_counting(); }, ^{ test_arguments(); }, ^{ test_indexed_indirect(); }, ^{ test_moving_indices(); }, ^{ test_parts(); },
 						^{ test_swapped(); }, ^{ test_app_screen(); }, ^{ scene(); }, ^{ test_source(); },
-						^{ test_core_image(); } };
+						^{ test_core_image(); }, ^{ test_core_image_kernel(); } };
 		const size_t all = sizeof(tests) / sizeof(tests[0]);
-		for (size_t i = only_source ? all - 3 + only : 0; i < (only_source ? all - 2 + only : all - 2); i++) @autoreleasepool {
+		for (size_t i = only_source ? all - 4 + only : 0; i < (only_source ? all - 3 + only : all - 3); i++) @autoreleasepool {
 			@try {
 				tests[i]();
 			} @catch (NSException *x) {
 				verdict(NO, [NSString stringWithFormat:@"%@: %@", x.name, x.reason]);
 			}
 		}
-		say(@"end%s: %d ok, %d WRONG", only == 1 ? " of the source's process" : only == 2 ? " of Core Image's process" : "", g_ok, g_wrong);
+		say(@"end%s: %d ok, %d WRONG", only == 1 ? " of the source's process" : only ? " of Core Image's process" : "", g_ok, g_wrong);
 		if (!only_source) {
 			child_with("1", "a shader from its source");
 			child_with("2", "Core Image");
+			child_with("3", "a Core Image kernel of our own");
 		}
 	}
 	return 0;

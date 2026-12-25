@@ -639,6 +639,7 @@ static NBTexture *textureOnBuffer(NBBuffer *buffer,MTLTextureDescriptor *d,NSUIn
 @end
 // metal51: a Core Image kernel of a kernel library, by name (NativeBridgeMetalMore.inc)
 static NBFunction *ciKernelFunction(NBLibrary *library,NSString *name);
+static MTLFunctionType functionTypeOf(NBLibrary *library,NSString *name,const NmbFunction *handle);
 static void libraryAirBytes(NBLibrary *library,id storage,const void *bytes,size_t length);
 @implementation NBFunction
 - (void)dealloc {if(_handle)nmb_function_release(_handle);}
@@ -728,7 +729,7 @@ static std::string quartzCoreCallers();
   noteProblem([NSString stringWithFormat:@"specialized function %@: %@",name,lastError()]);
   if(error)*error=nbError([NSString stringWithFormat:@"specialized function: %@",lastError()]);return nil;
  }
- NBFunction *function=[NBFunction new];function.handle=handle;function.name=name;function.functionType=(MTLFunctionType)nmb_function_type(handle);
+ NBFunction *function=[NBFunction new];function.handle=handle;function.name=name;function.functionType=functionTypeOf(self,name,handle);
  function.library=self;function.constantsText=text;if(error)*error=nil;return (id<MTLFunction>)function;
 }
 - (void)newFunctionWithName:(NSString *)name constantValues:(MTLFunctionConstantValues *)values completionHandler:(void (^)(id<MTLFunction>,NSError *))handler {
@@ -757,7 +758,7 @@ static std::string quartzCoreCallers();
  if(NBFunction *kernel=ciKernelFunction(self,name))return (id<MTLFunction>)kernel;
  NmbFunction *handle=name?nmb_function_new(_handle,name.UTF8String):nullptr;gTimeFunction.add(functionBegan);
  if(!handle)return nil;
- NBFunction *function=[NBFunction new];function.handle=handle;function.name=name;function.functionType=(MTLFunctionType)nmb_function_type(handle);
+ NBFunction *function=[NBFunction new];function.handle=handle;function.name=name;function.functionType=functionTypeOf(self,name,handle);
  function.library=self;return (id<MTLFunction>)function;
 }
 @end

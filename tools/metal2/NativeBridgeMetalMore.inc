@@ -847,6 +847,9 @@ static NSString *compileArgument(NSString *text) {
  NSString *escaped=[[text stringByReplacingOccurrencesOfString:@"\\" withString:@"\\\\"] stringByReplacingOccurrencesOfString:@"\"" withString:@"\\\""];
  return [NSString stringWithFormat:@"\"%@\"",escaped];
 }
+@protocol NBOriginalCompileOptions
+- (NSString *)additionalCompilerArguments;
+@end
 // The compiler's arguments for a set of options: the language version (iOS 16's compiler knows up to 3.0), fast math, invariance, size,
 // the macros, and a module cache in this process's own temporary directory, which a sandboxed app may write.
 static NSString *compileArguments(MTLCompileOptions *options) {
@@ -862,6 +865,11 @@ static NSString *compileArguments(MTLCompileOptions *options) {
  [options.preprocessorMacros enumerateKeysAndObjectsUsingBlock:^(NSString *name,NSObject *value,BOOL *) {
   [arguments addObject:compileArgument([NSString stringWithFormat:@"-D%@=%@",name,value])];
  }];
+ // SPI: Core Image compiles an app's kernels with its own header before them and the macros that header needs (metal53)
+ if([(id)options respondsToSelector:@selector(additionalCompilerArguments)]) {
+  NSString *more=[(id<NBOriginalCompileOptions>)(id)options additionalCompilerArguments];
+  if([more isKindOfClass:[NSString class]] && more.length)[arguments addObject:more];
+ }
  [arguments addObject:compileArgument([@"-fmodules-cache-path=" stringByAppendingString:[NSTemporaryDirectory() stringByAppendingPathComponent:@"sweet-msl"]])];
  return [arguments componentsJoinedByString:@" "];
 }
@@ -945,6 +953,58 @@ static NBFunction *ciKernelFunction(NBLibrary *library,NSString *name) {
  });
  return found;
 }
+// The type of a function of the runtime: visible functions (TYPE 4 in the metallib) and intersection functions have none there.
+static MTLFunctionType functionTypeOf(NBLibrary *library,NSString *name,const NmbFunction *handle) {
+ uint64_t type=nmb_function_type(handle);const char *wanted=name.UTF8String;
+ if(!type && wanted)forEachLibraryEntry(library,[&](const NBLibraryEntry &e) {
+  if(e.name!=wanted)return true;
+  type=e.type==4?MTLFunctionTypeVisible:e.type==6?MTLFunctionTypeIntersection:0;return false;
+ });
+ return (MTLFunctionType)type;
+}
+/*
+ * What a stitchable function returns and takes (metal53): Core Image asks it of each function of an app's own kernels (CIKernelLibrary,
+ * CIKernelReflection), as MTLType and MTLArgument objects. Metal's own library class reads them out of the metallib, so it is asked: a
+ * library of _MTLLibrary over the same bytes, and its function. They are asked for nothing else and never reach a pipeline.
+ */
+@protocol NBSystemLibrary
+- (id)newFunctionWithNameInternal:(NSString *)name;
+@end
+@protocol NBSystemFunction
+- (id)returnType;
+- (NSArray *)arguments;
+@end
+typedef id (*NBSystemNewLibrary)(id,SEL,dispatch_data_t,NSError **) NS_RETURNS_RETAINED;
+static id<NBSystemLibrary> systemLibrary(NBLibrary *library) {
+ static char key;
+ @synchronized(library) {
+  id kept=objc_getAssociatedObject(library,&key);
+  if(!kept && library.bytes) {
+   Class base=objc_getClass("_MTLDevice");const SEL make=@selector(newLibraryWithData:error:);
+   id storage=library.storage;NSError *error=nil;
+   dispatch_data_t data=dispatch_data_create(library.bytes,library.length,nullptr,^{(void)storage;});
+   if(base && class_getInstanceMethod(base,make))kept=((NBSystemNewLibrary)class_getMethodImplementation(base,make))((id)gDeviceObject,make,data,&error);
+   if(![kept respondsToSelector:@selector(newFunctionWithNameInternal:)]) {
+    NBLOG(@"native-metal: no library of the system's for %zu bytes of kernels: %@",library.length,error.localizedDescription);kept=[NSNull null];
+   }
+   objc_setAssociatedObject(library,&key,kept,OBJC_ASSOCIATION_RETAIN);
+  }
+  return kept==[NSNull null]?nil:kept;
+ }
+}
+static id<NBSystemFunction> systemFunction(NBFunction *function) {
+ static char key;
+ if((function.functionType!=(MTLFunctionType)4 && function.functionType!=MTLFunctionTypeVisible) || !function.library || !function.name)return nil;
+ @synchronized(function) {
+  id kept=objc_getAssociatedObject(function,&key);
+  if(!kept) {
+   kept=[systemLibrary(function.library) newFunctionWithNameInternal:function.name];
+   if(![kept respondsToSelector:@selector(returnType)] || ![kept respondsToSelector:@selector(arguments)])kept=[NSNull null];
+   objc_setAssociatedObject(function,&key,kept,OBJC_ASSOCIATION_RETAIN);
+  }
+  return kept==[NSNull null]?nil:kept;
+ }
+}
 @implementation NBLibrary (Stitching)
 - (NSArray<NSString *> *)externFunctionNames {
  NSMutableArray<NSString *> *names=[NSMutableArray array];
@@ -956,8 +1016,13 @@ static NBFunction *ciKernelFunction(NBLibrary *library,NSString *name) {
  if(told++<8)NBLOG(@"native-metal: a library of %zu bytes, kind %d, names %lu functions for stitching",self.length,self.bytes && self.length>10?self.bytes[10]:-1,(unsigned long)names.count);
  return names;
 }
+- (id<MTLFunction>)newExternFunctionWithName:(NSString *)name {return (id<MTLFunction>)ciKernelFunction(self,name);}
+- (id<MTLFunction>)newFunctionWithNameInternal:(NSString *)name {return [(id<MTLLibrary>)self newFunctionWithName:name];}
 @end
 @implementation NBFunction (Stitching)
+- (id)returnType {return [systemFunction(self) returnType];}
+- (NSArray *)arguments {return [systemFunction(self) arguments];}
+- (NSArray *)importedLibraries {return nil;}
 // SPI of the stitching path: 32 bytes that tell this function from the process's others.
 - (const void *)bitCodeHash {
  @synchronized(self) {
@@ -1052,6 +1117,19 @@ static NBFunction *ciKernelFunction(NBLibrary *library,NSString *name) {
   if(error)*error=nbError(@"no text for the stitching graphs");return nil;
  }
  return [self newLibraryWithDAG:d.functionGraphs.count?[(id<NBOriginalStitching>)(id)self newDagStringWithGraphs:d.functionGraphs]:nil functions:d.functions error:error];
+}
+// metal53: Core Image's own way in (iOS 16.7: newLibraryWithDescriptorSPI:error:). Each of the system's variants ends in this one, whose
+// original reads the functions' libraryData, a C++ object only Metal's classes have: the end of Messages' and our test's process (round 95).
+- (id<MTLLibrary>)newLibraryWithStitchedDescriptor:(MTLStitchedLibraryDescriptor *)d destinationBinaryArchive:(id<MTLBinaryArchive>)archive error:(NSError **)error {
+ (void)archive;return [(id<MTLDevice>)self newLibraryWithStitchedDescriptor:d error:error];
+}
+- (id<MTLLibrary>)newLibraryWithStitchedDescriptorSPI:(MTLStitchedLibraryDescriptor *)d error:(NSError **)error {
+ return [(id<MTLDevice>)self newLibraryWithStitchedDescriptor:d error:error];
+}
+// The way before stitching, of the same libraryData: refused, and Core Image says which kernel it could not make.
+- (id<MTLLibrary>)newLibraryWithCIFilters:(NSArray *)functions imageFilterFunctionInfo:(const void *)info error:(NSError **)error {
+ (void)functions;(void)info;unanswered("newLibraryWithCIFilters: (Core Image's kernels before stitching)");
+ if(error)*error=nbError(@"image filter libraries are not supported");return nil;
 }
 - (void)newLibraryWithStitchedDescriptor:(MTLStitchedLibraryDescriptor *)d completionHandler:(MTLNewLibraryCompletionHandler)handler {
  MTLStitchedLibraryDescriptor *copy=[d copy];id device=self;

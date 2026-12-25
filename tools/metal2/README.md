@@ -54,3 +54,13 @@ PanVK's patch 3p lets the processor look where the bytes are there already; it c
 Read: "draws' indices so far" in `/var/tmp/sweetmtl3d.log`; the line "I indices:" of the journal. Bench (a make-believe Mali-G52 under
 Mesa's no-op kernel, the scene through the bridge): 72,000 of 72,000 draws by the processor, a vertex and a tiler job each instead of six;
 the recording costs the same. Off: SWEET_HOST_INDICES=0 in `/var/sweet/panvk.env`.
+
+## metal53 (2026-12-25): Core Image
+
+Core Image makes a library of a graph of its functions ("stitching") and asks for it by an SPI, `newLibraryWithDescriptorSPI:error:`, which
+Metal's base class turns into `newLibraryWithStitchedDescriptor:destinationBinaryArchive:error:`. The driver answered only the public call, so
+Metal's own code read a C++ object our functions do not have, and the process ended (Messages, mtltest3d's second process). All of them are
+answered now. For an app's own kernels (`CIKernel kernelsWithMetalString:`, a `.ci.metallib`) Core Image also asks what a function takes and
+returns: Metal's own library class, given the same bytes, says it. The compiler gets the arguments Core Image adds to a source.
+
+Read: the last three lines "end of ... process" in `/var/tmp/sweetmtl3d.log`; a crash there lists its callers.
