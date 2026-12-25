@@ -19,7 +19,13 @@ def curl(*args):
 
 
 def get(url, start, end):
-    data = curl('-r', f'{start}-{end}', url)
+    for tries in range(6):  # a transfer that was cut off: the same piece again
+        try:
+            data = curl('-r', f'{start}-{end}', url)
+            break
+        except subprocess.CalledProcessError:
+            if tries == 5:
+                raise
     # A server ignoring Range would send the whole multi-GB file.
     assert len(data) == end - start + 1, f'bad range reply ({len(data)} bytes)'
     return data

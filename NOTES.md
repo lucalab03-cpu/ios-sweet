@@ -6150,6 +6150,28 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   mtltest3d 51681834865, metal2 51617472906, panvk-linux 51693587187 (e15a393: 3r, 3s, 3t), then mmtest + mmcheck of this commit and three lines of root.cmd put in by hand. 29 files, the same list as
   drop-air81's. Against drop-air81 only libvulkan_panfrost.dylib, mmtest, mmcheck and root.cmd differ. sha256 bf9057c3e3925035de62d4dacc995b4610f03ec79fd24341cdeef48e3a7fbb43. Not booted yet.
   To read: "MMCHECK: X of 25 ok" in /var/tmp/malitest-mm.log; the values `more` expects are worked out by hand and were never compared with a real GPU, so a WRONG there may be the test's.
+- 25/12 09:55 (UTC+1): **the start that hung on the text lines** (IMG_0837, first try of metal50 + drop-air82; the second try booted). Observed: the main thread in rtc_set_calendar at the PMIC
+  wrapper (0x1000d000), the thread that writes the log and the touch's SPI2 stuck too, no panic, no reset until the user held the key. Guess: the chip's infra bus had no answer; the same first
+  seconds as 24/12's `SSPM_reboot`. Kernel **0227** (xnu/patches/0227-a-start-that-stands-still.patch) is for the next one: the bus watch of the chip (0x10208000, "systracker") is left on if the
+  loader left it on and its report is read in a panic; the TOPRGU watchdog (31 s) runs during the start and is let go after 2 minutes; the console's text goes into Android's ramoops console too, so
+  after such a reset `adb shell cat /sys/fs/pstore/console-ramoops-0` (as root) says where it stood. Off: sweetbus=0, sweetbootwdt=0, sweetpstore=0. Sources: realme-kernel-opensource/
+  realmeC3-narzo10A-narzo10-6i-kernel-source (systracker, clk-mt6768.c), Linux 6.6 fs/pstore/ram.c, ram_core.c and drivers/watchdog/mtk_wdt.c. Built: **payload-metal51-750sb** = metal50's device
+  tree and boot-args + kernel 0227, sha256 803fd62a..., /mnt/project-files/giro97. Not booted yet.
+- 25/12 10:20 (UTC+1): **ROUND 95's RESULT** (metal50 + drop-air82; fetches 99-1 and 99-2, both logs read whole):
+  - first boot: mtltest3d 28 ok, 0 WRONG; the scene **23.9 frames a second** (9.4 before; CPU 41.3 ms, GPU 23.9 ms a frame: the CPU is the limit now); Core Image's process ended by signal 11.
+    **iOS 27's driver on the real G52 for the first time: 23 of 25**. Scripted gestures: first picture after 99 ms, 171 of 2856 pictures late;
+  - second boot: scripted gestures first picture after 96-98 ms, **17 of 3008 pictures late** (0.6 %; round 93: 737 of 575); GPU 900 MHz in all 178 lines. No app ended by itself (App Store,
+    Settings, Photos closed by the user in the switcher). The user: no grain, Messages opens. Some pictures the CPU made late by hand in Settings and Photos are left.
+- 25/12: **the two WRONG of iOS 27's driver were the driver's** (tools/ios27/metal/scion-v7.patch): a Depth16 bias was doubled (the hardware's unit is the buffer's own step already); textures of
+  depth formats read alpha 0 instead of 1 (composed with r001 now, as PanVK does); BGR10_XR (554, 555) too. The phone's checksum 20a51dc5 comes out exactly with (d, 0, 0, 0) in place of
+  (d, 0, 0, 1). Host: 21,306 checks passed. New test `mmtest scene` (mali-metal/mmtest/scene.c): mtltest3d's scene, the same 1203 draws a frame, on iOS 27's driver, for its frame rate beside
+  iOS 16's; mmcheck has 26 tests now.
+- 25/12: **why Core Image ended our test** (iOS 16.7.16's own CoreImage and Metal read with tools/ios27/csym.py; Apple's files stay in the container): Core Image asks
+  `newLibraryWithDescriptorSPI:error:`, which ends in `newLibraryWithStitchedDescriptor:destinationBinaryArchive:error:`; our driver had only the public one, so Metal's own code took the
+  functions' `libraryData` (nil in ours) for a C++ object. **metal53** answers all of them, tells what a stitchable function takes and returns (asked of Metal's own library class over the same
+  bytes), and gives the compiler the arguments and macros Core Image wants for an app's own kernels. mtltest3d has a third test in a process of its own (a kernel from its source) and says where a crash was.
+- 25/12: source for Wi-Fi, later: github.com/efremmanac-prog/xnu-kernel-mtk-helio-coful (four files over oosexgang/xnu-kernel-mtk-helio, for the Moto G31: the same MT6768 and MT6631; its author
+  says that Wi-Fi works there). From the user.
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
 - 11:15: **CPU time of a frame** (round 80, 1980 samples of the two threads that make it): QuartzCore half; ours 44 %, of which

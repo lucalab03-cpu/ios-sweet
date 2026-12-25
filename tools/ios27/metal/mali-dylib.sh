@@ -73,7 +73,7 @@ llvm-strip-18 -x "$OUT/libmali_metal.dylib"
 
 # mmtest: the driver's own pictures and sums against the processor's, a program of its own that needs neither Metal nor
 # iOS 27 (it also runs under iOS 16 on this kernel's SweetMali)
-for f in mmtest depth more; do
+for f in mmtest depth more scene; do
 	# shellcheck disable=SC2086
 	"$SDK/cc" $FLAGS $MESA -c "$MM/mmtest/$f.c" -o "$O/test-$f.ob"
 done

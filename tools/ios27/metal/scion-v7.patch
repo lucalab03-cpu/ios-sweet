@@ -1,5 +1,5 @@
 diff --git a/mali-metal/Makefile b/mali-metal/Makefile
-index 326c352..d8361ce 100644
+index 326c352..c754965 100644
 --- a/mali-metal/Makefile
 +++ b/mali-metal/Makefile
 @@ -22,7 +22,7 @@ MESA_LIBS   = $(shell cat $(MESA_OUT)/mali-metal.libs 2>/dev/null)
@@ -16,7 +16,7 @@ index 326c352..d8361ce 100644
  DRM_FLAGS = -I$(DRM) -DMM_DRM_MMAP_IS_ADDRESS=1
  
 -MMTEST_OBJS = $(patsubst %.c,$(OUT)/%.o,$(SRC) mmtest/mmtest.c mmtest/depth.c mmtest/no_drm.c) $(SHARED_OBJS) $(OUT)/gen/stubs.o
-+MMTEST_OBJS = $(patsubst %.c,$(OUT)/%.o,$(SRC) mmtest/mmtest.c mmtest/depth.c mmtest/more.c mmtest/no_drm.c) $(SHARED_OBJS) $(OUT)/gen/stubs.o
++MMTEST_OBJS = $(patsubst %.c,$(OUT)/%.o,$(SRC) mmtest/mmtest.c mmtest/depth.c mmtest/more.c mmtest/scene.c mmtest/no_drm.c) $(SHARED_OBJS) $(OUT)/gen/stubs.o
  PIPELINES_OBJS = $(patsubst %.c,$(OUT)/%.o,$(SRC) mmtest/pipelines.c mmtest/isolate.c mmtest/kernel_isolate.c \
  	mmtest/no_drm.c tests/decode.c) $(SHARED_OBJS) $(OUT)/gen/stubs.o
  
@@ -94,18 +94,19 @@ index eacf615..2bad631 100644
  /* A colour attachment's blending, as mali-metal/tables translates Metal's (fixed function only; set: false is blending
   * off with every channel written). */
 diff --git a/mali-metal/mmtest/mmtest.c b/mali-metal/mmtest/mmtest.c
-index 782b048..f156bb8 100644
+index 782b048..340df07 100644
 --- a/mali-metal/mmtest/mmtest.c
 +++ b/mali-metal/mmtest/mmtest.c
-@@ -70,6 +70,7 @@
+@@ -70,6 +70,8 @@
  static bool use_builtin, use_m2, use_hole, target_texture;
  
  int mmtest_depth(NmbDevice *dev, NmbQueue *q, uint32_t w, uint32_t h, bool fake);
 +int mmtest_more(NmbDevice *dev, NmbQueue *q, const char *name, bool fake);
++int mmtest_scene(NmbDevice *dev, NmbQueue *q, const char *library, unsigned frames, const char *picture, bool fake);
  
  enum { FMT_RGBA8 = 70, FMT_BGRA8 = 80, LOAD_CLEAR = 2, STORE_STORE = 1, PRIM_TRIANGLE = 3, FLOAT2 = 29 };
  
-@@ -729,7 +730,7 @@ cmd_features(NmbDevice *dev, NmbQueue *q, uint32_t w, uint32_t h, bool fake)
+@@ -729,7 +731,7 @@ cmd_features(NmbDevice *dev, NmbQueue *q, uint32_t w, uint32_t h, bool fake)
     static const float tri[] = {-1, 1, 0, 0, 1, 1, 1, 0, -1, -1, 0, 1};
     static const float full[] = {-1, 1, 0, 0, 3, 1, 2, 0, -1, -3, 0, 2};
     int faults = 0, rc = 1;
@@ -114,7 +115,7 @@ index 782b048..f156bb8 100644
     struct target t;
     uint32_t *tex_px = malloc(64 * 64 * 4), *want = NULL;
     NmbLibrary *lv = mmd_library_new(dev, mm_tri_vs_bc, mm_tri_vs_bc_size, true);
-@@ -932,11 +933,93 @@ cmd_features(NmbDevice *dev, NmbQueue *q, uint32_t w, uint32_t h, bool fake)
+@@ -932,11 +934,93 @@ cmd_features(NmbDevice *dev, NmbQueue *q, uint32_t w, uint32_t h, bool fake)
               "pixels wrong%s\n", bad_levels, level_px, nothing);
        mmd_command_buffer_release(cb);
     }
@@ -209,21 +210,25 @@ index 782b048..f156bb8 100644
     target_free(&t);
  out:
     mmd_fence_release(fence);
-@@ -972,6 +1055,8 @@ usage(void)
+@@ -972,6 +1056,10 @@ usage(void)
                     "              triangle W H [out.bgra]\n"
                     "       mmtest [--backend panfrost|fake] [--verbose] [--target buffer|texture] features W H\n"
                     "       MM_DEPTH=1 mmtest [--backend panfrost|fake] depth W H   (depth and stencil against the CPU's)\n"
 +                   "       MM_VISIBLE=1 MM_MSAA=1 mmtest [--backend panfrost|fake] more all|compute|atomics|images|blend|msaa|\n"
 +                   "              samplers|shapes|draws|formats|copies   (the rest of the driver against the CPU's)\n"
++                   "       MM_DEPTH=1 mmtest [--backend panfrost|fake] scene LIBRARY FRAMES [PICTURE]   (mtltest3d.metallib's\n"
++                   "              scene, and how fast it is drawn)\n"
                     "       mmtest --reference triangle W H out.bgra\n"
                     "       mmtest [--backend panfrost|fake] [--target buffer|texture] stress W H PASSES [MAXDRAWS [IDLE_US\n"
                     "              [TRIM_EVERY [SEED]]]] (defaults 300 2000 8 1)\n"
-@@ -1064,6 +1149,8 @@ main(int argc, char **argv)
+@@ -1064,6 +1152,10 @@ main(int argc, char **argv)
                        left > 6 ? (uint32_t)strtoul(argv[i + 6], NULL, 0) : 1, fake);
     } else if (strcmp(cmd, "depth") == 0 && left == 2 && dims(argv[i], argv[i + 1], &w, &h)) {
        rc = mmtest_depth(dev, q, w, h, fake); /* mmtest/depth.c: MM_DEPTH=1's phone test */
 +   } else if (strcmp(cmd, "more") == 0 && left == 1) {
 +      rc = mmtest_more(dev, q, argv[i], fake); /* mmtest/more.c */
++   } else if (strcmp(cmd, "scene") == 0 && (left == 2 || left == 3)) {
++      rc = mmtest_scene(dev, q, argv[i], (unsigned)strtoul(argv[i + 1], NULL, 0), left == 3 ? argv[i + 2] : NULL, fake); /* mmtest/scene.c */
     } else if (strcmp(cmd, "features") == 0 && left == 2 && dims(argv[i], argv[i + 1], &w, &h)) {
        rc = cmd_features(dev, q, w, h, fake);
     } else {
@@ -1772,6 +1777,435 @@ index f277c9c..54cb68b 100644
     for (unsigned i = 0; i < nr_seen; i++)
        free(seen[i]);
     free(seen);
+diff --git a/mali-metal/mmtest/scene.c b/mali-metal/mmtest/scene.c
+new file mode 100644
+index 0000000..dd35e3f
+--- /dev/null
++++ b/mali-metal/mmtest/scene.c
+@@ -0,0 +1,423 @@
++/* SPDX-License-Identifier: MIT */
++/*
++ * mmtest scene LIBRARY FRAMES [PICTURE]: a small 3D world, and how fast it is drawn. The same scene, frame by frame, as the
++ * iOS 16 side's tools/metal2/mtltest3d.m draws through metal2vulkan and PanVK (its shaders too: LIBRARY is its
++ * mtltest3d.metallib), so the two numbers can be set side by side: 600 crates, drawn one by one into a shadow map of
++ * 1024 x 1024 and into a picture of 750 x 1670 with depth, a ground of 128 x 128 squares, a sky, 2000 sparks;
++ * 1203 draws and 32,770 triangles a frame, three frames under way at once.
++ *
++ * PICTURE: the last frame at a quarter of its size, a PPM in base64. Exit status 1 when a frame failed or the picture is
++ * not the scene's (sky, no large black).
++ */
++#include <math.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <time.h>
++
++#include "mali_metal.h"
++#include "mmd_abi.h"
++
++int mmtest_scene(NmbDevice *dev, NmbQueue *q, const char *library, unsigned frames, const char *picture, bool fake);
++
++enum { WIDE = 750, HIGH = 1670, CRATES = 600, FIRST = 30 /* frames not counted */, BGRA8 = 80, D32F = 252, TRIANGLES = 3 };
++enum { VERTEX = 1, FRAGMENT = 2 };
++
++typedef struct {
++   float c[4][4]; /* columns */
++} mat4;
++
++struct scene {
++   mat4 view, light;
++   float sun[4], eye[4];
++   float time, pad[3];
++};
++
++struct thing {
++   mat4 model;
++   float tint[4];
++};
++
++static double
++scene_now(void)
++{
++   struct timespec t;
++   clock_gettime(CLOCK_MONOTONIC, &t);
++   return (double)t.tv_sec + (double)t.tv_nsec / 1e9;
++}
++
++static float
++dot3(const float a[3], const float b[3])
++{
++   return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
++}
++
++static void
++normalize3(float v[3])
++{
++   const float l = 1 / sqrtf(dot3(v, v));
++   for (unsigned i = 0; i < 3; i++)
++      v[i] *= l;
++}
++
++static void
++cross3(float o[3], const float a[3], const float b[3])
++{
++   o[0] = a[1] * b[2] - a[2] * b[1];
++   o[1] = a[2] * b[0] - a[0] * b[2];
++   o[2] = a[0] * b[1] - a[1] * b[0];
++}
++
++static mat4
++mul(const mat4 *a, const mat4 *b)
++{
++   mat4 o;
++   for (unsigned c = 0; c < 4; c++)
++      for (unsigned r = 0; r < 4; r++)
++         o.c[c][r] = a->c[0][r] * b->c[c][0] + a->c[1][r] * b->c[c][1] + a->c[2][r] * b->c[c][2] + a->c[3][r] * b->c[c][3];
++   return o;
++}
++
++static mat4
++look_at(const float eye[3], const float to[3])
++{
++   static const float up[3] = {0, 1, 0};
++   float z[3] = {eye[0] - to[0], eye[1] - to[1], eye[2] - to[2]}, x[3], y[3];
++   normalize3(z);
++   cross3(x, up, z);
++   normalize3(x);
++   cross3(y, z, x);
++   return (mat4){{{x[0], y[0], z[0], 0},
++                  {x[1], y[1], z[1], 0},
++                  {x[2], y[2], z[2], 0},
++                  {-dot3(x, eye), -dot3(y, eye), -dot3(z, eye), 1}}};
++}
++
++static mat4
++perspective(float up, float aspect, float near, float far)
++{
++   const float f = 1 / tanf(up / 2);
++   return (mat4){{{f / aspect, 0, 0, 0}, {0, f, 0, 0}, {0, 0, far / (near - far), -1}, {0, 0, near * far / (near - far), 0}}};
++}
++
++static mat4
++box_view(float half, float far)
++{
++   return (mat4){{{1 / half, 0, 0, 0}, {0, 1 / half, 0, 0}, {0, 0, -1 / far, 0}, {0, 0, 0, 1}}};
++}
++
++static NmbRenderPipeline *
++scene_pipeline(NmbDevice *dev, NmbLibrary *lib, const char *vertex, const char *fragment, bool added, bool fetched)
++{
++   struct NmbRenderPipelineDescriptor *d = calloc(1, sizeof(*d));
++   NmbFunction *vs = mmd_function_new(lib, vertex), *fs = fragment ? mmd_function_new(lib, fragment) : NULL;
++   NmbRenderPipeline *p = NULL;
++   if (d && vs && (fs || !fragment)) {
++      d->vertex = vs;
++      d->fragment = fs;
++      if (fragment)
++         d->colors[0] = (struct NmbColorAttachment){.format = BGRA8, .write_mask = 0xf, .blending = added, .source_rgb = 1,
++                                                    .destination_rgb = added, .source_alpha = !added, .destination_alpha = added};
++      d->depth_format = D32F;
++      d->samples = 1;
++      if (fetched) {
++         d->vertex_inputs = 1;
++         d->attributes[0] = (struct NmbVertexAttribute){30 /* float3 */, 0, 0};
++         d->attributes[1] = (struct NmbVertexAttribute){30, 12, 0};
++         d->attributes[2] = (struct NmbVertexAttribute){29 /* float2 */, 24, 0};
++         d->layouts[0] = (struct NmbVertexLayout){32, 1, 1};
++      }
++      p = mmd_render_pipeline_new(dev, d);
++   }
++   if (!p)
++      fprintf(stderr, "mali-metal: scene: %s and %s: %s\n", vertex, fragment ? fragment : "no fragment function", mmd_last_error());
++   mmd_function_release(vs);
++   mmd_function_release(fs);
++   free(d);
++   return p;
++}
++
++static NmbTexture *
++scene_texture(NmbDevice *dev, uint64_t format, uint32_t w, uint32_t h, unsigned levels, uint64_t usage, bool shared)
++{
++   const struct NmbTextureDescriptor d = {.type = 2, .format = format, .width = w, .height = h, .depth = 1, .levels = levels,
++                                          .samples = 1, .array_length = 1, .usage = usage, .options = shared ? 0 : 2 << 4};
++   return mmd_texture_new(dev, &d);
++}
++
++/* a crate: six faces of four corners */
++static void
++crate(float v[24][8], uint16_t index[36])
++{
++   static const int corners[6] = {0, 1, 2, 1, 3, 2};
++   memset(v, 0, 24 * sizeof(v[0]));
++   for (int f = 0; f < 6; f++) {
++      const int axis = f / 2, side = f % 2 ? -1 : 1;
++      for (int i = 0; i < 4; i++) {
++         const int a = i & 1 ? 1 : -1, b = i & 2 ? 1 : -1;
++         float *o = v[f * 4 + i];
++         o[axis] = (float)side;
++         o[(axis + 1) % 3] = (float)(a * side);
++         o[(axis + 2) % 3] = (float)b;
++         o[3 + axis] = (float)side;
++         o[6] = (float)(a + 1) / 2;
++         o[7] = (float)(b + 1) / 2;
++      }
++      for (int i = 0; i < 6; i++)
++         index[f * 6 + i] = (uint16_t)(f * 4 + corners[i]);
++   }
++}
++
++static void
++scene_things(struct thing *t, float time)
++{
++   for (int i = 0; i < CRATES; i++) {
++      const float a = (float)i * 2.399963f, r = 1.5f + 0.72f * sqrtf((float)i), size = 0.22f + 0.02f * (float)(i % 9);
++      const float up = (i * 7) % 5 == 0 ? 1.2f + sinf(time * 2 + (float)i) : 0, turn = a + time * (float)(i % 3);
++      const float c = cosf(turn) * size, s = sinf(turn) * size;
++      t[i].model = (mat4){{{c, 0, -s, 0}, {0, size, 0, 0}, {s, 0, c, 0}, {cosf(a) * r, up, sinf(a) * r, 1}}};
++      t[i].tint[0] = 0.6f + 0.4f * sinf((float)i);
++      t[i].tint[1] = 0.6f + 0.4f * sinf((float)i * 1.7f + 2);
++      t[i].tint[2] = 0.6f + 0.4f * sinf((float)i * 2.3f + 4);
++      t[i].tint[3] = 1;
++   }
++}
++
++static bool
++crates(NmbEncoder *e, const struct thing *t, NmbBuffer *ib)
++{
++   bool ok = true;
++   for (int i = 0; ok && i < CRATES; i++)
++      ok = mmd_encoder_set_bytes(e, VERTEX, &t[i], sizeof(t[i]), 2) &&
++           mmd_render_draw_indexed(e, TRIANGLES, 36, 0 /* 16 bits */, ib, 0, 1, 0, 0);
++   return ok;
++}
++
++static void
++base64_out(FILE *f, const uint8_t *p, size_t n)
++{
++   static const char digits[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
++   for (size_t i = 0, line = 0; i < n; i += 3) {
++      const uint32_t v = (uint32_t)p[i] << 16 | (i + 1 < n ? (uint32_t)p[i + 1] << 8 : 0) | (i + 2 < n ? p[i + 2] : 0);
++      const char o[4] = {digits[v >> 18], digits[v >> 12 & 63], i + 1 < n ? digits[v >> 6 & 63] : '=', i + 2 < n ? digits[v & 63] : '='};
++      fwrite(o, 1, 4, f);
++      if ((line += 4) == 76 || i + 3 >= n) {
++         fputc('\n', f);
++         line = 0;
++      }
++   }
++}
++
++/* the last frame, small: into a file, and whether it can be the scene */
++static bool
++scene_picture(NmbTexture *t, const char *name)
++{
++   const uint64_t all[6] = {0, 0, 0, WIDE, HIGH, 1};
++   const int w = WIDE / 4, h = HIGH / 4;
++   uint8_t *p = malloc(WIDE * HIGH * 4), *small = malloc((size_t)(w * h * 3 + 32));
++   bool ok = p && small && mmd_texture_get_bytes(t, p, WIDE * 4, WIDE * HIGH * 4, WIDE * HIGH * 4, all, 0, 0);
++   if (ok) {
++      size_t n = (size_t)sprintf((char *)small, "P6\n%d %d\n255\n", w, h);
++      long sky = 0, dark = 0;
++      for (int y = 0; y < h; y++)
++         for (int x = 0; x < w; x++) {
++            int sum[3] = {0};
++            for (int i = 0; i < 16; i++)
++               for (int c = 0; c < 3; c++)
++                  sum[c] += p[((y * 4 + i / 4) * WIDE + x * 4 + i % 4) * 4 + 2 - c];
++            for (int c = 0; c < 3; c++)
++               small[n++] = (uint8_t)(sum[c] / 16);
++            sky += sum[2] / 16 > sum[0] / 16 + 30;
++            dark += sum[0] / 16 + sum[1] / 16 + sum[2] / 16 < 12;
++         }
++      const double area = w * h;
++      ok = (double)sky > area * 0.05 && (double)sky < area * 0.9 && (double)dark < area * 0.05;
++      printf("mali-metal: scene: the last picture: %.0f %% of it sky, %.1f %% black%s\n", 100 * (double)sky / area,
++             100 * (double)dark / area, ok ? "" : ": not the scene");
++      FILE *f = name ? fopen(name, "w") : NULL;
++      if (f) {
++         base64_out(f, small, n);
++         fclose(f);
++      }
++   }
++   free(p);
++   free(small);
++   return ok;
++}
++
++int
++mmtest_scene(NmbDevice *dev, NmbQueue *q, const char *library, unsigned frames, const char *picture, bool fake)
++{
++   int rc = 1;
++   FILE *f = fopen(library, "rb");
++   size_t n = 0, most = 4 << 20;
++   void *bytes = f ? malloc(most) : NULL;
++   if (bytes)
++      n = fread(bytes, 1, most, f);
++   if (f)
++      fclose(f);
++   if (frames <= FIRST || !n || n == most) {
++      fprintf(stderr, "mali-metal: scene: %s\n", frames <= FIRST ? "more than 30 frames, please" : "no library");
++      free(bytes);
++      return 2;
++   }
++   NmbLibrary *lib = mmd_library_new(dev, bytes, n, false);
++   const double p0 = scene_now();
++   NmbRenderPipeline *box = lib ? scene_pipeline(dev, lib, "thing_vertex", "lit_fragment", false, true) : NULL;
++   NmbRenderPipeline *shadow = lib ? scene_pipeline(dev, lib, "shadow_vertex", NULL, false, true) : NULL;
++   NmbRenderPipeline *ground = lib ? scene_pipeline(dev, lib, "ground_vertex", "lit_fragment", false, false) : NULL;
++   NmbRenderPipeline *sky = lib ? scene_pipeline(dev, lib, "sky_vertex", "flat_fragment", false, false) : NULL;
++   NmbRenderPipeline *spark = lib ? scene_pipeline(dev, lib, "spark_vertex", "spark_fragment", true, false) : NULL;
++   const double pipelines_ms = (scene_now() - p0) * 1000;
++
++   float v[24][8];
++   uint16_t index[36];
++   crate(v, index);
++   NmbBuffer *vb = mmd_buffer_new(dev, sizeof(v), 0, v), *ib = mmd_buffer_new(dev, sizeof(index), 0, index);
++   NmbTexture *wood = scene_texture(dev, BGRA8, 256, 256, 9, 1 | 4, true), *screen[3];
++   for (unsigned i = 0; i < 3; i++)
++      screen[i] = scene_texture(dev, BGRA8, WIDE, HIGH, 1, 1 | 4, true);
++   NmbTexture *depth = scene_texture(dev, D32F, WIDE, HIGH, 1, 4, false), *shadows = scene_texture(dev, D32F, 1024, 1024, 1, 1 | 4, false);
++   const struct NmbSamplerDescriptor s0 = {.min_filter = 1, .mag_filter = 1, .mip_filter = 2, .s_address = 2, .t_address = 2,
++                                           .r_address = 0, .normalized = 1, .max_anisotropy = 4, .lod_max = 1000},
++                                     s1 = {.min_filter = 1, .mag_filter = 1, .normalized = 1, .max_anisotropy = 1,
++                                           .compare = 1 /* Less */, .lod_max = 1000};
++   NmbSampler *soft = mmd_sampler_new(dev, &s0), *less = mmd_sampler_new(dev, &s1);
++   const struct NmbDepthStencilDescriptor z0 = {.compare = 3 /* LessEqual */, .write = 1}, z1 = {.compare = 3};
++   NmbDepthStencil *nearer = mmd_depth_stencil_new(dev, &z0), *look = mmd_depth_stencil_new(dev, &z1);
++   struct thing *things = calloc(CRATES, sizeof(*things));
++   uint32_t *planks = malloc(256 * 256 * 4);
++   struct NmbRenderPassDescriptor *pass = calloc(1, sizeof(*pass));
++   NmbCommandBuffer *way[3] = {NULL};
++   if (!box || !shadow || !ground || !sky || !spark || !vb || !ib || !wood || !screen[0] || !screen[1] || !screen[2] || !depth ||
++       !shadows || !soft || !less || !nearer || !look || !things || !planks || !pass) {
++      fprintf(stderr, "mali-metal: scene: refused: %s\n", mmd_last_error());
++      goto out;
++   }
++
++   /* planks, 256 x 256 with all levels */
++   for (int y = 0; y < 256; y++)
++      for (int x = 0; x < 256; x++) {
++         const bool edge = x < 14 || y < 14 || x > 241 || y > 241 || x % 48 < 3;
++         const int g = (edge ? 120 : 200) + (x * 7 + y * y / 9) % 40;
++         planks[y * 256 + x] = 0xff000000u | (uint32_t)g << 16 | (uint32_t)(g * 8 / 10) << 8 | (uint32_t)(g * 6 / 10);
++      }
++   {
++      const uint64_t all[6] = {0, 0, 0, 256, 256, 1};
++      bool ok = mmd_texture_replace(wood, all, 0, 0, planks, 1024, 0, 256 * 1024);
++      NmbCommandBuffer *cb = ok ? mmd_command_buffer_new(q) : NULL;
++      NmbEncoder *e = cb ? mmd_blit_encoder_new(cb) : NULL;
++      ok = e && mmd_blit_generate_mipmaps(e, wood) && mmd_encoder_end(e) && mmd_command_buffer_commit(cb) &&
++           mmd_command_buffer_wait(cb, 5000) == 0;
++      mmd_command_buffer_release(cb);
++      if (!ok) {
++         fprintf(stderr, "mali-metal: scene: the picture's levels: %s\n", mmd_last_error());
++         goto out;
++      }
++   }
++
++   const float sun[4] = {0.42f, 0.78f, 0.46f, 0}, high[3] = {0.42f * 30, 0.78f * 30, 0.46f * 30}, middle[3] = {0}, at[3] = {0, 1, 0};
++   const mat4 box_of = box_view(22, 60), from_sun = look_at(high, middle), light = mul(&box_of, &from_sun);
++   const mat4 lens = perspective(1.05f, (float)WIDE / HIGH, 0.2f, 60);
++   double cpu = 0, gpu = 0, gpu_worst = 0, begun = 0, last = 0, worst = 0;
++   unsigned failed = 0;
++   for (unsigned k = 0; k < frames + 3; k++) {
++      /* the frame of three before has to be done; its place is this one's */
++      NmbCommandBuffer *old = way[k % 3];
++      if (old) {
++         if (mmd_command_buffer_wait(old, 5000) != 0 || mmd_command_buffer_status(old) != 4) {
++            char why[200] = "";
++            mmd_command_buffer_error(old, why, sizeof(why));
++            if (failed++ < 3)
++               printf("mali-metal: scene: frame %u failed: %s\n", k - 3, why);
++         }
++         const double took = mmd_command_buffer_gpu_time(old, true) - mmd_command_buffer_gpu_time(old, false);
++         if (k >= FIRST + 3) {
++            gpu += took;
++            gpu_worst = took > gpu_worst ? took : gpu_worst;
++         }
++         mmd_command_buffer_release(old);
++         way[k % 3] = NULL;
++      }
++      if (k >= frames)
++         continue;
++      const double t0 = scene_now();
++      if (k == FIRST)
++         begun = t0;
++      else if (k > FIRST && t0 - last > worst)
++         worst = t0 - last;
++      last = t0;
++      const float time = (float)k / 60.0f, turn = time * 0.35f;
++      const float eye[3] = {sinf(turn) * 13, 5.5f + sinf(time), cosf(turn) * 13};
++      const mat4 from_eye = look_at(eye, at);
++      struct scene s = {.view = mul(&lens, &from_eye), .light = light, .eye = {eye[0], eye[1], eye[2], 1}, .time = time};
++      memcpy(s.sun, sun, sizeof(sun));
++      scene_things(things, time);
++
++      NmbCommandBuffer *cb = mmd_command_buffer_new(q);
++      memset(pass, 0, sizeof(*pass));
++      pass->width = pass->height = 1024;
++      pass->depth = (struct NmbPassAttachment){.texture = shadows, .load = 2, .store = 1, .clear = {1}};
++      NmbEncoder *e = cb ? mmd_render_encoder_new(cb, pass) : NULL;
++      bool ok = e && mmd_render_set_pipeline(e, shadow) && mmd_render_set_depth_stencil(e, nearer) &&
++                mmd_encoder_set_buffer(e, VERTEX, vb, 0, 0) && mmd_encoder_set_bytes(e, VERTEX, &s, sizeof(s), 1) &&
++                crates(e, things, ib) && mmd_encoder_end(e);
++
++      memset(pass, 0, sizeof(*pass));
++      pass->width = WIDE;
++      pass->height = HIGH;
++      pass->colors[0] = (struct NmbPassAttachment){.texture = screen[k % 3], .load = 2, .store = 1, .clear = {0, 0, 0, 1}};
++      pass->depth = (struct NmbPassAttachment){.texture = depth, .load = 2, .store = 0, .clear = {1}};
++      e = ok ? mmd_render_encoder_new(cb, pass) : NULL;
++      ok = e && mmd_render_set_depth_stencil(e, nearer) && mmd_encoder_set_buffer(e, VERTEX, vb, 0, 0) &&
++           mmd_encoder_set_bytes(e, VERTEX, &s, sizeof(s), 1) && mmd_encoder_set_bytes(e, FRAGMENT, &s, sizeof(s), 1) &&
++           mmd_encoder_set_texture(e, FRAGMENT, wood, 0) && mmd_encoder_set_texture(e, FRAGMENT, shadows, 1) &&
++           mmd_encoder_set_sampler(e, FRAGMENT, soft, 0) && mmd_encoder_set_sampler(e, FRAGMENT, less, 1) &&
++           mmd_render_set_pipeline(e, box) && crates(e, things, ib) && mmd_render_set_pipeline(e, ground) &&
++           mmd_render_draw(e, TRIANGLES, 0, 128 * 128 * 6, 1, 0) && mmd_render_set_depth_stencil(e, look) &&
++           mmd_render_set_pipeline(e, sky) && mmd_render_draw(e, TRIANGLES, 0, 6, 1, 0) && mmd_render_set_pipeline(e, spark) &&
++           mmd_render_draw(e, TRIANGLES, 0, 6, 2000, 0) && mmd_encoder_end(e) && mmd_command_buffer_commit(cb);
++      if (!ok) {
++         printf("mali-metal: scene: frame %u refused: %s\n", k, mmd_last_error());
++         mmd_command_buffer_release(cb);
++         goto out;
++      }
++      way[k % 3] = cb;
++      if (k >= FIRST)
++         cpu += scene_now() - t0;
++   }
++   const double counted = frames - FIRST, each = (scene_now() - begun) / counted;
++   printf("mali-metal: scene: %dx%d, %d draws a frame, pipelines in %.0f ms\n", WIDE, HIGH, 2 * CRATES + 3, pipelines_ms);
++   printf("mali-metal: scene: %.1f frames a second (%.1f ms each, the worst %.1f); the processor %.1f ms a frame, the GPU %.1f "
++          "(the worst %.1f); %u frames failed%s\n", 1 / each, each * 1000, worst * 1000, cpu * 1000 / counted, gpu * 1000 / counted,
++          gpu_worst * 1000, failed, fake ? " (fake GPU: nothing was drawn)" : "");
++   const bool right = scene_picture(screen[(frames - 1) % 3], picture);
++   rc = failed || (!fake && !right) ? 1 : 0;
++   printf("mali-metal: mmtest scene: %s\n", fake ? "encoded" : rc ? "FAIL" : "PASS");
++out:
++   for (unsigned i = 0; i < 3; i++) {
++      mmd_command_buffer_release(way[i]);
++      mmd_texture_release(screen[i]);
++   }
++   mmd_texture_release(wood);
++   mmd_texture_release(depth);
++   mmd_texture_release(shadows);
++   mmd_sampler_release(soft);
++   mmd_sampler_release(less);
++   mmd_depth_stencil_release(nearer);
++   mmd_depth_stencil_release(look);
++   mmd_buffer_release(vb);
++   mmd_buffer_release(ib);
++   mmd_render_pipeline_release(box);
++   mmd_render_pipeline_release(shadow);
++   mmd_render_pipeline_release(ground);
++   mmd_render_pipeline_release(sky);
++   mmd_render_pipeline_release(spark);
++   mmd_library_release(lib);
++   free(bytes);
++   free(things);
++   free(planks);
++   free(pass);
++   return rc;
++}
 diff --git a/mali-metal/shaders/mm_atomic_cs.ll b/mali-metal/shaders/mm_atomic_cs.ll
 new file mode 100644
 index 0000000..2f27fc5
@@ -2058,7 +2492,7 @@ index 2b05e6c..c36f77e 100644
     _mesa_blake3_update(&b, &gpu_id, sizeof(gpu_id));
     _mesa_blake3_update(&b, &stage, sizeof(stage));
 diff --git a/mali-metal/src/encoder.c b/mali-metal/src/encoder.c
-index 5b494b7..7d3f0d8 100644
+index 5b494b7..d6d1b7d 100644
 --- a/mali-metal/src/encoder.c
 +++ b/mali-metal/src/encoder.c
 @@ -354,7 +354,7 @@ mm_device_new(struct mm_gpu *gpu)
@@ -2070,12 +2504,17 @@ index 5b494b7..7d3f0d8 100644
        mm_set_error("mali-metal: GPU 0x%llx is not a Bifrost v6 GPU Mesa knows", (unsigned long long)gpu->gpu_id);
        free(dev);
        return NULL;
-@@ -746,7 +746,14 @@ mm_image_emit(struct mm_image *img)
+@@ -746,7 +746,19 @@ mm_image_emit(struct mm_image *img)
     if (!payload.cpu)
        return false;
     memset(payload.cpu, 0, size);
 -   GENX(pan_sampled_texture_emit)(&img->view, &img->texture, &payload);
 +   struct pan_image_view view = img->view;
++   if (util_format_is_depth_or_stencil(view.format)) {
++      /* a depth or stencil texture reads as its value, 0, 0, 1 (PanVK's image view); v7 has it in red alone, alpha 0 */
++      static const unsigned char r001[4] = {PIPE_SWIZZLE_X, PIPE_SWIZZLE_0, PIPE_SWIZZLE_0, PIPE_SWIZZLE_1};
++      util_format_compose_swizzles(r001, img->view.swizzle, view.swizzle);
++   }
 +#if PAN_ARCH == 7
 +   /* v7 has fewer component orders for AFBC: a BGR format is read as RGB with its channels put back (PanVK, Gallium) */
 +   if (drm_is_afbc(img->image.props.modifier) && !util_format_is_depth_or_stencil(view.format) &&
@@ -2086,7 +2525,7 @@ index 5b494b7..7d3f0d8 100644
     mm_write_barrier(); /* P8: the descriptors out to the GPU before another thread's pass reads them */
     img->payload = payload.gpu;
     img->payload_cpu = payload.cpu;
-@@ -916,16 +923,23 @@ mm_image_layer_offset(const struct mm_image *img)
+@@ -916,16 +928,23 @@ mm_image_layer_offset(const struct mm_image *img)
               : (uint64_t)img->view.first_layer_or_z_slice * img->plane.layout.array_stride_B;
  }
  
@@ -2115,7 +2554,7 @@ index 5b494b7..7d3f0d8 100644
        return NULL;
     }
     struct mm_image *img = malloc(sizeof(*img));
-@@ -1169,6 +1183,14 @@ mm_image_swizzle(struct mm_image *img, uint32_t metal)
+@@ -1169,6 +1188,14 @@ mm_image_swizzle(struct mm_image *img, uint32_t metal)
  
  struct mm_image *
  mm_image_new_view(const struct mm_image *of, uint64_t mtl_format, unsigned first_level, unsigned last_level)
@@ -2130,7 +2569,7 @@ index 5b494b7..7d3f0d8 100644
  {
     const enum pipe_format format = mtl_format ? mm_image_format(mtl_format) : of->view.format;
     if (format == PIPE_FORMAT_NONE)
-@@ -1184,6 +1206,13 @@ mm_image_new_view(const struct mm_image *of, uint64_t mtl_format, unsigned first
+@@ -1184,6 +1211,13 @@ mm_image_new_view(const struct mm_image *of, uint64_t mtl_format, unsigned first
                     util_format_short_name(format), levels, util_format_short_name(of->view.format));
        return NULL;
     }
@@ -2144,7 +2583,7 @@ index 5b494b7..7d3f0d8 100644
     struct mm_image *img = malloc(sizeof(*img));
     if (!img) {
        mm_set_error("mali-metal: out of memory");
-@@ -1192,6 +1221,11 @@ mm_image_new_view(const struct mm_image *of, uint64_t mtl_format, unsigned first
+@@ -1192,6 +1226,11 @@ mm_image_new_view(const struct mm_image *of, uint64_t mtl_format, unsigned first
     *img = *of;
     img->image.planes[0] = &img->plane;
     img->view.planes[0].image = &img->image;
@@ -2156,7 +2595,7 @@ index 5b494b7..7d3f0d8 100644
     img->view.format = format;
     img->view.astc.hdr = util_format_is_astc_hdr(format);
     img->view.first_level = of->view.first_level + first_level;
-@@ -1333,14 +1367,19 @@ mm_varying_index(unsigned present, enum pan_special_varying v)
+@@ -1333,14 +1372,19 @@ mm_varying_index(unsigned present, enum pan_special_varying v)
  static mali_pixel_format
  mm_special_format(enum pan_special_varying v)
  {
@@ -2180,7 +2619,7 @@ index 5b494b7..7d3f0d8 100644
     default:
        UNREACHABLE("special varying");
     }
-@@ -1364,7 +1403,11 @@ mm_emit_varying(struct mali_attribute_packed *out, gl_varying_slot loc, enum pip
+@@ -1364,7 +1408,11 @@ mm_emit_varying(struct mali_attribute_packed *out, gl_varying_slot loc, enum pip
           cfg.offset = 0;
        } else if (format == PIPE_FORMAT_NONE) {
           cfg.buffer_index = 0;
@@ -2192,7 +2631,20 @@ index 5b494b7..7d3f0d8 100644
           cfg.offset = 0;
        } else {
           cfg.buffer_index = mm_varying_index(present, PAN_VARY_GENERAL);
-@@ -1660,7 +1703,8 @@ mm_fs_rsd(const struct mm_pipeline *p, const struct mm_draw_zs *zs, bool has_z,
+@@ -1635,10 +1683,10 @@ mm_zs_resolve(const struct mm_draw_zs *zs, bool has_z, bool has_s, struct mm_zs_
+ }
+ 
+ /* The fragment RENDERER_STATE of pipeline P. zs NULL: the pipeline's own, packed once (a pass with no depth or
+- * stencil attachment). Otherwise a draw's, in a pass with a depth (has_z; z_float: Depth32Float) or a stencil (has_s)
++ * stencil attachment). Otherwise a draw's, in a pass with a depth (has_z) or a stencil (has_s)
+  * attachment. */
+ static void
+-mm_fs_rsd(const struct mm_pipeline *p, const struct mm_draw_zs *zs, bool has_z, bool has_s, bool z_float,
++mm_fs_rsd(const struct mm_pipeline *p, const struct mm_draw_zs *zs, bool has_z, bool has_s,
+           struct mali_renderer_state_packed *out)
+ {
+    const struct pan_shader_info *fs = &p->fs.info;
+@@ -1660,7 +1708,8 @@ mm_fs_rsd(const struct mm_pipeline *p, const struct mm_draw_zs *zs, bool has_z,
     /* alpha-to-coverage drops samples by the fragment's alpha: what is under it may show (pan_allow_forward_pixel_to_kill) */
     fpk &= !p->alpha_to_coverage;
     const struct pan_earlyzs_state earlyzs = pan_earlyzs_get(pan_earlyzs_analyze(fs, PAN_ARCH),
@@ -2202,7 +2654,7 @@ index 5b494b7..7d3f0d8 100644
                                                              PAN_EARLYZS_ZS_TILEBUF_NOT_READ);
     struct mali_renderer_state_packed rsd;
     pan_pack(&rsd, RENDERER_STATE, cfg) {
-@@ -1668,7 +1712,7 @@ mm_fs_rsd(const struct mm_pipeline *p, const struct mm_draw_zs *zs, bool has_z,
+@@ -1668,7 +1717,7 @@ mm_fs_rsd(const struct mm_pipeline *p, const struct mm_draw_zs *zs, bool has_z,
        cfg.properties.zs_update_operation = earlyzs.update;
        cfg.properties.allow_forward_pixel_to_kill = fpk;
        /* early ZS check for FPK is the driver's on v6 (panvk_draw_prepare_fs_rsd) */
@@ -2211,7 +2663,33 @@ index 5b494b7..7d3f0d8 100644
        cfg.multisample_misc.sample_mask = 0xFFFF;
        /* MM_MSAA: coverage a sample (Gallium's and PanVK's multisample_enable); the function runs once a pixel */
        cfg.multisample_misc.multisample_enable = p->sample_count > 1;
-@@ -1774,6 +1818,13 @@ mm_pack_fs_state(struct mm_pipeline *p)
+@@ -1700,12 +1749,12 @@ mm_fs_rsd(const struct mm_pipeline *p, const struct mm_draw_zs *zs, bool has_z,
+          cfg.stencil_back.mask = 0xFF;
+       }
+       if (r.bias) {
+-         /* setDepthBias:slopeScale:clamp:. The constant is in units of the depth buffer's resolution: a fixed-point
+-          * buffer's unit is half the hardware's (Gallium's panfrost_z_depth_offset), a float buffer's is the
+-          * hardware's own. */
++         /* setDepthBias:slopeScale:clamp:. The constant is in steps of the depth buffer, and so is the hardware's: on a
++          * Mali-G52 (v7) 8 units moved Depth16Unorm by 8 steps, as in PanVK. Gallium's panfrost_z_depth_offset doubles
++          * a fixed-point buffer's units: that is GL's looser unit, and moved it by 16. */
+          cfg.stencil_mask_misc.front_facing_depth_bias = true;
+          cfg.stencil_mask_misc.back_facing_depth_bias = true;
+-         cfg.depth_units = z_float ? zs->bias : 2.0f * zs->bias;
++         cfg.depth_units = zs->bias;
+          cfg.depth_factor = zs->slope_scale;
+          cfg.depth_bias_clamp = zs->bias_clamp;
+       }
+@@ -1723,7 +1772,7 @@ mm_pack_fs_state(struct mm_pipeline *p)
+    if (!t.cpu)
+       return false;
+    struct mali_renderer_state_packed rsd;
+-   mm_fs_rsd(p, NULL, false, false, false, &rsd);
++   mm_fs_rsd(p, NULL, false, false, &rsd);
+    memcpy(t.cpu, &rsd, sizeof(rsd));
+ 
+    /* panfrost_emit_blend(), fixed function, one record per target; a target the function does not write (or a
+@@ -1774,6 +1823,13 @@ mm_pack_fs_state(struct mm_pipeline *p)
           cfg.internal.fixed_function.alpha_zero_nop = !b->opaque && b->alpha_zero_nop;
           cfg.internal.fixed_function.alpha_one_store = !b->opaque && b->alpha_one_store;
           cfg.internal.fixed_function.conversion.memory_format = GENX(pan_dithered_format_from_pipe_format)(format, false);
@@ -2225,7 +2703,7 @@ index 5b494b7..7d3f0d8 100644
           cfg.internal.fixed_function.rt = rt;
           cfg.internal.fixed_function.conversion.register_format =
              writes ? pan_blend_type_from_nir(fs->bifrost.blend[rt].type) : MALI_REGISTER_FILE_FORMAT_F32;
-@@ -1910,6 +1961,9 @@ mm_pipeline_new(struct mm_device *dev, const struct mm_pipeline_desc *desc)
+@@ -1910,6 +1966,9 @@ mm_pipeline_new(struct mm_device *dev, const struct mm_pipeline_desc *desc)
     p->attribute_count = desc->attribute_count;
     p->attribute_buffer_count = attribute_buffer_count;
     memcpy(p->buffer_stride, desc->buffer_stride, sizeof(p->buffer_stride));
@@ -2235,7 +2713,7 @@ index 5b494b7..7d3f0d8 100644
     memcpy(p->attrs, desc->attributes, sizeof(p->attrs));
  
     struct pan_ptr vs_rsd = pan_pool_alloc_desc(&dev->state.base, RENDERER_STATE);
-@@ -2285,6 +2339,7 @@ mm_pass_begin(struct mm_device *dev, const struct mm_pass_desc *desc)
+@@ -2285,6 +2344,7 @@ mm_pass_begin(struct mm_device *dev, const struct mm_pass_desc *desc)
           continue;
        pass->target_base[rt] = c->image->plane.base;
        pass->target_level[rt] = c->image->view.first_level;
@@ -2243,7 +2721,7 @@ index 5b494b7..7d3f0d8 100644
        pass->target_format[rt] = (uint32_t)c->image->view.format;
        pass->target_load[rt] = (uint8_t)c->load;
        pass->target_store[rt] = (uint8_t)c->store;
-@@ -2570,9 +2625,12 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
+@@ -2570,9 +2630,12 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
     struct pan_ptr vertex = pan_pool_alloc_desc(pool, COMPUTE_JOB);
     struct pan_ptr tiler = pan_pool_alloc_desc(pool, TILER_JOB);
     struct pan_ptr viewport = pan_pool_alloc_desc(pool, VIEWPORT);
@@ -2258,7 +2736,7 @@ index 5b494b7..7d3f0d8 100644
     struct pan_ptr attrs = pan_pool_alloc_desc_array(pool, MAX2(nr_attrs, 1), ATTRIBUTE);
     const unsigned nr_vary_bufs = util_bitcount(p->present);
     struct pan_ptr vary_bufs = pan_pool_alloc_desc_array(pool, nr_vary_bufs + 1, ATTRIBUTE_BUFFER);
-@@ -2586,26 +2644,57 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
+@@ -2586,26 +2649,57 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
     for (unsigned b = 0; b < p->attribute_buffer_count; b++) {
        const uint64_t addr = d->vertex_buffers[b];
        misalign[b] = addr & 63;
@@ -2324,7 +2802,7 @@ index 5b494b7..7d3f0d8 100644
           }
        } else {
           pan_pack(&ar[i], ATTRIBUTE, cfg)
-@@ -2915,7 +3004,7 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
+@@ -2915,7 +3009,7 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
      * depth/stencil state (PanVK makes one a draw whose state changed; so here: the last one again for the same
      * pipeline and state) */
     uint64_t fs_rsd = p->fs_rsd;
@@ -2333,7 +2811,17 @@ index 5b494b7..7d3f0d8 100644
        if (pass->zs_last_rsd && pass->zs_last_pipeline == p && !memcmp(&pass->zs_last, &d->zs, sizeof(d->zs))) {
           fs_rsd = pass->zs_last_rsd;
        } else {
-@@ -2962,6 +3051,11 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
+@@ -2924,8 +3018,7 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
+          if (!t.cpu)
+             return false;
+          struct mali_renderer_state_packed rsd;
+-         mm_fs_rsd(p, &d->zs, pass->z_image != NULL, pass->s_image != NULL,
+-                   pass->layout.z_format == PIPE_FORMAT_Z32_FLOAT, &rsd);
++         mm_fs_rsd(p, &d->zs, pass->z_image != NULL, pass->s_image != NULL, &rsd);
+          memcpy(t.cpu, &rsd, sizeof(rsd));
+          memcpy((char *)t.cpu + pan_size(RENDERER_STATE), (const char *)p->fs_rsd_cpu + pan_size(RENDERER_STATE),
+                 p->rt_count * pan_size(BLEND));
+@@ -2962,6 +3055,11 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
        cfg.textures = textures[1];
        cfg.samplers = samplers[1];
        cfg.push_uniforms = push[1];
@@ -2345,7 +2833,7 @@ index 5b494b7..7d3f0d8 100644
     }
  
     const unsigned vertex_index =
-@@ -3011,9 +3105,14 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
+@@ -3011,9 +3109,14 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
              if (p->attrs[a].format && p->attrs[a].buffer == b)
                 end = MAX2(end, p->attrs[a].offset +
                                    util_format_get_blocksize(mm_vertex_pipe_format(p->attrs[a].format)));
@@ -2363,7 +2851,7 @@ index 5b494b7..7d3f0d8 100644
        }
        if (lo < hi)
           mm_uses_add(&pass->uses, d->vertex_buffers[b] + lo, hi - lo, false, MM_USE_VERTEX, b);
-@@ -3399,16 +3498,20 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
+@@ -3399,16 +3502,20 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
           const unsigned level = img->view.first_level;
           const struct pan_image_slice_layout *slice = &img->plane.layout.slices[level];
           const unsigned hw = GENX(pan_format_from_pipe_format)(format)->hw;
@@ -2388,7 +2876,7 @@ index 5b494b7..7d3f0d8 100644
           pan_pack(&attr[i], ATTRIBUTE, cfg) {
              cfg.buffer_index = 2 * i;
              cfg.offset_enable = false;
-@@ -3416,17 +3519,18 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
+@@ -3416,17 +3523,18 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
           }
           pan_pack(&bufs[2 * i], ATTRIBUTE_BUFFER, cfg) {
              cfg.type = MALI_ATTRIBUTE_TYPE_3D_LINEAR;
@@ -2410,7 +2898,7 @@ index 5b494b7..7d3f0d8 100644
           }
        }
        attributes = mm_image_mutation == 2 ? 0 : a.gpu;
-@@ -3596,6 +3700,44 @@ mm_pass_heap_used(const struct mm_pass *pass)
+@@ -3596,6 +3704,44 @@ mm_pass_heap_used(const struct mm_pass *pass)
     return bottom - h->gpu;
  }
  
@@ -2455,7 +2943,7 @@ index 5b494b7..7d3f0d8 100644
  /* GPU_DONE: the pass's jobs completed cleanly (or never ran), so its buffers may serve the next passes. */
  void
  mm_pass_destroy_done(struct mm_pass *pass, bool gpu_done)
-@@ -3610,6 +3752,7 @@ mm_pass_destroy_done(struct mm_pass *pass, bool gpu_done)
+@@ -3610,6 +3756,7 @@ mm_pass_destroy_done(struct mm_pass *pass, bool gpu_done)
        mm_device_heap_drop(pass->dev, used);
     free(pass->expect);
     free(pass->notes);
@@ -2463,7 +2951,7 @@ index 5b494b7..7d3f0d8 100644
     free(pass->uses.ranges);
     free(pass);
  }
-@@ -3992,7 +4135,7 @@ mm_pass_same_targets(const struct mm_pass *pass, const struct mm_pass *next)
+@@ -3992,7 +4139,7 @@ mm_pass_same_targets(const struct mm_pass *pass, const struct mm_pass *next)
        return false;
     for (unsigned rt = 0; rt < pass->layout.rt_count; rt++)
        if (pass->target_base[rt] != next->target_base[rt] || pass->target_level[rt] != next->target_level[rt] ||
@@ -3113,7 +3601,7 @@ index ecee2a1..156853b 100644
     free(rpd);
     mmd_render_pipeline_release(rp);
 diff --git a/mali-metal/tests/test_depth.c b/mali-metal/tests/test_depth.c
-index c627574..e63d60b 100644
+index c627574..06bad13 100644
 --- a/mali-metal/tests/test_depth.c
 +++ b/mali-metal/tests/test_depth.c
 @@ -210,7 +210,7 @@ check_zs_fbd(struct zchecker *c, uint64_t frag, const struct mm_pass_stats *st,
@@ -3187,6 +3675,24 @@ index c627574..e63d60b 100644
     CHECK(pipe, "depth-only pipeline: %s", mm_last_error());
     struct mm_pass_desc pd = {.depth = {.image = x.d16, .load = MM_LOAD_CLEAR, .store = MM_STORE_STORE, .clear_depth = 1.0f}};
     struct mm_pass *pass = pipe ? mm_pass_begin(x.dev, &pd) : NULL;
+@@ -775,7 +782,7 @@ test_depth_only(void)
+       const struct rexpect re = {
+          .depth_function = MALI_FUNC_LESS, .depth_write = true, .bias = true, .mask_front = 0xff, .mask_back = 0xff,
+          .front = {.mask = 0xff}, .back = {.mask = 0xff},
+-         .units = 3.0f /* 1.5 of a fixed-point buffer's units: twice the hardware's */,
++         .units = 1.5f /* a fixed-point buffer's units are the hardware's, as a float buffer's */,
+          .writes_zs = true, .pipeline = pipe,
+       };
+       const struct zrun run = {.x = &x, .st = &st, .vtc = vtc, .frag = frag, .fe = &fe, .re = &re};
+@@ -783,7 +790,7 @@ test_depth_only(void)
+       static const struct ztwin twins[] = {
+          {"depth-only: no extension", mut_no_ext},        {"depth-only: D24", mut_z_format},
+          {"depth-only: no depth writeback", mut_z_nowrite}, {"depth-only: writeback moved", mut_z_base},
+-         {"depth-only: written as D24S8", mut_z_wformat},  {"depth-only: bias in float units", mut_units},
++         {"depth-only: written as D24S8", mut_z_wformat},  {"depth-only: bias in GL's doubled units", mut_units},
+          {"depth-only: no depth write", mut_nowrite},
+       };
+       zrun_twins(&run, twins, ARRAY_SIZE(twins));
 @@ -793,6 +800,45 @@ test_depth_only(void)
     zfix_finish(&x);
  }
@@ -3243,7 +3749,17 @@ index c627574..e63d60b 100644
                  k == 2 ? 2 : 0 /* neither written back: the depth is memoryless, there is no stencil */);
        const struct zexpect fe = {
           .has_z = true, .has_s = k != 2, .z_internal = MALI_Z_INTERNAL_FORMAT_D32,
-@@ -1142,7 +1189,9 @@ mm_test_depth(void)
+@@ -1006,6 +1053,9 @@ test_depth_sampled(void)
+                      t.height, t.levels);
+                CHECK((t.format >> 12) == (hw >> 12), "depth texture %u: format 0x%x, the table's 0x%x", k, t.format,
+                      hw);
++               /* its value, 0, 0, 1 */
++               CHECK((t.swizzle & 0xfff) == (MALI_CHANNEL_R | MALI_CHANNEL_0 << 3 | MALI_CHANNEL_0 << 6 |
++                                             MALI_CHANNEL_1 << 9), "depth texture %u: swizzle 0x%x", k, t.swizzle);
+                const uint64_t *surf = zat(&c, t.surfaces, 16, "the depth texture's surface");
+                CHECK(surf && surf[0] == bases[k], "depth texture %u reads 0x%llx, not its memory 0x%llx", k,
+                      surf ? (unsigned long long)surf[0] : 0, (unsigned long long)bases[k]);
+@@ -1142,7 +1192,9 @@ mm_test_depth(void)
     mm_switches_reread();
     CHECK(mm_switch_depth(), "MM_DEPTH=1 does not turn the switch on");
     test_depth_stencil();
@@ -3255,7 +3771,7 @@ index c627574..e63d60b 100644
     test_depth_load();
     test_depth_sampled();
 diff --git a/mali-metal/tests/test_depth_abi.c b/mali-metal/tests/test_depth_abi.c
-index df04aaa..582a2e1 100644
+index df04aaa..6bfbc3e 100644
 --- a/mali-metal/tests/test_depth_abi.c
 +++ b/mali-metal/tests/test_depth_abi.c
 @@ -147,7 +147,7 @@ mm_test_depth_abi(void)
@@ -3267,6 +3783,18 @@ index df04aaa..582a2e1 100644
           mmd_last_error());
     NmbEncoder *enc = rp && depth && stencil ? mmd_render_encoder_new(cb, pass) : NULL;
     CHECK(enc, "an encoder with depth and stencil: %s", mmd_last_error());
+@@ -224,9 +224,9 @@ mm_test_depth_abi(void)
+                r1.depth_bias_clamp);
+          CHECK(r2.multisample_misc.depth_function == MALI_FUNC_LESS, "the state stays for the next draw");
+          /* the depth-only pass has no stencil attachment: the state's stencil test is off there; Depth16Unorm: the
+-          * bias in fixed-point units */
++          * same units as a float buffer's */
+          CHECK(rz.multisample_misc.depth_function == MALI_FUNC_LESS && rz.multisample_misc.depth_write_mask &&
+-                  !rz.stencil_mask_misc.stencil_enable && rz.depth_units == 2.0f && rz.depth_factor == 0.0f,
++                  !rz.stencil_mask_misc.stencil_enable && rz.depth_units == 1.0f && rz.depth_factor == 0.0f,
+                "depth-only: function %u write %d stencil %d units %f", rz.multisample_misc.depth_function,
+                rz.multisample_misc.depth_write_mask, rz.stencil_mask_misc.stencil_enable, rz.depth_units);
+       }
 diff --git a/mali-metal/tests/test_drm.c b/mali-metal/tests/test_drm.c
 index 4931029..9505286 100644
 --- a/mali-metal/tests/test_drm.c
@@ -3861,6 +4389,39 @@ index b71dfba..6c58960 100644
     /* MTL2_NATIVE_FAILED_EXIT=0: said once, and the wait goes on */
     qt_run("watchdog-stays", 0, "0.3", 60, true, &r);
     CHECK(r.status == 0 && strstr(r.out, "scheduled handlers") && strstr(r.out, "stays and waits on"),
+diff --git a/mali-metal/tests/test_swizzle.c b/mali-metal/tests/test_swizzle.c
+index 6925246..cbca071 100644
+--- a/mali-metal/tests/test_swizzle.c
++++ b/mali-metal/tests/test_swizzle.c
+@@ -107,6 +107,28 @@ mm_test_swizzle(void)
+       setenv("MM_AFBC", keep, 1);
+    free(keep);
+ 
++   /* BGR10_XR has no alpha, the RGBA16Float it is held in has: sampled as 1 in the texture, a view and through a swizzle */
++   for (uint64_t f = 554; f <= 555; f++) {
++      NmbTexture *xr = sw_texture(dev, f, 1 | 4, 0, 16);
++      CHECK(xr && sw_alpha(xr) == MALI_CHANNEL_1, "swizzle: format %llu reads alpha 1: %s", (unsigned long long)f,
++            mmd_last_error());
++      if (!xr)
++         continue;
++      CHECK(mm_texture_swizzle(xr, 0x02030405u) && sw_alpha(xr) == MALI_CHANNEL_R,
++            "swizzle: format %llu, its alpha read as its red", (unsigned long long)f);
++      CHECK(mm_texture_swizzle(xr, 0x05040302u) && sw_alpha(xr) == MALI_CHANNEL_1,
++            "swizzle: format %llu back to the identity still reads alpha 1", (unsigned long long)f);
++      NmbTexture *xv = mmd_texture_new_view(xr, f == 554 ? 555 : 554, 2, lv, sl, true);
++      CHECK(xv && sw_alpha(xv) == MALI_CHANNEL_1, "swizzle: a view of format %llu reads alpha 1", (unsigned long long)f);
++      if (xv)
++         mmd_texture_release(xv);
++      mmd_texture_release(xr);
++   }
++   NmbTexture *xa = sw_texture(dev, 552, 1 | 4, 0, 16);
++   CHECK(xa && sw_alpha(xa) == a0, "swizzle: BGRA10_XR reads the alpha it holds");
++   if (xa)
++      mmd_texture_release(xa);
++
+    /* broken variant: the swizzle dropped must be caught by the alpha check */
+    CHECK(sw_alpha_one(dev), "swizzle: the alpha check passes as built");
+    mm_swizzle_mutation = 1;
 diff --git a/mali-metal/tests/test_visible.c b/mali-metal/tests/test_visible.c
 index eeee93b..b811748 100644
 --- a/mali-metal/tests/test_visible.c
@@ -4401,6 +4962,22 @@ index 0e35afa..c993866 100644
     return true;
  }
  
+diff --git a/native-metal/src/held/xr.c b/native-metal/src/held/xr.c
+index eb29796..c4bddb0 100644
+--- a/native-metal/src/held/xr.c
++++ b/native-metal/src/held/xr.c
+@@ -67,5 +67,11 @@ mo_texture_new_xr(NmbBuffer *b, const struct NmbTextureDescriptor *desc, uint64_
+    t->xr = xr;
+    t->stale = 0; /* the shadow is converted in full before a pass reads it */
+    t->desc.format = desc->format;
++   const uint32_t word = mo_swizzle_word(desc->format, 0);
++   if (word && !mm_image_swizzle(t->image, word)) {
++      mm_set_call("texture_new_iosurface");
++      mmd_texture_release(t);
++      return NULL;
++   }
+    return t;
+ }
 diff --git a/native-metal/src/mesa/air_function.c b/native-metal/src/mesa/air_function.c
 index b9468df..44e4e05 100644
 --- a/native-metal/src/mesa/air_function.c
@@ -4692,6 +5269,20 @@ index 55d4c61..a7770ac 100644
        bound = 0; /* it stayed (MTL2_NATIVE_FAILED_EXIT=0), or another wait fired it: wait on */
        pthread_mutex_lock(&cb->lock);
     }
+diff --git a/native-metal/src/texture/afbc.c b/native-metal/src/texture/afbc.c
+index a9b1829..202d975 100644
+--- a/native-metal/src/texture/afbc.c
++++ b/native-metal/src/texture/afbc.c
+@@ -106,7 +106,8 @@ mo_afbc_settle(const char *call, NmbTexture *t)
+       mm_set_call(call);
+       return false;
+    }
+-   if (t->swizzle && !mm_image_swizzle(lin, t->swizzle)) {
++   const uint32_t swizzle = mo_swizzle_word(t->desc.format, t->swizzle);
++   if (swizzle && !mm_image_swizzle(lin, swizzle)) {
+       mm_set_call(call);
+       mm_image_destroy(lin);
+       return false;
 diff --git a/native-metal/src/texture/order.c b/native-metal/src/texture/order.c
 index 5d5a408..c682c06 100644
 --- a/native-metal/src/texture/order.c
@@ -4795,7 +5386,7 @@ index 55f0d38..c6b9517 100644
                             .address = {(uint32_t)desc->s_address, (uint32_t)desc->t_address, (uint32_t)desc->r_address},
                             .compare = (uint32_t)desc->compare, .max_anisotropy = 1,
 diff --git a/native-metal/src/texture/texture.c b/native-metal/src/texture/texture.c
-index eaf3c86..629cbc3 100644
+index eaf3c86..e8937db 100644
 --- a/native-metal/src/texture/texture.c
 +++ b/native-metal/src/texture/texture.c
 @@ -83,9 +83,10 @@ mo_texture_desc_ok(const struct NmbTextureDescriptor *t, bool own_memory)
@@ -4812,7 +5403,25 @@ index eaf3c86..629cbc3 100644
                   own_memory ? "" : " over a buffer or an IOSurface");
        return false;
     }
-@@ -244,7 +245,7 @@ mmd_texture_release(NmbTexture *t)
+@@ -231,8 +232,15 @@ mmd_texture_new(NmbDevice *d, const struct NmbTextureDescriptor *desc)
+    struct NmbTextureDescriptor held = *desc;
+    held.format = mo_held_format(desc->format);
+    NmbTexture *t = mo_texture_new_held(d, &held);
+-   if (t)
+-      t->desc.format = desc->format;
++   if (!t)
++      return NULL;
++   t->desc.format = desc->format;
++   const uint32_t word = mo_swizzle_word(desc->format, 0);
++   if (word && !mm_image_swizzle(t->image, word)) {
++      mm_set_call("texture_new");
++      mmd_texture_release(t);
++      return NULL;
++   }
+    return t;
+ }
+ 
+@@ -244,7 +252,7 @@ mmd_texture_release(NmbTexture *t)
     for (unsigned l = 0; l < sizeof(t->level_view) / sizeof(t->level_view[0]); l++)
        mm_image_destroy(t->level_view[l]);
     if (t->layer_view) {
@@ -4822,7 +5431,7 @@ index eaf3c86..629cbc3 100644
        free(t->layer_view);
     }
 diff --git a/native-metal/src/texture/texture.h b/native-metal/src/texture/texture.h
-index 748da5f..adecfcc 100644
+index 748da5f..11722d9 100644
 --- a/native-metal/src/texture/texture.h
 +++ b/native-metal/src/texture/texture.h
 @@ -19,7 +19,8 @@ struct NmbTexture {
@@ -4835,7 +5444,15 @@ index 748da5f..adecfcc 100644
     struct mo_xr *xr;                /* an extended-range texture over a buffer: its packed memory (N11) */
     NmbTexture *keep; /* a two-plane YCbCr texture's view as its _sRGB twin: the texture it views (held until it goes) */
     /* N13: its memory came from the cache (mo_bo_take) and holds a released texture's bytes, one bit a level (a 2D
-@@ -90,7 +91,8 @@ const char *mo_fourcc(uint32_t code, char out[5]);
+@@ -57,6 +58,7 @@ bool mo_block_region(const char *call, uint64_t format, uint64_t x, uint64_t y,
+                      uint32_t lh);
+ uint64_t mo_row_pitch(uint64_t format, uint64_t width);
+ uint64_t mo_held_format(uint64_t format);
++uint32_t mo_swizzle_word(uint64_t format, uint32_t word);
+ bool mo_two_plane_ycbcr(uint64_t format);
+ uint64_t mo_pipeline_format(uint64_t format);
+ uint64_t mo_texture_format(const NmbTexture *t);
+@@ -90,7 +92,8 @@ const char *mo_fourcc(uint32_t code, char out[5]);
  /* -- view.c -- */
  
  struct mm_image *mo_texture_level_image(NmbTexture *t, uint64_t level);
@@ -4846,7 +5463,7 @@ index 748da5f..adecfcc 100644
  /* -- region.c -- */
  
 diff --git a/native-metal/src/texture/view.c b/native-metal/src/texture/view.c
-index 12010bb..163af68 100644
+index 12010bb..4788505 100644
 --- a/native-metal/src/texture/view.c
 +++ b/native-metal/src/texture/view.c
 @@ -36,10 +36,15 @@ mmd_texture_new_view(NmbTexture *t, uint64_t format, uint64_t kind, const uint64
@@ -4880,7 +5497,7 @@ index 12010bb..163af68 100644
        if (v)
           mm_set_call("texture_new_view");
        else
-@@ -103,6 +110,10 @@ mmd_texture_new_view(NmbTexture *t, uint64_t format, uint64_t kind, const uint64
+@@ -103,6 +110,15 @@ mmd_texture_new_view(NmbTexture *t, uint64_t format, uint64_t kind, const uint64
     v->desc = t->desc;
     v->desc.format = format;
     v->desc.levels = count;
@@ -4888,10 +5505,46 @@ index 12010bb..163af68 100644
 +      v->desc.type = kind;
 +      v->desc.array_length = kind == 3 ? slices[1] : 1;
 +   }
++   if (mo_swizzle_word(format, 0) && !mm_image_swizzle(v->image, mo_swizzle_word(format, 0))) {
++      mm_set_call("texture_new_view");
++      mmd_texture_release(v);
++      return NULL;
++   }
     uint32_t w, h, pitch;
     mm_image_level(v->image, 0, &w, &h, NULL, &pitch);
     v->desc.width = w;
-@@ -158,17 +169,28 @@ mo_texture_level_image(NmbTexture *t, uint64_t level)
+@@ -111,6 +127,21 @@ mmd_texture_new_view(NmbTexture *t, uint64_t format, uint64_t kind, const uint64
+    return v;
+ }
+ 
++/* The swizzle a texture's image is sampled through: Metal's word, and for BGR10_XR(_sRGB) alpha as One. That format has no
++ * alpha, but the RGBA16Float it is held in has: a draw's alpha is stored there and would be read back. */
++uint32_t
++mo_swizzle_word(uint64_t format, uint32_t word)
++{
++   if (format != 554 && format != 555)
++      return word;
++   uint32_t out = 0;
++   for (unsigned i = 0; i < 4; i++) {
++      const uint32_t c = ((word ? word : 0x05040302u) >> (8 * i)) & 0xff;
++      out |= (c == 5 /* MTLTextureSwizzleAlpha */ ? 1u /* One */ : c) << (8 * i);
++   }
++   return out;
++}
++
+ /* Metal's swizzle of a texture the frontend has just made or taken from its pool: a descriptor's (newTextureWithDescriptor:
+  * and its variants, d.swizzle) or a view's (newTextureViewWithPixelFormat:textureType:levels:slices:swizzle:, a view
+  * descriptor's). `swizzle` is MTLTextureSwizzleChannels as four bytes, red's lowest; 0x05040302 (or 0) is the identity.
+@@ -136,7 +167,7 @@ mm_texture_swizzle(NmbTexture *t, uint64_t swizzle)
+                                                                        "another object holds (a view of it)");
+       return false;
+    }
+-   if (!mm_image_swizzle(t->image, word)) {
++   if (!mm_image_swizzle(t->image, mo_swizzle_word(t->desc.format, word))) {
+       mm_set_call("texture_swizzle");
+       return false;
+    }
+@@ -158,17 +189,28 @@ mo_texture_level_image(NmbTexture *t, uint64_t level)
     return t->level_view[level];
  }
  

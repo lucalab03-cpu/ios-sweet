@@ -49,6 +49,8 @@ static const struct { const char *name; int seconds; const char *env[2]; const c
 	{ "colour formats", 60, { "MM_VISIBLE=1" }, { "more", "formats" } },
 	{ "copies and slices", 30, { "MM_VISIBLE=1" }, { "more", "copies" } },
 	{ "slices, faces and planes written", 30, { "MM_DEPTH=1", "MM_VISIBLE=1" }, { "more", "targets" } },
+	{ "a 3D scene, as mtltest3d draws it", 60, { "MM_DEPTH=1" }, { "scene", "/usr/local/share/sweet/mtltest3d.metallib", "240",
+		"/var/tmp/malitest-scene.txt" } },
 	{ "many passes in a row", 60, { NULL }, { "stress", "256", "128", "200", "300", "2000", "8", "1" } },
 };
 
