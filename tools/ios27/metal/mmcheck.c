@@ -24,32 +24,32 @@
 #include <time.h>
 #include <unistd.h>
 
-static const struct { const char *name; int seconds; const char *env; const char *args[12]; } tests[] = {
-	{ "the device", 20, NULL, { "device" } },
-	{ "jobs that only write memory", 20, NULL, { "--verbose", "probe" } },
-	{ "a clear, in the driver's memory", 20, NULL, { "--target", "texture", "clear", "256", "128", "0.25", "0.5", "0.75", "1" } },
-	{ "a clear, in the program's memory", 20, NULL, { "clear", "256", "128", "0.25", "0.5", "0.75", "1" } },
-	{ "a clear of the screen's size", 20, NULL, { "clear", "720", "1604", "0.25", "0.5", "0.75", "1" } },
-	{ "a triangle, shaders made by hand", 30, NULL, { "--target", "texture", "--builtin", "triangle", "256", "128" } },
-	{ "a triangle, Metal's shaders", 30, NULL, { "--target", "texture", "triangle", "256", "128" } },
-	{ "the same in the program's memory", 30, NULL, { "triangle", "256", "128" } },
-	{ "a draw as CoreAnimation's", 30, NULL, { "--m2", "triangle", "256", "128" } },
-	{ "an attribute left out", 30, NULL, { "--hole", "triangle", "256", "128" } },
-	{ "a large triangle", 30, NULL, { "--m2", "triangle", "1440", "720" } },
-	{ "loads, several targets, levels, compute", 60, NULL, { "features", "256", "128" } },
-	{ "depth and stencil", 60, "MM_DEPTH=1", { "depth", "128", "64" } },
-	{ "threadgroup memory, 16-bit sums", 30, "MM_VISIBLE=1", { "more", "compute" } },
-	{ "atomics", 30, "MM_VISIBLE=1", { "more", "atomics" } },
-	{ "kernels that read and write textures", 30, "MM_VISIBLE=1", { "more", "images" } },
-	{ "blends", 30, "MM_VISIBLE=1", { "more", "blend" } },
-	{ "four samples a pixel", 30, "MM_MSAA=1", { "more", "msaa" } },
-	{ "samplers", 30, "MM_VISIBLE=1", { "more", "samplers" } },
-	{ "cubes and 3D textures", 30, "MM_VISIBLE=1", { "more", "shapes" } },
-	{ "indices, points, clipping, linked functions", 30, "MM_VISIBLE=1", { "more", "draws" } },
-	{ "colour formats", 60, "MM_VISIBLE=1", { "more", "formats" } },
-	{ "copies and slices", 30, "MM_VISIBLE=1", { "more", "copies" } },
-	{ "cubes, 3D textures and depth arrays drawn into", 30, "MM_DEPTH=1", { "more", "targets" } },
-	{ "many passes in a row", 60, NULL, { "stress", "256", "128", "200", "300", "2000", "8", "1" } },
+static const struct { const char *name; int seconds; const char *env[2]; const char *args[12]; } tests[] = {
+	{ "the device", 20, { NULL }, { "device" } },
+	{ "jobs that only write memory", 20, { NULL }, { "--verbose", "probe" } },
+	{ "a clear, in the driver's memory", 20, { NULL }, { "--target", "texture", "clear", "256", "128", "0.25", "0.5", "0.75", "1" } },
+	{ "a clear, in the program's memory", 20, { NULL }, { "clear", "256", "128", "0.25", "0.5", "0.75", "1" } },
+	{ "a clear of the screen's size", 20, { NULL }, { "clear", "720", "1604", "0.25", "0.5", "0.75", "1" } },
+	{ "a triangle, shaders made by hand", 30, { NULL }, { "--target", "texture", "--builtin", "triangle", "256", "128" } },
+	{ "a triangle, Metal's shaders", 30, { NULL }, { "--target", "texture", "triangle", "256", "128" } },
+	{ "the same in the program's memory", 30, { NULL }, { "triangle", "256", "128" } },
+	{ "a draw as CoreAnimation's", 30, { NULL }, { "--m2", "triangle", "256", "128" } },
+	{ "an attribute left out", 30, { NULL }, { "--hole", "triangle", "256", "128" } },
+	{ "a large triangle", 30, { NULL }, { "--m2", "triangle", "1440", "720" } },
+	{ "loads, several targets, levels, compute", 60, { NULL }, { "features", "256", "128" } },
+	{ "depth and stencil", 60, { "MM_DEPTH=1" }, { "depth", "128", "64" } },
+	{ "threadgroup memory, 16-bit sums", 30, { "MM_VISIBLE=1" }, { "more", "compute" } },
+	{ "atomics", 30, { "MM_VISIBLE=1" }, { "more", "atomics" } },
+	{ "kernels that read and write textures", 30, { "MM_VISIBLE=1" }, { "more", "images" } },
+	{ "blends", 30, { "MM_VISIBLE=1" }, { "more", "blend" } },
+	{ "four samples a pixel", 30, { "MM_MSAA=1" }, { "more", "msaa" } },
+	{ "samplers", 30, { "MM_VISIBLE=1" }, { "more", "samplers" } },
+	{ "cubes and 3D textures", 30, { "MM_VISIBLE=1" }, { "more", "shapes" } },
+	{ "indices, points, clipping, linked functions", 30, { "MM_VISIBLE=1" }, { "more", "draws" } },
+	{ "colour formats", 60, { "MM_VISIBLE=1" }, { "more", "formats" } },
+	{ "copies and slices", 30, { "MM_VISIBLE=1" }, { "more", "copies" } },
+	{ "slices, faces and planes written", 30, { "MM_DEPTH=1", "MM_VISIBLE=1" }, { "more", "targets" } },
+	{ "many passes in a row", 60, { NULL }, { "stress", "256", "128", "200", "300", "2000", "8", "1" } },
 };
 
 static FILE *out;
@@ -135,7 +135,8 @@ main(int argc, char **argv)
 	}
 	say("MMCHECK: %u tests of iOS 27's Metal driver\n", count);
 	for (unsigned i = 0; i < count; i++) {
-		char *args[14] = { argv[1] }, *env[3] = { "PATH=/usr/bin:/bin", (char *)(uintptr_t)tests[i].env };
+		char *args[14] = { argv[1] }, *env[4] = { "PATH=/usr/bin:/bin", (char *)(uintptr_t)tests[i].env[0],
+			(char *)(uintptr_t)tests[i].env[1] };
 		posix_spawn_file_actions_t files;
 		const double start = now();
 		int status = 0, error;

@@ -6141,6 +6141,15 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   made this way can go into the volume for the phone. backboardd was ended once by our watchdog (its queue still for 30 s while this computer was also compiling): do not compile during
   such a run, and give it MM_WATCHDOG_S=120 in QEMU.
 - 25/12 01:30: archive.mesa3d.org did not answer GitHub's runner for 14 minutes (curl 28, panvk-linux run 51691494966); the workflows now give each try 30 s to connect and 3 minutes in all.
+- 25/12 01:35: **kernels that write 3D textures and 2D arrays** (scion-v7.patch): the attribute record behind LEA_ATTR_TEX gets r_dimension and slice_stride (Mesa 26.2's
+  pan_texture/panvk image records are the source of the layout); air.c lets those shapes through, cubes stay refused; the encoder still refuses 1D, multisampled and
+  non-linear images. New shader mm_slicew_cs, test_slice_writes in test_array.c, one more check in `mmtest more targets`. Host: 21,298 checks passed, rc 0. Never run on a real GPU.
+- 25/12 01:35: mmcheck can give a test two variables (`more targets` needs MM_DEPTH=1 and MM_VISIBLE=1). With the made-up GPU all 25 start and nothing is "not made"; test 2 (`probe`) needs
+  the real device.
+- 25/12 01:35: **drop-air82, TAKES drop-air80's PLACE IN ROUND 95** (payload-metal50-750sb and start-ios.sh unchanged): drop-metal run 51694145905 = air-linux 51617472862, sbar 51567074978,
+  mtltest3d 51681834865, metal2 51617472906, panvk-linux 51693587187 (e15a393: 3r, 3s, 3t), then mmtest + mmcheck of this commit and three lines of root.cmd put in by hand. 29 files, the same list as
+  drop-air81's. Against drop-air81 only libvulkan_panfrost.dylib, mmtest, mmcheck and root.cmd differ. sha256 bf9057c3e3925035de62d4dacc995b4610f03ec79fd24341cdeef48e3a7fbb43. Not booted yet.
+  To read: "MMCHECK: X of 25 ok" in /var/tmp/malitest-mm.log; the values `more` expects are worked out by hand and were never compared with a real GPU, so a WRONG there may be the test's.
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
 - 11:15: **CPU time of a frame** (round 80, 1980 samples of the two threads that make it): QuartzCore half; ours 44 %, of which

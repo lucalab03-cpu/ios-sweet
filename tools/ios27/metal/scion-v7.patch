@@ -1,5 +1,5 @@
 diff --git a/mali-metal/Makefile b/mali-metal/Makefile
-index 326c352..fc7dac5 100644
+index 326c352..d8361ce 100644
 --- a/mali-metal/Makefile
 +++ b/mali-metal/Makefile
 @@ -22,7 +22,7 @@ MESA_LIBS   = $(shell cat $(MESA_OUT)/mali-metal.libs 2>/dev/null)
@@ -25,7 +25,7 @@ index 326c352..fc7dac5 100644
  $(GEN)/mm_tri_air.h: shaders/mm_tri_vs.ll shaders/mm_tri_fs.ll shaders/mm_tint_vs.ll shaders/mm_tint_fs.ll shaders/mm_fc_fs.ll \
                      shaders/mm_mrt_fs.ll shaders/mm_fetch_fs.ll shaders/mm_tg_cs.ll shaders/mm_sample_cs.ll \
 -                    shaders/mm_texw_cs.ll shaders/mm_stitch_cs.ll shaders/mm_visible_fn.ll shaders/mm_ballot_cs.ll shaders/mm_scratch_cs.ll shaders/mm_sample1d_cs.ll shaders/mm_vid_vs.ll shaders/mm_np_fs.ll shaders/mm_sm_fs.ll shaders/mm_fcfold_fs.ll shaders/mm_devbuf_vs.ll shaders/mm_devbuf_fs.ll shaders/mm_devbuf_unused_fs.ll shaders/mm_fcscratch_fs.ll shaders/mm_txs_fs.ll shaders/mm_ctex_fs.ll shaders/mm_tex3_fs.ll shaders/mm_hole_vs.ll shaders/mm_tex3d_fs.ll shaders/mm_ahole_vs.ll shaders/mm_psiz_vs.ll shaders/mm_ptint_vs.ll shaders/mm_ptint_fs.ll shaders/mm_cube_fs.ll shaders/mm_texsz_cs.ll shaders/mm_linked_fs.ll shaders/mm_tile_cs.ll shaders/mm_fcvary_vs.ll shaders/mm_fcvary_fs.ll shaders/mm_vtex_vs.ll shaders/mm_clip_vs.ll shaders/embed.py $(LLVM23)
-+                    shaders/mm_texw_cs.ll shaders/mm_stitch_cs.ll shaders/mm_visible_fn.ll shaders/mm_ballot_cs.ll shaders/mm_scratch_cs.ll shaders/mm_sample1d_cs.ll shaders/mm_vid_vs.ll shaders/mm_np_fs.ll shaders/mm_sm_fs.ll shaders/mm_fcfold_fs.ll shaders/mm_devbuf_vs.ll shaders/mm_devbuf_fs.ll shaders/mm_devbuf_unused_fs.ll shaders/mm_fcscratch_fs.ll shaders/mm_txs_fs.ll shaders/mm_ctex_fs.ll shaders/mm_tex3_fs.ll shaders/mm_hole_vs.ll shaders/mm_tex3d_fs.ll shaders/mm_ahole_vs.ll shaders/mm_psiz_vs.ll shaders/mm_ptint_vs.ll shaders/mm_ptint_fs.ll shaders/mm_cube_fs.ll shaders/mm_texsz_cs.ll shaders/mm_linked_fs.ll shaders/mm_tile_cs.ll shaders/mm_fcvary_vs.ll shaders/mm_fcvary_fs.ll shaders/mm_vtex_vs.ll shaders/mm_clip_vs.ll shaders/mm_atomic_cs.ll shaders/mm_half_cs.ll shaders/embed.py $(LLVM23)
++                    shaders/mm_texw_cs.ll shaders/mm_stitch_cs.ll shaders/mm_visible_fn.ll shaders/mm_ballot_cs.ll shaders/mm_scratch_cs.ll shaders/mm_sample1d_cs.ll shaders/mm_vid_vs.ll shaders/mm_np_fs.ll shaders/mm_sm_fs.ll shaders/mm_fcfold_fs.ll shaders/mm_devbuf_vs.ll shaders/mm_devbuf_fs.ll shaders/mm_devbuf_unused_fs.ll shaders/mm_fcscratch_fs.ll shaders/mm_txs_fs.ll shaders/mm_ctex_fs.ll shaders/mm_tex3_fs.ll shaders/mm_hole_vs.ll shaders/mm_tex3d_fs.ll shaders/mm_ahole_vs.ll shaders/mm_psiz_vs.ll shaders/mm_ptint_vs.ll shaders/mm_ptint_fs.ll shaders/mm_cube_fs.ll shaders/mm_texsz_cs.ll shaders/mm_linked_fs.ll shaders/mm_tile_cs.ll shaders/mm_fcvary_vs.ll shaders/mm_fcvary_fs.ll shaders/mm_vtex_vs.ll shaders/mm_clip_vs.ll shaders/mm_atomic_cs.ll shaders/mm_half_cs.ll shaders/mm_slicew_cs.ll shaders/embed.py $(LLVM23)
  	@mkdir -p $(GEN)
  	@[ -n "$(LLVM_AS)" ] || { echo "mali-metal: no llvm-as (LLVM's assembler) for shaders/*.ll: install LLVM or set LLVM_AS="; exit 1; }
  	$(LLVM_AS) shaders/mm_tri_vs.ll -o $(GEN)/mm_tri_vs.bc
@@ -34,7 +34,7 @@ index 326c352..fc7dac5 100644
  	$(LLVM_AS) shaders/mm_mrt_fs.ll -o $(GEN)/mm_mrt_fs.bc
  	$(LLVM_AS) shaders/mm_fetch_fs.ll -o $(GEN)/mm_fetch_fs.bc
 -	for k in mm_tg_cs mm_sample_cs mm_texw_cs mm_stitch_cs mm_visible_fn mm_ballot_cs mm_scratch_cs mm_sample1d_cs mm_vid_vs mm_np_fs mm_sm_fs mm_fcfold_fs mm_devbuf_vs mm_devbuf_fs mm_devbuf_unused_fs mm_fcscratch_fs mm_txs_fs mm_ctex_fs mm_tex3_fs mm_hole_vs mm_tex3d_fs mm_ahole_vs mm_psiz_vs mm_ptint_vs mm_ptint_fs mm_cube_fs mm_texsz_cs mm_linked_fs mm_tile_cs mm_fcvary_vs mm_fcvary_fs mm_vtex_vs mm_clip_vs; do $(LLVM_AS) shaders/$$k.ll -o $(GEN)/$$k.bc || exit 1; done
-+	for k in mm_tg_cs mm_sample_cs mm_texw_cs mm_stitch_cs mm_visible_fn mm_ballot_cs mm_scratch_cs mm_sample1d_cs mm_vid_vs mm_np_fs mm_sm_fs mm_fcfold_fs mm_devbuf_vs mm_devbuf_fs mm_devbuf_unused_fs mm_fcscratch_fs mm_txs_fs mm_ctex_fs mm_tex3_fs mm_hole_vs mm_tex3d_fs mm_ahole_vs mm_psiz_vs mm_ptint_vs mm_ptint_fs mm_cube_fs mm_texsz_cs mm_linked_fs mm_tile_cs mm_fcvary_vs mm_fcvary_fs mm_vtex_vs mm_clip_vs mm_atomic_cs mm_half_cs; do $(LLVM_AS) shaders/$$k.ll -o $(GEN)/$$k.bc || exit 1; done
++	for k in mm_tg_cs mm_sample_cs mm_texw_cs mm_stitch_cs mm_visible_fn mm_ballot_cs mm_scratch_cs mm_sample1d_cs mm_vid_vs mm_np_fs mm_sm_fs mm_fcfold_fs mm_devbuf_vs mm_devbuf_fs mm_devbuf_unused_fs mm_fcscratch_fs mm_txs_fs mm_ctex_fs mm_tex3_fs mm_hole_vs mm_tex3d_fs mm_ahole_vs mm_psiz_vs mm_ptint_vs mm_ptint_fs mm_cube_fs mm_texsz_cs mm_linked_fs mm_tile_cs mm_fcvary_vs mm_fcvary_fs mm_vtex_vs mm_clip_vs mm_atomic_cs mm_half_cs mm_slicew_cs; do $(LLVM_AS) shaders/$$k.ll -o $(GEN)/$$k.bc || exit 1; done
  	python3 shaders/embed.py $@ mm_tri_vs_bc=$(GEN)/mm_tri_vs.bc mm_tri_fs_bc=$(GEN)/mm_tri_fs.bc \
  		mm_tint_vs_bc=$(GEN)/mm_tint_vs.bc mm_tint_fs_bc=$(GEN)/mm_tint_fs.bc mm_fc_fs_bc=$(GEN)/mm_fc_fs.bc \
  		mm_mrt_fs_bc=$(GEN)/mm_mrt_fs.bc mm_fetch_fs_bc=$(GEN)/mm_fetch_fs.bc \
@@ -43,7 +43,7 @@ index 326c352..fc7dac5 100644
  		mm_scratch_cs_bc=$(GEN)/mm_scratch_cs.bc mm_sample1d_cs_bc=$(GEN)/mm_sample1d_cs.bc \
  		mm_vid_vs_bc=$(GEN)/mm_vid_vs.bc mm_np_fs_bc=$(GEN)/mm_np_fs.bc mm_sm_fs_bc=$(GEN)/mm_sm_fs.bc mm_fcfold_fs_bc=$(GEN)/mm_fcfold_fs.bc mm_devbuf_vs_bc=$(GEN)/mm_devbuf_vs.bc mm_devbuf_fs_bc=$(GEN)/mm_devbuf_fs.bc mm_devbuf_unused_fs_bc=$(GEN)/mm_devbuf_unused_fs.bc mm_fcscratch_fs_bc=$(GEN)/mm_fcscratch_fs.bc mm_txs_fs_bc=$(GEN)/mm_txs_fs.bc mm_ctex_fs_bc=$(GEN)/mm_ctex_fs.bc mm_tex3_fs_bc=$(GEN)/mm_tex3_fs.bc mm_hole_vs_bc=$(GEN)/mm_hole_vs.bc mm_tex3d_fs_bc=$(GEN)/mm_tex3d_fs.bc mm_ahole_vs_bc=$(GEN)/mm_ahole_vs.bc mm_psiz_vs_bc=$(GEN)/mm_psiz_vs.bc mm_ptint_vs_bc=$(GEN)/mm_ptint_vs.bc mm_ptint_fs_bc=$(GEN)/mm_ptint_fs.bc mm_cube_fs_bc=$(GEN)/mm_cube_fs.bc mm_texsz_cs_bc=$(GEN)/mm_texsz_cs.bc mm_linked_fs_bc=$(GEN)/mm_linked_fs.bc mm_tile_cs_bc=$(GEN)/mm_tile_cs.bc mm_fcvary_vs_bc=$(GEN)/mm_fcvary_vs.bc mm_fcvary_fs_bc=$(GEN)/mm_fcvary_fs.bc \
 -		mm_vtex_vs_bc=$(GEN)/mm_vtex_vs.bc mm_clip_vs_bc=$(GEN)/mm_clip_vs.bc \
-+		mm_vtex_vs_bc=$(GEN)/mm_vtex_vs.bc mm_clip_vs_bc=$(GEN)/mm_clip_vs.bc mm_atomic_cs_bc=$(GEN)/mm_atomic_cs.bc mm_half_cs_bc=$(GEN)/mm_half_cs.bc \
++		mm_vtex_vs_bc=$(GEN)/mm_vtex_vs.bc mm_clip_vs_bc=$(GEN)/mm_clip_vs.bc mm_atomic_cs_bc=$(GEN)/mm_atomic_cs.bc mm_half_cs_bc=$(GEN)/mm_half_cs.bc mm_slicew_cs_bc=$(GEN)/mm_slicew_cs.bc \
  		mm_tri_vs_llvm23_bc=shaders/llvm23/mm_tri_vs.bc mm_tri_fs_llvm23_bc=shaders/llvm23/mm_tri_fs.bc \
  		mm_tint_vs_llvm23_bc=shaders/llvm23/mm_tint_vs.bc mm_tint_fs_llvm23_bc=shaders/llvm23/mm_tint_fs.bc
  
@@ -229,10 +229,10 @@ index 782b048..f156bb8 100644
     } else {
 diff --git a/mali-metal/mmtest/more.c b/mali-metal/mmtest/more.c
 new file mode 100644
-index 0000000..7aec4ce
+index 0000000..7b3442b
 --- /dev/null
 +++ b/mali-metal/mmtest/more.c
-@@ -0,0 +1,1426 @@
+@@ -0,0 +1,1454 @@
 +/* SPDX-License-Identifier: MIT */
 +/*
 + * mmtest more NAME | mmtest more all: what `triangle`, `features` and `depth` leave out, each picture and sum against the
@@ -1527,7 +1527,7 @@ index 0000000..7aec4ce
 +
 +/* Slices drawn into: the faces and levels of a cube, the planes of a 3D texture, the slices of a depth array. Each is
 + * cleared to a colour of its own, then loaded and half drawn over in a second pass, so that a slice mistaken for another
-+ * shows in one or the other. */
++ * shows in one or the other. And slices that a kernel writes. */
 +static void
 +more_case_targets(struct more *m)
 +{
@@ -1580,6 +1580,34 @@ index 0000000..7aec4ce
 +      mmd_command_buffer_release(cb);
 +      free(d);
 +      mmd_texture_release(t);
++   }
++   {
++      /* a kernel writes both: the third coordinate is the plane of one, the slice of the other */
++      static const char *const what = "a kernel writes a 3D texture and an array";
++      NmbComputePipeline *k = more_kernel(m, FN(m, mm_slicew_cs));
++      NmbTexture *v = more_texture(m, T_3D, M_RGBA8, S, S, 4, 1, 1, 1), *a = more_texture(m, T_2D_ARRAY, M_RGBA8, S, S, 1, 1, 1, 4);
++      const uint64_t threads[3] = {S, S, 4}, each[3] = {8, 8, 1};
++      NmbCommandBuffer *cb = mmd_command_buffer_new(m->q);
++      NmbEncoder *e = v && a ? more_compute(cb, k) : NULL;
++      if (e && mmd_encoder_set_texture(e, 0, v, 0) && mmd_encoder_set_texture(e, 0, a, 1) &&
++          mmd_compute_dispatch(e, threads, each, true) && mmd_encoder_end(e) && more_run(cb)) {
++         unsigned wrong = 0;
++         for (uint32_t s = 0; s < 8; s++) {
++            const uint64_t r[6] = {0, 0, s < 4 ? s : 0, S, S, 1};
++            const bool read = mmd_texture_get_bytes(s < 4 ? v : a, got, S * 4, 0, sizeof(got), r, 0, s < 4 ? 0 : s - 4);
++            for (uint32_t i = 0; i < S * S; i++) {
++               const uint32_t x = i % S, y = i / S;
++               wrong += !read || got[i] != (0xff000000u | (s < 4 ? s << 16 | y << 8 | x : y << 16 | x << 8 | (s - 4)));
++            }
++         }
++         more_say(m, what, wrong, 8 * S * S, "");
++      } else {
++         more_refused(m, what);
++      }
++      mmd_command_buffer_release(cb);
++      mmd_texture_release(v);
++      mmd_texture_release(a);
++      mmd_compute_pipeline_release(k);
 +   }
 +   {
 +      static const char *const what = "the slices of a depth array, each its own target";
@@ -1915,8 +1943,57 @@ index 0000000..141f27f
 +!8 = !{i32 3, !"air.buffer", !"air.location_index", i32 3, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 8, !"air.arg_type_align_size", i32 8, !"air.arg_type_name", !"short4", !"air.arg_name", !"sout"}
 +!9 = !{i32 5, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"gid"}
 +!10 = !{i32 4, !"air.buffer", !"air.location_index", i32 4, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 8, !"air.arg_type_align_size", i32 8, !"air.arg_type_name", !"uint2", !"air.arg_name", !"iout"}
+diff --git a/mali-metal/shaders/mm_slicew_cs.ll b/mali-metal/shaders/mm_slicew_cs.ll
+new file mode 100644
+index 0000000..ccf0961
+--- /dev/null
++++ b/mali-metal/shaders/mm_slicew_cs.ll
+@@ -0,0 +1,43 @@
++; mm_slicew_cs: a kernel that writes a 3D texture and a slice of a 2D array. Hand-written, ours, MIT; only the shape of the
++; metadata and of the intrinsics' signatures is Apple's convention. As Metal would write it:
++;
++;     kernel void mm_slicew_cs(texture3d<float, access::write> volume       [[texture(0)]],
++;                              texture2d_array<float, access::write> slices [[texture(1)]],
++;                              uint3 gid                                    [[thread_position_in_grid]])
++;     {
++;       float4 c = float4(gid.x, gid.y, gid.z, 255) / 255;
++;       volume.write(c, gid);
++;       slices.write(c.zxyw, gid.xy, gid.z);
++;     }
++
++source_filename = "mm_slicew_cs"
++target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
++target triple = "air64-apple-ios16.5.0"
++
++declare void @air.write_texture_3d.v4f32(ptr addrspace(1), <3 x i32>, <4 x float>, i32, i32)
++declare void @air.write_texture_2d_array.v4f32(ptr addrspace(1), <2 x i32>, i32, <4 x float>, i32, i32)
++
++define void @mm_slicew_cs(ptr addrspace(1) %volume, ptr addrspace(1) %slices, <3 x i32> %gid) local_unnamed_addr {
++  %gf = uitofp <3 x i32> %gid to <3 x float>
++  %s = fmul <3 x float> %gf, <float 0x3F70101020000000, float 0x3F70101020000000, float 0x3F70101020000000>
++  %c = shufflevector <3 x float> %s, <3 x float> <float 1.000000e+00, float undef, float undef>, <4 x i32> <i32 0, i32 1, i32 2, i32 3>
++  %d = shufflevector <4 x float> %c, <4 x float> undef, <4 x i32> <i32 2, i32 0, i32 1, i32 3>
++  %xy = shufflevector <3 x i32> %gid, <3 x i32> undef, <2 x i32> <i32 0, i32 1>
++  %z = extractelement <3 x i32> %gid, i32 2
++  tail call void @air.write_texture_3d.v4f32(ptr addrspace(1) %volume, <3 x i32> %gid, <4 x float> %c, i32 0, i32 0)
++  tail call void @air.write_texture_2d_array.v4f32(ptr addrspace(1) %slices, <2 x i32> %xy, i32 %z, <4 x float> %d, i32 0, i32 0)
++  ret void
++}
++
++!air.version = !{!0}
++!air.language_version = !{!1}
++!air.kernel = !{!2}
++
++!0 = !{i32 2, i32 5, i32 0}
++!1 = !{!"Metal", i32 3, i32 0, i32 0}
++!2 = !{ptr @mm_slicew_cs, !3, !4}
++!3 = !{}
++!4 = !{!5, !6, !7}
++!5 = !{i32 0, !"air.texture", !"air.location_index", i32 0, i32 1, !"air.write", !"air.arg_type_name", !"texture3d<float, write>", !"air.arg_name", !"volume"}
++!6 = !{i32 1, !"air.texture", !"air.location_index", i32 1, i32 1, !"air.write", !"air.arg_type_name", !"texture2d_array<float, write>", !"air.arg_name", !"slices"}
++!7 = !{i32 2, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint3", !"air.arg_name", !"gid"}
 diff --git a/mali-metal/src/air.c b/mali-metal/src/air.c
-index 2b05e6c..d6a2c22 100644
+index 2b05e6c..c36f77e 100644
 --- a/mali-metal/src/air.c
 +++ b/mali-metal/src/air.c
 @@ -26,6 +26,7 @@
@@ -1952,7 +2029,19 @@ index 2b05e6c..d6a2c22 100644
  static bool
  lower_viewport(nir_builder *b, nir_intrinsic_instr *intr, void *data)
  {
-@@ -845,6 +864,7 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
+@@ -526,8 +545,9 @@ mm_air_unsupported(nir_shader *nir, uint32_t *ubo_mask)
+                               nir_intrinsic_infos[intr->intrinsic].name);
+                      return what;
+                   }
+-                  if (nir_intrinsic_image_dim(intr) != GLSL_SAMPLER_DIM_2D || nir_intrinsic_image_array(intr))
+-                     return "a write to a texture that is not a texture2d (MM_VISIBLE: texture2d)";
++                  const enum glsl_sampler_dim dim = nir_intrinsic_image_dim(intr);
++                  if (dim != GLSL_SAMPLER_DIM_2D && dim != GLSL_SAMPLER_DIM_3D)
++                     return "a write to a texture that is not a texture2d, a texture2d_array or a texture3d (MM_VISIBLE)";
+                   if (!nir_src_is_const(intr->src[0]) || nir_src_as_uint(intr->src[0]) >= MM_MAX_TEXTURES)
+                      return "a written texture chosen at run time";
+                }
+@@ -845,6 +865,7 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
     const uint32_t sizes[3] = {MM_CACHE_VERSION, sizeof(struct pan_shader_info), sizeof(struct pan_varying_layout)};
     _mesa_blake3_init(&b);
     _mesa_blake3_update(&b, "mali-metal air", 14);
@@ -1960,7 +2049,7 @@ index 2b05e6c..d6a2c22 100644
     _mesa_blake3_update(&b, sizes, sizeof(sizes));
     _mesa_blake3_update(&b, &gpu_id, sizeof(gpu_id));
     _mesa_blake3_update(&b, &stage, sizeof(stage));
-@@ -1114,6 +1134,7 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
+@@ -1114,6 +1135,7 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
     const mesa_shader_stage stage = MESA_SHADER_COMPUTE;
     _mesa_blake3_init(&b);
     _mesa_blake3_update(&b, "mali-metal air kernel", 21);
@@ -1969,7 +2058,7 @@ index 2b05e6c..d6a2c22 100644
     _mesa_blake3_update(&b, &gpu_id, sizeof(gpu_id));
     _mesa_blake3_update(&b, &stage, sizeof(stage));
 diff --git a/mali-metal/src/encoder.c b/mali-metal/src/encoder.c
-index 5b494b7..29fcb06 100644
+index 5b494b7..7d3f0d8 100644
 --- a/mali-metal/src/encoder.c
 +++ b/mali-metal/src/encoder.c
 @@ -354,7 +354,7 @@ mm_device_new(struct mm_gpu *gpu)
@@ -2274,7 +2363,54 @@ index 5b494b7..29fcb06 100644
        }
        if (lo < hi)
           mm_uses_add(&pass->uses, d->vertex_buffers[b] + lo, hi - lo, false, MM_USE_VERTEX, b);
-@@ -3596,6 +3695,44 @@ mm_pass_heap_used(const struct mm_pass *pass)
+@@ -3399,16 +3498,20 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
+          const unsigned level = img->view.first_level;
+          const struct pan_image_slice_layout *slice = &img->plane.layout.slices[level];
+          const unsigned hw = GENX(pan_format_from_pipe_format)(format)->hw;
+-         if (img->view.dim != MALI_TEXTURE_DIMENSION_2D || img->image.props.nr_samples > 1 ||
+-             img->image.props.array_size > 1 || img->image.props.modifier != DRM_FORMAT_MOD_LINEAR ||
++         if (img->view.dim == MALI_TEXTURE_DIMENSION_1D || img->image.props.nr_samples > 1 ||
++             img->image.props.modifier != DRM_FORMAT_MOD_LINEAR ||
+              img->view.swizzle[0] != PIPE_SWIZZLE_X || img->view.swizzle[1] != PIPE_SWIZZLE_Y ||
+              img->view.swizzle[2] != PIPE_SWIZZLE_Z || img->view.swizzle[3] != PIPE_SWIZZLE_W ||
+              util_format_is_srgb(format) || util_format_is_compressed(format) ||
+              util_format_is_depth_or_stencil(format) || !hw) {
+-            mm_set_error("mali-metal: not supported: the kernel writes texture %u, which is not a 2D texture of one "
+-                         "sample and a linear colour format (%s)", i, util_format_short_name(format));
++            mm_set_error("mali-metal: not supported: the kernel writes texture %u, which is not a 2D, 3D, array or "
++                         "cube texture of one sample and a linear colour format (%s)", i, util_format_short_name(format));
+             return false;
+          }
++         /* a 3D texture's planes, an array's slices, a cube's faces: the third coordinate of the write */
++         const bool three_d = img->view.dim == MALI_TEXTURE_DIMENSION_3D;
++         const uint32_t deep = mm_image_slices(img, 0);
++         const uint64_t apart = three_d ? slice->tiled_or_linear.surface_stride_B : img->plane.layout.array_stride_B;
+          pan_pack(&attr[i], ATTRIBUTE, cfg) {
+             cfg.buffer_index = 2 * i;
+             cfg.offset_enable = false;
+@@ -3416,17 +3519,18 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
+          }
+          pan_pack(&bufs[2 * i], ATTRIBUTE_BUFFER, cfg) {
+             cfg.type = MALI_ATTRIBUTE_TYPE_3D_LINEAR;
+-            cfg.pointer = img->plane.base + slice->offset_B;
++            cfg.pointer = img->plane.base + slice->offset_B + mm_image_layer_offset(img);
+             cfg.stride = util_format_get_blocksize(format);
+-            cfg.size = pan_image_mip_level_size(&img->image, 0, level);
++            cfg.size = pan_image_mip_level_size(&img->image, 0, level) + (three_d ? 0 : (deep - 1) * apart);
+          }
+          if (mm_image_mutation == 1)
+             continue;
+          pan_cast_and_pack(&bufs[2 * i + 1], ATTRIBUTE_BUFFER_CONTINUATION_3D, cfg) {
+             cfg.s_dimension = u_minify(img->image.props.extent_px.width, level);
+             cfg.t_dimension = u_minify(img->image.props.extent_px.height, level);
+-            cfg.r_dimension = 1;
++            cfg.r_dimension = deep;
+             cfg.row_stride = slice->tiled_or_linear.row_stride_B;
++            cfg.slice_stride = deep > 1 ? apart : 0;
+          }
+       }
+       attributes = mm_image_mutation == 2 ? 0 : a.gpu;
+@@ -3596,6 +3700,44 @@ mm_pass_heap_used(const struct mm_pass *pass)
     return bottom - h->gpu;
  }
  
@@ -2319,7 +2455,7 @@ index 5b494b7..29fcb06 100644
  /* GPU_DONE: the pass's jobs completed cleanly (or never ran), so its buffers may serve the next passes. */
  void
  mm_pass_destroy_done(struct mm_pass *pass, bool gpu_done)
-@@ -3610,6 +3747,7 @@ mm_pass_destroy_done(struct mm_pass *pass, bool gpu_done)
+@@ -3610,6 +3752,7 @@ mm_pass_destroy_done(struct mm_pass *pass, bool gpu_done)
        mm_device_heap_drop(pass->dev, used);
     free(pass->expect);
     free(pass->notes);
@@ -2327,7 +2463,7 @@ index 5b494b7..29fcb06 100644
     free(pass->uses.ranges);
     free(pass);
  }
-@@ -3992,7 +4130,7 @@ mm_pass_same_targets(const struct mm_pass *pass, const struct mm_pass *next)
+@@ -3992,7 +4135,7 @@ mm_pass_same_targets(const struct mm_pass *pass, const struct mm_pass *next)
        return false;
     for (unsigned rt = 0; rt < pass->layout.rt_count; rt++)
        if (pass->target_base[rt] != next->target_base[rt] || pass->target_level[rt] != next->target_level[rt] ||
@@ -2546,18 +2682,20 @@ index 4c96497..983bbac 100644
           "mutation: dithered clear must differ from undithered pan_fb clear");
  }
 diff --git a/mali-metal/tests/test_array.c b/mali-metal/tests/test_array.c
-index 5cb8158..96bcf66 100644
+index 5cb8158..a128732 100644
 --- a/mali-metal/tests/test_array.c
 +++ b/mali-metal/tests/test_array.c
-@@ -13,6 +13,7 @@
+@@ -13,7 +13,9 @@
  #include <string.h>
  
  #include "mm_private.h"
 +#include "texture/texture.h"
  #include "mm_test.h"
++#include "mm_tri_air.h"
  #include "mmd_abi.h"
  
-@@ -101,6 +102,261 @@ array_rt_check(const uint64_t base[AL], const unsigned stride[AL], uint64_t laye
+ #define AS 8 /* a small square of Spotlight's 360x360 */
+@@ -101,6 +103,335 @@ array_rt_check(const uint64_t base[AL], const unsigned stride[AL], uint64_t laye
     return n;
  }
  
@@ -2652,6 +2790,78 @@ index 5cb8158..96bcf66 100644
 +      }
 +   }
 +   return ok;
++}
++
++/* A kernel that writes a 3D texture and an array: the test writes a texel of every plane and slice where the job's
++ * attribute records say, as the GPU's store does (pointer + z slice strides + y row strides + x texels), and reads it back
++ * with getBytes. Level 1 of each, through a view, so that nothing starts at the texture's first byte. */
++static void
++test_slice_writes(NmbDevice *dev, struct mm_fake_gpu *f, NmbQueue *q, NmbTexture *volume, NmbTexture *array)
++{
++   const char *before = getenv("MM_VISIBLE");
++   char *keep = before ? strdup(before) : NULL;
++   setenv("MM_VISIBLE", "1", 1);
++   mm_switches_reread();
++   NmbLibrary *l = mmd_library_new(dev, mm_slicew_cs_bc, mm_slicew_cs_bc_size, true);
++   NmbFunction *fn = l ? mmd_function_new(l, "mm_slicew_cs") : NULL;
++   NmbComputePipeline *k = fn ? mmd_compute_pipeline_new(dev, fn) : NULL;
++   CHECK(k, "a kernel that writes a 3D texture and an array: %s", mmd_last_error());
++   NmbTexture *t[2] = {mmd_texture_new_view(volume, 80, 7, (uint64_t[]){1, 1}, (uint64_t[]){0, 1}, false),
++                       mmd_texture_new_view(array, 80, 3, (uint64_t[]){1, 1}, (uint64_t[]){2, 5}, false)};
++   static const unsigned deep[2] = {3, 5};
++   unsigned written = 0;
++   CHECK(t[0] && t[1], "level 1 of the 3D texture, slices 2..6 of the array's: %s", mmd_last_error());
++   NmbCommandBuffer *cb = mmd_command_buffer_new(q);
++   NmbEncoder *e = k && t[0] && t[1] ? mmd_compute_encoder_new(cb) : NULL;
++   const uint64_t threads[3] = {8, 8, 3}, each[3] = {8, 8, 1};
++   const unsigned submits = f->nr_submits;
++   const bool ok = e && mmd_compute_set_pipeline(e, k) && mmd_encoder_set_texture(e, 0, t[0], 0) &&
++                   mmd_encoder_set_texture(e, 0, t[1], 1) && mmd_compute_dispatch(e, threads, each, true) && mmd_encoder_end(e) &&
++                   mmd_command_buffer_commit(cb) && mmd_command_buffer_wait(cb, 1000) == 0 && f->nr_submits == submits + 1;
++   CHECK(ok, "its dispatch: %s", mmd_last_error());
++   const void *job = ok ? mm_fake_gpu_cpu(f, f->submits[submits % MM_FAKE_MAX_SUBMITS].vtc_jc, pan_size(COMPUTE_JOB)) : NULL;
++   while (job) {
++      pan_section_unpack(job, COMPUTE_JOB, HEADER, h);
++      if (h.type == MALI_JOB_TYPE_COMPUTE)
++         break;
++      job = h.next ? mm_fake_gpu_cpu(f, h.next, pan_size(COMPUTE_JOB)) : NULL;
++   }
++   if (job) {
++      pan_section_unpack(job, COMPUTE_JOB, DRAW, draw);
++      const struct mali_attribute_buffer_packed *bufs = mm_fake_gpu_cpu(f, draw.attribute_buffers, 5 * pan_size(ATTRIBUTE_BUFFER));
++      for (unsigned i = 0; bufs && i < 2; i++) {
++         pan_unpack(&bufs[2 * i], ATTRIBUTE_BUFFER, b);
++         pan_cast_and_unpack(&bufs[2 * i + 1], ATTRIBUTE_BUFFER_CONTINUATION_3D, c);
++         CHECK(b.type == MALI_ATTRIBUTE_TYPE_3D_LINEAR && b.stride == 4 && c.s_dimension == 8 && c.t_dimension == 8 &&
++                  c.r_dimension == deep[i],
++               "texture %u's records: type %u, %u bytes a texel, %ux%ux%u", i, b.type, (unsigned)b.stride, c.s_dimension, c.t_dimension,
++               c.r_dimension);
++         for (unsigned z = 0; z < deep[i]; z++) {
++            const uint64_t at = (uint64_t)z * c.slice_stride + 5 * c.row_stride + 3 * b.stride;
++            uint32_t *texel = at + 4 <= b.size ? mm_fake_gpu_cpu(f, b.pointer + at, 4) : NULL, got = 0;
++            if (texel)
++               *texel = 0xc0de0000 + i * 256 + z;
++            CHECK(texel && mmd_texture_get_bytes(i ? array : volume, &got, 4, 0, 4, (uint64_t[]){3, 5, i ? 0 : z, 1, 1, 1}, 1,
++                                                 i ? z + 2 : 0) &&
++                     got == 0xc0de0000 + i * 256 + z,
++                  "texture %u, texel 3, 5 of %u: %08x", i, z, got);
++            written += texel != NULL;
++         }
++      }
++   }
++   CHECK(written == 8, "planes and slices a kernel writes: %u of 8", written);
++   mmd_command_buffer_release(cb);
++   mmd_texture_release(t[0]);
++   mmd_texture_release(t[1]);
++   mmd_compute_pipeline_release(k);
++   mmd_function_release(fn);
++   mmd_library_release(l);
++   if (keep)
++      setenv("MM_VISIBLE", keep, 1);
++   else
++      unsetenv("MM_VISIBLE");
++   free(keep);
++   mm_switches_reread();
 +}
 +
 +static void
@@ -2803,6 +3013,8 @@ index 5cb8158..96bcf66 100644
 +      mmd_command_buffer_release(cb);
 +      mmd_buffer_release(b);
 +   }
++   if (td && ta && q)
++      test_slice_writes(dev, f, q, td, ta);
 +   mmd_texture_release(vv);
 +   mmd_texture_release(v5);
 +   mmd_texture_release(v2);
@@ -2819,7 +3031,7 @@ index 5cb8158..96bcf66 100644
  void
  mm_test_array(void)
  {
-@@ -227,6 +483,7 @@ mm_test_array(void)
+@@ -227,6 +558,7 @@ mm_test_array(void)
        mmd_command_buffer_release(cb);
     }
  
@@ -4949,7 +5161,7 @@ index 3d642a4..c7a26cb 100755
  # pass walked every node of the shader for every value an instruction writes, to find the live ones. QuartzCore's Liquid Glass
  # fragment shaders (Control Centre, the switcher) are ~40k nodes and ~40k writes: 1.6e9 steps, about 1.2 s of a 1.8 s compile on
 diff --git a/tools/ios27/metal2/mk-mmtest.sh b/tools/ios27/metal2/mk-mmtest.sh
-index 03a9b9b..baf011c 100755
+index 03a9b9b..4089917 100755
 --- a/tools/ios27/metal2/mk-mmtest.sh
 +++ b/tools/ios27/metal2/mk-mmtest.sh
 @@ -36,7 +36,7 @@ FLAGS="-std=c11 -O2 -g -Wall -Werror -Wno-unused-function -DPAN_ARCH=6 -I$MM/inc
@@ -4957,7 +5169,7 @@ index 03a9b9b..baf011c 100755
  LLVM_AS=${LLVM_AS:-/opt/homebrew/opt/llvm/bin/llvm-as}
  [ -x "$LLVM_AS" ] || command -v "$LLVM_AS" >/dev/null 2>&1 || { echo "mk-mmtest: no llvm-as at $LLVM_AS (set LLVM_AS=)"; exit 1; }
 -for s in mm_tri_vs mm_tri_fs mm_tint_vs mm_tint_fs mm_fc_fs mm_mrt_fs mm_fetch_fs mm_tg_cs mm_sample_cs mm_texw_cs mm_ballot_cs mm_scratch_cs mm_sample1d_cs mm_vid_vs mm_np_fs mm_sm_fs mm_fcfold_fs mm_devbuf_vs mm_devbuf_fs mm_devbuf_unused_fs mm_fcscratch_fs mm_ahole_vs; do
-+for s in mm_tri_vs mm_tri_fs mm_tint_vs mm_tint_fs mm_fc_fs mm_mrt_fs mm_fetch_fs mm_tg_cs mm_sample_cs mm_texw_cs mm_ballot_cs mm_scratch_cs mm_sample1d_cs mm_vid_vs mm_np_fs mm_sm_fs mm_fcfold_fs mm_devbuf_vs mm_devbuf_fs mm_devbuf_unused_fs mm_fcscratch_fs mm_ahole_vs mm_texsz_cs mm_atomic_cs mm_half_cs mm_cube_fs mm_tex3d_fs mm_clip_vs mm_vtex_vs mm_psiz_vs mm_linked_fs mm_visible_fn mm_ctex_fs; do
++for s in mm_tri_vs mm_tri_fs mm_tint_vs mm_tint_fs mm_fc_fs mm_mrt_fs mm_fetch_fs mm_tg_cs mm_sample_cs mm_texw_cs mm_ballot_cs mm_scratch_cs mm_sample1d_cs mm_vid_vs mm_np_fs mm_sm_fs mm_fcfold_fs mm_devbuf_vs mm_devbuf_fs mm_devbuf_unused_fs mm_fcscratch_fs mm_ahole_vs mm_texsz_cs mm_atomic_cs mm_half_cs mm_slicew_cs mm_cube_fs mm_tex3d_fs mm_clip_vs mm_vtex_vs mm_psiz_vs mm_linked_fs mm_visible_fn mm_ctex_fs; do
  	"$LLVM_AS" "$MM/shaders/$s.ll" -o "$O/gen/$s.bc"
  done
  python3 "$MM/shaders/embed.py" "$O/gen/mm_tri_air.h" mm_tri_vs_bc="$O/gen/mm_tri_vs.bc" mm_tri_fs_bc="$O/gen/mm_tri_fs.bc" \
@@ -4967,7 +5179,7 @@ index 03a9b9b..baf011c 100755
  	mm_vid_vs_bc="$O/gen/mm_vid_vs.bc" mm_np_fs_bc="$O/gen/mm_np_fs.bc" mm_sm_fs_bc="$O/gen/mm_sm_fs.bc" mm_fcfold_fs_bc="$O/gen/mm_fcfold_fs.bc" mm_devbuf_vs_bc="$O/gen/mm_devbuf_vs.bc" mm_devbuf_fs_bc="$O/gen/mm_devbuf_fs.bc" mm_devbuf_unused_fs_bc="$O/gen/mm_devbuf_unused_fs.bc" mm_fcscratch_fs_bc="$O/gen/mm_fcscratch_fs.bc" \
 -	mm_ahole_vs_bc="$O/gen/mm_ahole_vs.bc"
 +	mm_ahole_vs_bc="$O/gen/mm_ahole_vs.bc" \
-+	mm_texsz_cs_bc="$O/gen/mm_texsz_cs.bc" mm_atomic_cs_bc="$O/gen/mm_atomic_cs.bc" mm_half_cs_bc="$O/gen/mm_half_cs.bc" mm_cube_fs_bc="$O/gen/mm_cube_fs.bc" mm_tex3d_fs_bc="$O/gen/mm_tex3d_fs.bc" mm_clip_vs_bc="$O/gen/mm_clip_vs.bc" mm_vtex_vs_bc="$O/gen/mm_vtex_vs.bc" mm_psiz_vs_bc="$O/gen/mm_psiz_vs.bc" mm_linked_fs_bc="$O/gen/mm_linked_fs.bc" mm_visible_fn_bc="$O/gen/mm_visible_fn.bc" mm_ctex_fs_bc="$O/gen/mm_ctex_fs.bc"
++	mm_texsz_cs_bc="$O/gen/mm_texsz_cs.bc" mm_atomic_cs_bc="$O/gen/mm_atomic_cs.bc" mm_half_cs_bc="$O/gen/mm_half_cs.bc" mm_slicew_cs_bc="$O/gen/mm_slicew_cs.bc" mm_cube_fs_bc="$O/gen/mm_cube_fs.bc" mm_tex3d_fs_bc="$O/gen/mm_tex3d_fs.bc" mm_clip_vs_bc="$O/gen/mm_clip_vs.bc" mm_vtex_vs_bc="$O/gen/mm_vtex_vs.bc" mm_psiz_vs_bc="$O/gen/mm_psiz_vs.bc" mm_linked_fs_bc="$O/gen/mm_linked_fs.bc" mm_visible_fn_bc="$O/gen/mm_visible_fn.bc" mm_ctex_fs_bc="$O/gen/mm_ctex_fs.bc"
  TARGETS=${TARGETS:-mmtest}
  objs=""
  for f in "$MM/src/encoder.c" "$MM/src/frame.c" "$MM/src/shaders.c" "$MM/src/air.c" "$NM"/src/*/*.c "$MM/src/states.c" "$MM/src/gpu.c" "$MM/src/pass_report.c" "$MM/src/fake_gpu.c" "$MM/src/drm_gpu.c" \
