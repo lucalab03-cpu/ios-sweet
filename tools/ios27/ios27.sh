@@ -110,7 +110,10 @@ correggi)
 	;;
 log)
 	rm -f ios27-log.tar
-	./iosfile get "$FILE" ios27-log.tar || no "mandami queste righe"
+	# iosfile's own list, the Metal driver's text (how long each step of a picture takes) and its lists of the pipelines made
+	./iosfile get "$FILE" ios27-log.tar /private/var/mobile/Library/Logs /private/var/root/Library/Logs /private/var/logs /private/var/log \
+		/private/var/tmp /private/var/sweet /private/var/db/PanicReporter /Library/Logs /private/var/local/mtl2.log \
+		/private/var/local/m2v-cache/u501/pipelines.log /private/var/local/m2v-cache/u276/pipelines.log || no "mandami queste righe"
 	ls -l ios27-log.tar
 	;;
 togli)

@@ -1715,13 +1715,64 @@ index 0000000..7b3442b
 +   return !fake && (m.wrong || m.refused);
 +}
 diff --git a/mali-metal/mmtest/pipelines.c b/mali-metal/mmtest/pipelines.c
-index f277c9c..54cb68b 100644
+index f277c9c..d2c9fe0 100644
 --- a/mali-metal/mmtest/pipelines.c
 +++ b/mali-metal/mmtest/pipelines.c
-@@ -442,6 +442,40 @@ make_function(const struct fn_spec *fs)
-    return fs->count ? mmd_function_new_specialized(lib, name, fs->c, fs->count) : mmd_function_new(lib, name);
- }
+@@ -35,11 +35,18 @@
+  * MM_PIPELINES_TIMES=1 prints every journal line's compile time ("time: <ms> for <functions>"), not only those over a
+  * second: two Mesa builds compared over one journal (mesa26-bifrost-loop-blocks: 491 s -> 53 s over phone 2's).
+  *
++ * MM_PIPELINES_FUNCTIONS=N makes each line's two functions N more times and prints what one more of each costs: Core
++ * Animation and RenderBox make a function with its constants anew for every pipeline they ask for, also for one that is
++ * only looked up (on iOS 27's first start 242 times RenderBox's uber_fragment).
++ *
+  * MM_PIPELINES_CACHE=DIR gives the device DIR as its shader cache, as the frontend gives a process its cache directory
+  * (/var/local/m2v-cache/u<uid> on the phone): the binaries land in DIR/mali-metal/<key>.bin, named by their content
+  * alone (the G72's gpu_id, the function's bitcode, its constant values, the targets, the linked layout), so a cache
+  * made here from a phone's journal is the one that phone's first launch would have written -- with the same Mesa pin
+  * and patches, and the same MM_CACHE_VERSION. The last line says how many were written and found.
++ * MM_PIPELINES_BUILD=HEX gives the keys the build they are for: the LC_UUID (32 hex digits) of the libmali_metal.dylib
++ * that will look for them, made from the same sources; "any" leaves the build out (two compilers compared, file by
++ * file).
+  *
+  * Exit status: 0 when every pipeline (or function) was made, 1 when some were not, 2 on a usage or input error.
+  */
+@@ -55,6 +62,9 @@
+ #include "../tests/mm_test.h"
+ #include "isolate.h"
  
++extern bool mm_cache_any_build;          /* mm_private.h */
++extern const uint8_t *mm_cache_for_build;
++
+ enum mm_isolate_result mm_compute_pipeline_isolated(NmbDevice *dev, NmbFunction *fn, char *why, size_t size);
+ 
+ #define MAX_REASONS 64
+@@ -431,15 +441,55 @@ make_function(const struct fn_spec *fs)
+    if (!strcmp(fs->name, "-"))
+       return NULL;
+    const char *name = base_name(fs->name);
+-   NmbLibrary *lib = libs[0].lib; /* none has it: the first library's refusal says so */
++   /* a name can be in more than one library (PencilKit's default.metallib has an uber_fragment too, without RenderBox's
++    * constants): the first library that has it and makes it with these constants */
+    for (unsigned i = 0; i < nr_libs; i++) {
+-      if (library_has(&libs[i], name)) {
+-         lib = libs[i].lib;
++      if (!library_has(&libs[i], name))
++         continue;
++      NmbFunction *f = fs->count ? mmd_function_new_specialized(libs[i].lib, name, fs->c, fs->count)
++                                 : mmd_function_new(libs[i].lib, name);
++      if (f) {
+          resolved_elsewhere += i > 0;
+-         break;
++         return f;
+       }
+    }
+-   return fs->count ? mmd_function_new_specialized(lib, name, fs->c, fs->count) : mmd_function_new(lib, name);
++   /* none: the first library's refusal says so */
++   return fs->count ? mmd_function_new_specialized(libs[0].lib, name, fs->c, fs->count)
++                    : mmd_function_new(libs[0].lib, name);
++}
++
 +/* A pipeline's linked function. The R line does not hold MTLLinkedFunctions, but RenderBox puts its name in the label
 + * ("primitive_image:clampedPlusL_v1"), and the function's own S line says what it is called by and its constants
 + * ("name=clampedPlusL_v1->custom_blend k=#2:33:00000000"). NULL: none. */
@@ -1754,12 +1805,10 @@ index f277c9c..54cb68b 100644
 +   }
 +   free(fs);
 +   return f;
-+}
-+
- /* ---- texture shapes (the console's "native-metal: texture" lines) ---------------------------------------------- */
+ }
  
- static struct {
-@@ -1077,6 +1111,7 @@ replay_journal(NmbDevice *dev, char *text)
+ /* ---- texture shapes (the console's "native-metal: texture" lines) ---------------------------------------------- */
+@@ -1077,6 +1127,7 @@ replay_journal(NmbDevice *dev, char *text)
     char **seen = NULL;
     unsigned nr_seen = 0;
     read_aliases(text);
@@ -1767,17 +1816,39 @@ index f277c9c..54cb68b 100644
     NmbQueue *q = mmd_queue_new(dev);
     const bool draws = getenv("MM_PIPELINES_DRAW") && *getenv("MM_PIPELINES_DRAW") == '1';
     for (char *save = NULL, *line = strtok_r(text, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
-@@ -1114,6 +1149,9 @@ replay_journal(NmbDevice *dev, char *text)
+@@ -1114,12 +1165,30 @@ replay_journal(NmbDevice *dev, char *text)
        NmbFunction *ff = vf || !strcmp(r->v.name, "-") ? make_function(&r->f) : NULL;
        r->d.vertex = vf;
        r->d.fragment = ff;
+-      NmbRenderPipeline *rp = vf ? mmd_render_pipeline_new(dev, &r->d) : NULL;
 +      NmbFunction *linked = make_linked(whole ? whole : "", r->label);
 +      r->d.fragment_linked.functions = &linked;
 +      r->d.fragment_linked.function_count = linked != NULL;
-       NmbRenderPipeline *rp = vf ? mmd_render_pipeline_new(dev, &r->d) : NULL;
++      /* a fragment function that was not made is a pipeline that was not made, not one without a fragment stage */
++      NmbRenderPipeline *rp = vf && (ff || !strcmp(r->f.name, "-")) ? mmd_render_pipeline_new(dev, &r->d) : NULL;
        const double ms = now_ms() - t0;
        total += ms;
-@@ -1131,6 +1169,10 @@ replay_journal(NmbDevice *dev, char *text)
+       longest = ms > longest ? ms : longest;
+       char example[96];
+       snprintf(example, sizeof(example), "%.44s + %.44s", r->v.name, r->f.name);
++      const int again = getenv("MM_PIPELINES_FUNCTIONS") ? atoi(getenv("MM_PIPELINES_FUNCTIONS")) : 0;
++      if (again > 0) {
++         double one[2];
++         for (unsigned k = 0; k < 2; k++) {
++            const double t1 = now_ms();
++            for (int n = 0; n < again; n++) {
++               NmbFunction *f = make_function(k ? &r->f : &r->v);
++               if (f)
++                  mmd_function_release(f);
++            }
++            one[k] = (now_ms() - t1) / again;
++         }
++         printf("mm-pipelines: function: %.2f + %.2f ms for %s\n", one[0], one[1], example);
++      }
+       if (getenv("MM_PIPELINES_TIMES"))
+          printf("mm-pipelines: time: %.1f ms for %s, colour 0 format %llu, %s\n", ms, example,
+                 (unsigned long long)r->d.colors[0].format, rp ? "made" : "not made");
+@@ -1131,6 +1200,10 @@ replay_journal(NmbDevice *dev, char *text)
           agree += r->journal_ok == 1;
           if (draws && q)
              draw_pipeline(dev, q, rp, &r->d, example);
@@ -1788,7 +1859,7 @@ index f277c9c..54cb68b 100644
           if (frame_wanted() && frame_keep(rp, &r->d, vf, ff, example)) {
              free(r);
              continue; /* the frame owns the pipeline and its functions now */
-@@ -1147,8 +1189,10 @@ replay_journal(NmbDevice *dev, char *text)
+@@ -1147,8 +1220,10 @@ replay_journal(NmbDevice *dev, char *text)
        mmd_render_pipeline_release(rp);
        mmd_function_release(vf);
        mmd_function_release(ff);
@@ -1799,6 +1870,29 @@ index f277c9c..54cb68b 100644
     for (unsigned i = 0; i < nr_seen; i++)
        free(seen[i]);
     free(seen);
+@@ -1334,7 +1409,21 @@ main(int argc, char **argv)
+       fprintf(stderr, "usage: mm-pipelines LIBRARY[:LIBRARY...]|@LIBRARIES|builtin [pipelines.log]\n");
+       return 2;
+    }
+-   const char *cache = getenv("MM_PIPELINES_CACHE");
++   const char *cache = getenv("MM_PIPELINES_CACHE"), *build = getenv("MM_PIPELINES_BUILD");
++   if (build && *build) {
++      static uint8_t uuid[16];
++      unsigned n = 0;
++      for (const char *h = build; n < 16 && sscanf(h, "%2hhx", &uuid[n]) == 1 && h[1]; h += 2)
++         n++;
++      if (!strcmp(build, "any"))
++         mm_cache_any_build = true;
++      else if (n == 16 && strlen(build) == 32)
++         mm_cache_for_build = uuid;
++      else {
++         fprintf(stderr, "mm-pipelines: MM_PIPELINES_BUILD=%s is not 32 hex digits\n", build);
++         return 2;
++      }
++   }
+    NmbDevice *dev = mmd_device_open("fake", cache && *cache ? cache : NULL);
+    if (!dev) {
+       fprintf(stderr, "mm-pipelines: no device: %s\n", mmd_last_error());
 diff --git a/mali-metal/mmtest/scene.c b/mali-metal/mmtest/scene.c
 new file mode 100644
 index 0000000..dd35e3f
@@ -2449,7 +2543,7 @@ index 0000000..ccf0961
 +!6 = !{i32 1, !"air.texture", !"air.location_index", i32 1, i32 1, !"air.write", !"air.arg_type_name", !"texture2d_array<float, write>", !"air.arg_name", !"slices"}
 +!7 = !{i32 2, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint3", !"air.arg_name", !"gid"}
 diff --git a/mali-metal/src/air.c b/mali-metal/src/air.c
-index 2b05e6c..c36f77e 100644
+index 2b05e6c..01ce5b3 100644
 --- a/mali-metal/src/air.c
 +++ b/mali-metal/src/air.c
 @@ -26,6 +26,7 @@
@@ -2460,19 +2554,26 @@ index 2b05e6c..c36f77e 100644
  #include "util/hash_table.h"
  #include "util/mesa-blake3.h"
  #include "util/ralloc.h"
-@@ -403,6 +404,24 @@ mm_device_set_cache(struct mm_device *dev, const char *dir)
+@@ -403,6 +404,31 @@ mm_device_set_cache(struct mm_device *dev, const char *dir)
  
  /* ---- compiling ------------------------------------------------------------------------------------------- */
  
 +/* The build that compiles is part of the key (Mach-O's LC_UUID, ELF's build-id), as in Mesa's own disk cache: what a
 + * version with a bug in the compiler left on the disk is not what the corrected one takes. */
 +bool mm_cache_any_build;
++/* A tool that fills the cache of another build of the same sources (mm-pipelines on a computer, for the phone's dylib)
++ * says whose: that build's LC_UUID, 16 bytes. NULL: this build's own. */
++const uint8_t *mm_cache_for_build;
 +
 +static void
 +mm_hash_build(struct mesa_blake3 *b)
 +{
 +   if (mm_cache_any_build)
 +      return;
++   if (mm_cache_for_build) {
++      _mesa_blake3_update(b, mm_cache_for_build, 16);
++      return;
++   }
 +#if HAVE_BUILD_ID
 +   const struct build_id_note *note = build_id_find_nhdr_for_addr(mm_hash_build);
 +   if (note)
@@ -2485,7 +2586,7 @@ index 2b05e6c..c36f77e 100644
  static bool
  lower_viewport(nir_builder *b, nir_intrinsic_instr *intr, void *data)
  {
-@@ -526,8 +545,9 @@ mm_air_unsupported(nir_shader *nir, uint32_t *ubo_mask)
+@@ -526,8 +552,9 @@ mm_air_unsupported(nir_shader *nir, uint32_t *ubo_mask)
                                nir_intrinsic_infos[intr->intrinsic].name);
                       return what;
                    }
@@ -2497,7 +2598,7 @@ index 2b05e6c..c36f77e 100644
                    if (!nir_src_is_const(intr->src[0]) || nir_src_as_uint(intr->src[0]) >= MM_MAX_TEXTURES)
                       return "a written texture chosen at run time";
                 }
-@@ -845,6 +865,7 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
+@@ -845,6 +872,7 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
     const uint32_t sizes[3] = {MM_CACHE_VERSION, sizeof(struct pan_shader_info), sizeof(struct pan_varying_layout)};
     _mesa_blake3_init(&b);
     _mesa_blake3_update(&b, "mali-metal air", 14);
@@ -2505,7 +2606,7 @@ index 2b05e6c..c36f77e 100644
     _mesa_blake3_update(&b, sizes, sizeof(sizes));
     _mesa_blake3_update(&b, &gpu_id, sizeof(gpu_id));
     _mesa_blake3_update(&b, &stage, sizeof(stage));
-@@ -1114,6 +1135,7 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
+@@ -1114,6 +1142,7 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
     const mesa_shader_stage stage = MESA_SHADER_COMPUTE;
     _mesa_blake3_init(&b);
     _mesa_blake3_update(&b, "mali-metal air kernel", 21);
@@ -3105,7 +3206,7 @@ index e71c5d9..2e3213b 100644
        pass->zs_frame_shader_code = fs->code;
     else
 diff --git a/mali-metal/src/mm_private.h b/mali-metal/src/mm_private.h
-index 23d3bb4..be6a3e1 100644
+index 23d3bb4..777427a 100644
 --- a/mali-metal/src/mm_private.h
 +++ b/mali-metal/src/mm_private.h
 @@ -22,7 +22,7 @@
@@ -3161,11 +3262,12 @@ index 23d3bb4..be6a3e1 100644
     uint8_t target_load[PAN_MAX_RTS], target_store[PAN_MAX_RTS];
     uint32_t target_memoryless; /* bit rt: attachment rt is memoryless (the tile buffer only) */
     struct pan_fb_load load0;
-@@ -308,6 +316,7 @@ bool mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *
+@@ -308,6 +316,8 @@ bool mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *
  struct nir_shader;
  bool mm_lower_srgb_images(struct nir_shader *nir, int table);
  extern unsigned mm_srgb_mutation;
 +extern bool mm_cache_any_build; /* tests: the shader cache's keys without the build that compiled */
++extern const uint8_t *mm_cache_for_build; /* 16 bytes, or NULL: the build whose keys to write (air.c) */
  extern unsigned mm_swizzle_mutation; /* tests: 1 drops a texture's swizzle (the frontend before it had one) */
  
  /* src/frame.c: the pre-frame DRAW for the pass's colour loads (none: dcd_pointer 0) */
@@ -6913,11 +7015,325 @@ index 03a9b9b..4089917 100755
  if [ -n "${SYNTAX_ONLY:-}" ]; then
  	echo "mk-mmtest: every file compiles for iOS arm64 (syntax only)"
  	rm -rf "$O"
+diff --git a/tools/mesa/air/air_fc.c b/tools/mesa/air/air_fc.c
+index febe9bf..c4f9fb8 100644
+--- a/tools/mesa/air/air_fc.c
++++ b/tools/mesa/air/air_fc.c
+@@ -352,7 +352,7 @@ air_module_function_constants(void *mem_ctx, const void *bitcode, size_t size,
+ {
+    void *ctx = ralloc_context(mem_ctx);
+    const char *err = NULL;
+-   struct air_module *m = air_module_read(ctx, bitcode, size, &err);
++   struct air_module *m = air_module_borrow(ctx, bitcode, size, &err);
+    if (out)
+       *out = NULL;
+    if (!m || !out) {
+@@ -381,7 +381,7 @@ air_module_function_constant_info(void *mem_ctx, const void *bitcode, size_t siz
+       *error = NULL;
+    void *ctx = ralloc_context(mem_ctx);
+    const char *err = NULL;
+-   struct air_module *m = air_module_read(ctx, bitcode, size, &err);
++   struct air_module *m = air_module_borrow(ctx, bitcode, size, &err);
+    if (!m) {
+       if (error)
+          *error = ralloc_asprintf(mem_ctx, "reader: %s", err ? err : "unreadable");
+@@ -482,7 +482,7 @@ air_function_constants_hash(void *mem_ctx, const void *bitcode, size_t size,
+ 
+    void *ctx = ralloc_context(mem_ctx);
+    const char *read_err = NULL;
+-   struct air_module *m = air_module_read(ctx, bitcode, size, &read_err);
++   struct air_module *m = air_module_borrow(ctx, bitcode, size, &read_err);
+    if (!m) {
+       if (error)
+          *error = ralloc_asprintf(mem_ctx, "reader: %s", read_err ? read_err : "unreadable");
+diff --git a/tools/mesa/air/air_layout.c b/tools/mesa/air/air_layout.c
+index 3308c54..9e675ec 100644
+--- a/tools/mesa/air/air_layout.c
++++ b/tools/mesa/air/air_layout.c
+@@ -27,7 +27,7 @@ struct layout_entry {
+ static unsigned
+ layout_lookup(const struct air_module *m, char kind, unsigned bits, bool *found)
+ {
+-   /* parsed on every call: the string is short and this is not hot */
++   /* parsed on every call: each type asks once (abi_align_memo) */
+    const char *s = m->datalayout ? m->datalayout : "";
+    unsigned best_bigger = 0, best_bigger_bits = ~0u, largest = 0, largest_bits = 0;
+    *found = false;
+@@ -94,8 +94,8 @@ store_size(const struct air_module *m, const struct air_type *t)
+ 
+ /* Never 0, whatever the datalayout says: an "f32:0" or "v64:4" (an alignment under a byte) would make it 0, and
+  * ALIGN_NPOT asserts on a 0 alignment (air_fuzz_test, a mutated datalayout reaching a getelementptr, #869). */
+-unsigned
+-air_type_abi_align(const struct air_module *m, const struct air_type *t)
++static unsigned
++abi_align(const struct air_module *m, const struct air_type *t)
+ {
+    bool found;
+    switch (t->kind) {
+@@ -135,6 +135,14 @@ air_type_abi_align(const struct air_module *m, const struct air_type *t)
+    }
+ }
+ 
++unsigned
++air_type_abi_align(const struct air_module *m, const struct air_type *t)
++{
++   if (!t->abi_align_memo)
++      ((struct air_type *)t)->abi_align_memo = abi_align(m, t);
++   return t->abi_align_memo;
++}
++
+ uint64_t
+ air_struct_member_offset(const struct air_module *m, const struct air_type *t, unsigned n)
+ {
+@@ -150,8 +158,8 @@ air_struct_member_offset(const struct air_module *m, const struct air_type *t, u
+    return off;
+ }
+ 
+-uint64_t
+-air_type_alloc_size(const struct air_module *m, const struct air_type *t)
++static uint64_t
++alloc_size(const struct air_module *m, const struct air_type *t)
+ {
+    switch (t->kind) {
+    case AIR_TYPE_ARRAY:
+@@ -164,3 +172,15 @@ air_type_alloc_size(const struct air_module *m, const struct air_type *t)
+       return ALIGN_NPOT(store_size(m, t), air_type_abi_align(m, t));
+    }
+ }
++
++uint64_t
++air_type_alloc_size(const struct air_module *m, const struct air_type *t)
++{
++   if (!t->alloc_size_memo) {
++      const uint64_t size = alloc_size(m, t);
++      if (size == UINT64_MAX)
++         return size;
++      ((struct air_type *)t)->alloc_size_memo = size + 1;
++   }
++   return t->alloc_size_memo - 1;
++}
+diff --git a/tools/mesa/air/air_module.c b/tools/mesa/air/air_module.c
+index 28645be..e3a5f72 100644
+--- a/tools/mesa/air/air_module.c
++++ b/tools/mesa/air/air_module.c
+@@ -18,7 +18,9 @@
+ #include <string.h>
+ 
+ #include "util/macros.h"
++#include "util/mesa-blake3.h"
+ #include "util/ralloc.h"
++#include "util/simple_mtx.h"
+ 
+ /* block ids */
+ enum {
+@@ -2039,6 +2041,117 @@ out:
+    return m;
+ }
+ 
++/* -- the pool of modules already read (air_module_borrow) ---------------- */
++
++/* What the pool may hold: this many modules, of this much bitcode in all. A module read takes about eight times its
++ * bitcode. */
++#define AIR_POOL_MODULES 12
++#define AIR_POOL_BYTES   (512 * 1024)
++
++struct air_pooled {
++   struct air_module *m;       /* a child of this, as is the copy of its bitcode */
++   uint8_t key[BLAKE3_OUT_LEN];
++   size_t size;
++   uint64_t used;              /* the pool's clock when it came back */
++};
++
++static simple_mtx_t pool_lock = SIMPLE_MTX_INITIALIZER;
++static struct air_pooled *pool[AIR_POOL_MODULES];
++static uint64_t pool_clock;
++
++struct air_lease {
++   struct air_pooled *p;
++};
++
++/* the borrower's context is being freed: the module back into the pool, the oldest ones out while it is over its size */
++static void
++end_lease(void *data)
++{
++   struct air_pooled *p = ((struct air_lease *)data)->p, *out[AIR_POOL_MODULES + 1];
++   unsigned nout = 0;
++   if (!p)
++      return;
++   simple_mtx_lock(&pool_lock);
++   p->used = ++pool_clock;
++   /* two threads that had it at once each read one: one is enough to keep */
++   for (unsigned i = 0; i < AIR_POOL_MODULES; i++) {
++      if (pool[i] && !memcmp(pool[i]->key, p->key, sizeof(p->key))) {
++         out[nout++] = pool[i];
++         pool[i] = NULL;
++      }
++   }
++   for (;;) {
++      size_t bytes = p->size;
++      int slot = -1, oldest = -1;
++      for (int i = 0; i < AIR_POOL_MODULES; i++) {
++         if (!pool[i]) {
++            slot = i;
++            continue;
++         }
++         bytes += pool[i]->size;
++         if (oldest < 0 || pool[i]->used < pool[oldest]->used)
++            oldest = i;
++      }
++      if (slot >= 0 && bytes <= AIR_POOL_BYTES) {
++         pool[slot] = p;
++         break;
++      }
++      if (oldest < 0) { /* larger than the whole pool */
++         out[nout++] = p;
++         break;
++      }
++      out[nout++] = pool[oldest];
++      pool[oldest] = NULL;
++   }
++   simple_mtx_unlock(&pool_lock);
++   for (unsigned i = 0; i < nout; i++)
++      ralloc_free(out[i]);
++}
++
++struct air_module *
++air_module_borrow(void *mem_ctx, const void *data, size_t size, const char **error)
++{
++   if (!data || !size || size > AIR_POOL_BYTES)
++      return air_module_read(mem_ctx, data, size, error);
++
++   uint8_t key[BLAKE3_OUT_LEN];
++   struct mesa_blake3 b;
++   _mesa_blake3_init(&b);
++   _mesa_blake3_update(&b, data, size);
++   _mesa_blake3_final(&b, key);
++
++   struct air_pooled *p = NULL;
++   simple_mtx_lock(&pool_lock);
++   for (unsigned i = 0; i < AIR_POOL_MODULES && !p; i++) {
++      if (pool[i] && pool[i]->size == size && !memcmp(pool[i]->key, key, sizeof(key))) {
++         p = pool[i];
++         pool[i] = NULL;
++      }
++   }
++   simple_mtx_unlock(&pool_lock);
++
++   if (!p) {
++      p = rzalloc(NULL, struct air_pooled);
++      const char *why = NULL;
++      void *copy = p ? ralloc_memdup(p, data, size) : NULL;
++      p->m = copy ? air_module_read(p, copy, size, &why) : NULL;
++      if (!p->m) {
++         if (error)
++            *error = ralloc_strdup(mem_ctx, why ? why : "out of memory");
++         ralloc_free(p);
++         return NULL;
++      }
++      p->size = size;
++      memcpy(p->key, key, sizeof(key));
++   }
++   struct air_lease *lease = rzalloc(mem_ctx, struct air_lease);
++   lease->p = p;
++   ralloc_set_destructor(lease, end_lease);
++   if (error)
++      *error = NULL;
++   return p->m;
++}
++
+ const struct air_function *
+ air_module_find_function(const struct air_module *m, const char *name)
+ {
+@@ -2053,6 +2166,15 @@ air_md_string(const struct air_md *md)
+ {
+    if (!md || md->kind != AIR_MD_STRING)
+       return NULL;
+-   /* strings from METADATA_STRINGS point into the blob and are not terminated */
+-   return ralloc_strndup((void *)md, md->str, md->len);
++   /* strings from METADATA_STRINGS point into the blob and are not terminated. The copy takes their place, so that a
++    * module that is asked again (air_module_borrow) does not grow. */
++   if (!md->terminated) {
++      struct air_md *w = (struct air_md *)md;
++      const char *copy = ralloc_strndup(w, w->str, w->len);
++      if (!copy)
++         return NULL;
++      w->str = copy;
++      w->terminated = true;
++   }
++   return md->str;
+ }
+diff --git a/tools/mesa/air/air_module.h b/tools/mesa/air/air_module.h
+index 7ea7c95..4abb46c 100644
+--- a/tools/mesa/air/air_module.h
++++ b/tools/mesa/air/air_module.h
+@@ -59,6 +59,9 @@ struct air_type {
+    bool opaque;                   /* STRUCT without a body */
+    bool vararg;                   /* FUNCTION */
+    const char *name;              /* named STRUCT */
++   /* air_layout.c's answers, once asked for (0: not yet). A module is one thread's at a time, so its types are too. */
++   unsigned abi_align_memo;
++   uint64_t alloc_size_memo;      /* the size + 1: a size of 0 is an answer */
+ };
+ 
+ enum air_value_kind {
+@@ -251,6 +254,7 @@ struct air_md {
+    unsigned code;            /* OTHER: the record code */
+    const char *str;          /* STRING (not NUL-safe: see len) */
+    unsigned len;
++   bool terminated;          /* str is air_md_string's copy, which ends in a NUL */
+    struct air_value *value;  /* VALUE */
+    unsigned num_ops;
+    struct air_md **ops;      /* NODE; NULL operands are null */
+@@ -307,6 +311,14 @@ struct air_module {
+ struct air_module *air_module_read(void *mem_ctx, const void *data, size_t size,
+                                    const char **error);
+ 
++/* The same module, read once and kept: the caller has it alone until MEM_CTX is freed, and it then goes back to a small
++ * pool of the process, where the next caller with the same bytes finds it already read. A pipeline asks for its
++ * functions' modules again and again (the function, its constants' hash, its interface, its body, and the same for each
++ * other set of constants), and reading QuartzCore's fixed_frag_lph_cph (117 KB) four times was half of what was left of
++ * one specialised pipeline. For callers that only read the module; the bytes are copied, so DATA may go. */
++struct air_module *air_module_borrow(void *mem_ctx, const void *data, size_t size,
++                                     const char **error);
++
+ void air_module_print(const struct air_module *m, FILE *fp);
+ 
+ /* helpers for the translator */
 diff --git a/tools/mesa/air/air_private.h b/tools/mesa/air/air_private.h
-index 6c228ab..03327f2 100644
+index 6c228ab..ede7b47 100644
 --- a/tools/mesa/air/air_private.h
 +++ b/tools/mesa/air/air_private.h
-@@ -257,6 +257,8 @@ struct air_ctx {
+@@ -141,6 +141,10 @@ struct air_fc_resolved {
+    uint8_t bytes[32];
+ };
+ 
++/* What is known of one byte of the program-scope variables (air_ctx.init_state): not followed, followed and not decided
++ * yet, decided by a static initializer. */
++enum air_init_state { AIR_INIT_NO = 0, AIR_INIT_OPEN, AIR_INIT_KNOWN };
++
+ struct air_ctx {
+    void *mem_ctx;
+    const struct air_module *m;
+@@ -250,6 +254,18 @@ struct air_ctx {
+       unsigned bit_size;
+    } *global_plan;
+ 
++   /* THE BYTES THE STATIC INITIALIZERS DECIDED, over the scratch the program-scope `constant` variables were given
++    * (plan_globals, init_bytes_plan). plan_global_folding answers a load of a variable that is one integer; the GL
++    * uber shaders keep most of theirs in one struct (QuartzCore's fc_fragment_shader_config: 41 fields, read one at a
++    * time through a pointer that is itself a select), so every branch and switch on a field of it was translated both
++    * ways -- 79,000 NIR instructions for a shader that keeps a few hundred, two seconds of them on an A55, on the
++    * thread that draws. Metal's `constant` address space is what makes the answer sound: only the constructor writes
++    * there. init_state is an enum air_init_state for each byte under init_size.
++    */
++   uint8_t *init_state, *init_bytes;
++   uint32_t init_size;
++   bool in_static_init;      /* the function being translated is an air.static_init one (or called by it) */
++
+    /* The modules of the linked functions (air_to_nir_options.linked_functions) that a call has reached, read once
+     * each: a second call of one meets the same air_function, so translate_callee's cache applies. */
+    struct air_linked_module {
+@@ -257,6 +273,8 @@ struct air_ctx {
        struct air_module *m;
        const struct air_function *f;
        struct air_global_plan *plan;
@@ -6926,7 +7342,7 @@ index 6c228ab..03327f2 100644
     } *linked;
     unsigned num_linked;
     /* A call of a visible function the pipeline did not link (RenderBox's custom_blend.MTL_VISIBLE_FN_REF with
-@@ -275,6 +277,10 @@ struct air_ctx {
+@@ -275,6 +293,10 @@ struct air_ctx {
        struct air_val *val;
        const struct air_type *type;      /* what a whole load of it yields */
        const struct air_value *init;     /* a read-only global's initialiser, or NULL */
@@ -6938,7 +7354,7 @@ index 6c228ab..03327f2 100644
     unsigned num_slots;
  
 diff --git a/tools/mesa/air/air_to_nir.c b/tools/mesa/air/air_to_nir.c
-index e8c2182..763c0f6 100644
+index e8c2182..b5515c2 100644
 --- a/tools/mesa/air/air_to_nir.c
 +++ b/tools/mesa/air/air_to_nir.c
 @@ -365,6 +365,200 @@ slot_cell(struct air_ctx *c, unsigned s, uint64_t off, const struct air_type *wa
@@ -7142,7 +7558,73 @@ index e8c2182..763c0f6 100644
  
  /* -- values ------------------------------------------------------------- */
  
-@@ -941,6 +1135,10 @@ air_load_ptr(struct air_ctx *c, struct air_ptr ptr, const struct air_type *type,
+@@ -926,6 +1120,65 @@ ptr_offset(struct air_ctx *c, struct air_ptr ptr)
+    return ptr.offset ? ptr.offset : nir_imm_int(&c->b, 0);
+ }
+ 
++/* -- what the static initializers decided (air_private.h, init_state) ---- */
++
++/* From here on nothing the initializers store is taken for known: a branch of theirs was not decided, or a store went
++ * to a place computed at run time. What was known is forgotten as well, since such a store may write over it. */
++static void
++init_bytes_forget(struct air_ctx *c)
++{
++   if (c->init_size)
++      memset(c->init_state, AIR_INIT_NO, c->init_size);
++}
++
++static void
++init_bytes_store(struct air_ctx *c, nir_def *value, nir_def *off)
++{
++   if (!c->in_static_init || !c->init_size)
++      return;
++   uint64_t at;
++   if (!uint_const(c, off, &at)) {
++      init_bytes_forget(c);
++      return;
++   }
++   const unsigned bytes = value->bit_size / 8, size = bytes * value->num_components;
++   if (at >= c->init_size)
++      return;
++   nir_const_value v[NIR_MAX_VEC_COMPONENTS];
++   const bool known = at + size <= c->init_size && bytes &&
++                      def_const(value, v, 16, c->nir->info.float_controls_execution_mode);
++   for (unsigned i = 0; i < size && at + i < c->init_size; i++) {
++      uint8_t *st = &c->init_state[at + i];
++      if (*st == AIR_INIT_NO)
++         continue;
++      *st = known ? AIR_INIT_KNOWN : AIR_INIT_OPEN;
++      if (known)
++         c->init_bytes[at + i] = (uint8_t)(nir_const_value_as_uint(v[i / bytes], value->bit_size) >> (8 * (i % bytes)));
++   }
++}
++
++/* the load as a constant, or NULL when some byte of it is not known */
++static nir_def *
++init_bytes_load(struct air_ctx *c, unsigned comps, unsigned bits, nir_def *off)
++{
++   uint64_t at;
++   const unsigned bytes = bits / 8;
++   if (!c->init_size || !bytes || !uint_const(c, off, &at) || at + (uint64_t)comps * bytes > c->init_size)
++      return NULL;
++   for (unsigned i = 0; i < comps * bytes; i++)
++      if (c->init_state[at + i] != AIR_INIT_KNOWN)
++         return NULL;
++   nir_const_value v[NIR_MAX_VEC_COMPONENTS];
++   memset(v, 0, sizeof(v));
++   for (unsigned k = 0; k < comps; k++) {
++      uint64_t u = 0;
++      for (unsigned i = 0; i < bytes; i++)
++         u |= (uint64_t)c->init_bytes[at + k * bytes + i] << (8 * i);
++      v[k] = nir_const_value_for_raw_uint(u, bits);
++   }
++   return nir_build_imm(&c->b, comps, bits, v);
++}
++
+ nir_def *
+ air_load_ptr(struct air_ctx *c, struct air_ptr ptr, const struct air_type *type, unsigned align)
+ {
+@@ -941,6 +1194,10 @@ air_load_ptr(struct air_ctx *c, struct air_ptr ptr, const struct air_type *type,
     if (as_bool)
        bits = 8;
  
@@ -7153,7 +7635,18 @@ index e8c2182..763c0f6 100644
     nir_def *off = ptr_offset(c, ptr);
     nir_def *res;
     switch (ptr.class) {
-@@ -1031,6 +1229,10 @@ air_store_ptr(struct air_ctx *c, struct air_ptr ptr, nir_def *value, unsigned al
+@@ -956,7 +1213,9 @@ air_load_ptr(struct air_ctx *c, struct air_ptr ptr, const struct air_type *type,
+       res = nir_load_shared(&c->b, comps, bits, off, .base = 0, .align_mul = align);
+       break;
+    case AIR_PTR_SCRATCH:
+-      res = nir_load_scratch(&c->b, comps, bits, off, .align_mul = align);
++      res = init_bytes_load(c, comps, bits, off);
++      if (!res)
++         res = nir_load_scratch(&c->b, comps, bits, off, .align_mul = align);
+       break;
+    case AIR_PTR_CONSTANT_DATA:
+       res = nir_load_constant(&c->b, comps, bits, off, .base = 0, .range = c->nir->constant_data_size,
+@@ -1031,6 +1290,10 @@ air_store_ptr(struct air_ctx *c, struct air_ptr ptr, nir_def *value, unsigned al
     if (!align)
        align = MAX2(value->bit_size / 8, 1);
  
@@ -7164,7 +7657,33 @@ index e8c2182..763c0f6 100644
     nir_def *off = ptr_offset(c, ptr);
     switch (ptr.class) {
     case AIR_PTR_SSBO:
-@@ -3578,6 +3780,18 @@ store_value(struct air_ctx *c, const struct air_value *ptr_op, struct air_val *p
+@@ -1042,6 +1305,7 @@ air_store_ptr(struct air_ctx *c, struct air_ptr ptr, nir_def *value, unsigned al
+                        .align_mul = align);
+       return true;
+    case AIR_PTR_SCRATCH:
++      init_bytes_store(c, value, off);
+       nir_store_scratch(&c->b, value, off, .align_mul = align,
+                         .write_mask = BITFIELD_MASK(comps));
+       return true;
+@@ -1166,7 +1430,7 @@ air_module_stage(void *mem_ctx, const void *bitcode, size_t size, const char **c
+                  const char **error)
+ {
+    void *ctx = ralloc_context(mem_ctx);
+-   struct air_module *m = air_module_read(ctx, bitcode, size, error);
++   struct air_module *m = air_module_borrow(ctx, bitcode, size, error);
+    if (!m) {
+       ralloc_free(ctx);
+       return -1;
+@@ -1203,7 +1467,7 @@ air_module_entry_point(void *mem_ctx, const void *bitcode, size_t size)
+ {
+    void *ctx = ralloc_context(NULL);
+    const char *err = NULL, *name = NULL;
+-   struct air_module *m = air_module_read(ctx, bitcode, size, &err);
++   struct air_module *m = air_module_borrow(ctx, bitcode, size, &err);
+    const struct air_md *entry = NULL;
+    if (m && module_stage(m, &entry) != -2 && entry->num_ops && entry->ops[0] &&
+        entry->ops[0]->kind == AIR_MD_VALUE && entry->ops[0]->value->kind == AIR_VALUE_FUNCTION) {
+@@ -3578,6 +3842,18 @@ store_value(struct air_ctx *c, const struct air_value *ptr_op, struct air_val *p
  {
     unsigned sslot;
     uint64_t soff;
@@ -7183,7 +7702,7 @@ index e8c2182..763c0f6 100644
     if (slot_base(c, p, &sslot) &&
         stype == c->slots[sslot].type) {
        if (c->slots[sslot].init)
-@@ -3611,6 +3825,7 @@ store_value(struct air_ctx *c, const struct air_value *ptr_op, struct air_val *p
+@@ -3611,6 +3887,7 @@ store_value(struct air_ctx *c, const struct air_value *ptr_op, struct air_val *p
        return air_error(c, "instruction: a store at an offset computed at run time "
                            "into a local that holds a pointer, so which member it "
                            "names is not decidable here");
@@ -7191,7 +7710,7 @@ index e8c2182..763c0f6 100644
     if (val_is_pointerish(sv))
        return air_error(c, "instruction: a store of a pointer into memory, which this "
                            "frontend has no address to write");
-@@ -3965,6 +4180,14 @@ translate_instruction(struct air_ctx *c, const struct air_inst *in)
+@@ -3965,6 +4242,14 @@ translate_instruction(struct air_ctx *c, const struct air_inst *in)
              .binding = new_slot(c, in->aux_type, NULL),
              .pointee = in->aux_type,
           };
@@ -7206,7 +7725,7 @@ index e8c2182..763c0f6 100644
           air_set(c, &in->base, air_val_ptr(c, sp));
           return true;
        }
-@@ -3998,6 +4221,23 @@ translate_instruction(struct air_ctx *c, const struct air_inst *in)
+@@ -3998,6 +4283,23 @@ translate_instruction(struct air_ctx *c, const struct air_inst *in)
        if (!p)
           return false;
        unsigned slot;
@@ -7230,7 +7749,7 @@ index e8c2182..763c0f6 100644
        if (slot_base(c, p, &slot)) {
           struct air_val *v = slot_at_zero(c->slots[slot].val, in->base.type);
           if (!v)
-@@ -5032,6 +5272,9 @@ translate_callee(struct air_ctx *c, const struct air_function *f,
+@@ -5032,6 +5334,9 @@ translate_callee(struct air_ctx *c, const struct air_function *f,
                 .pointee = argv[i]->ptr.pointee ? argv[i]->ptr.pointee : st,
              };
              c->slots[sp.binding].val = inner;
@@ -7240,7 +7759,7 @@ index e8c2182..763c0f6 100644
              air_set(c, &f->args[i], air_val_ptr(c, sp));
              continue;
           }
-@@ -5116,7 +5359,8 @@ linked_function(struct air_ctx *c, const char *name, const struct air_linked_mod
+@@ -5116,7 +5421,8 @@ linked_function(struct air_ctx *c, const char *name, const struct air_linked_mod
     const struct air_stitch_function *src = NULL;
     for (unsigned i = 0; i < num; i++) {
        const struct air_stitch_function *k = &c->options->linked_functions[i];
@@ -7250,7 +7769,7 @@ index e8c2182..763c0f6 100644
           src = k;
           break;
        }
-@@ -5130,7 +5374,7 @@ linked_function(struct air_ctx *c, const char *name, const struct air_linked_mod
+@@ -5130,7 +5436,7 @@ linked_function(struct air_ctx *c, const char *name, const struct air_linked_mod
        return true;
     }
  
@@ -7259,7 +7778,7 @@ index e8c2182..763c0f6 100644
     const char *why = NULL;
     lm.m = air_module_read(c->mem_ctx, src->bitcode, src->size, &why);
     if (!lm.m)
-@@ -5140,28 +5384,58 @@ linked_function(struct air_ctx *c, const char *name, const struct air_linked_mod
+@@ -5140,28 +5446,61 @@ linked_function(struct air_ctx *c, const char *name, const struct air_linked_mod
     if (!lm.f || !lm.f->base.name || strcmp(lm.f->base.name, src->name))
        return air_error(c, "intrinsic: the linked function %s is not the air.visible function of its module",
                         src->name);
@@ -7314,7 +7833,10 @@ index e8c2182..763c0f6 100644
 +         air_error(c, "interface: a static initializer with arguments");
 +         break;
 +      }
++      const bool saved_init = c->in_static_init;
++      c->in_static_init = true;
 +      nir_function *init = translate_callee(c, g, NULL, NULL, NULL);
++      c->in_static_init = saved_init;
 +      if (init) {
 +         nir_builder top = nir_builder_at(nir_before_impl(nir_shader_get_entrypoint(c->nir)));
 +         nir_builder_instr_insert(&top, &nir_call_instr_create(c->nir, init)->instr);
@@ -7330,7 +7852,7 @@ index e8c2182..763c0f6 100644
     if (c->error[0])
        return false;
  
-@@ -5240,13 +5514,19 @@ air_call_in_module(struct air_ctx *c, const struct air_inst *in, const char *nam
+@@ -5240,13 +5579,19 @@ air_call_in_module(struct air_ctx *c, const struct air_inst *in, const char *nam
      * decided, and the functions it calls are its module's */
     const struct air_module *saved_m = c->m;
     struct air_global_plan *saved_plan = c->global_plan;
@@ -7350,7 +7872,35 @@ index e8c2182..763c0f6 100644
     if (!fn)
        return false;   /* translate_callee has said why */
  
-@@ -6899,11 +7179,6 @@ plan_inline_sampler(struct air_ctx *c, const struct air_global *g, const char *n
+@@ -6336,6 +6681,8 @@ translate_body(struct air_ctx *c)
+                taken_succ[bi] = (int)to->index;
+                nir_goto(&c->b, nir_block_of(c, to));
+             } else {
++               if (c->in_static_init)
++                  init_bytes_forget(c);
+                live[term->targets[0]->index] = true;
+                live[term->targets[1]->index] = true;
+                nir_goto_if(&c->b, nir_block_of(c, term->targets[0]), cond,
+@@ -6400,6 +6747,8 @@ translate_body(struct air_ctx *c)
+             nir_goto(&c->b, nir_block_of(c, (struct air_block *)to));
+             break;
+          }
++         if (c->in_static_init)
++            init_bytes_forget(c);
+          for (unsigned k = 0; k < term->num_targets; k++)
+             live[term->targets[k]->index] = true;
+          nir_block *deflt = nir_block_of(c, term->targets[0]);
+@@ -6767,6 +7116,9 @@ plan_global_folding(struct air_ctx *c)
+       const struct air_global *g = c->m->globals[i];
+       if (pl->skip || pl->class != AIR_PTR_SCRATCH)
+          continue;
++      /* its bytes are followed (init_state): the same answer, without a walk of the module for each variable */
++      if (pl->offset < c->init_size && c->init_state[pl->offset] == AIR_INIT_OPEN)
++         continue;
+ 
+       const struct air_type *t = g->value_type;
+       if (!t || t->kind != AIR_TYPE_INT ||
+@@ -6899,11 +7251,6 @@ plan_inline_sampler(struct air_ctx *c, const struct air_global *g, const char *n
     for (unsigned k = 0; k < c->info->num_resources; k++)
        if (c->info->resources[k].kind == AIR_RESOURCE_SAMPLER)
           next = MAX2(next, c->info->resources[k].index + 1);
@@ -7362,7 +7912,7 @@ index e8c2182..763c0f6 100644
     uint64_t word = 0;
     if (g->init && !air_const_uint(g->init, &word)) {
        /* newer AIR (macOS 26's CoreAnimation, home_affordance_base) gives the state as an aggregate: its
-@@ -6922,6 +7197,22 @@ plan_inline_sampler(struct air_ctx *c, const struct air_global *g, const char *n
+@@ -6922,6 +7269,22 @@ plan_inline_sampler(struct air_ctx *c, const struct air_global *g, const char *n
        }
     }
     struct air_shader_info *info = c->info;
@@ -7385,6 +7935,84 @@ index e8c2182..763c0f6 100644
     info->resources = reralloc(c->mem_ctx, info->resources, struct air_resource,
                                info->num_resources + 1);
     info->resources[info->num_resources++] = (struct air_resource) {
+@@ -6938,9 +7301,42 @@ plan_inline_sampler(struct air_ctx *c, const struct air_global *g, const char *n
+    return true;
+ }
+ 
++/* May the bytes of this module's `constant` program-scope variables be known (init_state, air_private.h)? When only the
++ * static initializers store through a `constant` pointer -- Metal's own rule, checked -- and each of them runs its
++ * blocks once, forward: what is stored is then stored before the body, in the order it is translated. */
++static bool
++init_bytes_sound(const struct air_module *m)
++{
++   bool any = false;
++   for (unsigned fi = 0; fi < m->num_functions; fi++) {
++      const struct air_function *f = m->functions[fi];
++      const bool init = f->section && !strcmp(f->section, "air.static_init");
++      any |= init && f->num_blocks;
++      for (unsigned bi = 0; bi < f->num_blocks; bi++) {
++         const struct air_block *blk = &f->blocks[bi];
++         for (unsigned ii = 0; ii < blk->num_insts; ii++) {
++            const struct air_inst *in = blk->insts[ii];
++            if (init) {
++               if (ii + 1 == blk->num_insts)
++                  for (unsigned t = 0; t < in->num_targets; t++)
++                     if (in->targets[t]->index <= blk->index)
++                        return false;
++               continue;
++            }
++            if (in->op == AIR_OP_STORE && in->num_operands >= 2 && in->operands[1] &&
++                (!in->operands[1]->type || in->operands[1]->type->kind != AIR_TYPE_POINTER ||
++                 in->operands[1]->type->addrspace == 2))
++               return false;
++         }
++      }
++   }
++   return any;
++}
++
+ static void
+ plan_globals(struct air_ctx *c)
+ {
++   const bool init_sound = init_bytes_sound(c->m);
+    c->global_plan = rzalloc_array(c->mem_ctx, struct air_global_plan,
+                                   MAX2(c->m->num_globals, 1));
+    for (unsigned i = 0; i < c->m->num_globals; i++) {
+@@ -7039,6 +7435,12 @@ plan_globals(struct air_ctx *c)
+          pl->offset = c->scratch_size;
+          pl->has_offset = true;
+          c->scratch_size += air_type_alloc_size(c->m, g->value_type);
++         if (init_sound && g->addrspace == 2 && !type_has_pointer(g->value_type, 8)) {
++            c->init_state = rerzalloc(c->mem_ctx, c->init_state, uint8_t, c->init_size, c->scratch_size);
++            c->init_bytes = rerzalloc(c->mem_ctx, c->init_bytes, uint8_t, c->init_size, c->scratch_size);
++            c->init_size = c->scratch_size;
++            memset(c->init_state + pl->offset, AIR_INIT_OPEN, c->scratch_size - pl->offset);
++         }
+       }
+    }
+ 
+@@ -7305,7 +7707,7 @@ air_to_nir(void *mem_ctx, const void *bitcode, size_t size, const char *entry_po
+    c.info->constant_data_ubo = -1;
+ 
+    const char *read_error = NULL;
+-   c.m = air_module_read(ctx, bitcode, size, &read_error);
++   c.m = air_module_borrow(ctx, bitcode, size, &read_error);
+    if (!c.m) {
+       if (error)
+          *error = ralloc_asprintf(mem_ctx, "reader: %s", read_error);
+@@ -7472,8 +7874,11 @@ air_to_nir(void *mem_ctx, const void *bitcode, size_t size, const char *entry_po
+    }
+    if (!c.error[0])
+       materialise_globals(&c);
+-   if (!c.error[0])
++   if (!c.error[0]) {
++      c.in_static_init = true;
+       run_static_initializers(&c);
++      c.in_static_init = false;
++   }
+ 
+    if (!c.error[0]) {
+       if (stitch) {
 diff --git a/tools/mesa/air/nir_air.h b/tools/mesa/air/nir_air.h
 index 0e8ccae..cfa45e5 100644
 --- a/tools/mesa/air/nir_air.h

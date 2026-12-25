@@ -24,4 +24,9 @@ over Mesa's Panfrost libraries, without metal2vulkan and PanVK. Written there fo
   sysctls `sweetmali.fbshadow` and `.fbscanout`). `MM_PANEL=0` turns it off: the kernel scales with the processor then.
 - Not there: tile shaders and imageblocks, SIMD-group functions, function pointer tables, mesh shaders, ray tracing. The
   bicubic filter is read as linear, 2 samples a pixel as 4.
+- The first time a shader is asked for it is compiled, on the thread that draws. Two answers: the front end follows what an
+  initializer writes into a constant (Core Animation keeps some 60 function constants in one), so that the branches they rule
+  out are never translated (543 ms to 28 for one of its shaders on a computer), and keeps parsed modules (28 to 8); and
+  `cache.sh` makes the shaders of many runs beforehand, for a driver known by its UUID (`MM_PIPELINES_BUILD`), also in the
+  colour formats those runs did not have (`journal-cross.py`).
 - The shaders' cache and the journals (`m2v-cache`) are made from Apple's libraries: never in git or CI.
