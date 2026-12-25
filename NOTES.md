@@ -6272,6 +6272,8 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   0193 the A75s' voltage goes up over it in the same moment. In 80 kept logs the time came first 75 times and after the A75s' first line 5 times, all well; in these two they were at it together. Same place as the start of 25/12 09:50
   under iOS 16. Inference, not seen directly: the wrapper stops answering, and who reads it stands still. **0228**: the time read under the same lock (sweet_pmic_read). iOS 27: run 51857556484 (435304e). iOS 16, for the reserve:
   xnu/patches/0228, built here: payload-metal52-750sb.bin (e28e1a3b, = metal51 + 0228), /mnt/project-files/giro99, not handed over yet.
+  iOS 27's kernel k9 = run 51857556484, linked in 4 minutes (217f4161; k8 + 0228, Wi-Fi and battery off as before); in QEMU it starts launchd, SpringBoard and backboardd (run G3; the time is not read there). HANDED OVER 23:36:
+  payload-ios27-2.bin (82ffb1fe = payload-ios27.bin's tree and boot-args + k9), `ios27.sh avvia payload-ios27-2.bin`.
 - 25/12 11:40 (UTC+1): `fromapple follow` goes on with a file that was broken off (go test: broken off half-way, damaged, all there); tools/ios27/ios27.sh = the phone's steps (tried with stand-ins only).
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
