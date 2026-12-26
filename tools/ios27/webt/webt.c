@@ -27,6 +27,8 @@ static const char page[] =
 #include "page.h"
 ;
 
+static volatile int asked;
+
 static void *serve(void *p)
 {
 	int s = (int)(long)p, n = 0, k;
@@ -36,7 +38,7 @@ static void *serve(void *p)
 	char *e = strpbrk(q, "\r\n"); if (e) *e = 0;
 	const char *body = "", *type = "text/plain";
 	if (!strncmp(q, "GET /log?", 9)) { char *h = strstr(q, " HTTP"); if (h) *h = 0; say("WEBT: %s", q + 9); }
-	else { say("WEBT: asked: %s", q); if (!strncmp(q, "GET / ", 6)) { body = page; type = "text/html; charset=utf-8"; } }
+	else { say("WEBT: asked: %s", q); if (!strncmp(q, "GET / ", 6)) { asked = 1; body = page; type = "text/html; charset=utf-8"; } }
 	char h[256];
 	int m = snprintf(h, sizeof h, "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n", type, strlen(body));
 	write(s, h, m); write(s, body, strlen(body));
@@ -53,11 +55,10 @@ static void *opener(void *a)
 	void *(*str)(void *, const char *, unsigned) = cf ? dlsym(cf, "CFStringCreateWithCString") : 0;
 	void *(*url)(void *, void *, void *) = cf ? dlsym(cf, "CFURLCreateWithString") : 0;
 	if (!open_url || !str || !url) { say("WEBT: no way to open: %p %p %p", open_url, str, url); return 0; }
-	for (int i = 0; i < 5; i++) {
+	for (int i = 0; i < 12 && !asked; i++) {
 		int r = open_url(url(0, str(0, "http://127.0.0.1:8080/", 0x08000100), 0), 1);
 		say("WEBT: opened the page: %d", r);
-		if (r) break;
-		sleep(20);
+		sleep(60);
 	}
 	return 0;
 }
@@ -72,7 +73,7 @@ int main(int c, char **v)
 	setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
 	if (bind(s, (void *)&a, sizeof a) || listen(s, 8)) { say("WEBT: no server: %s", strerror(errno)); return 1; }
 	say("WEBT: serving, pid %d", getpid());
-	pthread_t t; pthread_create(&t, 0, opener, (void *)(long)(c > 1 ? atoi(v[1]) : 200));
+	pthread_t t; pthread_create(&t, 0, opener, (void *)(long)(c > 1 ? atoi(v[1]) : 270));
 	for (;;) {
 		int k = accept(s, 0, 0);
 		if (k < 0) { say("WEBT: accept: %s", strerror(errno)); sleep(1); continue; }
