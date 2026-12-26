@@ -3,7 +3,7 @@
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$1"
-xcrun --sdk iphoneos clang -arch arm64 -mios-version-min=16.0 -O2 -Wall -fobjc-arc -framework Foundation -framework CoreTelephony \
+xcrun --sdk iphoneos clang -arch arm64 -mios-version-min=16.0 -O2 -Wall -fobjc-arc -DOS_OBJECT_USE_OBJC=0 -framework Foundation -framework CoreTelephony \
 	-o "$1/telephonyd" "$HERE/telephonyd.m"
 strip -x "$1/telephonyd"
 codesign -f -s - "$1/telephonyd"

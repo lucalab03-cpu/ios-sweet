@@ -1,5 +1,5 @@
 /*
- * telephonyd.m of Scion-Project/scion-kernel (userland/src, its docs/telephonyd.md; MIT), as it is there but for the first lines and the names said in the log:
+ * telephonyd.m of Scion-Project/scion-kernel (userland/src, its docs/telephonyd.md; MIT), as it is there but for XPC's declarations:
  * iOS 27 on the G05 has no CommCenter either (no Apple baseband), and SpringBoard then sets the idle timer back every 2 seconds, so the screen never goes off.
  *
  * Copyright (c) 2025-2026 the HakiOS authors
@@ -89,8 +89,14 @@
 #include <time.h>
 #include <unistd.h>
 
-/* ---- libxpc: the SDK carries no headers for it, the library is in libSystem (as in gnssd.m) ---------------- */
-
+/*
+ * ---- libxpc ----------------------------------------------------------------------------------------------
+ * Built with OS_OBJECT_USE_OBJC=0: ARC leaves XPC's objects alone. Xcode 26's SDK has the headers and marks two calls as not for iOS; an older SDK has
+ * no headers for it (the library is in libSystem).
+ */
+#if __has_include(<xpc/xpc.h>)
+#include <xpc/xpc.h>
+#else
 typedef void *xpc_object_t;
 typedef xpc_object_t xpc_connection_t;
 typedef const struct _xpc_type_s *xpc_type_t;
@@ -101,16 +107,17 @@ extern const struct _xpc_type_s _xpc_type_connection, _xpc_type_dictionary, _xpc
 #define XPC_TYPE_DICTIONARY (&_xpc_type_dictionary)
 #define XPC_TYPE_ERROR (&_xpc_type_error)
 #define XPC_CONNECTION_MACH_SERVICE_LISTENER (1 << 0)
-xpc_connection_t xpc_connection_create_mach_service(const char *, dispatch_queue_t, uint64_t);
 void xpc_connection_set_event_handler(xpc_connection_t, xpc_handler_t);
 void xpc_connection_resume(xpc_connection_t);
 void xpc_connection_send_message(xpc_connection_t, xpc_object_t);
-pid_t xpc_connection_get_pid(xpc_connection_t);
 xpc_type_t xpc_get_type(xpc_object_t);
 void xpc_release(xpc_object_t);
 xpc_object_t xpc_dictionary_create_reply(xpc_object_t);
 const char *xpc_dictionary_get_string(xpc_object_t, const char *);
 bool xpc_dictionary_apply(xpc_object_t, xpc_dictionary_applier_t);
+#endif
+xpc_connection_t mach_service(const char *, dispatch_queue_t, uint64_t) __asm("_xpc_connection_create_mach_service");
+pid_t connection_pid(xpc_connection_t) __asm("_xpc_connection_get_pid");
 
 /* libobjc's, as the runtime has it: a protocol method's types with the class names and the blocks' own signatures */
 const char *_protocol_getMethodTypeEncoding(Protocol *, SEL, BOOL, BOOL);
@@ -255,7 +262,7 @@ static void
 listen_ctserver(dispatch_queue_t queue)
 {
 	static const char service[] = "com.apple.commcenter.xpc";
-	xpc_connection_t listener = xpc_connection_create_mach_service(service, queue, XPC_CONNECTION_MACH_SERVICE_LISTENER);
+	xpc_connection_t listener = mach_service(service, queue, XPC_CONNECTION_MACH_SERVICE_LISTENER);
 
 	xpc_connection_set_event_handler(listener, ^(xpc_object_t peer) {
 		if (xpc_get_type(peer) != XPC_TYPE_CONNECTION) {
@@ -282,7 +289,7 @@ listen_ctserver(dispatch_queue_t queue)
 				[keys sortUsingSelector:@selector(compare:)];
 				count(service, [NSString stringWithFormat:@"%s%s%@", request ? request : "(no kRequest)",
 				                keys.count ? " " : "", [keys componentsJoinedByString:@","]],
-				      xpc_connection_get_pid(peer));
+				      connection_pid(peer));
 			}
 			reply = xpc_dictionary_create_reply(message);
 			if (reply == NULL) {
