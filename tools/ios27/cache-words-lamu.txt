@@ -19,3 +19,13 @@
 # software encoder in videocodecd (hevcenc/).
 0x1a699d9ec d503237f 52800000 CMPhoto: no encoder of tiles (1)
 0x1a699d9f0 a9bf7bfd d65f03c0 CMPhoto: no encoder of tiles (2)
+# CoreImage lays the rows of its own pictures (CreateCachedSurface) on 32 bytes unless told more, which is enough for Apple's GPUs; this one reads and writes rows of
+# 64 bytes only (Mesa: pan_linear_or_tiled_row_align_req, v7). Where a row came to an odd multiple of 32 bytes there was no texture, and a filter that asks for its output's
+# (-[CIImageProcessorOutput metalTexture]) got nil: PosterBoard ended in CFRetain(NULL) while the wallpaper gallery was scrolled (26/12/2026, the phone's fourth start).
+# At least 64 now, in both places where the row is rounded: cmp x9, #64; mov w8, #64; csel x8, x8, x9, ls.
+0x1a5b65fbc f100013f f101013f CoreImage: rows on 64 bytes, two planes (1)
+0x1a5b65fc0 52800408 52800808 CoreImage: rows on 64 bytes, two planes (2)
+0x1a5b65fc4 9a890108 9a899108 CoreImage: rows on 64 bytes, two planes (3)
+0x1a5b667d4 f100013f f101013f CoreImage: rows on 64 bytes (1)
+0x1a5b667d8 52800408 52800808 CoreImage: rows on 64 bytes (2)
+0x1a5b667dc 9a890108 9a899108 CoreImage: rows on 64 bytes (3)

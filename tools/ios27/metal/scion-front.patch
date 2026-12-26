@@ -2,12 +2,21 @@ What scion-kernel (MIT) did to its Metal frontend after the commit in scion.env,
 - 8639ed9 "Metal: pipelines say what their functions bind, and a refused function is not read again": reflection of render and compute
   pipelines (VFX, Weather's sky, binds by its names), -[MTLFunction vertexAttributes], a refusal remembered, and the two selectors behind
   "await commands.completed()" (an app that used them ended by an unknown selector). Found by danstronics/ios27-s9plus-exynos.
+- ArgumentWords.h is this port's (26/12/2026): argument buffers' encoders, and what a function's reflection says of an argument buffer's members.
 
 diff --git a/tools/ios27/metal2/AirReflect.h b/tools/ios27/metal2/AirReflect.h
-index ad3dd00..dda4b7b 100644
+index ad3dd00..5b8c54b 100644
 --- a/tools/ios27/metal2/AirReflect.h
 +++ b/tools/ios27/metal2/AirReflect.h
-@@ -541,37 +541,14 @@ static inline bool reflectModule(const void *data, size_t size, std::vector<Func
+@@ -61,6 +61,7 @@ struct Type;
+ struct Member {
+ 	std::string name;
+ 	uint64_t offset = 0;
++	uint64_t argument = 0;        // of an argument buffer: its [[id(n)]]
+ 	std::shared_ptr<Type> type;
+ };
+ struct Type {
+@@ -541,37 +542,14 @@ static inline bool reflectModule(const void *data, size_t size, std::vector<Func
  	return true;
  }
  
@@ -51,7 +60,7 @@ index ad3dd00..dda4b7b 100644
  	if (size < 0x58) { error = "library header is cut short"; return false; }
  	uint64_t funcs = rd64(b + 0x18), bcOff = rd64(b + 0x48), bcLen = rd64(b + 0x50);
  	if (funcs > size || size - funcs < 4 || bcOff > size || bcLen > size - bcOff) { error = "library header points past the data"; return false; }
-@@ -607,7 +584,6 @@ static inline bool reflectLibrary(const void *data, size_t size, std::vector<Fun
+@@ -607,7 +585,6 @@ static inline bool reflectLibrary(const void *data, size_t size, std::vector<Fun
  		if (modOff >= bcLen || (haveSize && modSize > bcLen - modOff)) { error = "function module outside the bitcode section"; return false; }
  		entries.push_back({name, modOff, modSize, haveSize});
  	}
@@ -59,7 +68,7 @@ index ad3dd00..dda4b7b 100644
  	for (auto &en : entries) {
  		if (!en.sized) {
  			uint64_t next = bcLen;
-@@ -616,15 +592,58 @@ static inline bool reflectLibrary(const void *data, size_t size, std::vector<Fun
+@@ -616,15 +593,58 @@ static inline bool reflectLibrary(const void *data, size_t size, std::vector<Fun
  			en.size = next - en.off;
  		}
  		const uint8_t *mod = b + bcOff + en.off;
@@ -125,10 +134,10 @@ index ad3dd00..dda4b7b 100644
  // A line per fact, for tests and logs:  "fn k2 -> 6 (coreimage::sampler src:29{...}, ...)".
 diff --git a/tools/ios27/metal2/AirStages.h b/tools/ios27/metal2/AirStages.h
 new file mode 100644
-index 0000000..c7fc1fd
+index 0000000..1052aad
 --- /dev/null
 +++ b/tools/ios27/metal2/AirStages.h
-@@ -0,0 +1,302 @@
+@@ -0,0 +1,311 @@
 +// AirStages.h: what a Metal library says about the arguments of its vertex, fragment and kernel functions, read from the AIR
 +// itself: the buffers with their structs, the textures, the samplers, the threadgroup memory and the vertex inputs that
 +// MTLRenderPipelineReflection, MTLComputePipelineReflection and MTLFunction.vertexAttributes report. Plain C++17 over
@@ -270,9 +279,15 @@ index 0000000..c7fc1fd
 +			i += 5;
 +			auto one = std::make_shared<Type>();
 +			one->size = size;
-+			if (str(op(info, i), key) && key == "air.indirect_argument") {   // of an argument buffer: a resource
-+				if (!resourceType(op(info, i + 1), type, *one, depth + 1)) return false;
++			const MD *resource = nullptr;
++			if (str(op(info, i), key) && key == "air.indirect_argument") {   // of an argument buffer
++				resource = op(info, i + 1);
++				(void)integer(after(resource, "air.location_index"), mem.argument);
++				if (!resource || resource->ops.empty() || has(resource, "air.indirect_constant")) resource = nullptr;   // it lies there itself
 +				i += 2;
++			}
++			if (resource) {
++				if (!resourceType(resource, type, *one, depth + 1)) return false;
 +			} else if (nested) {
 +				if (!structType(nested, type, *one, depth + 1)) return false;
 +			} else if (!plainType(type, *one)) {
@@ -299,8 +314,11 @@ index 0000000..c7fc1fd
 +		std::string name;
 +		if (!str(after(a, "air.arg_type_name"), name)) return m.fail("a buffer without a type name");
 +		if (name == "void") { t.align = 4; return true; }
-+		if (!integer(after(a, "air.arg_type_size"), t.size) || !integer(after(a, "air.arg_type_align_size"), t.align))
-+			return m.fail("buffer of " + name + " without a size and an alignment");
++		if (!integer(after(a, "air.arg_type_size"), t.size) || !integer(after(a, "air.arg_type_align_size"), t.align)) {
++			t.align = 4;                             // one of Metal's own, closed: metal::rasterization_rate_map_data
++			t.typeName = name;
++			return true;
++		}
 +		if (t.align < 4) t.align = 4;                    // (a device's least)
 +		if (has(a, "air.struct_type_info")) return structType(after(a, "air.struct_type_info"), name, t, depth);
 +		if (!plainType(name, t)) t.typeName = name;      // Void, MTLDataTypeNone: its size and alignment are known all the same
@@ -431,6 +449,157 @@ index 0000000..c7fc1fd
 +}
 +
 +}   // namespace airreflect
+diff --git a/tools/ios27/metal2/ArgumentWords.h b/tools/ios27/metal2/ArgumentWords.h
+new file mode 100644
+index 0000000..ad00451
+--- /dev/null
++++ b/tools/ios27/metal2/ArgumentWords.h
+@@ -0,0 +1,145 @@
++// Argument buffers: MTLArgumentEncoder over the layout the shaders read them with (the AIR front end's, tools/mesa/air/nir_air.h).
++//
++// A member of an argument buffer is eight bytes: a buffer's GPU address with its offset, a texture's, a sampler's or a pipeline's
++// gpuResourceID; an array holds one after another; a constant lies there itself, with the size and alignment Metal's shading language
++// gives its type. Members in the order of their [[id(n)]]. An encoder comes from a list of MTLArgumentDescriptors (VFX, which draws the
++// Weather and Astronomy wallpapers of iOS 27, asks so) or from what a function's reflection says of a buffer.
++// Before: Metal's own -newArgumentEncoderWithArguments: asked the device for -newIndirectArgumentEncoderWithLayout:, which no class
++// here had, and the exception ended WeatherPoster at every start, two or three times a second while the wallpaper gallery was open.
++// Not served: argument buffers inside argument buffers (nil), indirect command buffers, function tables and acceleration structures
++// (nothing is written). After HakiosMetalArgumentEncoder of Scion-Project/scion-kernel (userland/src/HakiosMetalCA.m, MIT).
++#pragma once
++
++struct NBArgumentMember {
++ NSUInteger index=0,count=1,offset=0,stride=8;
++ bool constant=false;
++};
++// Bytes of a constant of a MTLDataType as the shading language lays it out (three lanes take the room of four); 0: not a constant's.
++static NSUInteger NBConstantRoom(NSUInteger type) {
++ switch(type) {
++  case 7:return 16;case 8:case 9:return 32;case 10:return 24;case 11:case 12:return 48;case 13:return 32;case 14:case 15:return 64;      // float2x2 ... float4x4
++  case 20:case 23:case 26:return NBConstantRoom(type-20+7)/2;                                                                             // half2x2, 3x2, 4x2
++  case 21:case 22:case 24:case 25:case 27:case 28:return NBConstantRoom(type-20+7)/2;                                                     // half2x3 ... half4x4
++  case 5:case 31:case 35:return 16;case 18:case 39:case 43:return 8;case 47:case 51:case 55:return 4;case 83:case 87:return 32;           // three lanes
++  default:return (NSUInteger)constantBytes(type);
++ }
++}
++static NSUInteger NBConstantAlignment(NSUInteger type,NSUInteger room) {
++ if(type>=7 && type<=28 && !(type>=16 && type<=19)) {                 // a matrix: of its columns
++  const bool half=type>=20;const NSUInteger rows=((half?type-20:type-7)%3)+2;
++  return (rows==2?8:16)/(half?2:1);
++ }
++ return room>16?16:room;
++}
++
++@interface NBArgumentEncoder : NBObject
++- (instancetype)initWithMembers:(std::vector<NBArgumentMember>)members length:(NSUInteger)length alignment:(NSUInteger)alignment;
++@end
++@implementation NBArgumentEncoder {
++ std::vector<NBArgumentMember> _members;
++ NSUInteger _length,_alignment,_base;
++ id<MTLBuffer> _into;
++}
++- (instancetype)initWithMembers:(std::vector<NBArgumentMember>)members length:(NSUInteger)length alignment:(NSUInteger)alignment {
++ if((self=[super init])){_members=std::move(members);_length=length;_alignment=alignment;}
++ return self;
++}
++- (NSUInteger)encodedLength {return _length;}
++- (NSUInteger)alignment {return _alignment;}
++- (void)setArgumentBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset {_into=buffer;_base=offset;}
++- (void)setArgumentBuffer:(id<MTLBuffer>)buffer startOffset:(NSUInteger)start arrayElement:(NSUInteger)element {[self setArgumentBuffer:buffer offset:start+element*_length];}
++- (void *)nb_place:(NSUInteger)index bytes:(NSUInteger)bytes {
++ uint8_t *contents=(uint8_t *)[_into contents];
++ for(const auto &m:_members) {
++  if(index<m.index || index-m.index>=m.count)continue;
++  const NSUInteger at=_base+m.offset+m.stride*(index-m.index);
++  return contents && at+bytes<=[_into length]?contents+at:nullptr;
++ }
++ static std::atomic<int> said{0};
++ if(_into && said.fetch_add(1)<8)NBLOG(@"native-metal: an argument encoder of %zu members has none with the index %lu: nothing is written",_members.size(),(unsigned long)index);
++ return nullptr;
++}
++- (void)nb_word:(uint64_t)word at:(NSUInteger)index {if(void *p=[self nb_place:index bytes:sizeof word])memcpy(p,&word,sizeof word);}
++- (void)nb_resource:(MTLResourceID)resource at:(NSUInteger)index {uint64_t word=0;memcpy(&word,&resource,sizeof word);[self nb_word:word at:index];}
++- (void)setBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index {[self nb_word:buffer?[buffer gpuAddress]+offset:0 at:index];}
++- (void)setBuffers:(const id<MTLBuffer> __unsafe_unretained [])buffers offsets:(const NSUInteger [])offsets withRange:(NSRange)range {
++ for(NSUInteger i=0;i<range.length;i++)[self setBuffer:buffers[i] offset:offsets[i] atIndex:range.location+i];
++}
++- (void)setTexture:(id<MTLTexture>)texture atIndex:(NSUInteger)index {[self nb_resource:texture?[texture gpuResourceID]:MTLResourceID{} at:index];}
++- (void)setTextures:(const id<MTLTexture> __unsafe_unretained [])textures withRange:(NSRange)range {
++ for(NSUInteger i=0;i<range.length;i++)[self setTexture:textures[i] atIndex:range.location+i];
++}
++- (void)setSamplerState:(id<MTLSamplerState>)sampler atIndex:(NSUInteger)index {[self nb_resource:sampler?[sampler gpuResourceID]:MTLResourceID{} at:index];}
++- (void)setSamplerStates:(const id<MTLSamplerState> __unsafe_unretained [])samplers withRange:(NSRange)range {
++ for(NSUInteger i=0;i<range.length;i++)[self setSamplerState:samplers[i] atIndex:range.location+i];
++}
++- (void)setRenderPipelineState:(id<MTLRenderPipelineState>)pipeline atIndex:(NSUInteger)index {[self nb_resource:pipeline?[pipeline gpuResourceID]:MTLResourceID{} at:index];}
++- (void)setRenderPipelineStates:(const id<MTLRenderPipelineState> __unsafe_unretained [])pipelines withRange:(NSRange)range {
++ for(NSUInteger i=0;i<range.length;i++)[self setRenderPipelineState:pipelines[i] atIndex:range.location+i];
++}
++- (void)setComputePipelineState:(id<MTLComputePipelineState>)pipeline atIndex:(NSUInteger)index {[self nb_resource:pipeline?[pipeline gpuResourceID]:MTLResourceID{} at:index];}
++- (void)setComputePipelineStates:(const id<MTLComputePipelineState> __unsafe_unretained [])pipelines withRange:(NSRange)range {
++ for(NSUInteger i=0;i<range.length;i++)[self setComputePipelineState:pipelines[i] atIndex:range.location+i];
++}
++- (void *)constantDataAtIndex:(NSUInteger)index {return [self nb_place:index bytes:1];}
++- (id<MTLArgumentEncoder>)newArgumentEncoderForBufferAtIndex:(NSUInteger)index {
++ NBLOG(@"native-metal: an argument buffer inside an argument buffer (member %lu) is not served",(unsigned long)index);
++ return nil;
++}
++@end
++
++static NBArgumentEncoder *NBArgumentEncoderOf(std::vector<NBArgumentMember> members,NSUInteger length,NSUInteger alignment) {
++ return [[NBArgumentEncoder alloc] initWithMembers:std::move(members) length:(length+alignment-1)/alignment*alignment alignment:alignment];
++}
++static NBArgumentEncoder *NBArgumentEncoderWithDescriptors(NSArray<MTLArgumentDescriptor *> *descriptors) {
++ if(!descriptors.count)return nil;
++ std::vector<NBArgumentMember> members;
++ NSUInteger length=0,alignment=8;
++ for(MTLArgumentDescriptor *d in [descriptors sortedArrayUsingComparator:^NSComparisonResult(MTLArgumentDescriptor *a,MTLArgumentDescriptor *b){
++  return a.index<b.index?NSOrderedAscending:a.index>b.index?NSOrderedDescending:NSOrderedSame;}]) {
++  NBArgumentMember m;
++  const NSUInteger room=NBConstantRoom(d.dataType);
++  NSUInteger align=8;
++  m.index=d.index;m.count=d.arrayLength?d.arrayLength:1;
++  if(room){m.constant=true;m.stride=room;align=MAX(NBConstantAlignment(d.dataType,room),d.constantBlockAlignment);}
++  if(!align || (align&(align-1)))align=16;
++  m.offset=(length+align-1)&~(align-1);
++  length=m.offset+m.stride*m.count;alignment=MAX(alignment,align);
++  members.push_back(m);
++ }
++ return NBArgumentEncoderOf(std::move(members),length,alignment);
++}
++// A buffer of a function as its AIR describes it: every member at the offset the function itself reads it from.
++static NBArgumentEncoder *NBArgumentEncoderWithBinding(id binding) {
++ if(![binding isKindOfClass:[NBStageBinding class]])return nil;
++ const auto &a=((NBStageBinding *)binding)->_argument;
++ if(a.kind!=airreflect::BindBuffer || a.type.kind!=airreflect::Type::Struct)return nil;
++ std::vector<NBArgumentMember> members;
++ for(const auto &from:a.type.members) {
++  if(!from.type)continue;
++  const bool array=from.type->kind==airreflect::Type::Array && from.type->element;
++  const auto kind=array?from.type->element->kind:from.type->kind;
++  NBArgumentMember m;
++  m.index=(NSUInteger)from.argument;m.offset=(NSUInteger)from.offset;m.count=array && from.type->count?(NSUInteger)from.type->count:1;
++  m.constant=kind!=airreflect::Type::Pointer && kind!=airreflect::Type::Texture && kind!=airreflect::Type::Sampler;
++  m.stride=m.constant || array?(NSUInteger)from.type->size:8;
++  members.push_back(m);
++ }
++ return NBArgumentEncoderOf(std::move(members),(NSUInteger)a.type.size,MAX((NSUInteger)a.type.align,(NSUInteger)8));
++}
++static NBArgumentEncoder *NBArgumentEncoderWithFunction(id function,NSUInteger index) {
++ for(NBStageBinding *b in NBStageFactsOf(function).bindings)
++  if(b->_argument.kind==airreflect::BindBuffer && b->_argument.index==index)
++   if(NBArgumentEncoder *made=NBArgumentEncoderWithBinding(b))return made;
++ NBLOG(@"native-metal: no argument encoder for buffer %lu of %@: its layout is not known",(unsigned long)index,[(id<MTLFunction>)function name]);
++ return nil;
++}
++@interface NBFunction (ArgumentWords)
++@end
++@implementation NBFunction (ArgumentWords)
++- (id<MTLArgumentEncoder>)newArgumentEncoderWithBufferIndex:(NSUInteger)index {return (id<MTLArgumentEncoder>)NBArgumentEncoderWithFunction(self,index);}
++- (id<MTLArgumentEncoder>)newArgumentEncoderWithBufferIndex:(NSUInteger)index reflection:(MTLAutoreleasedArgument *)reflection {
++ if(reflection)*reflection=nil;
++ return (id<MTLArgumentEncoder>)NBArgumentEncoderWithFunction(self,index);
++}
++@end
 diff --git a/tools/ios27/metal2/CommandBufferWaits.h b/tools/ios27/metal2/CommandBufferWaits.h
 new file mode 100644
 index 0000000..79c6de5
@@ -454,8 +623,21 @@ index 0000000..79c6de5
 + dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{[self waitUntilScheduled];if(done)done((id<MTLCommandBuffer>)self);});
 +}
 +@end
+diff --git a/tools/ios27/metal2/KernelLibraries.h b/tools/ios27/metal2/KernelLibraries.h
+index d88f985..554a53e 100644
+--- a/tools/ios27/metal2/KernelLibraries.h
++++ b/tools/ios27/metal2/KernelLibraries.h
+@@ -70,7 +70,7 @@ static MTLType *NBKMakeType(const airreflect::Type &t);
+ - (NSString *)name {return [NSString stringWithUTF8String:_nbk.name.c_str()];}
+ - (NSUInteger)offset {return (NSUInteger)_nbk.offset;}
+ - (MTLDataType)dataType {return (MTLDataType)_nbk.type->dataType;}
+-- (NSUInteger)argumentIndex {return 0;}
++- (NSUInteger)argumentIndex {return (NSUInteger)_nbk.argument;}
+ - (MTLStructType *)structType {return _nbk.type->kind==airreflect::Type::Struct?(MTLStructType *)NBKMakeType(*_nbk.type):nil;}
+ - (MTLArrayType *)arrayType {return _nbk.type->kind==airreflect::Type::Array?(MTLArrayType *)NBKMakeType(*_nbk.type):nil;}
+ - (MTLTextureReferenceType *)textureReferenceType {return _nbk.type->kind==airreflect::Type::Texture?(MTLTextureReferenceType *)NBKMakeType(*_nbk.type):nil;}
 diff --git a/tools/ios27/metal2/NativeBridgeMetalFrontend.mm b/tools/ios27/metal2/NativeBridgeMetalFrontend.mm
-index 91afcf5..6cdd259 100644
+index 91afcf5..a37cdae 100644
 --- a/tools/ios27/metal2/NativeBridgeMetalFrontend.mm
 +++ b/tools/ios27/metal2/NativeBridgeMetalFrontend.mm
 @@ -37,8 +37,10 @@
@@ -588,7 +770,28 @@ index 91afcf5..6cdd259 100644
  static void scheduled(void *context) {callbackPoolRun(callbackPoolOn(),^{[(__bridge NBCommandBuffer *)context didSchedule];});}
  // The runtime's completion (its own thread, no autorelease pool: CallbackPool.h): the command buffer's reference taken at commit, given back
  static void completed(void *context) {callbackPoolRun(callbackPoolOn(),^{
-@@ -2972,6 +2917,7 @@ static bool neverWritable(const void *pointer,size_t length) {
+@@ -2511,6 +2456,8 @@ static bool pipelineArchives(NSArray *list,std::vector<NmbBinaryArchive *> &arch
+  return true;
+ }
+ 
++#import "ArgumentWords.h"   // argument buffers: MTLArgumentEncoder
++
+ @interface NBDeviceMethods : NSObject
+ @end
+ // Bytes of one texel of the uncompressed formats Core Animation and RenderBox use (4 for the rest).
+@@ -2836,6 +2783,11 @@ static bool neverWritable(const void *pointer,size_t length) {
+ }
+ // The surface's pages are the texels: its mapping in this process is imported without a copy (pinned by the kernel, mapped into the GPU's
+ // 4 KiB context by Turnip), so every process that imports the surface renders and samples the same memory.
++// Argument buffers (ArgumentWords.h). The last two are what Metal's own forms of the first end in: no layout object here, no encoder.
++- (id<MTLArgumentEncoder>)newArgumentEncoderWithArguments:(NSArray<MTLArgumentDescriptor *> *)arguments {return (id<MTLArgumentEncoder>)NBArgumentEncoderWithDescriptors(arguments);}
++- (id<MTLArgumentEncoder>)newArgumentEncoderWithBufferBinding:(id<MTLBufferBinding>)binding {return (id<MTLArgumentEncoder>)NBArgumentEncoderWithBinding(binding);}
++- (id)newArgumentEncoderWithLayout:(id)layout {(void)layout;return nil;}
++- (id)newIndirectArgumentEncoderWithLayout:(id)layout {(void)layout;return nil;}
+ - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d iosurface:(IOSurfaceRef)surface plane:(NSUInteger)plane {
+  return applySwizzle([self surfaceTextureWithDescriptor:d iosurface:surface plane:plane],descriptorSwizzle(d));
+ }
+@@ -2972,6 +2924,7 @@ static bool neverWritable(const void *pointer,size_t length) {
   journalComputePipeline(fn,pipelineBegan,handle?nullptr:why.c_str());
   if(!handle){NBLOG_PIPELINE(@"native-metal: compute pipeline (%@) refused: %s",[fn name],why.c_str());return nbFailed(error,@"compute pipeline",why);}
   NBComputePipeline *state=[NBComputePipeline new];state.handle=handle;state.passName=[(NBFunction *)function name];gPipelines++;if(error)*error=nil;
@@ -596,7 +799,7 @@ index 91afcf5..6cdd259 100644
   return (id<MTLComputePipelineState>)state;
  }
  - (id<MTLComputePipelineState>)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)d error:(NSError **)error {
-@@ -2999,6 +2945,7 @@ static bool neverWritable(const void *pointer,size_t length) {
+@@ -2999,6 +2952,7 @@ static bool neverWritable(const void *pointer,size_t length) {
   journalComputePipeline([(id)fn isKindOfClass:[NBFunction class]]?fn:nil,pipelineBegan,handle?nullptr:why.c_str());
   if(!handle){NBLOG_PIPELINE(@"native-metal: compute pipeline (%@) refused: %s",[fn name],why.c_str());return nbFailed(error,@"compute pipeline",why);}
   NBComputePipeline *state=[NBComputePipeline new];state.handle=handle;state.label=d.label;state.passName=d.computeFunction.name?:d.label;gPipelines++;
@@ -604,7 +807,7 @@ index 91afcf5..6cdd259 100644
   if(error)*error=nil;return (id<MTLComputePipelineState>)state;
  }
  - (void)newComputePipelineStateWithFunction:(id<MTLFunction>)function completionHandler:(void (^)(id<MTLComputePipelineState>,NSError *))completionHandler {
-@@ -3089,7 +3036,8 @@ static bool neverWritable(const void *pointer,size_t length) {
+@@ -3089,7 +3043,8 @@ static bool neverWritable(const void *pointer,size_t length) {
  - (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)d options:(MTLPipelineOption)options
                                                          reflection:(MTLAutoreleasedRenderPipelineReflection *)reflection error:(NSError **)error {
   if(reflection)*reflection=nil;
@@ -614,6 +817,14 @@ index 91afcf5..6cdd259 100644
  }
  - (id<MTLBinaryArchive>)newBinaryArchiveWithDescriptor:(MTLBinaryArchiveDescriptor *)d error:(NSError **)error {
   if(d.url && !d.url.isFileURL){if(error)*error=nbError(@"a file URL is required");return nil;}
+@@ -3302,6 +3257,7 @@ extern "C" id native_bridge_metal_open(const char *loader,const char *cache,uint
+  adopt([NBEvent class],{"MTLEvent"});
+  adopt([NBSharedEvent class],{"MTLSharedEvent"});
+  adopt([NBFence class],{"MTLFence"});
++ adopt([NBArgumentEncoder class],{"MTLArgumentEncoder"});
+  adopt([NBBinaryArchive class],{"MTLBinaryArchive"});
+  adopt([NBResidencySet class],{"MTLResidencySet","MTLResidencySetSPI"});
+  adopt([NBResourceGroup class],{"MTLResourceGroupSPI"});
 diff --git a/tools/ios27/metal2/RefusedFunctions.h b/tools/ios27/metal2/RefusedFunctions.h
 new file mode 100644
 index 0000000..9f354a3

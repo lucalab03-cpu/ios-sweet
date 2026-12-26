@@ -5,3 +5,7 @@
 # CMPhotoIsTileEncoderAvailable() answers "no" instead of always "yes": iOS takes for granted an encoder that codes a picture in tiles (Apple's hardware)
 # and every HEIC picture fails with -12782, the wallpapers' previews and the widgets' icons too (26/12/2026):
 /System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.09 659d9ec d503237f 52800000 659d9f0 a9bf7bfd d65f03c0
+# CoreImage lays the rows of its own pictures on 64 bytes instead of 32: this GPU has no texture for the others, and a filter that asked for one ended PosterBoard
+# while the wallpaper gallery was scrolled (26/12/2026; cache-words-lamu.txt has the whole story):
+/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.09 5765fbc f100013f f101013f 5765fc0 52800408 52800808 5765fc4 9a890108 9a899108
+/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.09 57667d4 f100013f f101013f 57667d8 52800408 52800808 57667dc 9a890108 9a899108
