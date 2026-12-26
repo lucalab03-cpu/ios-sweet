@@ -15179,6 +15179,27 @@ index ddbfb41..4312bf7 100644
  #define SWEET_SBX_EXT_DEFAULT   1
  #else
  #define SWEET_SBX_EXT_DEFAULT   0
+diff --git a/bsd/sweet_hfs/core/hfs_vnops.c b/bsd/sweet_hfs/core/hfs_vnops.c
+index 95e59bc..45bae5f 100644
+--- a/bsd/sweet_hfs/core/hfs_vnops.c
++++ b/bsd/sweet_hfs/core/hfs_vnops.c
+@@ -634,6 +634,16 @@ hfs_vnop_open(struct vnop_open_args *ap)
+ 			no_mods = 1;
+ 		} 
+ 		
++#if defined(ARM64_BOARD_CONFIG_LAMU)
++		/*
++		 * LAMU (2026-12-26): never with allocation blocks smaller than a page. The copy ends inside a page, the cluster layer maps the
++		 * whole of it, past the last block the file has, and hfs_vnop_blockmap() answers ERANGE: up to 20 MB read and written for
++		 * nothing at each such open ("hfs_clonefile: cluster_write failed - 34", 22 in one start). There is no seek to save on eMMC.
++		 */
++		if (hfsmp->blockSize < PAGE_SIZE) {
++			no_mods = 0;
++		}
++#endif
+ 		if (past_bootup && no_mods) {
+ 			(void) hfs_relocate(vp, hfsmp->nextAllocation + 4096,
+ 					vfs_context_ucred(ap->a_context),
 diff --git a/bsd/sys/Makefile b/bsd/sys/Makefile
 index 64c681f..dd1a612 100644
 --- a/bsd/sys/Makefile
@@ -21736,10 +21757,10 @@ index 5d2eacd..fcfb241 100644
  #endif
 diff --git a/osfmk/arm/lamu_bootargs.h b/osfmk/arm/lamu_bootargs.h
 new file mode 100644
-index 0000000..7718198
+index 0000000..713387d
 --- /dev/null
 +++ b/osfmk/arm/lamu_bootargs.h
-@@ -0,0 +1,23 @@
+@@ -0,0 +1,25 @@
 +/*
 + * The Moto G05's built-in boot arguments: what iOS 27 needs of this layer on any board, and nothing that starts another
 + * phone's driver or names a root. Each is appended to the loader's line unless that line names it (arm_init.c). Included
@@ -21759,6 +21780,8 @@ index 0000000..7718198
 +    "cs_enforcement_disable=1 cs_integrity_skip=1 ignition_level=1 launchd_unsecure_cache=1 persona_lax=1 wdt=-1 "
 +    "sweetacl=1 sweetatpath=1 sweet_priv_ent=1 sweetmanifest=1 sweetsyscfg=1 sweetsurfdim=16777216 sweetspeed=0x13580d21 "
 +    "sweetfb_w=828 sweetfb_h=1844 sweetfb_hz=60 sweetfb_align=1 a5fb_keep_on=1 "
++    /* the pictures iOS keeps of its apps (SplashBoard's, the app switcher's cards) are compressed files of type 16 (decmpfs_lz4.c) */
++    "decmpfs_lz4=1 "
 +    /* the two Cortex-A75 are CPUs 6 and 7 (sched_prim.c's default is for four fast cores) */
 +    "sweetfast=0xc0";
 +

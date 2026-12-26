@@ -6327,6 +6327,9 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
     k12): CoreBrightness gives `brightness-nits` in small steps (486 to 265 nits in the first dim), and the Power key brings "display off" and "display on" every time. Read, not known: whether the panel takes the command from XNU.
   - **The A75s in the dark**: they stood at 2.0 GHz and 1.1 V day and night (0193). 20 s after the display is off they go to Android's own parking place, 849 MHz at 0.675 V; Power or a display on brings them back in ~5 ms. The steps proven with
     made-up registers (never too little voltage for the clock, VSRAM within 200 mV, a step that does not read back). `sweetdark=0` turns it off.
+  - **Holes found by reading the phone's third log again**: (a) "tried to access a compressed file of unregistered type 16": the pictures iOS keeps of its apps (shown while an app opens and on the app switcher's cards); the kernel has
+    the reader (Scion's decmpfs_lz4.c), nobody had turned it on for this board: `decmpfs_lz4=1`, built in now. (b) "hfs_clonefile: cluster_write failed - 34", 22 in one start: HFS+ defragments a file at its first open and with 4 KB blocks
+    on 16 KB pages always fails at the end (ERANGE in hfs_vnop_blockmap: the last page goes past the file's last block): up to 20 MB read and written for nothing each time. Not done any more on this board.
   - Read and left: chronod, callservicesd and contextstored abort when the window server gives no displays for 5 s (`query_displays`, 0x1844ea824, _CASGetDisplays = 0xfb294002 or -308): a slow start of the window server, launchd starts them again.
 - 25/12 11:40 (UTC+1): `fromapple follow` goes on with a file that was broken off (go test: broken off half-way, damaged, all there); tools/ios27/ios27.sh = the phone's steps (tried with stand-ins only).
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
