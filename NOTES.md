@@ -37,7 +37,7 @@ The user's list of what has to work. State from our own logs and the user's eyes
 | GPU compositing | in progress | Mali-G52 at 823 MHz, metal2 + PanVK, job queue; **10-20 fps** (heavy frames 70-100 ms, GPU ~1/3 busy; profiler 0144), CPU copy 12 ms/frame, black flashes reduced (0140/0141), wallpaper black |
 | Metal acceleration | in progress | backboardd, PosterBoard and apps (metal.allow) get the device; mtltest passes |
 | OpenGL ES acceleration | unknown | Gallium/panfrost GLES built (gltest, shadertest pass) but not wired for apps |
-| Auto-brightness | not started | no ambient light sensor; backlight fixed |
+| Auto-brightness | not started | light sensor LTR569 (corrected 26/12: it exists, behind the sensor hub); backlight fixed |
 | Touch + buttons | works | ILITEK touch, power and volume keys |
 | Keyboard input | unknown | not tried |
 | Haptics | not started | vibrator (Android: leds-vibrator) |
@@ -6351,6 +6351,26 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   - `iosfile pack` of the package with other files (what `ios27.sh avvia` does for the radio's firmware) tried with the real one under qemu-aarch64: the same 8626 entries and the new one.
   - The package to hand over, novita.pkg (package 1798254594, 8626 files, sha256 c7d23a5a...; private, it holds shaders made from Apple's): driver 4C4C4443-..., 8615 ready-made shaders, telephonyd, launchd.plist; empties iOS's icon cache once.
     Put into the card as a whole (S5): "8626 files, 0 problems". Payloads with k17: payload-ios27-3 (03e41c23..., battery + Wi-Fi + light), -3b (5e7dc63c..., without them), -3c (4aba0b2b..., also the fork's own scheduler and memory clock).
+- 26/12 19:20 (UTC+1): **THE FIFTH START ON THE PHONE (payload-ios27-5 + novita12, k20) AND THE CAUSES FOUND IN ITS LOGS** (ios27-log 3.tar, sensori.txt; private copy /tmp/f27e)
+  - Luca (16:29): not hot; "lagga ancora", some things glitch, Photos ends, Wi-Fi lists the networks but calls the right password wrong.
+  - **There IS a light sensor** (corrects the table at the top of this file): Android's sensor list names ltr569_l (light, REAR_ALS) and ltr569_p (proximity), a Lite-On LTR569, and kx021_acc. Automatic brightness can be made.
+  - **The glitches: every one of the 122 GPU faults of that hour has one cause, and it is ours** (observed: 122 chains ended with 0x5a/0x5b and no MMU fault, all with RenderBox's uber_fragment, all with a fault pointer of pass start + 0x6c0).
+    That function (iOS 27's glass, lock screen clock, widgets, wallpapers) declares 4 textures and 8 samplers, some of them its own constant ones. Mesa's pan_compiler.c says sampler_count = texture_count, which is GL's way of pairing them, so the
+    draw's sampler table had 4 records; the shader asked for the 7th: 0x600 + 6 * 0x20 = 0x6c0, the 16 zero bytes behind the table. The pass was not drawn, and the GPU was reset each time (so part of the stutter goes with it).
+    Cure in air.c: the count is one past the highest sampler the function declares or an argument buffer holds, also for entries read from the cache, so the cache's keys stay. Test shader mm_samp3_fs (3 samplers, 1 texture). Of 860 functions
+    compiled again from the phone's journals only the six variants of uber_fragment change, and only in that count.
+    A wrong hypothesis on the way, kept here so that nobody takes it again: the 612 bytes of scratch of that function. filter_blur uses 180 and never faulted. A pass that splits the scratch by variable was written and shelved (no clear gain).
+    Guess, not proven: Mapple's faults of November on iOS 16 (fault pointers inside the descriptors) are the same thing.
+  - **Photos ends** in Tungsten's PXCreateContext: NSAssert(width >= 1 && height >= 1). Tungsten does not ask the device, it reads _MTLDevice's structure of limits directly (offsets 132 and 136), which our device had left at zero. The front end
+    fills 30 of its fields now (scion-front.patch, 6fd37d2, run 51986182070), each only if the base class has the field where 24A446 has it. newFunctionWithName: says why when it returns nil.
+  - **Wi-Fi**: authentication and association are good (an association number comes back); the access point sends message 1 of WPA2's handshake four times, a second apart, and then lets us go with reason 15 (handshake timeout): our message 2 does
+    not reach it. The arithmetic is right (checked on the host against the captured message 1's form). What differs from this phone's own driver (MotorolaMobilityLLC gen4m, branch android-15-release-vvta35, 4d9c628): it sends EAPOL as a data
+    frame on TX ring 0, queue AC1, lowest fixed rate, no BA, with a PID and the TX status asked of the MCU; its broadcast WTBL entry is not the access point's; it sets the DMA scheduler up. All of that is in 626204d, kernel k21 = run 51982109295:
+    `connsys_eapol=0..3` begins with one of four ways (it goes on to the next by itself), `connsys_shdl=0` leaves the scheduler alone. Only the phone can say whether it is enough.
+  - Driver, more (scion-v7.patch): arrays of 1D textures (WeatherPoster's), variables in constant address space with an initialiser, a texture chosen at run time, functions that return a pointer, pointers that went through numbers, handles taken
+    as 64-bit numbers from argument buffers, up to four threadgroup arguments, a constant number below 4096 as a null pointer. Host: "all 21530 checks passed". 946 of the phone's journal's functions come out the same byte for byte.
+  - Refused still in that hour, by name: PridePoster's lightsMeshFragment (a pointer that changes round a loop) and updateParticles (a memcpy of 14 bytes), one linear IOSurface image of the TV widget, imageblocks (mtl27test's own), "foreign
+    function" for WeatherPoster and AegirPoster (newFunctionWithName: had returned nil without a word).
 - 26/12 15:45 (UTC+1): **THE DRIVER AFTER THE HAND-OVER: ARGUMENT BUFFERS, CUBES WRITTEN BY KERNELS, STORED MULTISAMPLED TEXTURES** (scion-v7.patch; not on the phone yet: the package after payload-ios27-5)
   - Argument buffers: the group is ordinary memory (UBO/SSBO) of 8-byte words, as ArgumentWords.h writes them. Its constants are loaded, its buffers' addresses used as global memory; textures and samplers get bindings, and at the draw or
     dispatch the runtime reads their words from the bound buffer, looks them up in a table of the live objects (support/live.c) and binds them; a word that names nothing gets the null texture (a writable one where the function writes). The map
@@ -6359,7 +6379,11 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   - Kernels write cubes (as the 2D array of the faces) and 1D textures (one row): VFX's kernels 313 -> 328 of 353, ImageIO 17 of 27, Vista 33 of 56. The record of a written array counted its slices twice: corrected.
   - Safari's WebGL (WebKit.GPU) was refused "a multisampled depth or stencil attachment that is loaded or stored" and "texture 0 is a multisampled texture": depth and stencil of 4 samples are stored and loaded, a function reads the samples of a
     texture with memory (texture2d_ms), StoreAndMultisampleResolve = the pass stores and a second pass without draws averages.
-  - Still refused, by name: kernels with [[stage_in]], a mip level chosen at run time for a written texture (VFX's bloom), SIMD groups, the size of a texture chosen at run time, pointers in locals, depth resolves, layered rendering, tile shaders.
+  - Mip levels: a kernel writes and reads a level it computes (VFX's bloom and reprojection map): up to two written textures have their levels as attribute images of their own (MM_LEVEL_IMAGE); a level the texture lacks reaches one texel of
+    the pass's own memory. VFX's kernels: 331 of 353.
+  - **Our mistake found on the way:** nir_shader_info.num_images counts variables and is 0 for an AIR kernel after nir_shader_gather_info, so mm_lower_srgb_images never ran: a kernel that writes an sRGB texture stored linear values (too dark),
+    one that reads it read encoded ones. images_used is asked now. Such kernels have entries of their own name in the shader cache (the old ones stay for an old driver): 94 of the ready-made ones have to go with the next package.
+  - Still refused, by name: kernels with [[stage_in]], SIMD groups, the size of a texture chosen at run time, pointers in locals, depth resolves, layered rendering, tile shaders.
   - Host: "all 21409 checks passed"; 14971 of 14972 ready-made shaders come out the same byte for byte (the other one is an older entry), so the driver keeps out5's UUID. QEMU X4, X5 (k20, `sweetmali=4`): lock screen, gallery scrolled 28 times,
     Settings: nothing refused but the camera's imageblock shaders.
 - 26/12 15:40 (UTC+1): **LUCA'S LINK: THE GSI OF oosexgang** (t.me/oosexgangcomm/14503; github.com/oosexgang/hakios-xnu-kernel, branch gsi, doc/gsi/*.md read; the image on Google Drive not downloaded)
@@ -6367,7 +6391,10 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
     frames a second, a Snapdragon 778G at 51-53; a submission to the Mali through kbase 1.4-1.6 ms. No Metal for a Bifrost Mali in it (OpenGL ES for CoreAnimation alone), but its kernel publishes `DarwinMali` with panfrost's requests, which is what
     mali-metal speaks. The image of that tree "has not been booted yet".
   - Of use to us: iOS's side of sound (/dev/darwin-audio, 48 kHz 16-bit stereo), haptics (/dev/darwin-haptic, AHSFirmwareReadyNotifier), sensors and automatic brightness (darwin_motion_input, hw.backlight.*).
-  - Luca asked whether to go their way ("facciamo come loro con i deiver android"): a decision card is open; recommended: ours, and their image tried once through DSU for a comparison.
+  - Luca (15:43, then 15:47): we stay on our own way, and their image is not tried, not even once; what is inside is read without starting it. Its code is public, so the image was not downloaded. Read: branch gsi (68f64d9) and branch
+    `darwin` (f52ccab, 23/12: the whole kernel tree, drivers/ and Documentation/). Of use, by the table's order: components/wallpaper (CollectionsPoster's stripes drawn once: 6.8 of 12.3 ms of GPU there), Documentation/thermal.md +
+    drivers/power/thermal.c, components/brightness, components/audio/audio_plugin.c, drivers/iokit/BoardHaptics.cpp, drivers/sensors/ssc.c, darwin/userland/inject_bluetool.c, components/camera, components/location,
+    darwin/userland/inject_weather.c (Weather cannot read back the state it saves: Apple's error in 24B119, to be looked for in 24A446). Not to be used: components/apple-id (it pretends an activated iPhone to Apple).
 - 26/12 14:10 (UTC+1): **THE FOURTH START ON THE PHONE (payload-ios27-4 + novita11, start 13:11) AND WHAT CAME OUT OF ITS LOGS** (ios27-log 2.tar; private copy /tmp/f27d)
   - Luca (13:17): it starts; "le animazioni scattano a volte vedo fluido ma va a rilento"; Wi-Fi goes on but finds no network; the power key switches the screen off and on, but the old picture shows for an instant at switching on; the battery's
     percentage is there; the wallpaper gallery went back to the lock screen by itself.
