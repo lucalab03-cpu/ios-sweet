@@ -6303,6 +6303,22 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
     `ios27.sh log` brings mtl2.log and the journals too.
   - Programs that ended by themselves in the third start: chronod, callservicesd, contextstored stop in QuartzCore's `query_displays` because the window server did not answer (the same standstill); MercuryPosterExtension is ended by
     its watchdog in the same call; AegirPoster wants tile shaders (not there); WeatherPoster an exception, not read.
+- 26/12 01:30 (UTC+1): **WHAT QEMU SAID IN THE NIGHT** (all made on a computer, nothing of it on the phone yet)
+  - New driver + ready-made shaders, two whole runs (P3, P5: lock, home, Library, Today, Settings with its search field, Spotlight, Control Centre, Notifications, Safari, Calendar, Clock, Music): every place opens. The cache's list grew
+    from 2294 to 5267 files: each pipeline of Core Animation's also with every way of using its image that a journal shows, Settings opened for real (its icon is at 108,1136: the runs before had missed it), and pipelines of
+    2 samples made with 4 as the phone does (SampleCountTwo.h).
+  - The GPU is not what is short: the phone's own kernel log has it busy 42-50 % at 45-54 pictures a second; 750 to 720 costs 1.15 ms a picture; the longest passes 17 ms, in one burst.
+  - **Kernel 0215 + 0216 tried for the first time** (k12, 0aaa7d5, run 51866639091): they were fixed to CPUs 6 and 7, which a 4-CPU QEMU has not; now the first two of `sweetfast=` (`sweetfast=0xc` there). The display's thread waits
+    0.2-0.5 ms on average behind a machine that is full (P5), before 6-10.
+  - **The window server ended itself, "it returned 70" (P5 three times, J1 and P3 once): FOUND.** It is mali-metal's own watchdog (native-metal/src/queue/wait.c): the render thread waits for the queue's submit thread at every
+    picture, and that thread had not run ONCE in 30 s. It was made by a plain pthread_create(): priority 31, below every thread of an app in front. The phone's log has no such stop (queued 0.1 ms at most, 8 processors), but it is the
+    same inversion. Now both threads of a queue are user-interactive (scion-v7.patch, dfadee4; driver UUID 4C4C4443-5555-3144-A135-0C7199C0CD5A).
+    Proven (P6, the same card, kernel and load): the first window server draws and stays; the first picture comes ~2 minutes after the start in place of ~5, two restarts later.
+  - **iOS's half of the Wi-Fi: proven** (P4, the CPU drawing): en0 is there before the root; configd and wifid take it as Wi-Fi, IO80211 falls back to its ioctls, Settings > Wi-Fi opens, the switch is on, "Altre reti" searches.
+    In QEMU the radio's memory has to be named elsewhere (connsys_emi=0xa0000000,0x400000 connsys_dma=0xa1000000,0x410000: 0xbf000000 is the kernel's own there, and it then starts nothing). The radio itself: only the phone.
+  - The Wi-Fi and Bluetooth pictures without their sign in Settings: right when the CPU draws (P4). They are files that iconservicesagent made with the GPU and keeps (systemgroup.com.apple.lsd.iconscache, com.apple.IconsCache/*/UUID.isdata:
+    48 bytes, then the pixels). The package deletes that cache once, so that the new driver draws them again; `ios27.sh log` brings it, to see what the phone's GPU makes.
+  - `ios27.sh avvia` turns Android's Wi-Fi and Bluetooth off for the radio; `ios27.sh log` turns them on again if they were on (a8a3c76).
 - 25/12 11:40 (UTC+1): `fromapple follow` goes on with a file that was broken off (go test: broken off half-way, damaged, all there); tools/ios27/ios27.sh = the phone's steps (tried with stand-ins only).
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.
