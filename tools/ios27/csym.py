@@ -126,6 +126,19 @@ def lookup(va):
     return image(va), name(i), va - int(value[i])
 
 
+def selector(va):
+    """the message's name, if this is one of iOS 27's stubs (adrp x1, add x1, b _objc_msgSend): the .symbols file has no names for most of them"""
+    try:
+        page, low = struct.unpack('<2I', read(va, 8))
+    except StopIteration:
+        return None
+    if page & 0x9f00001f != 0x90000001 or low & 0xffc003ff != 0x91000021:
+        return None
+    pages = (page >> 5 & 0x7ffff) << 2 | page >> 29 & 3
+    at = (va & ~0xfff) + ((pages - (pages >> 20 << 21)) << 12) + (low >> 10 & 0xfff)
+    return bytes(read(at, 200)).split(b'\0')[0].decode('latin1')
+
+
 def main():
     what, words = sys.argv[2], sys.argv[3:]
     if what == 'find':
@@ -147,8 +160,9 @@ def main():
         for line in text.split('\n')[7:]:
             call = re.search(r'\t(?:bl|b)\t0x([0-9a-f]+)', line)
             if call:
+                sent = selector(int(call[1], 16))
                 _, symbol, distance = lookup(int(call[1], 16))
-                line += f'   ; {symbol}+{distance:#x}'
+                line += f'   ; [{sent}]' if sent else f'   ; {symbol}+{distance:#x}'
             print(line)
     else:
         sys.exit(__doc__)
