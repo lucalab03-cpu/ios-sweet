@@ -44,3 +44,11 @@ LineageOS/android_kernel_motorola_lamu-modules (`txd_setbacklight_cmdq`, `mtk_ds
 **The A75s in the dark** (since 26/12; never on the phone yet): 20 s after iOS turned the display off, `big_cores_dark()` (`bsd/dev/sweet_keys.c`) puts them where Android parks them,
 849 MHz at 0.675 V instead of 2.0 GHz at 1.1 V; the Power key or a display on brings them back by the steps of every start (~5 ms). `sweetdark=SECONDS`, 0 off. Without `backlight=1` iOS
 never turns the display off, so it never runs.
+
+**Turns for groups that never sleep** (0230, since 26/12, `osfmk/kern/sched_clutch.c`): XNU orders a bucket's thread groups by a score made of the time a group used and the time it was
+blocked, and ages the used time of a group that waits, so that it does not starve. With no blocked time at all that gives 0 and 0, which means "as before": the score stays 0. On a machine
+with more to run than processors, the window server's and SpringBoard's default threads waited for minutes. Now a group that waited counts as blocked for 1 ms at least, the interval is
+divided by the number of processors, and each waiting thread counts, up to 8. `sweetturns=0`: the original way; 2: the 1 ms is for each waiting thread, up to 16 (no clear difference in QEMU).
+
+**`disable-attention-checks=1`** is Apple's own (AttentionAwareness, `_deviceSupportsPearl`): without it iOS asks the Face ID camera, which is not there, whether somebody looks at the
+screen, before it dims and locks by itself.

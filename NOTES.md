@@ -6331,6 +6331,16 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
     the reader (Scion's decmpfs_lz4.c), nobody had turned it on for this board: `decmpfs_lz4=1`, built in now. (b) "hfs_clonefile: cluster_write failed - 34", 22 in one start: HFS+ defragments a file at its first open and with 4 KB blocks
     on 16 KB pages always fails at the end (ERANGE in hfs_vnop_blockmap: the last page goes past the file's last block): up to 20 MB read and written for nothing each time. Not done any more on this board.
   - Read and left: chronod, callservicesd and contextstored abort when the window server gives no displays for 5 s (`query_displays`, 0x1844ea824, _CASGetDisplays = 0xfb294002 or -308): a slow start of the window server, launchd starts them again.
+- 26/12 04:20 (UTC+1): **THE SCREEN NEVER WENT OFF BY ITSELF: SPRINGBOARD ASKED FOR THE MODEM EVERY 2 SECONDS** (tools/ios27/telephony, 20d83ad; progs27 run 51888260260)
+  - k16 = run 51880600133 (51879920912's artifact is on a storage host this environment may not reach), k17 = run 51882399350 (317dc81) = the kernel to hand over: 0230 + `sweetturns=2` as a choice, the panel's command without a busy wait.
+  - 0230 compared in QEMU, same card, second starts, no finger: `sweetturns=0`: lock screen at ~225 s, 380-450 threads waiting at 250-330 s, group "system" starved for 303 s; 1: ~233 s, 220-280 waiting; 2: ~240 s, 220-309. Default 1.
+    On the phone the crowd is short: launchd's log of the third start: 323 programs, 0.1 s each in the middle, at most 7.3 s, all in the first seconds. So the gain there is seconds at the start, not a cure of the lag.
+  - The idle timer, followed with QEMU's gdb stub on a running guest: `-[SBTelephonyManager _serverConnectionDidError:]` -> 2 s later `_handleTelephonyDaemonRestart` -> `handleCallControlFailure:` -> `updateSpringBoard` ->
+    `resetIdleTimerForReason:`, for ever, because CommCenter is not started (no "baseband" in the device tree... and it could not run). The phone's own log (third start): 93 failed look-ups of com.apple.commcenter.xpc by SpringBoard alone in 150 s.
+    With that one call taken out of the guest's memory the timer (6 s on the lock screen) ran out and the display went off by itself: "backlight 7 of 2047", "display off".
+  - Cure: telephonyd of Scion-Project/scion-kernel (MIT; docs/telephonyd.md there describes this very fault): answers CommCenter's two services with "no SIM". In QEMU: started on demand in the same boot that brought it (launchd reads its list
+    after sweet-drop), 307 methods, every client answered, SpringBoard's loop gone. install.py puts the job into launchd.plist; the package takes the two test jobs (mtl27test, 60 s after each start, and mmcheck) out of it: both were right on the phone.
+  - `disable-attention-checks=1` (Apple's) stays in the payload: without it AttentionAwareness wants the Face ID camera.
 - 26/12 02:40 (UTC+1): **A GROUP THAT NEVER SLEEPS NEVER GOT ITS TURN** (0230, ef00b3e; run 51878438521)
   - k14 = run 51873894085 (3c210c1): compiled. In QEMU (P9): decmpfs type 16 registered, no "hfs_clonefile" any more, "SWEET PANEL: backlight ... nothing sent: a computer", the Power key takes the light to 0 and back each time; once the net
     under it was needed (a press not answered in 3 s: lit all the same).
