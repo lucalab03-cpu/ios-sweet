@@ -24,7 +24,7 @@ it; a job of the user "mobile" in launchd.plist, `ProcessType` Interactive); wha
 
 `sbfps/`: SpringBoard asks CoreAnimation for 15 to 30 pictures a second for much of its own motion; this library asks for 60 (after scion-kernel's docs/ios27/PACING.md).
 Built with `cc -O2 -Wall -D_DARWIN_C_SOURCE -dynamiclib sbfps.c -install_name /usr/local/lib/sbfps.dylib`, put in by the boot-arg
-`sweetinject=/usr/local/lib/sbfps.dylib,SpringBoard`; `sb_fps=0` turns it off.
+`sweetinject=/usr/local/lib/sbfps.dylib,SpringBoard`; `sb_fps=0` turns it off. The Clock icon's second hand (10 a second, for ever) is left as it is.
 
 `phone.py PAYLOAD KERNEL OUT map|nomap ARGS...` makes the payload; with `connsys_step=17` in it (the radio) iOS's own Wi-Fi program is started too.
 

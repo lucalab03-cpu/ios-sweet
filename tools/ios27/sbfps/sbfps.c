@@ -8,6 +8,8 @@
  *
  * In SpringBoard only: a range whose most is under 60 gets 60 as its most and as the preferred rate; one that prefers less than 60 gets 60 as preferred;
  * -[CADisplayLink setPreferredFramesPerSecond:] under 60 becomes 60. A method whose type is not the one known here is left alone.
+ * Not raised (theirs does): who prefers less than 15. That is a clock, not motion: the Clock icon's second hand asks for 10..120, 10 preferred, for as long
+ * as the home screen is there, and at 60 the GPU would draw 60 pictures a second of a screen that stands still.
  * Put there by the kernel: boot-arg sweetinject=/usr/local/lib/sbfps.dylib,SpringBoard. Off: boot-arg sb_fps=0. On the console: "SBFPS: ...".
  *
  * Copyright (c) 2025-2026 the HakiOS authors
@@ -34,14 +36,17 @@
 #include <unistd.h>
 
 #define PANEL 60.0f
+#define MOTION 15.0f    /* who prefers less is a clock */
 
 typedef struct { float minimum, maximum, preferred; } range;    /* CAFrameRateRange */
 
 static unsigned raised, seen;
+static struct { range asked; unsigned times; } kinds[24];       /* what was asked for, for the console */
+static pthread_mutex_t kinds_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static void say(const char *format, ...)
 {
-	char line[300];
+	char line[400];
 	va_list list;
 	va_start(list, format);
 	int n = vsnprintf(line, sizeof line, format, list), fd = open("/dev/console", O_WRONLY | O_NOCTTY | O_NONBLOCK);
@@ -52,10 +57,26 @@ static void say(const char *format, ...)
 	}
 }
 
+static void note(range r)
+{
+	pthread_mutex_lock(&kinds_lock);
+	for (unsigned i = 0; i < sizeof kinds / sizeof kinds[0]; i++) {
+		if (kinds[i].times && memcmp(&kinds[i].asked, &r, sizeof r))
+			continue;
+		kinds[i].asked = r;
+		kinds[i].times++;
+		break;
+	}
+	pthread_mutex_unlock(&kinds_lock);
+	__atomic_fetch_add(&seen, 1, __ATOMIC_RELAXED);
+}
+
 static range raise_range(range r)
 {
-	int less = r.maximum > 0 && r.maximum < PANEL;
-	__atomic_fetch_add(&seen, 1, __ATOMIC_RELAXED);
+	int less = r.maximum >= MOTION && r.maximum < PANEL;
+	note(r);
+	if (r.preferred > 0 && r.preferred < MOTION)
+		return r;
 	if (less)
 		r.maximum = PANEL;
 	if (less || (r.preferred > 0 && r.preferred < PANEL)) {
@@ -78,8 +99,8 @@ static void my_settings_range(void *self, void *sel, range r, unsigned why) { se
 
 static void my_link_rate(void *self, void *sel, long rate)
 {
-	__atomic_fetch_add(&seen, 1, __ATOMIC_RELAXED);
-	if (rate > 0 && rate < (long)PANEL) {
+	note((range){ (float)rate, (float)rate, (float)rate });
+	if (rate >= (long)MOTION && rate < (long)PANEL) {
 		rate = (long)PANEL;
 		__atomic_fetch_add(&raised, 1, __ATOMIC_RELAXED);
 	}
@@ -108,9 +129,17 @@ static void *count(void *unused)
 {
 	(void)unused;
 	for (unsigned said = 0;; sleep(60)) {
-		unsigned now = __atomic_load_n(&raised, __ATOMIC_RELAXED);
-		if (now != said)
-			say("SBFPS: %u of %u requests raised so far\n", said = now, __atomic_load_n(&seen, __ATOMIC_RELAXED));
+		unsigned now = __atomic_load_n(&seen, __ATOMIC_RELAXED);
+		char line[260];
+		int n = 0;
+		if (now == said)
+			continue;
+		said = now;
+		pthread_mutex_lock(&kinds_lock);
+		for (unsigned i = 0; i < sizeof kinds / sizeof kinds[0] && kinds[i].times && n < 200; i++)
+			n += snprintf(line + n, sizeof line - n, " %g..%g(%g) x%u", kinds[i].asked.minimum, kinds[i].asked.maximum, kinds[i].asked.preferred, kinds[i].times);
+		pthread_mutex_unlock(&kinds_lock);
+		say("SBFPS: %u of %u requests raised so far:%s\n", __atomic_load_n(&raised, __ATOMIC_RELAXED), now, line);
 	}
 	return NULL;
 }
