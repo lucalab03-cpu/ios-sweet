@@ -16,6 +16,9 @@ rm -rf "$out"; mkdir -p "$out"
 one() { MM_PIPELINES_BUILD=$build MM_PIPELINES_CACHE=$out MM_VISIBLE=1 MM_DEPTH=1 MM_MSAA=1 "$mp" "@$libs" "$1" > "$1.txt" 2>&1 || true; }
 # (a pipeline of 2 samples a pixel is made with 4 on the phone, SampleCountTwo.h; the journal has what the program asked for)
 sed -i 's/^\(R .* samples=\)2 /\14 /' "$t/ca" "$t/rb"
+# (a long run's journal names the same function thousands of times, and the tool reads every line)
+once() { awk '{k = $0; sub(/ t=[0-9]+/, "", k); sub(/ us=[0-9]+/, "", k); if (!seen[k]++) print}'; }
+for f in ca rb; do once < "$t/$f" > "$t/x" && mv "$t/x" "$t/$f"; done
 grep '^[SK]' "$t/ca" > "$t/1"; grep '^R' "$t/ca" >> "$t/1"
 grep '^R' "$t/rb" | split -n r/3 - "$t/r."
 for p in a b c; do { grep '^S' "$t/rb"; cat "$t/r.a$p"; } > "$t/2$p"; done
