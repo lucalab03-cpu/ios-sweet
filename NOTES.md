@@ -6351,6 +6351,23 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   - `iosfile pack` of the package with other files (what `ios27.sh avvia` does for the radio's firmware) tried with the real one under qemu-aarch64: the same 8626 entries and the new one.
   - The package to hand over, novita.pkg (package 1798254594, 8626 files, sha256 c7d23a5a...; private, it holds shaders made from Apple's): driver 4C4C4443-..., 8615 ready-made shaders, telephonyd, launchd.plist; empties iOS's icon cache once.
     Put into the card as a whole (S5): "8626 files, 0 problems". Payloads with k17: payload-ios27-3 (03e41c23..., battery + Wi-Fi + light), -3b (5e7dc63c..., without them), -3c (4aba0b2b..., also the fork's own scheduler and memory clock).
+- 26/12 15:45 (UTC+1): **THE DRIVER AFTER THE HAND-OVER: ARGUMENT BUFFERS, CUBES WRITTEN BY KERNELS, STORED MULTISAMPLED TEXTURES** (scion-v7.patch; not on the phone yet: the package after payload-ios27-5)
+  - Argument buffers: the group is ordinary memory (UBO/SSBO) of 8-byte words, as ArgumentWords.h writes them. Its constants are loaded, its buffers' addresses used as global memory; textures and samplers get bindings, and at the draw or
+    dispatch the runtime reads their words from the bound buffer, looks them up in a table of the live objects (support/live.c) and binds them; a word that names nothing gets the null texture (a writable one where the function writes). The map
+    from word to binding is kept in the cache's entry (mm_arg_ext). 246 of the 467 functions of Apple's libraries that were refused for it now translate. Risks known: the words are read when the draw is encoded, not at the commit; a wrong kind
+    of texture is not checked.
+  - Kernels write cubes (as the 2D array of the faces) and 1D textures (one row): VFX's kernels 313 -> 328 of 353, ImageIO 17 of 27, Vista 33 of 56. The record of a written array counted its slices twice: corrected.
+  - Safari's WebGL (WebKit.GPU) was refused "a multisampled depth or stencil attachment that is loaded or stored" and "texture 0 is a multisampled texture": depth and stencil of 4 samples are stored and loaded, a function reads the samples of a
+    texture with memory (texture2d_ms), StoreAndMultisampleResolve = the pass stores and a second pass without draws averages.
+  - Still refused, by name: kernels with [[stage_in]], a mip level chosen at run time for a written texture (VFX's bloom), SIMD groups, the size of a texture chosen at run time, pointers in locals, depth resolves, layered rendering, tile shaders.
+  - Host: "all 21409 checks passed"; 14971 of 14972 ready-made shaders come out the same byte for byte (the other one is an older entry), so the driver keeps out5's UUID. QEMU X4, X5 (k20, `sweetmali=4`): lock screen, gallery scrolled 28 times,
+    Settings: nothing refused but the camera's imageblock shaders.
+- 26/12 15:40 (UTC+1): **LUCA'S LINK: THE GSI OF oosexgang** (t.me/oosexgangcomm/14503; github.com/oosexgang/hakios-xnu-kernel, branch gsi, doc/gsi/*.md read; the image on Google Drive not downloaded)
+  - iOS 27.2 with XNU built as a Linux program on the Linux Android already runs; Wi-Fi, sound, haptics, sensors, Bluetooth through Android's HALs by small daemons. Their own figures: a Galaxy M21 (Mali-G72) pages the home screen at about 19
+    frames a second, a Snapdragon 778G at 51-53; a submission to the Mali through kbase 1.4-1.6 ms. No Metal for a Bifrost Mali in it (OpenGL ES for CoreAnimation alone), but its kernel publishes `DarwinMali` with panfrost's requests, which is what
+    mali-metal speaks. The image of that tree "has not been booted yet".
+  - Of use to us: iOS's side of sound (/dev/darwin-audio, 48 kHz 16-bit stereo), haptics (/dev/darwin-haptic, AHSFirmwareReadyNotifier), sensors and automatic brightness (darwin_motion_input, hw.backlight.*).
+  - Luca asked whether to go their way ("facciamo come loro con i deiver android"): a decision card is open; recommended: ours, and their image tried once through DSU for a comparison.
 - 26/12 14:10 (UTC+1): **THE FOURTH START ON THE PHONE (payload-ios27-4 + novita11, start 13:11) AND WHAT CAME OUT OF ITS LOGS** (ios27-log 2.tar; private copy /tmp/f27d)
   - Luca (13:17): it starts; "le animazioni scattano a volte vedo fluido ma va a rilento"; Wi-Fi goes on but finds no network; the power key switches the screen off and on, but the old picture shows for an instant at switching on; the battery's
     percentage is there; the wallpaper gallery went back to the lock screen by itself.
