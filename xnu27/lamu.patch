@@ -3005,10 +3005,10 @@ index 0000000..1c37f42
 +#endif /* ARM64_BOARD_CONFIG_LAMU */
 diff --git a/bsd/dev/lamu_panel.c b/bsd/dev/lamu_panel.c
 new file mode 100644
-index 0000000..73514e7
+index 0000000..ca04659
 --- /dev/null
 +++ b/bsd/dev/lamu_panel.c
-@@ -0,0 +1,225 @@
+@@ -0,0 +1,226 @@
 +/*
 + * LAMU (Motorola Moto G05): the panel's backlight, so that the screen goes dark when iOS turns it off and iOS's brightness is the panel's.
 + *
@@ -3034,6 +3034,7 @@ index 0000000..73514e7
 +#if defined(ARM64_BOARD_CONFIG_LAMU)
 +#include <sys/param.h>
 +#include <sys/systm.h>
++#include <sys/kernel.h>
 +#include <sys/proc.h>
 +#include <kern/clock.h>
 +#include <kern/thread.h>

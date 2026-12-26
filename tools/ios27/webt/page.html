@@ -1,0 +1,18 @@
+<!doctype html><html><head><meta name=viewport content="width=device-width,initial-scale=1"><title>Prova</title>
+<style>body{font:18px -apple-system;margin:20px}#b{width:80px;height:80px;background:linear-gradient(red,blue);border-radius:20px;animation:m 2s infinite alternate}@keyframes m{to{transform:translateX(180px) rotate(180deg)}}</style></head>
+<body><h1>Prova di Safari</h1><div id=b></div><canvas id=c width=200 height=120></canvas><canvas id=g width=100 height=100></canvas><pre id=o></pre>
+<script>
+function log(t){document.getElementById('o').textContent+=t+'\n';var i=new Image();i.src='/log?'+encodeURIComponent(t).replace(/%20/g,'_');}
+log('page loaded, '+innerWidth+'x'+innerHeight+' dpr '+devicePixelRatio+' cores '+navigator.hardwareConcurrency);
+function fib(n){return n<2?n:fib(n-1)+fib(n-2)}
+setTimeout(function(){var t=performance.now(),x=fib(27);log('fib '+x+' in '+Math.round(performance.now()-t)+' ms');
+t=performance.now();var s=0;for(var i=0;i<2e7;i++)s=(s+i*7)|0;log('loop '+s+' in '+Math.round(performance.now()-t)+' ms');
+try{var r=/(\d+)-(\w+)/.exec('abc 123-def');log('regexp '+r[1]+' '+r[2]);}catch(e){log('regexp failed '+e)}
+try{var k=document.getElementById('c').getContext('2d');k.fillStyle='#08f';k.fillRect(0,0,100,60);var d=k.getImageData(5,5,1,1).data;log('canvas '+d[0]+','+d[1]+','+d[2]+','+d[3]);}catch(e){log('canvas failed '+e)}
+try{var w=new Uint8Array([0,97,115,109,1,0,0,0,1,7,1,96,2,127,127,1,127,3,2,1,0,7,7,1,3,97,100,100,0,0,10,9,1,7,0,32,0,32,1,106,11]);WebAssembly.instantiate(w).then(function(m){log('wasm '+m.instance.exports.add(20,22))},function(e){log('wasm failed '+e)});}catch(e){log('wasm failed '+e)}
+try{var g=document.getElementById('g').getContext('webgl');if(!g)log('webgl none');else{g.clearColor(1,.5,.25,1);g.clear(16384);var p=new Uint8Array(4);g.readPixels(1,1,1,1,6408,5121,p);log('webgl '+p.join(',')+' '+g.getParameter(7937));}}catch(e){log('webgl failed '+e)}
+try{var u=new Worker(URL.createObjectURL(new Blob(['postMessage(6*7)'])));u.onmessage=function(e){log('worker '+e.data)};u.onerror=function(e){log('worker failed '+e.message)}}catch(e){log('worker failed '+e)}
+},500);
+var n=0,t0=0;function f(t){if(!t0)t0=t;n++;if(t-t0<10000)requestAnimationFrame(f);else log('pictures '+n+' in '+Math.round(t-t0)+' ms')}requestAnimationFrame(f);
+window.onerror=function(m){log('error '+m)};
+</script></body></html>
