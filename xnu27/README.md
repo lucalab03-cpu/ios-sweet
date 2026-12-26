@@ -40,3 +40,7 @@ charger state, read every few seconds over the PMIC's bus. `SweetBattery.cpp` pu
 turns the display off), and `bsd/dev/lamu_panel.c` gives its nits to the panel (0 to 500 on 0 to 2047) and puts the light out at iOS's own display off. The commands are the panel's own driver's, read in
 LineageOS/android_kernel_motorola_lamu-modules (`txd_setbacklight_cmdq`, `mtk_dsi_vm_cmdq`): DCS 0x51 in the front porch. The pictures go on in the dark; a Power press that iOS does not answer within
 3 s lights the screen all the same. `sweetpanel=0`: nothing is sent, 2: every level is said ("SWEET PANEL: ...").
+
+**The A75s in the dark** (since 26/12; never on the phone yet): 20 s after iOS turned the display off, `big_cores_dark()` (`bsd/dev/sweet_keys.c`) puts them where Android parks them,
+849 MHz at 0.675 V instead of 2.0 GHz at 1.1 V; the Power key or a display on brings them back by the steps of every start (~5 ms). `sweetdark=SECONDS`, 0 off. Without `backlight=1` iOS
+never turns the display off, so it never runs.

@@ -6319,6 +6319,15 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   - The Wi-Fi and Bluetooth pictures without their sign in Settings: right when the CPU draws (P4). They are files that iconservicesagent made with the GPU and keeps (systemgroup.com.apple.lsd.iconscache, com.apple.IconsCache/*/UUID.isdata:
     48 bytes, then the pixels). The package deletes that cache once, so that the new driver draws them again; `ios27.sh log` brings it, to see what the phone's GPU makes.
   - `ios27.sh avvia` turns Android's Wi-Fi and Bluetooth off for the radio; `ios27.sh log` turns them on again if they were on (a8a3c76).
+- 26/12 01:55 (UTC+1): **THE SCREEN GOES DARK, AND THE CPU WITH IT** (nothing of it on the phone yet)
+  - P6 to its end: every place, Safari, Calendar, Clock, Music, one window server for the whole run; 42 pipelines made in it (57 with their journals' other forms were not in the list). They are in the cache now: 6090 files for QuartzCore's
+    family, 2525 for RenderBox's (novita5).
+  - **The panel's light** (9281bfa, run 51871300239): Luca's "rimane acceso cosi" of 23/12. This phone's own modules are public (LineageOS/android_kernel_motorola_lamu-modules, lineage-23.2): the panel makes the light itself, DCS 0x51
+    with 11 bits, sent in the front porch by the DSI's video-mode command registers (0x14014130, 0x14014134). bsd/dev/lamu_panel.c, `backlight=1`, xnu27/README.md. iOS 27 without AppleARMBacklight never says display off; with it (P7, kernel
+    k12): CoreBrightness gives `brightness-nits` in small steps (486 to 265 nits in the first dim), and the Power key brings "display off" and "display on" every time. Read, not known: whether the panel takes the command from XNU.
+  - **The A75s in the dark**: they stood at 2.0 GHz and 1.1 V day and night (0193). 20 s after the display is off they go to Android's own parking place, 849 MHz at 0.675 V; Power or a display on brings them back in ~5 ms. The steps proven with
+    made-up registers (never too little voltage for the clock, VSRAM within 200 mV, a step that does not read back). `sweetdark=0` turns it off.
+  - Read and left: chronod, callservicesd and contextstored abort when the window server gives no displays for 5 s (`query_displays`, 0x1844ea824, _CASGetDisplays = 0xfb294002 or -308): a slow start of the window server, launchd starts them again.
 - 25/12 11:40 (UTC+1): `fromapple follow` goes on with a file that was broken off (go test: broken off half-way, damaged, all there); tools/ios27/ios27.sh = the phone's steps (tried with stand-ins only).
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.

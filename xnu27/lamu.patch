@@ -3005,10 +3005,10 @@ index 0000000..1c37f42
 +#endif /* ARM64_BOARD_CONFIG_LAMU */
 diff --git a/bsd/dev/lamu_panel.c b/bsd/dev/lamu_panel.c
 new file mode 100644
-index 0000000..1cd75f5
+index 0000000..73514e7
 --- /dev/null
 +++ b/bsd/dev/lamu_panel.c
-@@ -0,0 +1,212 @@
+@@ -0,0 +1,225 @@
 +/*
 + * LAMU (Motorola Moto G05): the panel's backlight, so that the screen goes dark when iOS turns it off and iOS's brightness is the panel's.
 + *
@@ -3192,6 +3192,19 @@ index 0000000..1cd75f5
 +	__atomic_store_n(&panel_dark, !on, __ATOMIC_RELEASE);
 +	panel_wake();
 +	return true;
++}
++
++/* for the cores' clock (sweet_keys.c, big_cores_dark()) */
++uint64_t
++sweet_panel_dark_ms(void)
++{
++	uint64_t at = __atomic_load_n(&panel_dark_at, __ATOMIC_RELAXED), now = mach_absolute_time(), ns = 0;
++
++	if (!__atomic_load_n(&panel_dark, __ATOMIC_ACQUIRE) || at == 0 || at > now) {
++		return 0;
++	}
++	absolutetime_to_nanoseconds(now - at, &ns);
++	return ns / 1000000 + 1;
 +}
 +
 +/* once, by the framebuffer; computer: no DSI at its address */
@@ -6606,10 +6619,10 @@ index 0000000..03c575c
 +#endif /* ARM64_BOARD_CONFIG_SWEET */
 diff --git a/bsd/dev/sweet_keys.c b/bsd/dev/sweet_keys.c
 new file mode 100644
-index 0000000..876bc26
+index 0000000..9bfa8ba
 --- /dev/null
 +++ b/bsd/dev/sweet_keys.c
-@@ -0,0 +1,658 @@
+@@ -0,0 +1,777 @@
 +/*
 + * Moto G05 (MT6768 "lamu") hardware keys, polled; read-only access.
 + *
@@ -6637,6 +6650,9 @@ index 0000000..876bc26
 +#include <kern/locks.h>
 +#include <machine/machine_routines.h>
 +#include <pexpert/pexpert.h>
++#if defined(ARM64_BOARD_CONFIG_LAMU)
++#include <sys/lamu_panel.h>
++#endif
 +
 +extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
 +extern kern_return_t thread_terminate(thread_t);
@@ -6998,6 +7014,114 @@ index 0000000..876bc26
 +	    pll_mhz(con1), con1, p, step_mv(p), (vsram >> 8) & 0x7fu, step_mv((vsram >> 8) & 0x7fu));
 +}
 +
++#if defined(ARM64_BOARD_CONFIG_LAMU)
++/*
++ * LAMU (2026-12-26): the A75s' clock while the screen is dark. Nothing changes a clock under XNU: since 0193 the two A75s have stood at 2.0 GHz
++ * and 1.1 V for as long as the phone was on, the night on the table as well. sweetdark seconds after iOS turned the display off they go to where
++ * Android itself parks them (0192, 0193: 849 MHz at 650 mV, VSRAM 850 mV, how every one of our starts begins), at the voltage of the phone's own
++ * table for 850 MHz (0.675 V, live.dts opp_table1); the Power key or iOS's display on brings them back by big_cores_clock(), the
++ * steps of every start, within some 30 ms. Down is the other way round: the clock first (/1 -> /2, 1000 MHz, then the VCO), read
++ * back, then the voltages, 16 steps at most at a time, Vproc first, VSRAM never under it nor more than 200 mV over it.
++ *
++ * Boot-arg sweetdark: seconds of dark before it (default 20), 0 off. A step that does not read back ends it for this start.
++ */
++#define BIG_LOW_MHZ             849u
++#define BIG_LOW_STEP            28u             /* 0.675 V */
++#define BIG_LOW_SRAM            56u             /* 0.850 V */
++
++static bool
++big_cores_low(void)
++{
++	uint32_t con1, vproc = 0, vsram = 0, track = 0, elr = 0, vcon = 0, dds, was;
++	static vm_offset_t apmixed;
++
++	if (apmixed == 0 && (apmixed = ml_io_map(APMIXED_PA, 0x1000)) == 0) {
++		return false;
++	}
++	was = con1 = rd32(apmixed, ARMPLL_L_CON1);
++	if (pmic_read(MT6358_VPROC11_DBG0, &vproc) || pmic_read(MT6358_VPROC11_ELR0, &elr) ||
++	    pmic_read(MT6358_VSRAM11_DBG0, &vsram) || pmic_read(MT6358_VSRAM11_TRACK, &track) ||
++	    pmic_read(MT6358_VSRAM_CON0, &vcon)) {
++		printf("SWEET BIGCLK: dark: the PMIC does not answer; left as it is\n");
++		return false;
++	}
++	uint32_t p = vproc & 0x7fu, sr = (vsram >> 8) & 0x7fu;
++
++	if (((con1 >> 24) & 7u) != 0 || pll_mhz(con1) < 1087 || pll_mhz(con1) > 2000 || p < 80 || p > VSRAM_STEP_MAX ||
++	    (elr & 0x7fu) != p || sr < p || sr > VSRAM_STEP_MAX || (track & 1u)) {
++		printf("SWEET BIGCLK: dark: not as big_cores_clock() leaves it (CON1 %#x, Vproc11 step %u set %u, VSRAM11 step %u, tracking "
++		    "%#x); left as it is\n", con1, p, elr & 0x7fu, sr, track);
++		return false;
++	}
++	/* the clock: the post divider first (never above what the voltage was made for), then the VCO */
++	wr32(apmixed, ARMPLL_L_CON1, (con1 & ~(7u << 24)) | (1u << 24));
++	delay(1);
++	dds = (uint32_t)((((uint64_t)BIG_LOW_MHZ * 2u) << 14) / 26u) & 0x3fffffu;
++	wr32(apmixed, ARMPLL_L_CON1, (rd32(apmixed, ARMPLL_L_CON1) & ~0x3fffffu) | (1u << 31) | dds);
++	delay(20);
++	con1 = rd32(apmixed, ARMPLL_L_CON1);
++	if (((con1 >> 24) & 7u) != 1 || (con1 & 0x3fffffu) != dds) {
++		printf("SWEET BIGCLK: dark: CON1 reads %#x (was %#x, wanted /2 and %#x); the voltages stay\n", con1, was, dds);
++		return true;                    /* back by the usual steps all the same, if it can be */
++	}
++	while (p > BIG_LOW_STEP || sr > BIG_LOW_SRAM) {
++		uint32_t np = p < BIG_LOW_STEP + 16u ? BIG_LOW_STEP : p - 16u;
++		uint32_t ns = np + 16u < BIG_LOW_SRAM ? BIG_LOW_SRAM : np + 16u;
++
++		if (np > p) {
++			np = p;
++		}
++		if (ns > sr) {
++			ns = sr;
++		}
++		if ((np != p && pmic_write(MT6358_VPROC11_ELR0, (elr & ~0x7fu) | np))) {
++			break;
++		}
++		delay(1000);
++		if (pmic_read(MT6358_VPROC11_DBG0, &vproc) || (vproc & 0x7fu) != np) {
++			break;
++		}
++		if (ns != sr && pmic_write(MT6358_VSRAM_CON0, (vcon & ~0x7fu) | ns)) {
++			break;
++		}
++		delay(1000);
++		if (pmic_read(MT6358_VSRAM11_DBG0, &vsram) || ((vsram >> 8) & 0x7fu) != ns) {
++			break;
++		}
++		p = np;
++		sr = ns;
++	}
++	printf("SWEET BIGCLK: dark: A75s at %u MHz (CON1 %#x), Vproc11 step %u (%u mV), VSRAM11 step %u (%u mV)%s\n", pll_mhz(con1), con1,
++	    vproc & 0x7fu, step_mv(vproc & 0x7fu), (vsram >> 8) & 0x7fu, step_mv((vsram >> 8) & 0x7fu),
++	    p == BIG_LOW_STEP && sr == BIG_LOW_SRAM ? "" : ": NOT where asked, left there");
++	return true;
++}
++
++/* from the keys' thread, 50 times a second; press: the Power key went down just now */
++static void
++big_cores_dark(bool press)
++{
++	static unsigned after_s = 20;
++	static int state = -2;                  /* -2 not looked at the boot-arg, -1 off, 0 at full clock, 1 low */
++	static unsigned rounds;                 /* since the last Power press, at 0: a press that lights nothing is no reason to go down at once */
++
++	if (state == -2) {
++		(void)PE_parse_boot_argn("sweetdark", &after_s, sizeof(after_s));
++		state = after_s == 0 ? -1 : 0;
++	}
++	rounds = press ? 0 : rounds + 1;
++	if (state == 0 && rounds > after_s * 50u && sweet_panel_dark_ms() > after_s * 1000ull) {
++		state = big_cores_low() ? 1 : -1;
++	} else if (state == 1 && (press || sweet_panel_dark_ms() == 0)) {
++		big_cores_clock(true);
++		state = 0;
++	}
++	if (state == 1 || press) {
++		(void)__sync_lock_test_and_set(&sweet_big_cores_slow, 0);       /* 0213 is not asked about the dark */
++	}
++}
++#endif /* ARM64_BOARD_CONFIG_LAMU */
++
 +/*
 + * ios-sweet 0229 (2026-12-25): the bus between the cores, the third cache and the memory (CCIPLL) with the cores' own clock.
 + * Android's clock firmware leaves it at 855 MHz: its table for "A55s at the top, A75s at the bottom" (0193: that is how the
@@ -7185,6 +7309,9 @@ index 0000000..876bc26
 +	uint32_t again_most = 8, again = 0;     /* 0213 */
 +	(void)PE_parse_boot_argn("sweetbigagain", &again_most, sizeof(again_most));
 +	for (;;) {
++#if defined(ARM64_BOARD_CONFIG_LAMU)
++		big_cores_dark(false);
++#endif
 +		if (again < again_most && __sync_lock_test_and_set(&sweet_big_cores_slow, 0) != 0) {
 +			again++;
 +			big_cores_clock(true);  /* 0213 */
@@ -7211,6 +7338,11 @@ index 0000000..876bc26
 +				state[KEYS_POWER] = now;
 +				printf("SWEET KEYS: power %s\n", now ? "down" : "up");
 +				sweet_hid_key(KEYS_POWER, now);
++#if defined(ARM64_BOARD_CONFIG_LAMU)
++				if (now) {
++					big_cores_dark(true);
++				}
++#endif
 +			}
 +			/* Volume down is the PMIC "home" key: TOPSTATUS bit 3 (measured), active low. */
 +			int dn = ((top >> ks.dn_bit) & 1u) == 0;
@@ -15061,10 +15193,10 @@ index 64c681f..dd1a612 100644
  	hakios.sweet_media.h \
 diff --git a/bsd/sys/lamu_panel.h b/bsd/sys/lamu_panel.h
 new file mode 100644
-index 0000000..fb450fa
+index 0000000..23c83b6
 --- /dev/null
 +++ b/bsd/sys/lamu_panel.h
-@@ -0,0 +1,21 @@
+@@ -0,0 +1,24 @@
 +/*
 + * LAMU (Moto G05): the panel's backlight (bsd/dev/lamu_panel.c), for the framebuffer and the backlight service.
 + */
@@ -15082,6 +15214,9 @@ index 0000000..fb450fa
 +void sweet_panel_nits(uint64_t fixed, uint32_t max_nits);
 +
 +bool sweet_panel_display(bool on);
++
++/* how long iOS's display has been off, in ms; 0: it is on */
++uint64_t sweet_panel_dark_ms(void);
 +
 +__END_DECLS
 +
