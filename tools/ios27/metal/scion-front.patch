@@ -637,7 +637,7 @@ index d88f985..554a53e 100644
  - (MTLArrayType *)arrayType {return _nbk.type->kind==airreflect::Type::Array?(MTLArrayType *)NBKMakeType(*_nbk.type):nil;}
  - (MTLTextureReferenceType *)textureReferenceType {return _nbk.type->kind==airreflect::Type::Texture?(MTLTextureReferenceType *)NBKMakeType(*_nbk.type):nil;}
 diff --git a/tools/ios27/metal2/NativeBridgeMetalFrontend.mm b/tools/ios27/metal2/NativeBridgeMetalFrontend.mm
-index 91afcf5..a37cdae 100644
+index 91afcf5..3267e34 100644
 --- a/tools/ios27/metal2/NativeBridgeMetalFrontend.mm
 +++ b/tools/ios27/metal2/NativeBridgeMetalFrontend.mm
 @@ -37,8 +37,10 @@
@@ -678,7 +678,7 @@ index 91afcf5..a37cdae 100644
   } else {
    const uintptr_t tag=(uintptr_t)self;
    CC_SHA256(&tag,(CC_LONG)sizeof tag,_libraryHash);
-@@ -907,9 +911,11 @@ static std::string quartzCoreCallers();
+@@ -907,9 +911,16 @@ static std::string quartzCoreCallers();
   return names;
  }
  - (id<MTLFunction>)newFunctionWithName:(NSString *)name {
@@ -687,11 +687,16 @@ index 91afcf5..a37cdae 100644
   const uint64_t functionBegan=nowUs();
   NmbFunction *handle=name?nmb_function_new(_handle,name.UTF8String):nullptr;gTimeFunction.add(functionBegan);
 - if(!handle)return nil;
-+ if(!handle){if(!key.empty())gRefused.add(key);return nil;}
++ if(!handle) {
++  // Without a word a caller goes on to a pipeline of no functions ("foreign function"): Weather's wallpaper, eight at each start.
++  if(name)NBLOG(@"native-metal: function %@ refused: %@",name,lastError());
++  if(!key.empty())gRefused.add(key);
++  return nil;
++ }
   NBFunction *function=[NBFunction new];function.handle=handle;function.name=name;function.functionType=(MTLFunctionType)nmb_function_type(handle);
   [function computeBitCodeHashWithLibrary:_libraryHash originalName:name.UTF8String specializedName:nullptr constants:nullptr count:0];
   return (id<MTLFunction>)function;
-@@ -1614,69 +1620,7 @@ static void waitForResource(id resource) {
+@@ -1614,69 +1625,7 @@ static void waitForResource(id resource) {
  
  static void completed(void *context);
  static void scheduled(void *context);
@@ -762,7 +767,7 @@ index 91afcf5..a37cdae 100644
  // The command buffer whose handlers this thread is running (didSchedule's and finish's blocks). A handler that waits on
  // that command buffer does not wait for its handlers to end: they are its callers (P1, mali-metal's queue threads).
  static thread_local __unsafe_unretained NBCommandBuffer *tRunningHandlersOf;
-@@ -1929,6 +1873,7 @@ static thread_local __unsafe_unretained NBCommandBuffer *tRunningHandlersOf;
+@@ -1929,6 +1878,7 @@ static thread_local __unsafe_unretained NBCommandBuffer *tRunningHandlersOf;
   gTimeWaitScheduled.add(began);
  }
  @end
@@ -770,7 +775,7 @@ index 91afcf5..a37cdae 100644
  static void scheduled(void *context) {callbackPoolRun(callbackPoolOn(),^{[(__bridge NBCommandBuffer *)context didSchedule];});}
  // The runtime's completion (its own thread, no autorelease pool: CallbackPool.h): the command buffer's reference taken at commit, given back
  static void completed(void *context) {callbackPoolRun(callbackPoolOn(),^{
-@@ -2511,6 +2456,8 @@ static bool pipelineArchives(NSArray *list,std::vector<NmbBinaryArchive *> &arch
+@@ -2511,6 +2461,8 @@ static bool pipelineArchives(NSArray *list,std::vector<NmbBinaryArchive *> &arch
   return true;
  }
  
@@ -779,7 +784,7 @@ index 91afcf5..a37cdae 100644
  @interface NBDeviceMethods : NSObject
  @end
  // Bytes of one texel of the uncompressed formats Core Animation and RenderBox use (4 for the rest).
-@@ -2836,6 +2783,11 @@ static bool neverWritable(const void *pointer,size_t length) {
+@@ -2836,6 +2788,11 @@ static bool neverWritable(const void *pointer,size_t length) {
  }
  // The surface's pages are the texels: its mapping in this process is imported without a copy (pinned by the kernel, mapped into the GPU's
  // 4 KiB context by Turnip), so every process that imports the surface renders and samples the same memory.
@@ -791,7 +796,7 @@ index 91afcf5..a37cdae 100644
  - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d iosurface:(IOSurfaceRef)surface plane:(NSUInteger)plane {
   return applySwizzle([self surfaceTextureWithDescriptor:d iosurface:surface plane:plane],descriptorSwizzle(d));
  }
-@@ -2972,6 +2924,7 @@ static bool neverWritable(const void *pointer,size_t length) {
+@@ -2972,6 +2929,7 @@ static bool neverWritable(const void *pointer,size_t length) {
   journalComputePipeline(fn,pipelineBegan,handle?nullptr:why.c_str());
   if(!handle){NBLOG_PIPELINE(@"native-metal: compute pipeline (%@) refused: %s",[fn name],why.c_str());return nbFailed(error,@"compute pipeline",why);}
   NBComputePipeline *state=[NBComputePipeline new];state.handle=handle;state.passName=[(NBFunction *)function name];gPipelines++;if(error)*error=nil;
@@ -799,7 +804,7 @@ index 91afcf5..a37cdae 100644
   return (id<MTLComputePipelineState>)state;
  }
  - (id<MTLComputePipelineState>)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)d error:(NSError **)error {
-@@ -2999,6 +2952,7 @@ static bool neverWritable(const void *pointer,size_t length) {
+@@ -2999,6 +2957,7 @@ static bool neverWritable(const void *pointer,size_t length) {
   journalComputePipeline([(id)fn isKindOfClass:[NBFunction class]]?fn:nil,pipelineBegan,handle?nullptr:why.c_str());
   if(!handle){NBLOG_PIPELINE(@"native-metal: compute pipeline (%@) refused: %s",[fn name],why.c_str());return nbFailed(error,@"compute pipeline",why);}
   NBComputePipeline *state=[NBComputePipeline new];state.handle=handle;state.label=d.label;state.passName=d.computeFunction.name?:d.label;gPipelines++;
@@ -807,7 +812,7 @@ index 91afcf5..a37cdae 100644
   if(error)*error=nil;return (id<MTLComputePipelineState>)state;
  }
  - (void)newComputePipelineStateWithFunction:(id<MTLFunction>)function completionHandler:(void (^)(id<MTLComputePipelineState>,NSError *))completionHandler {
-@@ -3089,7 +3043,8 @@ static bool neverWritable(const void *pointer,size_t length) {
+@@ -3089,7 +3048,8 @@ static bool neverWritable(const void *pointer,size_t length) {
  - (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)d options:(MTLPipelineOption)options
                                                          reflection:(MTLAutoreleasedRenderPipelineReflection *)reflection error:(NSError **)error {
   if(reflection)*reflection=nil;
@@ -817,7 +822,53 @@ index 91afcf5..a37cdae 100644
  }
  - (id<MTLBinaryArchive>)newBinaryArchiveWithDescriptor:(MTLBinaryArchiveDescriptor *)d error:(NSError **)error {
   if(d.url && !d.url.isFileURL){if(error)*error=nbError(@"a file URL is required");return nil;}
-@@ -3302,6 +3257,7 @@ extern "C" id native_bridge_metal_open(const char *loader,const char *cache,uint
+@@ -3243,6 +3203,45 @@ static void installAnswers(Class cls) {
+  }
+ }
+ 
++// The base class keeps its limits in one structure of 32-bit words, and Apple's own frameworks read it whole through -limits, past the getters
++// installed above: Tungsten (the grid of Photos), PhotosFormats and IconRendering take the largest 2D texture from its words 33 and 34. With
++// initLimits left empty they found 0 there, and Photos ended in PXCreateContext's assertion -- a context of 0 x 0 (on the phone, 26/12). So the
++// structure says what the getters say. The places are iOS 27.0.1's (24A446, each base getter's own load); a word is kept only if the base
++// class's getter then answers it, so another version's layout is left alone and said.
++static void fillLimits(id device,Class base) {
++ static const struct {const char *name;uint32_t at;} rows[]={
++  {"linearTextureArrayAlignmentBytes",4},{"linearTextureArrayAlignmentSlice",8},{"maxColorAttachments",32},{"maxVertexAttributes",36},
++  {"maxVertexBuffers",40},{"maxVertexTextures",44},{"maxVertexSamplers",48},{"maxFragmentBuffers",60},{"maxFragmentTextures",64},
++  {"maxFragmentSamplers",68},{"maxComputeBuffers",76},{"maxComputeTextures",80},{"maxComputeSamplers",84},
++  {"maxTotalComputeThreadsPerThreadgroup",96},{"maxComputeThreadgroupMemory",100},{"minConstantBufferAlignmentBytes",120},
++  {"maxTextureWidth1D",128},{"maxTextureWidth2D",132},{"maxTextureHeight2D",136},{"maxTextureWidth3D",140},{"maxTextureHeight3D",144},
++  {"maxTextureDepth3D",148},{"maxTextureDimensionCube",152},{"maxTextureLayers",156},{"linearTextureAlignmentBytes",160},
++  {"iosurfaceTextureAlignmentBytes",164},{"iosurfaceReadOnlyTextureAlignmentBytes",168},{"maxComputeThreadgroupMemoryAlignmentBytes",184},
++  {"maxViewportCount",216},{"maxVertexAmplificationCount",228}};
++ typedef NSUInteger (*Count)(id,SEL);
++ const SEL whole=sel_registerName("limits");
++ Method read=class_getInstanceMethod(base,whole);
++ const size_t room=class_getInstanceSize(base);
++ uint8_t *words=read?((uint8_t *(*)(id,SEL))method_getImplementation(read))(device,whole):nullptr;
++ const uint8_t *self=(const uint8_t *)(__bridge void *)device;
++ if(!words || words<self || words+256>self+room){NBLOG(@"native-metal: the base class's limits are not in the device: left as they are");return;}
++ unsigned said=0,refused=0;
++ for(const auto &row:rows) {
++  const SEL sel=sel_registerName(row.name);
++  Method own=class_getInstanceMethod(object_getClass(device),sel),theirs=class_getInstanceMethod(base,sel);
++  if(!own || !theirs || method_getImplementation(own)==method_getImplementation(theirs))continue;    // (no answer of this driver's)
++  const NSUInteger value=((Count)method_getImplementation(own))(device,sel);
++  uint32_t was,now=(uint32_t)value;
++  memcpy(&was,words+row.at,4);
++  if(!value || was==now)continue;
++  memcpy(words+row.at,&now,4);
++  if(((Count)method_getImplementation(theirs))(device,sel)==value){said++;continue;}
++  memcpy(words+row.at,&was,4);refused++;
++  NBLOG(@"native-metal: the base class does not keep %s at %u",row.name,row.at);
++ }
++ NBLOG(@"native-metal: limits: %u words said, %u not where they were expected",said,refused);
++}
++
+ extern "C" id native_bridge_metal_open(const char *loader,const char *cache,uint64_t registryID,void (*missing)(const char *,const char *)) {
+  if(gDeviceObject)return gDeviceObject;
+  gMissing=missing;gInFlight=[NSMutableSet set];
+@@ -3302,6 +3301,7 @@ extern "C" id native_bridge_metal_open(const char *loader,const char *cache,uint
   adopt([NBEvent class],{"MTLEvent"});
   adopt([NBSharedEvent class],{"MTLSharedEvent"});
   adopt([NBFence class],{"MTLFence"});
@@ -825,6 +876,14 @@ index 91afcf5..a37cdae 100644
   adopt([NBBinaryArchive class],{"MTLBinaryArchive"});
   adopt([NBResidencySet class],{"MTLResidencySet","MTLResidencySetSPI"});
   adopt([NBResourceGroup class],{"MTLResourceGroupSPI"});
+@@ -3315,6 +3315,7 @@ extern "C" id native_bridge_metal_open(const char *loader,const char *cache,uint
+  sweetFetchShadowInstall();
+  sweetDrawNoteInstall();
+  gDeviceObject=[cls new];
++ fillLimits(gDeviceObject,base);
+  return gDeviceObject;
+ }
+ 
 diff --git a/tools/ios27/metal2/RefusedFunctions.h b/tools/ios27/metal2/RefusedFunctions.h
 new file mode 100644
 index 0000000..9f354a3
