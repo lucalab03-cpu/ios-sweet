@@ -1,0 +1,900 @@
+What scion-kernel (MIT) did to its Metal frontend after the commit in scion.env, applied by scion.sh; it goes when SCION_COMMIT moves past it.
+- 8639ed9 "Metal: pipelines say what their functions bind, and a refused function is not read again": reflection of render and compute
+  pipelines (VFX, Weather's sky, binds by its names), -[MTLFunction vertexAttributes], a refusal remembered, and the two selectors behind
+  "await commands.completed()" (an app that used them ended by an unknown selector). Found by danstronics/ios27-s9plus-exynos.
+
+diff --git a/tools/ios27/metal2/AirReflect.h b/tools/ios27/metal2/AirReflect.h
+index ad3dd00..dda4b7b 100644
+--- a/tools/ios27/metal2/AirReflect.h
++++ b/tools/ios27/metal2/AirReflect.h
+@@ -541,37 +541,14 @@ static inline bool reflectModule(const void *data, size_t size, std::vector<Func
+ 	return true;
+ }
+ 
+-// The same for a whole library: an MTLB container (.metallib; also the universal wrapper around several, where the slice of AIR
+-// is taken) or one bare module. Each function of the container has its own module; a visible function is reported once, from the
+-// module of the entry that carries its name.
+-static inline bool reflectLibrary(const void *data, size_t size, std::vector<Function> &out, std::string &error,
+-                                  const char *only = nullptr)   // only: just the function of this name (its module alone is read)
++// Where the modules of a library lie: an MTLB container (.metallib) has one for each function, under the function's name; one bare
++// module has none. The universal wrapper around several libraries gives one list for each slice of AIR, to be tried in turn.
++struct ModuleAt { std::string name; const uint8_t *data; size_t size; };   // name: empty for a bare module
++typedef std::vector<ModuleAt> Slice;
++
++static inline bool containerModules(const uint8_t *b, size_t size, const char *only, Slice &out, std::string &error)
+ {
+ 	using namespace detail;
+-	const uint8_t *b = (const uint8_t *)data;
+-	if (!b || size < 4) { error = "no data"; return false; }
+-	if (size >= 8 && rd32be(b) == 0xcafebabeu) {
+-		uint32_t n = rd32be(b + 4);
+-		if (n == 0 || n > 16 || 8 + (uint64_t)n * 20 > size) { error = "universal library header runs past the data"; return false; }
+-		std::string last = "universal library without a slice of AIR";
+-		for (uint32_t i = 0; i < n; i++) {
+-			uint64_t off = rd32be(b + 8 + i * 20 + 8), len = rd32be(b + 8 + i * 20 + 12);
+-			std::vector<Function> found;
+-			if (off <= size && len <= size - off && len >= 4 && !memcmp(b + off, "MTLB", 4) && reflectLibrary(b + off, (size_t)len, found, last, only)) {
+-				out.insert(out.end(), found.begin(), found.end());
+-				return true;
+-			}
+-		}
+-		error = last;
+-		return false;
+-	}
+-	if (memcmp(b, "MTLB", 4) != 0) {
+-		std::vector<Function> all;
+-		if (!reflectModule(data, size, all, error)) return false;
+-		for (auto &f : all)
+-			if (!only || f.name == only) out.push_back(f);
+-		return true;
+-	}
+ 	if (size < 0x58) { error = "library header is cut short"; return false; }
+ 	uint64_t funcs = rd64(b + 0x18), bcOff = rd64(b + 0x48), bcLen = rd64(b + 0x50);
+ 	if (funcs > size || size - funcs < 4 || bcOff > size || bcLen > size - bcOff) { error = "library header points past the data"; return false; }
+@@ -607,7 +584,6 @@ static inline bool reflectLibrary(const void *data, size_t size, std::vector<Fun
+ 		if (modOff >= bcLen || (haveSize && modSize > bcLen - modOff)) { error = "function module outside the bitcode section"; return false; }
+ 		entries.push_back({name, modOff, modSize, haveSize});
+ 	}
+-	std::vector<Function> found;
+ 	for (auto &en : entries) {
+ 		if (!en.sized) {
+ 			uint64_t next = bcLen;
+@@ -616,15 +592,58 @@ static inline bool reflectLibrary(const void *data, size_t size, std::vector<Fun
+ 			en.size = next - en.off;
+ 		}
+ 		const uint8_t *mod = b + bcOff + en.off;
+-		if ((!only || en.name == only) && en.size >= 4 && ((mod[0] == 0xde && mod[1] == 0xc0) || (mod[0] == 'B' && mod[1] == 'C'))) {
++		if ((!only || en.name == only) && en.size >= 4 && ((mod[0] == 0xde && mod[1] == 0xc0) || (mod[0] == 'B' && mod[1] == 'C')))
++			out.push_back({en.name, mod, (size_t)en.size});
++	}
++	return true;
++}
++
++static inline bool librarySlices(const void *data, size_t size, const char *only, std::vector<Slice> &out, std::string &error)
++{
++	using namespace detail;
++	const uint8_t *b = (const uint8_t *)data;
++	if (!b || size < 4) { error = "no data"; return false; }
++	if (size >= 8 && rd32be(b) == 0xcafebabeu) {
++		uint32_t n = rd32be(b + 4);
++		if (n == 0 || n > 16 || 8 + (uint64_t)n * 20 > size) { error = "universal library header runs past the data"; return false; }
++		error = "universal library without a slice of AIR";
++		for (uint32_t i = 0; i < n; i++) {
++			uint64_t off = rd32be(b + 8 + i * 20 + 8), len = rd32be(b + 8 + i * 20 + 12);
++			Slice one;
++			if (off <= size && len <= size - off && len >= 4 && !memcmp(b + off, "MTLB", 4) && containerModules(b + off, (size_t)len, only, one, error))
++				out.push_back(one);
++		}
++		return !out.empty();
++	}
++	Slice one;
++	if (memcmp(b, "MTLB", 4) != 0) one.push_back({"", b, size});
++	else if (!containerModules(b, size, only, one, error)) return false;
++	out.push_back(one);
++	return true;
++}
++
++// The visible functions of a whole library, each from the module of the entry that carries its name.
++static inline bool reflectLibrary(const void *data, size_t size, std::vector<Function> &out, std::string &error,
++                                  const char *only = nullptr)   // only: just the function of this name (its module alone is read)
++{
++	std::vector<Slice> slices;
++	if (!librarySlices(data, size, only, slices, error)) return false;
++	for (const Slice &slice : slices) {
++		std::vector<Function> found;
++		bool ok = true;
++		for (size_t i = 0; ok && i < slice.size(); i++) {
++			const std::string &wanted = slice[i].name;
+ 			std::vector<Function> here;
+-			if (!reflectModule(mod, (size_t)en.size, here, error)) { error = en.name + ": " + error; return false; }
++			ok = reflectModule(slice[i].data, slice[i].size, here, error);
++			if (!ok && !wanted.empty()) error = wanted + ": " + error;
+ 			for (auto &f : here)
+-				if (f.name == en.name) found.push_back(f);
++				if (wanted.empty() ? !only || f.name == only : f.name == wanted) found.push_back(f);
+ 		}
++		if (!ok) continue;
++		out.insert(out.end(), found.begin(), found.end());
++		return true;
+ 	}
+-	out.insert(out.end(), found.begin(), found.end());
+-	return true;
++	return false;
+ }
+ 
+ // A line per fact, for tests and logs:  "fn k2 -> 6 (coreimage::sampler src:29{...}, ...)".
+diff --git a/tools/ios27/metal2/AirStages.h b/tools/ios27/metal2/AirStages.h
+new file mode 100644
+index 0000000..c7fc1fd
+--- /dev/null
++++ b/tools/ios27/metal2/AirStages.h
+@@ -0,0 +1,302 @@
++// AirStages.h: what a Metal library says about the arguments of its vertex, fragment and kernel functions, read from the AIR
++// itself: the buffers with their structs, the textures, the samplers, the threadgroup memory and the vertex inputs that
++// MTLRenderPipelineReflection, MTLComputePipelineReflection and MTLFunction.vertexAttributes report. Plain C++17 over
++// AirReflect.h's reader, tested on the host by tests/air-stages-test.cpp (run tools/ios27/metal2/tests/air-stages-test.sh).
++//
++// The idea, and that iOS 27's Weather and VFX ask for it, are danstronics' (https://github.com/danstronics/ios27-s9plus-exynos,
++// tools/ios27/metal2/RenderBindings.inc, 25 December 2026); this reader is ours and takes the whole of the description.
++//
++// The named node air.vertex (air.fragment, air.kernel) lists the functions: { function, outputs, arguments }. An argument is a flat
++// list of keys, some with operands after them (read off what the Metal compiler makes of tests/air-stages/sample.metal; the
++// values reported for each are those of a real device, tests/air-stages-device-test.mm):
++//      { number, ["air.function_constant", { predicate, "bool", "name" }],
++//        "air.buffer" | "air.indirect_buffer" | "air.texture" | "air.sampler" | "air.vertex_input" | (a system value: passed over),
++//        "air.location_index", index, count,  "air.read" | "air.write" | "air.read_write" | "air.sample",
++//        "air.address_space", 1 device 2 constant 3 threadgroup,  "air.struct_type_info", !{ members },
++//        "air.arg_type_size", bytes,  "air.arg_type_align_size", bytes,  "air.arg_type_name", "...",  "air.arg_name", "...",
++//        ["air.arg_unused"] }
++// A struct's members, one after the other:
++//      ["air.struct_type_info", !{ members }], offset, size, elements (0: no array), "type name", "name",
++//      ["air.indirect_argument", !{ an argument as above }]
++#pragma once
++#include "AirReflect.h"
++
++namespace airreflect {
++
++// Metal's numbers: MTLBindingType, MTLBindingAccess
++enum : unsigned { BindBuffer = 0, BindThreadgroup = 1, BindTexture = 2, BindSampler = 3 };
++enum : unsigned { ReadOnly = 0, ReadWrite = 1, WriteOnly = 2 };
++
++struct StageArgument {
++	std::string name;
++	unsigned kind = BindBuffer;    // MTLBindingType
++	unsigned access = ReadOnly;    // MTLBindingAccess
++	uint64_t index = 0, count = 1; // the argument table's index, and how many (an array of textures or samplers)
++	bool used = true;              // the function reads or writes it
++	bool conditional = false;      // there only when a function constant says so: which one was given is not known here
++	Type type;                     // a buffer's: what it points to, with size and alignment; Void for void *
++};
++struct StageInput {                // a vertex function's [[attribute(n)]]
++	std::string name;
++	uint64_t index = 0;
++	unsigned dataType = DTNone;
++	bool conditional = false;
++};
++struct Stage {
++	std::string name;
++	std::vector<StageArgument> arguments;
++	std::vector<StageInput> inputs;
++};
++
++namespace detail {
++
++struct StageMeaning : Meaning {
++	explicit StageMeaning(Module &mod) : Meaning(mod) {}
++
++	// "float", "half3", "packed_int4", "float4x3", "metal::array" ...: a scalar, vector or matrix by its name; false for the rest
++	static bool plainType(const std::string &spelled, Type &t)
++	{
++		std::string s = spelled.compare(0, 7, "packed_") == 0 ? spelled.substr(7) : spelled;   // (a device says float3 for packed_float3)
++		static const struct { const char *name; unsigned dt; } scalars[] = {
++			{"float", DTFloat}, {"half", DTHalf}, {"int", DTInt}, {"uint", DTUInt}, {"short", DTShort}, {"ushort", DTUShort},
++			{"char", DTChar}, {"uchar", DTUChar}, {"bool", DTBool}, {"long", DTLong}, {"ulong", DTULong},
++		};
++		size_t n = s.size();
++		while (n && s[n - 1] >= '0' && s[n - 1] <= '9') n--;
++		std::string tail = s.substr(n), base = s.substr(0, n);
++		unsigned columns = 0;
++		if (n > 2 && s[n - 1] == 'x' && s[n - 2] >= '2' && s[n - 2] <= '4') { columns = (unsigned)(s[n - 2] - '0'); base = s.substr(0, n - 2); }
++		if (tail.size() > 1 || (columns && tail.empty())) return false;
++		unsigned lanes = tail.empty() ? 1 : (unsigned)(tail[0] - '0');
++		if (!tail.empty() && (lanes < 2 || lanes > 4)) return false;
++		for (auto &c : scalars) {
++			if (base != c.name) continue;
++			if (columns) {
++				if (c.dt != DTFloat && c.dt != DTHalf) return false;
++				t.kind = Type::Matrix;
++				t.dataType = (c.dt == DTFloat ? DTFloat2x2 : DTHalf2x2) + (columns - 2) * 3 + (lanes - 2);
++			} else {
++				t.kind = lanes == 1 ? Type::Scalar : Type::Vector;
++				t.dataType = c.dt + lanes - 1;
++			}
++			return true;
++		}
++		return false;
++	}
++	// "texture2d_array<half, sample>", "depthcube<float, sample>", "array<texture2d<float, read>, 3>"
++	static bool textureType(const std::string &spelled, Type &t)
++	{
++		size_t from = spelled.compare(0, 6, "array<") == 0 ? 6 : 0;
++		size_t open = spelled.find('<', from), comma = spelled.find(", ", from), close = spelled.find('>', from);
++		if (open == std::string::npos || comma == std::string::npos || close == std::string::npos || open > comma || comma > close) return false;
++		std::string shape = spelled.substr(from, open - from), texel = spelled.substr(open + 1, comma - open - 1);
++		size_t stem = shape.compare(0, 7, "texture") == 0 ? 7 : shape.compare(0, 5, "depth") == 0 ? 5 : 0;
++		t.element = std::make_shared<Type>();
++		if (!stem || shape.size() == stem || !plainType(texel, *t.element)) return false;
++		t.kind = Type::Texture;
++		t.dataType = DTTexture;
++		t.textureKind = shape.substr(0, stem) + (shape[stem] == '_' ? "" : "_") + shape.substr(stem);   // as AirReflect.h spells it: texture_2d
++		t.access = spelled.substr(comma + 2, close - comma - 2);
++		return true;
++	}
++	// the operand after a key; nothing when the key is not there
++	const MD *after(const MD *d, const char *key, size_t skip = 0) const
++	{
++		for (size_t i = 0; d && i < d->ops.size(); i++) {
++			const MD *k = op(d, i);
++			if (k && k->kind == MD::String && k->str == key) return op(d, i + 1 + skip);
++		}
++		return nullptr;
++	}
++	bool has(const MD *d, const char *key) const
++	{
++		for (size_t i = 0; d && i < d->ops.size(); i++) {
++			const MD *k = op(d, i);
++			if (k && k->kind == MD::String && k->str == key) return true;
++		}
++		return false;
++	}
++	bool structType(const MD *info, const std::string &name, Type &t, unsigned depth)
++	{
++		if (!info || info->kind != MD::Node) return m.fail("struct " + name + " without its members");
++		if (depth > 16) return m.fail("struct " + name + " nested too deep");
++		t.kind = Type::Struct;
++		t.dataType = DTStruct;
++		t.typeName = name;
++		for (size_t i = 0; i < info->ops.size();) {
++			std::string key, type;
++			const MD *nested = nullptr;
++			if (str(op(info, i), key)) {
++				if (key != "air.struct_type_info") return m.fail("struct " + name + ": " + key + " where a member starts");
++				nested = op(info, i + 1);
++				i += 2;
++			}
++			Member mem;
++			uint64_t size = 0, count = 0;
++			if (!integer(op(info, i), mem.offset) || !integer(op(info, i + 1), size) || !integer(op(info, i + 2), count) ||
++			    !str(op(info, i + 3), type) || !str(op(info, i + 4), mem.name))
++				return m.fail("struct " + name + ": member " + std::to_string(t.members.size()) + " is not offset, size, elements, type, name");
++			i += 5;
++			auto one = std::make_shared<Type>();
++			one->size = size;
++			if (str(op(info, i), key) && key == "air.indirect_argument") {   // of an argument buffer: a resource
++				if (!resourceType(op(info, i + 1), type, *one, depth + 1)) return false;
++				i += 2;
++			} else if (nested) {
++				if (!structType(nested, type, *one, depth + 1)) return false;
++			} else if (!plainType(type, *one)) {
++				one->kind = Type::Void;      // a type this does not know: named, and MTLDataTypeNone, never a guess
++				one->typeName = type;
++			}
++			if (count) {
++				mem.type = std::make_shared<Type>();
++				mem.type->kind = Type::Array;
++				mem.type->dataType = DTArray;
++				mem.type->count = count;
++				mem.type->size = size;           // (of one element, which is the stride)
++				mem.type->element = one;
++			} else {
++				mem.type = one;
++			}
++			t.members.push_back(mem);
++		}
++		return true;
++	}
++	// what a buffer argument points to
++	bool pointee(const MD *a, Type &t, unsigned depth)
++	{
++		std::string name;
++		if (!str(after(a, "air.arg_type_name"), name)) return m.fail("a buffer without a type name");
++		if (name == "void") { t.align = 4; return true; }
++		if (!integer(after(a, "air.arg_type_size"), t.size) || !integer(after(a, "air.arg_type_align_size"), t.align))
++			return m.fail("buffer of " + name + " without a size and an alignment");
++		if (t.align < 4) t.align = 4;                    // (a device's least)
++		if (has(a, "air.struct_type_info")) return structType(after(a, "air.struct_type_info"), name, t, depth);
++		if (!plainType(name, t)) t.typeName = name;      // Void, MTLDataTypeNone: its size and alignment are known all the same
++		return true;
++	}
++	bool resourceType(const MD *a, const std::string &spelled, Type &t, unsigned depth)
++	{
++		uint64_t size = t.size;
++		if (has(a, "air.buffer") || has(a, "air.indirect_buffer")) {
++			t.element = std::make_shared<Type>();
++			if (!pointee(a, *t.element, depth)) return false;
++			t.kind = Type::Pointer;
++			t.dataType = DTPointer;
++		} else if (has(a, "air.texture")) {
++			if (!textureType(spelled, t)) return m.fail("texture type " + spelled + " is not known");
++		} else if (has(a, "air.sampler")) {
++			t.kind = Type::Sampler;
++			t.dataType = DTSampler;
++		} else {
++			return m.fail("an argument buffer's member that is no buffer, texture or sampler");
++		}
++		t.size = size;
++		return true;
++	}
++	bool argument(const MD *a, Stage &s)
++	{
++		std::string spelled, tag;
++		const bool conditional = has(a, "air.function_constant");
++		if (has(a, "air.vertex_input")) {
++			StageInput in;
++			Type t;
++			in.conditional = conditional;
++			if (!integer(after(a, "air.location_index"), in.index)) return true;    // [[attribute(an expression)]]: which one is not known
++			if (!str(after(a, "air.arg_type_name"), spelled) || !plainType(spelled, t)) return m.fail("vertex input of type " + spelled);
++			(void)str(after(a, "air.arg_name"), in.name);
++			in.dataType = t.dataType;
++			s.inputs.push_back(in);
++			return true;
++		}
++		const bool buffer = has(a, "air.buffer") || has(a, "air.indirect_buffer"), texture = has(a, "air.texture"), sampler = has(a, "air.sampler");
++		if (!buffer && !texture && !sampler) return true;       // a varying, a position, a thread's number ...
++		StageArgument arg;
++		arg.conditional = conditional;
++		if (!has(a, "air.location_index")) return m.fail("a resource without a location");
++		if (!integer(after(a, "air.location_index"), arg.index)) return true;           // [[texture(an expression)]]
++		if (!integer(after(a, "air.location_index", 1), arg.count) || !arg.count) return m.fail("a resource without a count");
++		(void)str(after(a, "air.arg_name"), arg.name);
++		arg.used = !has(a, "air.arg_unused");
++		arg.access = has(a, "air.read_write") ? ReadWrite : has(a, "air.write") ? WriteOnly : ReadOnly;
++		if (buffer) {
++			uint64_t space = 0;
++			if (!integer(after(a, "air.address_space"), space)) return m.fail("a buffer without an address space");
++			arg.kind = space == 3 ? BindThreadgroup : BindBuffer;
++			if (!pointee(a, arg.type, 0)) return false;
++		} else if (texture) {
++			arg.kind = BindTexture;
++			if (!str(after(a, "air.arg_type_name"), spelled) || !textureType(spelled, arg.type)) return m.fail("texture type " + spelled + " is not known");
++		} else {
++			arg.kind = BindSampler;
++			arg.type.kind = Type::Sampler;
++			arg.type.dataType = DTSampler;
++		}
++		s.arguments.push_back(arg);
++		return true;
++	}
++	// the functions of all three stages; `only`: that one alone
++	bool stages(std::vector<Stage> &out, const char *only)
++	{
++		for (const char *kind : {"air.vertex", "air.fragment", "air.kernel"}) {
++			auto it = m.named.find(kind);
++			if (it == m.named.end()) continue;
++			for (uint64_t id : it->second) {
++				const MD *entry = id < m.md.size() ? &m.md[(size_t)id] : nullptr, *fn = op(entry, 0), *args = op(entry, 2);
++				if (!fn || fn->kind != MD::Value || fn->value >= m.values.size() || !args || args->kind != MD::Node)
++					return m.fail(std::string(kind) + " entry without a function and its arguments");
++				Stage s;
++				s.name = m.values[(size_t)fn->value].name;
++				if (only && s.name != only) continue;
++				for (size_t i = 0; i < args->ops.size(); i++)
++					if (!argument(op(args, i), s)) { m.error = s.name + ": argument " + std::to_string(i) + ": " + m.error; return false; }
++				out.push_back(s);
++			}
++		}
++		return true;
++	}
++};
++
++}   // namespace detail
++
++// The function `name` of a library (as reflectLibrary takes one). False and `error` when the library cannot be read, has no such
++// vertex, fragment or kernel function, or describes one of its arguments in a way not known above.
++static inline bool reflectStage(const void *data, size_t size, const char *name, Stage &out, std::string &error)
++{
++	std::vector<Slice> slices;
++	std::vector<Stage> found;
++	bool ok = false;
++	if (!librarySlices(data, size, name, slices, error)) return false;
++	for (size_t i = 0; !ok && i < slices.size(); i++) {
++		found.clear();
++		ok = true;
++		for (const ModuleAt &at : slices[i]) {
++			detail::Module m;
++			detail::Reader r(m);
++			detail::StageMeaning mean(m);
++			ok = ok && r.run(at.data, at.size) && mean.stages(found, name);
++			if (!m.error.empty()) error = m.error;
++		}
++	}
++	if (!ok) return false;
++	if (found.size() != 1) { error = std::string("no vertex, fragment or kernel function ") + name; return false; }
++	out = found[0];
++	return true;
++}
++
++static inline std::string describe(const Stage &s)
++{
++	static const char *const kinds[] = {"buffer", "threadgroup", "texture", "sampler"};
++	std::string t = "stage " + s.name;
++	for (const StageInput &i : s.inputs)
++		t += "\n  attribute " + std::to_string(i.index) + " " + i.name + ":" + std::to_string(i.dataType) + (i.conditional ? " conditional" : "");
++	for (const StageArgument &a : s.arguments) {
++		t += std::string("\n  ") + kinds[a.kind] + " " + std::to_string(a.index) + (a.count > 1 ? "+" + std::to_string(a.count) : "") + " " + a.name +
++		     " access " + std::to_string(a.access) + (a.used ? "" : " unused") + (a.conditional ? " conditional" : "");
++		if (a.kind <= BindThreadgroup) t += " size " + std::to_string(a.type.size) + " align " + std::to_string(a.type.align);
++		t += " = " + describe(a.type);
++	}
++	return t;
++}
++
++}   // namespace airreflect
+diff --git a/tools/ios27/metal2/CommandBufferWaits.h b/tools/ios27/metal2/CommandBufferWaits.h
+new file mode 100644
+index 0000000..79c6de5
+--- /dev/null
++++ b/tools/ios27/metal2/CommandBufferWaits.h
+@@ -0,0 +1,17 @@
++// CommandBufferWaits.h: the two selectors behind "await commands.completed()" and "await commands.scheduled()" of Metal's Swift
++// side. Included by NativeBridgeMetalFrontend.mm after NBCommandBuffer. They return at once and call `done` from another thread
++// when the buffer is there; a buffer that is already complete is answered too, which a handler added after the commit is not.
++//
++// After danstronics' NativeBridgeMetalFrontend.mm (https://github.com/danstronics/ios27-s9plus-exynos, 25 December 2026): without
++// them an app that awaits a command buffer is ended by an unknown selector.
++#pragma once
++@interface NBCommandBuffer (SwiftWaits)
++@end
++@implementation NBCommandBuffer (SwiftWaits)
++- (void)__waitUntilCompletedAsync:(MTLCommandBufferHandler)done {
++ dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{[(id<MTLCommandBuffer>)self waitUntilCompleted];if(done)done((id<MTLCommandBuffer>)self);});
++}
++- (void)__waitUntilScheduledAsync:(MTLCommandBufferHandler)done {
++ dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{[self waitUntilScheduled];if(done)done((id<MTLCommandBuffer>)self);});
++}
++@end
+diff --git a/tools/ios27/metal2/NativeBridgeMetalFrontend.mm b/tools/ios27/metal2/NativeBridgeMetalFrontend.mm
+index 91afcf5..6cdd259 100644
+--- a/tools/ios27/metal2/NativeBridgeMetalFrontend.mm
++++ b/tools/ios27/metal2/NativeBridgeMetalFrontend.mm
+@@ -37,8 +37,10 @@
+ #include "PassLog.h"
+ #include "CompileQueue.h"
+ #include "FunctionName.h"   // -[MTLLibrary functionNames]: names of any length
++#include "RefusedFunctions.h"   // newFunctionWithName: does not read a module again for a function it has refused
+ #include "SurfaceSweep.h"   // SWEET_MTL2_SURFACE_SWEEP: the import cache lets go of surfaces nothing else holds
+ #import "KernelLibraries.h"   // source and stitched libraries, function reflection: installed only in the processes SWEET_MTL2_KERNEL_LIBS lists
++#import "StageReflection.h"   // what a pipeline's functions bind, by name: the reflection of render and compute pipelines
+ #include <sys/sysctl.h>
+ 
+ extern "C" void sys_dcache_flush(void *start, size_t length);
+@@ -691,6 +693,7 @@ static NBTexture *textureOnBuffer(NBBuffer *buffer,MTLTextureDescriptor *d,NSUIn
+ @interface NBLibrary : NBObject {
+  @public
+  uint8_t _libraryHash[CC_SHA256_DIGEST_LENGTH];
++ bool _hashOfBytes;     // of the library's bytes; else of this object alone
+ }
+ @property(nonatomic) NmbLibrary *handle;
+ - (void)computeLibraryHash:(const void *)bytes length:(size_t)length;
+@@ -739,8 +742,8 @@ static NBTexture *textureOnBuffer(NBBuffer *buffer,MTLTextureDescriptor *d,NSUIn
+ - (NSUInteger)bitCodeFileSize {return 0;}
+ - (NSData *)bitcodeData {return nil;}
+ - (NSDictionary *)functionConstantsDictionary {return @{};}
+-- (NSArray *)vertexAttributes {return @[];}
+-- (NSArray *)stageInputAttributes {return @[];}
++- (NSArray *)vertexAttributes {return NBStageAttributes(self);}
++- (NSArray *)stageInputAttributes {return NBStageAttributes(self);}
+ - (NSInteger)patchControlPointCount {return 0;}
+ - (MTLPatchType)patchType {return MTLPatchTypeNone;}
+ @end
+@@ -788,6 +791,7 @@ static std::string quartzCoreCallers();
+ - (void)computeLibraryHash:(const void *)bytes length:(size_t)length {
+  if(bytes && length) {
+   CC_SHA256(bytes,(CC_LONG)(length>0x40000000u?0x40000000u:length),_libraryHash);
++  _hashOfBytes=length<=0x40000000u;
+  } else {
+   const uintptr_t tag=(uintptr_t)self;
+   CC_SHA256(&tag,(CC_LONG)sizeof tag,_libraryHash);
+@@ -907,9 +911,11 @@ static std::string quartzCoreCallers();
+  return names;
+ }
+ - (id<MTLFunction>)newFunctionWithName:(NSString *)name {
++ static SweetRefusedFunctions &gRefused=*new SweetRefusedFunctions;std::string key;
++ if(name && _hashOfBytes){key=SweetRefusedFunctions::key(_libraryHash,sizeof _libraryHash,name.UTF8String);if(gRefused.has(key))return nil;}
+  const uint64_t functionBegan=nowUs();
+  NmbFunction *handle=name?nmb_function_new(_handle,name.UTF8String):nullptr;gTimeFunction.add(functionBegan);
+- if(!handle)return nil;
++ if(!handle){if(!key.empty())gRefused.add(key);return nil;}
+  NBFunction *function=[NBFunction new];function.handle=handle;function.name=name;function.functionType=(MTLFunctionType)nmb_function_type(handle);
+  [function computeBitCodeHashWithLibrary:_libraryHash originalName:name.UTF8String specializedName:nullptr constants:nullptr count:0];
+  return (id<MTLFunction>)function;
+@@ -1614,69 +1620,7 @@ static void waitForResource(id resource) {
+ 
+ static void completed(void *context);
+ static void scheduled(void *context);
+-// Turned textures. CoreAnimation draws a display that shows the interface on its side into the display's own surfaces through
+-// a texture whose descriptor carries a rotation (a private property of Metal's descriptor; 3 on a phone held in landscape) and
+-// the turned size (1792 x 828 over a surface of 828 x 1792 with 3328 bytes a row): the GPU is to store the picture turned, so
+-// that the surface still holds what the panel scans out. No Vulkan image can lie over the surface that way, so the texture the
+-// caller gets is one of the asked shape in device memory (everything drawn into it and sampled from it is as the caller means
+-// it), and every command buffer that drew into it ends with one more pass: a triangle over the surface's own texture that
+-// reads the picture through the turn (TurnShaders.metal). The surface is written before the buffer completes, which is when
+-// the window server hands it to the display. Cost: one pass over the screen per frame while the interface is turned.
+-#include "TurnShaders.inc"          // sweet_turn_metallib[]: TurnShaders.metal, built by the bundle's script
+-static std::mutex gTurnLock;
+-static id<MTLLibrary> gTurnLibrary;
+-static id<MTLSamplerState> gTurnSampler;
+-static NSMutableDictionary<NSNumber *,id<MTLRenderPipelineState>> *gTurnPipelines;
+-static std::atomic<uint64_t> gTurnPasses;
+-// The pipeline that writes a surface of this pixel format through this turn (1, 2 or 3 quarter turns), or nil with the reason logged.
+-static id<MTLRenderPipelineState> sweetTurnPipeline(MTLPixelFormat format,NSUInteger turn) {
+- if(turn<1 || turn>3 || !gDeviceObject)return nil;
+- std::lock_guard<std::mutex> lock(gTurnLock);
+- id<MTLDevice> device=(id<MTLDevice>)gDeviceObject;NSError *error=nil;
+- if(!gTurnPipelines)gTurnPipelines=[NSMutableDictionary dictionary];
+- NSNumber *key=@(((uint64_t)format<<2)|turn);
+- if(id<MTLRenderPipelineState> made=gTurnPipelines[key])return made;
+- if(!gTurnLibrary) {
+-  dispatch_data_t data=dispatch_data_create(sweet_turn_metallib,sizeof sweet_turn_metallib,nullptr,DISPATCH_DATA_DESTRUCTOR_DEFAULT);
+-  gTurnLibrary=[device newLibraryWithData:data error:&error];
+-  if(!gTurnLibrary){NBLOG(@"native-metal: turned textures: the library was refused: %@",error.localizedDescription);return nil;}
+- }
+- if(!gTurnSampler) {
+-  MTLSamplerDescriptor *sd=[MTLSamplerDescriptor new];
+-  sd.minFilter=MTLSamplerMinMagFilterNearest;sd.magFilter=MTLSamplerMinMagFilterNearest;sd.mipFilter=MTLSamplerMipFilterNotMipmapped;
+-  sd.sAddressMode=MTLSamplerAddressModeClampToEdge;sd.tAddressMode=MTLSamplerAddressModeClampToEdge;
+-  gTurnSampler=[device newSamplerStateWithDescriptor:sd];
+-  if(!gTurnSampler)return nil;
+- }
+- MTLRenderPipelineDescriptor *pd=[MTLRenderPipelineDescriptor new];
+- pd.vertexFunction=[gTurnLibrary newFunctionWithName:@"sweet_turn_vert"];
+- pd.fragmentFunction=[gTurnLibrary newFunctionWithName:[NSString stringWithFormat:@"sweet_turn_frag_%lu",(unsigned long)turn]];
+- pd.colorAttachments[0].pixelFormat=format;
+- id<MTLRenderPipelineState> state=(pd.vertexFunction && pd.fragmentFunction)?[device newRenderPipelineStateWithDescriptor:pd error:&error]:nil;
+- if(!state){NBLOG(@"native-metal: turned textures: no pipeline for format %lu turn %lu: %@",(unsigned long)format,(unsigned long)turn,error.localizedDescription);return nil;}
+- gTurnPipelines[key]=state;
+- return state;
+-}
+-// Before the commit: each turned texture this buffer may have written goes into its surface.
+-static void sweetEncodeTurns(NBCommandBuffer *commandBuffer) {
+- NSSet *turned=[commandBuffer.turned copy];[commandBuffer.turned removeAllObjects];
+- for(NBTexture *picture in turned) {
+-  NBTexture *target=picture.turnedTarget;
+-  id<MTLRenderPipelineState> state=sweetTurnPipeline(target.pixelFormat,picture.turn);
+-  if(!state){[commandBuffer refuse:@"turned texture: no pipeline"];return;}
+-  MTLRenderPassDescriptor *pass=[MTLRenderPassDescriptor renderPassDescriptor];
+-  pass.colorAttachments[0].texture=(id<MTLTexture>)target;
+-  pass.colorAttachments[0].loadAction=MTLLoadActionDontCare;pass.colorAttachments[0].storeAction=MTLStoreActionStore;
+-  id<MTLRenderCommandEncoder> encoder=[(id<MTLCommandBuffer>)commandBuffer renderCommandEncoderWithDescriptor:pass];
+-  [encoder setRenderPipelineState:state];
+-  [encoder setFragmentTexture:(id<MTLTexture>)picture atIndex:0];
+-  [encoder setFragmentSamplerState:gTurnSampler atIndex:0];
+-  [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+-  [encoder endEncoding];
+-  gTurnPasses++;
+- }
+- [commandBuffer.turned removeAllObjects];      // (the pass above reads the picture: it is not a new write of it)
+-}
++#import "TurnedTextures.h"   // a display shown on its side: the pass that writes the picture into the surface through the turn
+ // The command buffer whose handlers this thread is running (didSchedule's and finish's blocks). A handler that waits on
+ // that command buffer does not wait for its handlers to end: they are its callers (P1, mali-metal's queue threads).
+ static thread_local __unsafe_unretained NBCommandBuffer *tRunningHandlersOf;
+@@ -1929,6 +1873,7 @@ static thread_local __unsafe_unretained NBCommandBuffer *tRunningHandlersOf;
+  gTimeWaitScheduled.add(began);
+ }
+ @end
++#import "CommandBufferWaits.h"
+ static void scheduled(void *context) {callbackPoolRun(callbackPoolOn(),^{[(__bridge NBCommandBuffer *)context didSchedule];});}
+ // The runtime's completion (its own thread, no autorelease pool: CallbackPool.h): the command buffer's reference taken at commit, given back
+ static void completed(void *context) {callbackPoolRun(callbackPoolOn(),^{
+@@ -2972,6 +2917,7 @@ static bool neverWritable(const void *pointer,size_t length) {
+  journalComputePipeline(fn,pipelineBegan,handle?nullptr:why.c_str());
+  if(!handle){NBLOG_PIPELINE(@"native-metal: compute pipeline (%@) refused: %s",[fn name],why.c_str());return nbFailed(error,@"compute pipeline",why);}
+  NBComputePipeline *state=[NBComputePipeline new];state.handle=handle;state.passName=[(NBFunction *)function name];gPipelines++;if(error)*error=nil;
++ if(reflection)*reflection=NBReflectCompute(function,options);
+  return (id<MTLComputePipelineState>)state;
+ }
+ - (id<MTLComputePipelineState>)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)d error:(NSError **)error {
+@@ -2999,6 +2945,7 @@ static bool neverWritable(const void *pointer,size_t length) {
+  journalComputePipeline([(id)fn isKindOfClass:[NBFunction class]]?fn:nil,pipelineBegan,handle?nullptr:why.c_str());
+  if(!handle){NBLOG_PIPELINE(@"native-metal: compute pipeline (%@) refused: %s",[fn name],why.c_str());return nbFailed(error,@"compute pipeline",why);}
+  NBComputePipeline *state=[NBComputePipeline new];state.handle=handle;state.label=d.label;state.passName=d.computeFunction.name?:d.label;gPipelines++;
++ if(reflection)*reflection=NBReflectCompute(fn,options);
+  if(error)*error=nil;return (id<MTLComputePipelineState>)state;
+ }
+ - (void)newComputePipelineStateWithFunction:(id<MTLFunction>)function completionHandler:(void (^)(id<MTLComputePipelineState>,NSError *))completionHandler {
+@@ -3089,7 +3036,8 @@ static bool neverWritable(const void *pointer,size_t length) {
+ - (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)d options:(MTLPipelineOption)options
+                                                         reflection:(MTLAutoreleasedRenderPipelineReflection *)reflection error:(NSError **)error {
+  if(reflection)*reflection=nil;
+- return (id<MTLRenderPipelineState>)sweetRenderPipeline(d,options,0,error);
++ NBRenderPipeline *state=sweetRenderPipeline(d,options,0,error);if(state && reflection)*reflection=NBReflectRender(d,options);
++ return (id<MTLRenderPipelineState>)state;
+ }
+ - (id<MTLBinaryArchive>)newBinaryArchiveWithDescriptor:(MTLBinaryArchiveDescriptor *)d error:(NSError **)error {
+  if(d.url && !d.url.isFileURL){if(error)*error=nbError(@"a file URL is required");return nil;}
+diff --git a/tools/ios27/metal2/RefusedFunctions.h b/tools/ios27/metal2/RefusedFunctions.h
+new file mode 100644
+index 0000000..9f354a3
+--- /dev/null
++++ b/tools/ios27/metal2/RefusedFunctions.h
+@@ -0,0 +1,41 @@
++// SPDX-License-Identifier: MIT
++// tools/ios27/metal2/RefusedFunctions.h: the functions that -[MTLLibrary newFunctionWithName:] has refused in this process
++// (NativeBridgeMetalFrontend.mm). Plain C++17; host test tests/refused-functions-test.sh.
++//
++// To refuse a function costs as much as to make one: the whole module is read before it is known that the function needs
++// constants or uses something the compiler does not have, up to 0.4 s for the largest libraries. VFX and SceneKit ask for the
++// same refused functions again for every material. What a function is refused for lies in the library's bytes, which are the key
++// (their SHA-256, then the name), so that a second library object made of the same bytes is answered as well.
++//
++// After danstronics' NativeBridgeMetalFrontend.mm (https://github.com/danstronics/ios27-s9plus-exynos, 25 December 2026), which
++// remembers refusals and functions in one table; a function made is the runtime's to give out again, not this table's.
++#pragma once
++#include <mutex>
++#include <string>
++#include <unordered_set>
++
++class SweetRefusedFunctions {
++public:
++	// The table is emptied when it is full: it is a saving, and a process that asks for more names than this has another trouble.
++	static constexpr size_t Most = 1024;
++
++	static std::string key(const void *hash, size_t size, const char *name)
++	{
++		return std::string((const char *)hash, size) + name;
++	}
++	bool has(const std::string &key)
++	{
++		std::lock_guard<std::mutex> lock(_mutex);
++		return _keys.count(key) != 0;
++	}
++	void add(const std::string &key)
++	{
++		std::lock_guard<std::mutex> lock(_mutex);
++		if (_keys.size() >= Most) _keys.clear();
++		_keys.insert(key);
++	}
++
++private:
++	std::mutex _mutex;
++	std::unordered_set<std::string> _keys;
++};
+diff --git a/tools/ios27/metal2/StageReflection.h b/tools/ios27/metal2/StageReflection.h
+new file mode 100644
+index 0000000..c7591d0
+--- /dev/null
++++ b/tools/ios27/metal2/StageReflection.h
+@@ -0,0 +1,158 @@
++// StageReflection.h: the reflection objects of render and compute pipelines and the vertex attributes of functions, as a device
++// of the vendor hands them out, over AirStages.h. Included by NativeBridgeMetalFrontend.mm after KernelLibraries.h, whose record
++// of where a function came from (NBKInfoOf) and type objects (NBKMakeType) it uses; a function without that record has no
++// reflection, as before. Nothing is read before somebody asks. Tested against a real device: tests/stage-reflection-test.sh.
++//
++// After danstronics' RenderReflection.h (https://github.com/danstronics/ios27-s9plus-exynos, 25 December 2026): Weather's sky
++// and the VFX framework bind their resources by the names a pipeline's reflection gives and drew nothing without one.
++#pragma once
++#import "KernelLibraries.h"
++#include "AirStages.h"
++
++// One entry of a stage's argument tables. The older MTLArgument's selectors have the same names and are answered by the same object.
++@interface NBStageBinding : NSObject <MTLBufferBinding,MTLThreadgroupBinding,MTLTextureBinding> {
++ @public
++ airreflect::StageArgument _argument;
++ BOOL _implied;     // a vertex buffer that only the vertex descriptor names
++}
++@end
++@implementation NBStageBinding
++- (NSString *)name {return @(_argument.name.c_str());}
++- (MTLBindingType)type {return (MTLBindingType)_argument.kind;}
++- (MTLBindingAccess)access {return (MTLBindingAccess)_argument.access;}
++- (NSUInteger)index {return (NSUInteger)_argument.index;}
++- (BOOL)isUsed {return _argument.used;}
++- (BOOL)isActive {return _argument.used;}
++- (BOOL)isArgument {return !_implied;}
++- (NSUInteger)arrayLength {return (NSUInteger)_argument.count;}
++- (NSUInteger)bufferAlignment {return (NSUInteger)_argument.type.align;}
++- (NSUInteger)bufferDataSize {return (NSUInteger)_argument.type.size;}
++- (MTLDataType)bufferDataType {return _argument.kind==airreflect::BindBuffer?(MTLDataType)_argument.type.dataType:MTLDataTypeNone;}
++- (MTLStructType *)bufferStructType {
++ return _argument.kind==airreflect::BindBuffer && !_implied && _argument.type.kind==airreflect::Type::Struct?(MTLStructType *)NBKMakeType(_argument.type):nil;
++}
++- (MTLPointerType *)bufferPointerType {
++ if(_argument.kind!=airreflect::BindBuffer)return nil;
++ airreflect::Type pointer;
++ pointer.kind=airreflect::Type::Pointer;pointer.dataType=airreflect::DTPointer;
++ pointer.element=std::make_shared<airreflect::Type>(_argument.type);
++ return (MTLPointerType *)NBKMakeType(pointer);
++}
++- (NSUInteger)threadgroupMemoryAlignment {return (NSUInteger)_argument.type.align;}
++- (NSUInteger)threadgroupMemoryDataSize {return (NSUInteger)_argument.type.size;}
++- (NBKTextureType *)nb_texture {return _argument.kind==airreflect::BindTexture?(NBKTextureType *)NBKMakeType(_argument.type):nil;}
++- (MTLTextureType)textureType {NBKTextureType *t=[self nb_texture];return t?t.textureType:MTLTextureType2D;}
++- (MTLDataType)textureDataType {NBKTextureType *t=[self nb_texture];return t?t.textureDataType:MTLDataTypeNone;}
++- (BOOL)isDepthTexture {return [self nb_texture].isDepthTexture;}
++- (NSString *)description {
++ airreflect::Stage one;one.arguments.push_back(_argument);
++ return [NSString stringWithFormat:@"<NBStageBinding%s>",airreflect::describe(one).c_str()];
++}
++@end
++
++@interface NBStageAttribute : MTLVertexAttribute {
++ @public
++ airreflect::StageInput _input;
++}
++@end
++@implementation NBStageAttribute
++- (NSString *)name {return @(_input.name.c_str());}
++- (NSUInteger)attributeIndex {return (NSUInteger)_input.index;}
++- (MTLDataType)attributeType {return (MTLDataType)_input.dataType;}
++- (BOOL)isActive {return YES;}
++- (BOOL)isPatchData {return NO;}
++- (BOOL)isPatchControlPointData {return NO;}
++@end
++
++@interface NBRenderReflection : MTLRenderPipelineReflection
++@property(nonatomic,copy) NSArray *nb_vertex;
++@property(nonatomic,copy) NSArray *nb_fragment;
++@end
++@implementation NBRenderReflection
++- (NSArray *)vertexBindings {return self.nb_vertex;}
++- (NSArray *)fragmentBindings {return self.nb_fragment;}
++- (NSArray *)tileBindings {return @[];}
++- (NSArray *)objectBindings {return @[];}
++- (NSArray *)meshBindings {return @[];}
++- (NSArray *)vertexArguments {return self.nb_vertex;}
++- (NSArray *)fragmentArguments {return self.nb_fragment;}
++- (NSArray *)tileArguments {return @[];}
++@end
++@interface NBComputeReflection : MTLComputePipelineReflection
++@property(nonatomic,copy) NSArray *nb_bindings;
++@end
++@implementation NBComputeReflection
++- (NSArray *)bindings {return self.nb_bindings;}
++- (NSArray *)arguments {return self.nb_bindings;}
++@end
++
++// A function's stage, read once.
++@interface NBStageFacts : NSObject
++@property(nonatomic,copy) NSArray *bindings;     // nil: could not be read (said once in the log)
++@property(nonatomic,copy) NSArray *attributes;
++@end
++@implementation NBStageFacts
++@end
++static NBStageFacts *NBStageFactsOf(id function) {
++ static char key;
++ NBKFunctionInfo *info=NBKInfoOf(function);
++ if(!info)return nil;
++ @synchronized(info) {
++  NBStageFacts *facts=objc_getAssociatedObject(info,&key);
++  if(facts)return facts;
++  facts=[NBStageFacts new];
++  airreflect::Stage stage;
++  std::string error;
++  NSData *data=info.source.data;
++  if(data.length && info.name.length && airreflect::reflectStage(data.bytes,data.length,info.name.UTF8String,stage,error)) {
++   NSMutableArray *bindings=[NSMutableArray array],*attributes=[NSMutableArray array];
++   for(const auto &a:stage.arguments){NBStageBinding *b=[NBStageBinding new];b->_argument=a;[bindings addObject:b];}
++   for(const auto &i:stage.inputs){NBStageAttribute *a=[NBStageAttribute new];a->_input=i;[attributes addObject:a];}
++   facts.bindings=bindings;facts.attributes=attributes;
++  } else {
++   NBKLOG(@"reflection: %@: %s",info.name,error.empty()?"its library's bytes are not known":error.c_str());
++  }
++  objc_setAssociatedObject(info,&key,facts,OBJC_ASSOCIATION_RETAIN);
++  return facts;
++ }
++}
++static NSArray *NBStageAttributes(id function) {return NBStageFactsOf(function).attributes?:@[];}
++
++// The buffers a vertex function reads its attributes from are named by the pipeline's descriptor: "vertexBuffer.0" and so on in
++// the order of their indices, as large as one step, and no arguments of the function.
++static NSArray *NBVertexBuffers(NBStageFacts *facts,MTLVertexDescriptor *descriptor) {
++ NSMutableArray *buffers=[NSMutableArray array];
++ NSMutableIndexSet *seen=[NSMutableIndexSet indexSet];
++ for(MTLVertexAttribute *a in facts.attributes) {
++  if(a.attributeIndex>=31)continue;
++  MTLVertexAttributeDescriptor *d=descriptor.attributes[a.attributeIndex];
++  if(d.format!=MTLVertexFormatInvalid && d.bufferIndex<31)[seen addIndex:d.bufferIndex];
++ }
++ [seen enumerateIndexesUsingBlock:^(NSUInteger index,BOOL *){
++  NBStageBinding *b=[NBStageBinding new];
++  b->_implied=YES;
++  b->_argument.name="vertexBuffer."+std::to_string(buffers.count);b->_argument.index=index;
++  b->_argument.type.kind=airreflect::Type::Struct;b->_argument.type.dataType=airreflect::DTStruct;
++  b->_argument.type.size=descriptor.layouts[index].stride;b->_argument.type.align=4;
++  [buffers addObject:b];
++ }];
++ return buffers;
++}
++// MTLPipelineOption: BindingInfo (once ArgumentInfo) or BufferTypeInfo. Without either a device gives nil.
++static bool NBWantsReflection(MTLPipelineOption options) {return (options&(MTLPipelineOptionBindingInfo|MTLPipelineOptionBufferTypeInfo))!=0;}
++static MTLRenderPipelineReflection *NBReflectRender(MTLRenderPipelineDescriptor *d,MTLPipelineOption options) {
++ if(!NBWantsReflection(options))return nil;
++ NBStageFacts *vertex=NBStageFactsOf(d.vertexFunction),*fragment=d.fragmentFunction?NBStageFactsOf(d.fragmentFunction):nil;
++ if(!vertex.bindings || (d.fragmentFunction && !fragment.bindings))return nil;
++ NBRenderReflection *r=[NBRenderReflection new];
++ r.nb_vertex=[NBVertexBuffers(vertex,d.vertexDescriptor) arrayByAddingObjectsFromArray:vertex.bindings];
++ r.nb_fragment=fragment.bindings?:@[];
++ return r;
++}
++static MTLComputePipelineReflection *NBReflectCompute(id function,MTLPipelineOption options) {
++ NBStageFacts *facts=NBWantsReflection(options)?NBStageFactsOf(function):nil;
++ if(!facts.bindings)return nil;
++ NBComputeReflection *r=[NBComputeReflection new];
++ r.nb_bindings=facts.bindings;
++ return r;
++}
+diff --git a/tools/ios27/metal2/TurnedTextures.h b/tools/ios27/metal2/TurnedTextures.h
+new file mode 100644
+index 0000000..8b39cb2
+--- /dev/null
++++ b/tools/ios27/metal2/TurnedTextures.h
+@@ -0,0 +1,67 @@
++// TurnedTextures.h: the pass that stores a turned picture. Included by NativeBridgeMetalFrontend.mm before NBCommandBuffer's
++// methods, which name the turned textures a buffer has drawn into; the texture itself is made in newTextureWithDescriptor:iosurface:plane:
++// (docs/ios27/METAL-ROTATION.md).
++#pragma once
++// Turned textures. CoreAnimation draws a display that shows the interface on its side into the display's own surfaces through
++// a texture whose descriptor carries a rotation (a private property of Metal's descriptor; 3 on a phone held in landscape) and
++// the turned size (1792 x 828 over a surface of 828 x 1792 with 3328 bytes a row): the GPU is to store the picture turned, so
++// that the surface still holds what the panel scans out. No Vulkan image can lie over the surface that way, so the texture the
++// caller gets is one of the asked shape in device memory (everything drawn into it and sampled from it is as the caller means
++// it), and every command buffer that drew into it ends with one more pass: a triangle over the surface's own texture that
++// reads the picture through the turn (TurnShaders.metal). The surface is written before the buffer completes, which is when
++// the window server hands it to the display. Cost: one pass over the screen per frame while the interface is turned.
++#include "TurnShaders.inc"          // sweet_turn_metallib[]: TurnShaders.metal, built by the bundle's script
++static std::mutex gTurnLock;
++static id<MTLLibrary> gTurnLibrary;
++static id<MTLSamplerState> gTurnSampler;
++static NSMutableDictionary<NSNumber *,id<MTLRenderPipelineState>> *gTurnPipelines;
++static std::atomic<uint64_t> gTurnPasses;
++// The pipeline that writes a surface of this pixel format through this turn (1, 2 or 3 quarter turns), or nil with the reason logged.
++static id<MTLRenderPipelineState> sweetTurnPipeline(MTLPixelFormat format,NSUInteger turn) {
++ if(turn<1 || turn>3 || !gDeviceObject)return nil;
++ std::lock_guard<std::mutex> lock(gTurnLock);
++ id<MTLDevice> device=(id<MTLDevice>)gDeviceObject;NSError *error=nil;
++ if(!gTurnPipelines)gTurnPipelines=[NSMutableDictionary dictionary];
++ NSNumber *key=@(((uint64_t)format<<2)|turn);
++ if(id<MTLRenderPipelineState> made=gTurnPipelines[key])return made;
++ if(!gTurnLibrary) {
++  dispatch_data_t data=dispatch_data_create(sweet_turn_metallib,sizeof sweet_turn_metallib,nullptr,DISPATCH_DATA_DESTRUCTOR_DEFAULT);
++  gTurnLibrary=[device newLibraryWithData:data error:&error];
++  if(!gTurnLibrary){NBLOG(@"native-metal: turned textures: the library was refused: %@",error.localizedDescription);return nil;}
++ }
++ if(!gTurnSampler) {
++  MTLSamplerDescriptor *sd=[MTLSamplerDescriptor new];
++  sd.minFilter=MTLSamplerMinMagFilterNearest;sd.magFilter=MTLSamplerMinMagFilterNearest;sd.mipFilter=MTLSamplerMipFilterNotMipmapped;
++  sd.sAddressMode=MTLSamplerAddressModeClampToEdge;sd.tAddressMode=MTLSamplerAddressModeClampToEdge;
++  gTurnSampler=[device newSamplerStateWithDescriptor:sd];
++  if(!gTurnSampler)return nil;
++ }
++ MTLRenderPipelineDescriptor *pd=[MTLRenderPipelineDescriptor new];
++ pd.vertexFunction=[gTurnLibrary newFunctionWithName:@"sweet_turn_vert"];
++ pd.fragmentFunction=[gTurnLibrary newFunctionWithName:[NSString stringWithFormat:@"sweet_turn_frag_%lu",(unsigned long)turn]];
++ pd.colorAttachments[0].pixelFormat=format;
++ id<MTLRenderPipelineState> state=(pd.vertexFunction && pd.fragmentFunction)?[device newRenderPipelineStateWithDescriptor:pd error:&error]:nil;
++ if(!state){NBLOG(@"native-metal: turned textures: no pipeline for format %lu turn %lu: %@",(unsigned long)format,(unsigned long)turn,error.localizedDescription);return nil;}
++ gTurnPipelines[key]=state;
++ return state;
++}
++// Before the commit: each turned texture this buffer may have written goes into its surface.
++static void sweetEncodeTurns(NBCommandBuffer *commandBuffer) {
++ NSSet *turned=[commandBuffer.turned copy];[commandBuffer.turned removeAllObjects];
++ for(NBTexture *picture in turned) {
++  NBTexture *target=picture.turnedTarget;
++  id<MTLRenderPipelineState> state=sweetTurnPipeline(target.pixelFormat,picture.turn);
++  if(!state){[commandBuffer refuse:@"turned texture: no pipeline"];return;}
++  MTLRenderPassDescriptor *pass=[MTLRenderPassDescriptor renderPassDescriptor];
++  pass.colorAttachments[0].texture=(id<MTLTexture>)target;
++  pass.colorAttachments[0].loadAction=MTLLoadActionDontCare;pass.colorAttachments[0].storeAction=MTLStoreActionStore;
++  id<MTLRenderCommandEncoder> encoder=[(id<MTLCommandBuffer>)commandBuffer renderCommandEncoderWithDescriptor:pass];
++  [encoder setRenderPipelineState:state];
++  [encoder setFragmentTexture:(id<MTLTexture>)picture atIndex:0];
++  [encoder setFragmentSamplerState:gTurnSampler atIndex:0];
++  [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
++  [encoder endEncoding];
++  gTurnPasses++;
++ }
++ [commandBuffer.turned removeAllObjects];      // (the pass above reads the picture: it is not a new write of it)
++}
