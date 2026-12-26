@@ -6331,6 +6331,17 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
     the reader (Scion's decmpfs_lz4.c), nobody had turned it on for this board: `decmpfs_lz4=1`, built in now. (b) "hfs_clonefile: cluster_write failed - 34", 22 in one start: HFS+ defragments a file at its first open and with 4 KB blocks
     on 16 KB pages always fails at the end (ERANGE in hfs_vnop_blockmap: the last page goes past the file's last block): up to 20 MB read and written for nothing each time. Not done any more on this board.
   - Read and left: chronod, callservicesd and contextstored abort when the window server gives no displays for 5 s (`query_displays`, 0x1844ea824, _CASGetDisplays = 0xfb294002 or -308): a slow start of the window server, launchd starts them again.
+- 26/12 02:40 (UTC+1): **A GROUP THAT NEVER SLEEPS NEVER GOT ITS TURN** (0230, ef00b3e; run 51878438521)
+  - k14 = run 51873894085 (3c210c1): compiled. In QEMU (P9): decmpfs type 16 registered, no "hfs_clonefile" any more, "SWEET PANEL: backlight ... nothing sent: a computer", the Power key takes the light to 0 and back each time; once the net
+    under it was needed (a press not answered in 3 s: lit all the same).
+  - Found with the Safari test, whose thread slept 200 s and then waited 180 s for a processor: in P8 and P9 (4 CPUs, 200-660 threads that want to run) threads at priority 31 waited 60-390 s while others of the same priority ran every second.
+    Read out of the guest's memory (a dump of the clutch scheduler's groups): they all sit in groups with score 0, "used 0.0 ms, blocked 0.000 ms": the window server's (26-41 threads at default QoS, with cfprefsd's, logd's and xpcproxy's that
+    work for it), SpringBoard's (67-131), chronod's, launchd's own.
+  - The fault is in XNU's own rule (sched_clutch.c, "Thread group CPU starvation avoidance"): a group that waits is to win one point of score an interval, by ageing the time it used; but with no blocked time at all the used time goes to 0, and
+    0 and 0 mean "leave the score as it is", which is 0. A group of which one thread or another always waits never has blocked time (what it had is divided by ten every 500 ms, down to 0). On an iPhone the processors are idle often enough.
+  - 0230 (LAMU only, `sweetturns=0`: the old way): a group that waited an interval counts as blocked for 1 ms at least; an interval is the others' quanta divided by the number of processors; each waiting thread counts, up to 8. Not proven yet here.
+  - Whether the phone has it: likely in the first minutes after a start and when an app opens (it has no "SWEET TOP" line in the logs so far, k9 is too old); it would fit "Comparsa da sola", the late widgets and the programs that gave up on
+    the window server after 5 s.
 - 25/12 11:40 (UTC+1): `fromapple follow` goes on with a file that was broken off (go test: broken off half-way, damaged, all there); tools/ios27/ios27.sh = the phone's steps (tried with stand-ins only).
 - `panfrost_overdraw_alpha()` looked wrong (its parameters, `!info.enabled`; the same in Mesa 26.3.2): it only decides forward
   pixel kill for opaque draws. No visible defect, no gain: closed.

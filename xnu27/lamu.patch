@@ -3005,10 +3005,10 @@ index 0000000..1c37f42
 +#endif /* ARM64_BOARD_CONFIG_LAMU */
 diff --git a/bsd/dev/lamu_panel.c b/bsd/dev/lamu_panel.c
 new file mode 100644
-index 0000000..ca04659
+index 0000000..794bc24
 --- /dev/null
 +++ b/bsd/dev/lamu_panel.c
-@@ -0,0 +1,226 @@
+@@ -0,0 +1,232 @@
 +/*
 + * LAMU (Motorola Moto G05): the panel's backlight, so that the screen goes dark when iOS turns it off and iOS's brightness is the panel's.
 + *
@@ -3074,7 +3074,7 @@ index 0000000..ca04659
 +static int panel_level = -1;                    /* what iOS wants while lit (-1: nothing said yet) */
 +static bool panel_dark;                         /* iOS turned the display off */
 +static uint64_t panel_dark_at;
-+static int panel_chan;
++static int panel_chan, panel_sent_chan;
 +
 +static uint32_t
 +rd(uint32_t at)
@@ -3100,8 +3100,10 @@ index 0000000..ca04659
 +	wr(DSI_INTSTA, rd(DSI_INTSTA) & ~DSI_INTSTA_VM_CMD_DONE);
 +	wr(DSI_START, rd(DSI_START) & ~DSI_START_VM_CMD);
 +	wr(DSI_START, rd(DSI_START) | DSI_START_VM_CMD);
-+	for (int i = 0; i < 100 && !done; i++) {
-+		delay(500);
++	for (int i = 0; i < 50 && !done; i++) {
++		struct timespec ms = { .tv_sec = 0, .tv_nsec = 1000000 };
++
++		(void)msleep(&panel_sent_chan, NULL, PZERO, "sweetvmcmd", &ms);      /* (a fade is a command a picture: not a core kept busy for it) */
 +		done = (rd(DSI_INTSTA) & DSI_INTSTA_VM_CMD_DONE) != 0;
 +	}
 +	wr(DSI_START, rd(DSI_START) & ~DSI_START_VM_CMD);
@@ -3139,6 +3141,10 @@ index 0000000..ca04659
 +			(void)tsleep(&panel_chan, PZERO, "sweetpanel", hz / 10);
 +			if (dark && panel_forgotten()) {
 +				printf("SWEET PANEL: a Power press 3 s ago and iOS has not lit the display: lit all the same\n");
++				if (level < LEVEL_START / 4) {
++					/* (what iOS asked for last may be the end of its fade to dark: 13 of 2047 on a computer) */
++					(void)__atomic_compare_exchange_n(&panel_level, &level, LEVEL_START, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
++				}
 +				__atomic_store_n(&panel_dark, false, __ATOMIC_RELEASE);
 +			}
 +			continue;
