@@ -6355,10 +6355,51 @@ index 4a10b18..24c0741 100644
  mo_sync_segment_run(NmbCommandBuffer *cb, struct mm_gpu *gpu, unsigned first, unsigned end, bool after)
  {
 diff --git a/native-metal/src/queue/threads.c b/native-metal/src/queue/threads.c
-index 6b1e4c5..5034d6d 100644
+index 6b1e4c5..59cadb5 100644
 --- a/native-metal/src/queue/threads.c
 +++ b/native-metal/src/queue/threads.c
-@@ -285,6 +285,8 @@ mmd_command_buffer_commit(NmbCommandBuffer *cb)
+@@ -246,6 +246,24 @@ mo_submit_thread(void *arg)
+    return NULL;
+ }
+ 
++/* The queue's two threads carry every picture of whoever commits to it, and the window server's render thread waits for
++ * the submit thread at each one (waitUntilScheduled). A plain pthread_create() gives them the ordinary priority (31),
++ * below every thread of an app in front: with the processors busy the picture waits for a thread that nobody lets run
++ * (seen in QEMU: 30 s, until the watchdog ended backboardd). So: user-interactive, which is what they work for. */
++static int
++mo_thread_start(pthread_t *thread, void *(*run)(void *), NmbQueue *q)
++{
++   pthread_attr_t attr;
++   if (pthread_attr_init(&attr) != 0)
++      return pthread_create(thread, NULL, run, q);
++#ifdef __APPLE__
++   pthread_attr_set_qos_class_np(&attr, QOS_CLASS_USER_INTERACTIVE, 0);
++#endif
++   const int err = pthread_create(thread, &attr, run, q);
++   pthread_attr_destroy(&attr);
++   return err;
++}
++
+ /* With the queue's lock */
+ static bool
+ mo_queue_start_threads(NmbQueue *q)
+@@ -255,13 +273,13 @@ mo_queue_start_threads(NmbQueue *q)
+    if (q->threads_failed)
+       return false;
+    q->threads_alive = 1;
+-   if (pthread_create(&q->sub_thread, NULL, mo_submit_thread, q) != 0) {
++   if (mo_thread_start(&q->sub_thread, mo_submit_thread, q) != 0) {
+       q->threads_alive = 0;
+       q->threads_failed = true;
+       return false;
+    }
+    q->threads_alive = 2;
+-   if (pthread_create(&q->cmp_thread, NULL, mo_complete_thread, q) != 0) {
++   if (mo_thread_start(&q->cmp_thread, mo_complete_thread, q) != 0) {
+       q->threads_alive = 1;
+       q->stopping = true;
+       pthread_cond_broadcast(&q->sub_cond);
+@@ -285,6 +303,8 @@ mmd_command_buffer_commit(NmbCommandBuffer *cb)
     }
     if (cb->nr_conv && !mo_conv_commit(cb)) /* G1: the stores its passes owe, passes at its end */
        return false;

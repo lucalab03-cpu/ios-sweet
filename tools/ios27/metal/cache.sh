@@ -13,6 +13,8 @@ t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
 python3 "$here/journal-cross.py" ca "$@" > "$t/ca"; python3 "$here/journal-cross.py" rb "$@" > "$t/rb"
 rm -rf "$out"; mkdir -p "$out"
 one() { MM_PIPELINES_BUILD=$build MM_PIPELINES_CACHE=$out MM_VISIBLE=1 MM_DEPTH=1 MM_MSAA=1 "$mp" "@$libs" "$1" > "$1.txt" 2>&1 || true; }
+# (a pipeline of 2 samples a pixel is made with 4 on the phone, SampleCountTwo.h; the journal has what the program asked for)
+sed -i 's/^\(R .* samples=\)2 /\14 /' "$t/ca" "$t/rb"
 grep '^[SK]' "$t/ca" > "$t/1"; grep '^R' "$t/ca" >> "$t/1"
 grep '^R' "$t/rb" | split -n r/3 - "$t/r."
 for p in a b c; do { grep '^S' "$t/rb"; cat "$t/r.a$p"; } > "$t/2$p"; done
