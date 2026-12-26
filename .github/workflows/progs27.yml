@@ -1,4 +1,4 @@
-# iOS 27's small programs of our own that need Apple's SDK (tools/ios27/telephony).
+# iOS 27's small programs that need Apple's SDK (tools/ios27/telephony, tools/ios27/hevcenc).
 name: progs27
 on:
   workflow_dispatch:
@@ -11,6 +11,7 @@ on:
       - '.github/workflows/progs27.yml'
       - 'tools/ios27/telephony/telephonyd.m'
       - 'tools/ios27/telephony/build-mac.sh'
+      - 'tools/ios27/hevcenc/build-mac.sh'
 permissions:
   contents: read
 jobs:
@@ -20,6 +21,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: tools/ios27/telephony/build-mac.sh out
+      - run: tools/ios27/hevcenc/build-mac.sh out
       - uses: actions/upload-artifact@v4
         with:
           name: progs27
