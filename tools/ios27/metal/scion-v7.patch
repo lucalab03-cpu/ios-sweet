@@ -4986,10 +4986,18 @@ index 614b7bc..c17b513 100644
                                        603 /* R12Unorm_X4 */, 624 /* RGB10A8_2P */, 699 /* nothing */};
     for (unsigned i = 0; i < sizeof(refused) / sizeof(refused[0]); i++) {
 diff --git a/mali-metal/tests/test_n9.c b/mali-metal/tests/test_n9.c
-index 93b59f4..84c8cd0 100644
+index 93b59f4..7bc6c50 100644
 --- a/mali-metal/tests/test_n9.c
 +++ b/mali-metal/tests/test_n9.c
-@@ -230,8 +230,8 @@ test_loads_and_targets(void)
+@@ -23,6 +23,7 @@
+ #include "mm_test.h"
+ #include "mmd_abi.h"
+ #include "mm_tri_air.h"
++#include "texture/texture.h"
+ 
+ /* A pipeline of the vertex/fragment pair N8's tests use, its colour 0 `format` and a blend that differs by `i`. */
+ static NmbRenderPipeline *
+@@ -230,8 +231,8 @@ test_loads_and_targets(void)
           "%u of %u load passes, %u kinds of colour load (it stopped at 8)", loaded, passes, d ? d->frame_shader_count : 0);
  
     /* twins: a pass into RGB9E5 or RGBX8Snorm (textures v6 samples, targets it has not) refused by name */
@@ -5000,6 +5008,70 @@ index 93b59f4..84c8cd0 100644
        struct NmbTextureDescriptor td = {.type = 2, .format = unrendered[i], .width = 32, .height = 32, .depth = 1,
                                          .levels = 1, .samples = 1, .usage = 5};
        NmbTexture *t = mmd_texture_new(dev, &td);
+@@ -257,10 +258,63 @@ test_loads_and_targets(void)
+    mmd_device_release(dev);
+ }
+ 
++/* One texture's references from several threads at once: each makes views of it and lets them go, as a render thread and
++ * the queue's completion thread do. Every change must count: one lost, and the texture is freed under its users, or kept
++ * for good. (backboardd on an S9+, 24 December 2026; danstronics/ios27-s9plus-exynos.) */
++#define N9_VIEW_THREADS 8
++#define N9_VIEW_ROUNDS  20000
++struct n9_view_thread {
++   NmbTexture *texture;
++   unsigned made;
++};
++
++static void *
++n9_view_thread(void *arg)
++{
++   struct n9_view_thread *t = arg;
++   for (unsigned i = 0; i < N9_VIEW_ROUNDS; i++) {
++      NmbTexture *v = mmd_texture_new_view(t->texture, 80, 2, NULL, NULL, true);
++      if (v) {
++         t->made++;
++         mmd_texture_release(v);
++      }
++   }
++   return NULL;
++}
++
++static void
++test_views_from_threads(void)
++{
++   NmbDevice *dev = mmd_device_open("fake", NULL);
++   const struct NmbTextureDescriptor td = {.type = 2, .format = 80, .width = 16, .height = 16, .depth = 1, .levels = 1,
++                                           .samples = 1, .usage = 5};
++   NmbTexture *t = dev ? mmd_texture_new(dev, &td) : NULL;
++   CHECK(t, "a texture to view: %s", mmd_last_error());
++   if (t) {
++      struct n9_view_thread arg[N9_VIEW_THREADS] = {0};
++      pthread_t th[N9_VIEW_THREADS];
++      unsigned made = 0;
++      for (unsigned i = 0; i < N9_VIEW_THREADS; i++) {
++         arg[i].texture = t;
++         pthread_create(&th[i], NULL, n9_view_thread, &arg[i]);
++      }
++      for (unsigned i = 0; i < N9_VIEW_THREADS; i++) {
++         pthread_join(th[i], NULL);
++         made += arg[i].made;
++      }
++      CHECK(made == N9_VIEW_THREADS * N9_VIEW_ROUNDS && nm_refs(&t->refs) == 1,
++            "%u threads' views of one texture: %u of %u made, %u references at the end (1: no change was lost)",
++            N9_VIEW_THREADS, made, N9_VIEW_THREADS * N9_VIEW_ROUNDS, nm_refs(&t->refs));
++      mmd_texture_release(t);
++   }
++   mmd_device_release(dev);
++}
++
+ void
+ mm_test_n9(void)
+ {
+    test_pools_grow_and_code_is_shared();
+    test_pools_from_threads();
++   test_views_from_threads();
+    test_loads_and_targets();
+ }
 diff --git a/mali-metal/tests/test_objects.c b/mali-metal/tests/test_objects.c
 index af70034..ea81ce8 100644
 --- a/mali-metal/tests/test_objects.c
@@ -5580,7 +5652,7 @@ index 78630f8..9099f7f 100644
     NmbTexture *null_texture_3d; /* ... and a slot the function declares a texture3d */
     NmbTexture *null_texture_cube; /* ... and a slot it declares a texturecube */
 diff --git a/native-metal/src/encode/bind.c b/native-metal/src/encode/bind.c
-index 70f4186..0326840 100644
+index 70f4186..3949e24 100644
 --- a/native-metal/src/encode/bind.c
 +++ b/native-metal/src/encode/bind.c
 @@ -80,6 +80,8 @@ mo_encoder_return(NmbCommandBuffer *cb, NmbEncoder *e)
@@ -5592,6 +5664,15 @@ index 70f4186..0326840 100644
     mo_xr_uses_release(e->xr, e->nr_xr);
     e->xr = NULL;
     e->nr_xr = 0;
+@@ -282,7 +284,7 @@ mmd_encoder_set_texture(NmbEncoder *e, uint32_t stage, NmbTexture *t, uint32_t i
+       return false;
+    if (t) {
+       mo_texture_fresh_all(t);
+-      mo_texture_owner(t)->afbc_used = true;
++      mo_texture_to_gpu(t);
+    }
+    e->textures[s][index] = t ? t->image : NULL;
+    if (t)
 diff --git a/native-metal/src/encode/draw.c b/native-metal/src/encode/draw.c
 index d063728..b41aa1e 100644
 --- a/native-metal/src/encode/draw.c
@@ -5782,6 +5863,41 @@ index 0e35afa..c993866 100644
     return true;
  }
  
+diff --git a/native-metal/src/held/convert_gpu.c b/native-metal/src/held/convert_gpu.c
+index e2663c1..9d47597 100644
+--- a/native-metal/src/held/convert_gpu.c
++++ b/native-metal/src/held/convert_gpu.c
+@@ -139,7 +139,7 @@ mo_conv_pass(NmbCommandBuffer *cb, NmbTexture *held, const struct mm_conv_key *k
+       mmd_encoder_discard(e);
+       return false;
+    }
+-   held->refs++;
++   nm_ref(&held->refs);
+    *u = (struct mmd_xr_use){.t = held};
+    e->xr = u;
+    e->nr_xr = 1;
+@@ -292,7 +292,7 @@ mo_conv_commit(NmbCommandBuffer *cb)
+          MMD_REFUSE(MM_DRIVER ": out of memory");
+          return false;
+       }
+-      t->refs++;
++      nm_ref(&t->refs);
+       n[last->nr_xr++] = (struct mmd_xr_use){.t = t, .store = true};
+       last->xr = n;
+    }
+diff --git a/native-metal/src/held/shadow.c b/native-metal/src/held/shadow.c
+index d82d727..8ae5b25 100644
+--- a/native-metal/src/held/shadow.c
++++ b/native-metal/src/held/shadow.c
+@@ -292,7 +292,7 @@ mo_xr_note(NmbEncoder *e, NmbTexture *t, bool load, bool store, bool discard)
+       return false;
+    }
+    e->xr = n;
+-   root->refs++;
++   nm_ref(&root->refs);
+    e->xr[e->nr_xr++] = (struct mmd_xr_use){root, load, store, discard};
+    return true;
+ }
 diff --git a/native-metal/src/held/xr.c b/native-metal/src/held/xr.c
 index eb29796..c4bddb0 100644
 --- a/native-metal/src/held/xr.c
@@ -5797,6 +5913,66 @@ index eb29796..c4bddb0 100644
 +      return NULL;
 +   }
     return t;
+ }
+diff --git a/native-metal/src/memory/heap.c b/native-metal/src/memory/heap.c
+index f7bc9d1..0978634 100644
+--- a/native-metal/src/memory/heap.c
++++ b/native-metal/src/memory/heap.c
+@@ -11,7 +11,7 @@
+ struct NmbHeap {
+    NmbDevice *device;
+    uint64_t type, size, used, purgeable;
+-   unsigned refs; /* the frontend's, and one for each resource made from it */
++   unsigned refs; /* the frontend's, and one for each resource made from it, which any thread lets go (support/refs.h) */
+    unsigned full; /* resources an automatic heap had no room for (logged: the first) */
+ };
+ 
+@@ -26,7 +26,7 @@ mo_heap_round(uint64_t bytes)
+ static void
+ mo_heap_unref(struct NmbHeap *h)
+ {
+-   if (h && !--h->refs)
++   if (h && nm_unref(&h->refs))
+       free(h);
+ }
+ 
+@@ -36,7 +36,7 @@ mo_heap_drop(struct mo_heap_ref *r)
+    if (!r->heap)
+       return;
+    if (!r->aliasable)
+-      r->heap->used -= r->bytes;
++      (void)__atomic_sub_fetch(&r->heap->used, r->bytes, __ATOMIC_RELAXED);
+    mo_heap_unref(r->heap);
+    r->heap = NULL;
+ }
+@@ -159,8 +159,8 @@ mo_heap_take(NmbHeap *h, const char *call, uint64_t bytes, uint64_t offset, stru
+                 (unsigned long long)at, (unsigned long long)h->size, (unsigned long long)h->used);
+       return false;
+    }
+-   h->used += need;
+-   h->refs++;
++   (void)__atomic_add_fetch(&h->used, need, __ATOMIC_RELAXED);
++   nm_ref(&h->refs);
+    *r = (struct mo_heap_ref){.heap = h, .offset = at, .bytes = need};
+    return true;
+ }
+@@ -207,7 +207,7 @@ mmd_buffer_make_aliasable(const NmbBuffer *b)
+    struct mo_heap_ref *r = (struct mo_heap_ref *)&b->heap;
+    if (r->heap && !r->aliasable) {
+       r->aliasable = true;
+-      r->heap->used -= r->bytes;
++      (void)__atomic_sub_fetch(&r->heap->used, r->bytes, __ATOMIC_RELAXED);
+    }
+    return true;
+ }
+@@ -230,7 +230,7 @@ mmd_texture_make_aliasable(const NmbTexture *t)
+    struct mo_heap_ref *r = (struct mo_heap_ref *)&t->heap;
+    if (r->heap && !r->aliasable) {
+       r->aliasable = true;
+-      r->heap->used -= r->bytes;
++      (void)__atomic_sub_fetch(&r->heap->used, r->bytes, __ATOMIC_RELAXED);
+    }
+    return true;
  }
 diff --git a/native-metal/src/memory/memory.h b/native-metal/src/memory/memory.h
 index c7b47d7..95fc5ca 100644
@@ -6048,7 +6224,7 @@ index 88d6fdb..4abd67c 100644
     pthread_cond_destroy(&cb->done);
 diff --git a/native-metal/src/queue/display.c b/native-metal/src/queue/display.c
 new file mode 100644
-index 0000000..fc71548
+index 0000000..43908e1
 --- /dev/null
 +++ b/native-metal/src/queue/display.c
 @@ -0,0 +1,248 @@
@@ -6191,7 +6367,7 @@ index 0000000..fc71548
 +   if (!shown)
 +      return;
 +   mmd_texture_release(cb->shown);
-+   t->refs++;
++   nm_ref(&t->refs);
 +   cb->shown = t;
 +   cb->shown_surface = on->surface;
 +}
@@ -6468,10 +6644,58 @@ index 55d4c61..a7770ac 100644
        bound = 0; /* it stayed (MTL2_NATIVE_FAILED_EXIT=0), or another wait fired it: wait on */
        pthread_mutex_lock(&cb->lock);
     }
+diff --git a/native-metal/src/support/refs.h b/native-metal/src/support/refs.h
+new file mode 100644
+index 0000000..3788ee2
+--- /dev/null
++++ b/native-metal/src/support/refs.h
+@@ -0,0 +1,33 @@
++/* SPDX-License-Identifier: MIT */
++#ifndef NM_REFS_H
++#define NM_REFS_H
++
++#include <stdbool.h>
++
++/* An object's reference count, changed by any thread: a texture is viewed and noted by the thread that encodes while the
++ * queue's completion thread, or another thread of the program, lets go of the same texture. With `refs++` and `--refs` two
++ * changes at once can lose one, and the texture is freed under whoever still draws with it (backboardd on an S9+,
++ * 24 December 2026: danstronics/ios27-s9plus-exynos, whose fix this is).
++ *
++ * Whoever calls nm_ref() holds a reference already, so it needs no order; the last nm_unref() sees what every other holder
++ * did to the object. */
++static inline void
++nm_ref(unsigned *refs)
++{
++   (void)__atomic_add_fetch(refs, 1, __ATOMIC_RELAXED);
++}
++
++/* True when that was the last one: the caller frees the object. */
++static inline bool
++nm_unref(unsigned *refs)
++{
++   return __atomic_sub_fetch(refs, 1, __ATOMIC_ACQ_REL) == 0;
++}
++
++static inline unsigned
++nm_refs(const unsigned *refs)
++{
++   return __atomic_load_n(refs, __ATOMIC_ACQUIRE);
++}
++
++#endif /* NM_REFS_H */
 diff --git a/native-metal/src/texture/afbc.c b/native-metal/src/texture/afbc.c
-index a9b1829..202d975 100644
+index a9b1829..19c3138 100644
 --- a/native-metal/src/texture/afbc.c
 +++ b/native-metal/src/texture/afbc.c
+@@ -93,7 +93,7 @@ mo_afbc_settle(const char *call, NmbTexture *t)
+ {
+    if (!t || !mm_image_is_afbc(t->image))
+       return true;
+-   if (t->afbc_used || t->of || t->refs != 1 || t->afbc_old) {
++   if (__atomic_load_n(&t->afbc_used, __ATOMIC_RELAXED) || t->of || nm_refs(&t->refs) != 1 || t->afbc_old) {
+       __atomic_add_fetch(&mo_afbc_refused, 1, __ATOMIC_RELAXED);
+       MO_REFUSE(call, MM_DRIVER ": not supported: a CPU blit with an AFBC private texture the GPU has used "
+                 "(AFBC is on by default; MM_AFBC=0 makes such textures linear)");
 @@ -106,7 +106,8 @@ mo_afbc_settle(const char *call, NmbTexture *t)
        mm_set_call(call);
        return false;
@@ -6597,7 +6821,7 @@ index 94e7442..1ea1b8b 100644
     if (desc->format == 550 || desc->format == 551) {
        if (!sp->has_ycbcr || sp->plane != 0 || sp->pixel_format != 0x62336138 /* 'b3a8' */) {
 diff --git a/native-metal/src/texture/texture.c b/native-metal/src/texture/texture.c
-index eaf3c86..e8937db 100644
+index eaf3c86..1d79f31 100644
 --- a/native-metal/src/texture/texture.c
 +++ b/native-metal/src/texture/texture.c
 @@ -83,9 +83,10 @@ mo_texture_desc_ok(const struct NmbTextureDescriptor *t, bool own_memory)
@@ -6614,7 +6838,7 @@ index eaf3c86..e8937db 100644
                   own_memory ? "" : " over a buffer or an IOSurface");
        return false;
     }
-@@ -231,8 +232,15 @@ mmd_texture_new(NmbDevice *d, const struct NmbTextureDescriptor *desc)
+@@ -231,20 +232,27 @@ mmd_texture_new(NmbDevice *d, const struct NmbTextureDescriptor *desc)
     struct NmbTextureDescriptor held = *desc;
     held.format = mo_held_format(desc->format);
     NmbTexture *t = mo_texture_new_held(d, &held);
@@ -6632,7 +6856,12 @@ index eaf3c86..e8937db 100644
     return t;
  }
  
-@@ -244,7 +252,7 @@ mmd_texture_release(NmbTexture *t)
+ void
+ mmd_texture_release(NmbTexture *t)
+ {
+-   if (!t || --t->refs)
++   if (!t || !nm_unref(&t->refs))
+       return;
     for (unsigned l = 0; l < sizeof(t->level_view) / sizeof(t->level_view[0]); l++)
        mm_image_destroy(t->level_view[l]);
     if (t->layer_view) {
@@ -6642,11 +6871,23 @@ index eaf3c86..e8937db 100644
        free(t->layer_view);
     }
 diff --git a/native-metal/src/texture/texture.h b/native-metal/src/texture/texture.h
-index 748da5f..11722d9 100644
+index 748da5f..3bd97d6 100644
 --- a/native-metal/src/texture/texture.h
 +++ b/native-metal/src/texture/texture.h
-@@ -19,7 +19,8 @@ struct NmbTexture {
-    unsigned refs;                 /* the frontend's reference and one for each view of it */
+@@ -4,6 +4,7 @@
+ #define NM_TEXTURE_H
+ 
+ #include "memory/memory.h"
++#include "support/refs.h"
+ 
+ struct mo_xr;
+ 
+@@ -16,10 +17,11 @@ struct NmbTexture {
+    struct mm_image *image;
+    NmbTexture *of;                /* a texture view: the texture it views (held until the view goes) */
+    uint64_t purgeable;            /* MTLPurgeableState as last set: 0 means non-volatile (never set) */
+-   unsigned refs;                 /* the frontend's reference and one for each view of it */
++   unsigned refs;                 /* the frontend's reference and one for each view of it and each pass that notes it (support/refs.h) */
     struct mo_heap_ref heap;
     struct mm_image *level_view[16]; /* a render pass attachment's level above 0, made at first use */
 -   struct mm_image **layer_view;    /* a 2D array's (or cube's) slice of a level as a pass's target: layers x levels */
@@ -6655,7 +6896,21 @@ index 748da5f..11722d9 100644
     struct mo_xr *xr;                /* an extended-range texture over a buffer: its packed memory (N11) */
     NmbTexture *keep; /* a two-plane YCbCr texture's view as its _sRGB twin: the texture it views (held until it goes) */
     /* N13: its memory came from the cache (mo_bo_take) and holds a released texture's bytes, one bit a level (a 2D
-@@ -57,6 +58,7 @@ bool mo_block_region(const char *call, uint64_t format, uint64_t x, uint64_t y,
+@@ -48,6 +50,13 @@ mo_texture_owner(const NmbTexture *t)
+    return (NmbTexture *)t;
+ }
+ 
++/* t's image goes to the GPU (afbc_used): said by any thread that encodes with it, or makes a view of it */
++static inline void
++mo_texture_to_gpu(NmbTexture *t)
++{
++   __atomic_store_n(&mo_texture_owner(t)->afbc_used, true, __ATOMIC_RELAXED);
++}
++
+ /* -- format.c -- */
+ 
+ uint32_t mo_bytes_per_pixel(uint64_t format);
+@@ -57,6 +66,7 @@ bool mo_block_region(const char *call, uint64_t format, uint64_t x, uint64_t y,
                       uint32_t lh);
  uint64_t mo_row_pitch(uint64_t format, uint64_t width);
  uint64_t mo_held_format(uint64_t format);
@@ -6663,7 +6918,7 @@ index 748da5f..11722d9 100644
  bool mo_two_plane_ycbcr(uint64_t format);
  uint64_t mo_pipeline_format(uint64_t format);
  uint64_t mo_texture_format(const NmbTexture *t);
-@@ -90,7 +92,8 @@ const char *mo_fourcc(uint32_t code, char out[5]);
+@@ -90,7 +100,8 @@ const char *mo_fourcc(uint32_t code, char out[5]);
  /* -- view.c -- */
  
  struct mm_image *mo_texture_level_image(NmbTexture *t, uint64_t level);
@@ -6674,9 +6929,18 @@ index 748da5f..11722d9 100644
  /* -- region.c -- */
  
 diff --git a/native-metal/src/texture/view.c b/native-metal/src/texture/view.c
-index 12010bb..4788505 100644
+index 12010bb..71177d4 100644
 --- a/native-metal/src/texture/view.c
 +++ b/native-metal/src/texture/view.c
+@@ -24,7 +24,7 @@ mmd_texture_new_view(NmbTexture *t, uint64_t format, uint64_t kind, const uint64
+       }
+       if (format == 260 && kind == t->desc.type && (whole || (first == 0 && count == t->desc.levels &&
+                                                              slices[0] == 0 && slices[1] == 1))) {
+-         t->refs++;
++         nm_ref(&t->refs);
+          return t;
+       }
+       MMD_REFUSE(MM_DRIVER ": not supported: a view as format %llu, levels %llu+%llu of a Depth32Float_Stencil8 texture "
 @@ -36,10 +36,15 @@ mmd_texture_new_view(NmbTexture *t, uint64_t format, uint64_t kind, const uint64
      * an RGBA16Float one's, as the frontend's DEXR does), and a held texture is viewed only as RGBA16Float or held */
     const uint64_t held = mo_held_format(format), memory = mo_texture_format(t);
@@ -6697,9 +6961,21 @@ index 12010bb..4788505 100644
                   (unsigned long long)slices[0], (unsigned long long)slices[1], (unsigned long long)t->desc.type);
        return NULL;
     }
-@@ -85,7 +90,9 @@ mmd_texture_new_view(NmbTexture *t, uint64_t format, uint64_t kind, const uint64
+@@ -64,7 +69,7 @@ mmd_texture_new_view(NmbTexture *t, uint64_t format, uint64_t kind, const uint64
+          return NULL;
+       }
+       v->keep = t;
+-      t->refs++;
++      nm_ref(&t->refs);
+       return v;
     }
-    mo_texture_owner(t)->afbc_used = true;
+    uint32_t vbw, vbh, tbw, tbh;
+@@ -83,9 +88,11 @@ mmd_texture_new_view(NmbTexture *t, uint64_t format, uint64_t kind, const uint64
+                  (unsigned long long)t->desc.format);
+       return NULL;
+    }
+-   mo_texture_owner(t)->afbc_used = true;
++   mo_texture_to_gpu(t);
     NmbTexture *v = calloc(1, sizeof(*v));
 -   if (!v || !(v->image = mm_image_new_view(t->image, held, (unsigned)first, (unsigned)(first + count - 1)))) {
 +   if (!v || !(v->image = mm_image_new_slices_view(t->image, held, (unsigned)first, (unsigned)(first + count - 1),
@@ -6708,7 +6984,12 @@ index 12010bb..4788505 100644
        if (v)
           mm_set_call("texture_new_view");
        else
-@@ -103,6 +110,15 @@ mmd_texture_new_view(NmbTexture *t, uint64_t format, uint64_t kind, const uint64
+@@ -99,10 +106,19 @@ mmd_texture_new_view(NmbTexture *t, uint64_t format, uint64_t kind, const uint64
+    v->of = t;
+    v->first_level = t->first_level + (unsigned)first;
+    v->refs = 1;
+-   t->refs++;
++   nm_ref(&t->refs);
     v->desc = t->desc;
     v->desc.format = format;
     v->desc.levels = count;
@@ -6746,7 +7027,15 @@ index 12010bb..4788505 100644
  /* Metal's swizzle of a texture the frontend has just made or taken from its pool: a descriptor's (newTextureWithDescriptor:
   * and its variants, d.swizzle) or a view's (newTextureViewWithPixelFormat:textureType:levels:slices:swizzle:, a view
   * descriptor's). `swizzle` is MTLTextureSwizzleChannels as four bytes, red's lowest; 0x05040302 (or 0) is the identity.
-@@ -136,7 +167,7 @@ mm_texture_swizzle(NmbTexture *t, uint64_t swizzle)
+@@ -129,14 +160,14 @@ mm_texture_swizzle(NmbTexture *t, uint64_t swizzle)
+    const uint32_t word = swizzle == 0x05040302u ? 0 : (uint32_t)swizzle;
+    if (word == t->swizzle)
+       return true;
+-   if ((swizzle >> 32) || t->stencil || t->refs > 1) {
++   if ((swizzle >> 32) || t->stencil || nm_refs(&t->refs) > 1) {
+       mm_set_call("texture_swizzle");
+       mm_set_error(MM_DRIVER ": not supported: swizzle %016llx of a texture %s", (unsigned long long)swizzle,
+                    (swizzle >> 32) ? "(not four bytes)" : t->stencil ? "of format Depth32Float_Stencil8" :
                                                                         "another object holds (a view of it)");
        return false;
     }
@@ -6755,6 +7044,15 @@ index 12010bb..4788505 100644
        mm_set_call("texture_swizzle");
        return false;
     }
+@@ -150,7 +181,7 @@ mo_texture_level_image(NmbTexture *t, uint64_t level)
+ {
+    if (level >= t->desc.levels || level >= sizeof(t->level_view) / sizeof(t->level_view[0]))
+       return NULL;
+-   mo_texture_owner(t)->afbc_used = true;
++   mo_texture_to_gpu(t);
+    if (t->desc.levels == 1)
+       return t->image;
+    if (!t->level_view[level])
 @@ -158,17 +189,28 @@ mo_texture_level_image(NmbTexture *t, uint64_t level)
     return t->level_view[level];
  }

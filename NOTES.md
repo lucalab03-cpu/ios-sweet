@@ -6351,6 +6351,22 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   - `iosfile pack` of the package with other files (what `ios27.sh avvia` does for the radio's firmware) tried with the real one under qemu-aarch64: the same 8626 entries and the new one.
   - The package to hand over, novita.pkg (package 1798254594, 8626 files, sha256 c7d23a5a...; private, it holds shaders made from Apple's): driver 4C4C4443-..., 8615 ready-made shaders, telephonyd, launchd.plist; empties iOS's icon cache once.
     Put into the card as a whole (S5): "8626 files, 0 problems". Payloads with k17: payload-ios27-3 (03e41c23..., battery + Wi-Fi + light), -3b (5e7dc63c..., without them), -3c (4aba0b2b..., also the fork's own scheduler and memory clock).
+- 26/12 05:55 (UTC+1): **TWO MORE CAUSES OF STUTTERS, AND FOUR MENDINGS FROM THE S9 PORTS** (kernel run 51899005256 = k18, frontend run 51899252476; nothing on the phone yet)
+  - **The kernel took the eMMC for a disk that turns** (0231). The boot logs say "isssd is (0)": bsd/dev/sweet_ufs.c did not answer DKIOCISSOLIDSTATE. A program of low
+    priority then sleeps 40/85/200 ms at each turn of its reads (throttle tiers 1 to 3) instead of 5/15/25, and HFS+ looks for "hot files" to move together. Counted in QEMU, 300 s after the
+    start (`thr.py`, reads sweet_throttle_sleeps): tier 1 547 sleeps, 151 s; tier 2 48 sleeps, 421 s. Source: Scion-Project/xnu 1d68d4d4 (#190); there, on a Galaxy S9, frames two refreshes
+    apart went from 127 to 7 in ten swipes. Off: boot-arg `sweetssd=0`. New line on the console: "SWEET THROTTLE: ...".
+  - **SpringBoard asks for 15 to 30 pictures a second** for much of its own motion (scion-kernel docs/ios27/PACING.md section 7; on their S9 flicks 43.8 -> 58.7 pictures a second once raised).
+    tools/ios27/sbfps, put in by the kernel's own boot-arg `sweetinject=/usr/local/lib/sbfps.dylib,SpringBoard`; off: `sb_fps=0`. Costs 1 to 3 degrees there. Whether iPhone12,1's files ask so too:
+    its line "SBFPS: ... of ... requests raised" says it.
+  - Taken with it from Scion-Project/xnu after our commit: c3ee49e (mmu_kvtop_wpreflight reads PAR_EL1 after its isb), fb85434 (a copy through a window waits for the user's page), b1f2c49 +
+    scion-kernel b79bc6e (an IOSurface let go in two steps: a memmove in backboardd's IOSurfaceClientGetBulkAttachments); from scion-kernel 3bfefa3 (**iOS 27 reads a Wi-Fi join's outcome from the event:
+    ours was empty, so every join would have counted as failed and the network would not be remembered**), all found by danstronics/ios27-s9plus-exynos. xnu27/scion.patch holds what is not in the fork.
+    Not needed here: 1f04614 (our clock is 13 MHz), 4fca602 (sweet_ufs.c has its two queues), 52ee2e0 (SweetMali keeps closed buffers since 0173).
+  - Driver: the references of textures and heaps are counted atomically (scion-kernel 819cb34; a texture was freed under backboardd's render thread; the heaps are ours). Its other half, the watchdog
+    that does not count a suspended process's time, we had. UUID 4C4C442455553144A13232DDB47DD5D5 (out5), all 21325 host checks pass; the shader cache is made again for it.
+  - Frontend (scion-front.patch = 8639ed9): pipelines say what their functions bind (Weather's sky asks by name), "await commands.completed()" no longer an unknown selector.
+  - Still missing in the ready-made cache when novita6 was tried: 67 shaders. A blind tour of all apps, Settings, switcher, Control Center and the wallpaper gallery (`warm9.sh`) collects them.
 - 26/12 02:40 (UTC+1): **A GROUP THAT NEVER SLEEPS NEVER GOT ITS TURN** (0230, ef00b3e; run 51878438521)
   - k14 = run 51873894085 (3c210c1): compiled. In QEMU (P9): decmpfs type 16 registered, no "hfs_clonefile" any more, "SWEET PANEL: backlight ... nothing sent: a computer", the Power key takes the light to 0 and back each time; once the net
     under it was needed (a press not answered in 3 s: lit all the same).
