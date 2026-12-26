@@ -14,3 +14,8 @@
 # A volume that is already on the phone gets them with "ios27.sh avvia" (correzioni.txt, iosfile poke).
 0x184787f88 d503237f 52800000 QuartzCore: no client for the extended range (1)
 0x184787f8c d10143ff d65f03c0 QuartzCore: no client for the extended range (2)
+# CMPhotoIsTileEncoderAvailable() says "yes" for hvc1 without looking (a dispatch_once that writes 1): CMPhoto then opens a VTTileCompressionSession, which only
+# Apple's hardware encoder has, and every HEIC picture ends with -12782 (kCMBaseObjectError_UnsupportedOperation). "No" = VTCompressionSession, which finds the
+# software encoder in videocodecd (hevcenc/).
+0x1a699d9ec d503237f 52800000 CMPhoto: no encoder of tiles (1)
+0x1a699d9f0 a9bf7bfd d65f03c0 CMPhoto: no encoder of tiles (2)

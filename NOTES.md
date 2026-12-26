@@ -6351,6 +6351,20 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   - `iosfile pack` of the package with other files (what `ios27.sh avvia` does for the radio's firmware) tried with the real one under qemu-aarch64: the same 8626 entries and the new one.
   - The package to hand over, novita.pkg (package 1798254594, 8626 files, sha256 c7d23a5a...; private, it holds shaders made from Apple's): driver 4C4C4443-..., 8615 ready-made shaders, telephonyd, launchd.plist; empties iOS's icon cache once.
     Put into the card as a whole (S5): "8626 files, 0 problems". Payloads with k17: payload-ios27-3 (03e41c23..., battery + Wi-Fi + light), -3b (5e7dc63c..., without them), -3c (4aba0b2b..., also the fork's own scheduler and memory clock).
+- 26/12 07:20 (UTC+1): **THE PACKAGE FOR THE SECOND ROUND ON THE PHONE** (k19 = run 51900735847, driver out5, frontend run 51900153530, programs run 51900462099)
+  - QEMU V1 (k19, novita9, the payload's own boot-args): "package ...: 15233 files, 0 problems"; "isssd is (1)"; lock screen, home, widgets, Control Center, Settings, switcher, Photos, Maps, Safari: no program of iOS's
+    ended but those that ended before too (chronod once at the start, the voices' extensions, widgets' watchdogs while the computer is overloaded, Preferences once, a time-out waiting for its process); the display goes off
+    by itself from the home screen ("display off", "backlight 0 of 2047").
+  - sbfps on iPhone12,1's files: 4380 of 4888 requests asked for 15 (15..120); raised to 60; the home screen that stands still stays at 98 swaps in 10 s. In the same part of the tour 2600 swaps against 2000.
+  - 0231, 300 s after the start: throttled sleeps tier 1 305 = 62 s, tier 2 15 = 89 s (before 547 = 151 s and 48 = 421 s). Later in the run the guest is overloaded and the numbers say nothing (1781 = 3099 s at 20 min).
+  - Shaders missing from the package on the same tour: 67 -> 21, all put in (12302 + 2943 = novita10.pkg).
+  - **HEIC needs two words more**: with the software encoder alone the probe's own session works ("picture 1: 256x256", videocodecd) but ImageIO fails as before: "CMPhotoCompressionSessionAddImage: err =
+    kCMBaseObjectError_UnsupportedOperation [-12782] (codec: 'hvc1')" (read with OS_ACTIVITY_DT_MODE=1 in the job's environment, which copies os_log to stderr). CMPhotoIsTileEncoderAvailable('hvc1') is a dispatch_once
+    that writes 1: iOS takes a tile encoder for granted, opens a VTTileCompressionSession, and only Apple's hardware has one. "No" instead
+    (mov w0, #0; ret at 0x1a699d9ec: correzioni.txt, cache-words-lamu.txt) and CMPhoto takes VTCompressionSession: H3, "HEIC 512x512: written, 3781 bytes", "read back as public.heic, PSNR R 48.2 G 50.7 B 47.1 dB: pass".
+    `ios27.sh avvia` puts correzioni.txt's words in by itself, so the new correzioni.txt must go to the phone with the payload. Once in H3 videocodecd ended itself (SIGKILL by itself, 200 s after the start, the guest
+    overloaded) and launchd started it again; not seen in H1 and H2, cause not looked for.
+    scion-kernel's HEVC-ENCODE.md does not know this ("not yet run on a phone"). None of PosterBoard, chronod, videocodecd holds com.apple.videotoolbox.encode-in-process: videocodecd alone needs the library.
 - 26/12 05:55 (UTC+1): **TWO MORE CAUSES OF STUTTERS, AND FOUR MENDINGS FROM THE S9 PORTS** (kernel run 51899005256 = k18, frontend run 51900153530; nothing on the phone yet)
   - **The kernel took the eMMC for a disk that turns** (0231). The boot logs say "isssd is (0)": bsd/dev/sweet_ufs.c did not answer DKIOCISSOLIDSTATE. A program of low
     priority then sleeps 40/85/200 ms at each turn of its reads (throttle tiers 1 to 3) instead of 5/15/25, and HFS+ looks for "hot files" to move together. Counted in QEMU, 300 s after the

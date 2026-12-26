@@ -2,3 +2,6 @@
 # The same as in cache-words-lamu.txt, by file and offset (scion-kernel's cachepatch.py --dry-run says them), for a volume made before they were there.
 # CA::EDRClient::client() answers "none" instead of asking for 5 seconds, at every frame (25/12/2026):
 /System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.01 4387f88 d503237f 52800000 4387f8c d10143ff d65f03c0
+# CMPhotoIsTileEncoderAvailable() answers "no" instead of always "yes": iOS takes for granted an encoder that codes a picture in tiles (Apple's hardware)
+# and every HEIC picture fails with -12782, the wallpapers' previews and the widgets' icons too (26/12/2026):
+/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.09 659d9ec d503237f 52800000 659d9f0 a9bf7bfd d65f03c0
