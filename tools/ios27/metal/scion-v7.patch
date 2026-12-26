@@ -127,10 +127,10 @@ index eacf615..b4b6ea7 100644
   * off with every channel written). */
 diff --git a/mali-metal/include/mm_sweet_drm.h b/mali-metal/include/mm_sweet_drm.h
 new file mode 100644
-index 0000000..36d2e40
+index 0000000..5f58e51
 --- /dev/null
 +++ b/mali-metal/include/mm_sweet_drm.h
-@@ -0,0 +1,26 @@
+@@ -0,0 +1,34 @@
 +/* SPDX-License-Identifier: MIT */
 +#pragma once
 +/* SweetMali's request that is not Panfrost's (ios-sweet 0235, iokit/Kernel/arm/SweetMali.cpp): several SUBMITs in one,
@@ -156,6 +156,14 @@ index 0000000..36d2e40
 +   uint32_t queued; /* out: how many of the chains were taken, also when the request fails */
 +};
 +
++/* How long the GPU ran the chain each of these sync objects waited for, us (0: not known): two lists of 32-bit words */
++#define MM_SWEET_MAX_TOOK 64u
++struct mm_sweet_took {
++   uint64_t handles, us;
++   uint32_t count, pad;
++};
++
++#define DRM_IOCTL_SWEET_TOOK DRM_IOWR(0x4c, struct mm_sweet_took)
 +#define DRM_IOCTL_SWEET_SUBMIT_MANY DRM_IOWR(0x4d, struct mm_sweet_submit_many)
 diff --git a/mali-metal/mmtest/mmtest.c b/mali-metal/mmtest/mmtest.c
 index 782b048..340df07 100644
@@ -3690,7 +3698,7 @@ index 2b05e6c..f6ba895 100644
     }
     out->cs.code = mm_code_upload(dev, binary.data, code_size);
 diff --git a/mali-metal/src/drm_gpu.c b/mali-metal/src/drm_gpu.c
-index 04f7517..3cc7334 100644
+index 04f7517..c242ad2 100644
 --- a/mali-metal/src/drm_gpu.c
 +++ b/mali-metal/src/drm_gpu.c
 @@ -35,6 +35,7 @@
@@ -3722,15 +3730,16 @@ index 04f7517..3cc7334 100644
  };
  
  struct mm_drm_gpu {
-@@ -64,6 +72,7 @@ struct mm_drm_gpu {
+@@ -64,6 +72,8 @@ struct mm_drm_gpu {
     unsigned nr_bos, cap_bos, nr_host_bos;
     uint32_t *handles;
     unsigned cap_handles;
++   bool took_unknown; /* nor how long a chain took */
 +   bool one_by_one; /* the kernel does not know several SUBMITs in one */
     uint32_t vtc_sync;
     uint32_t syncobj[MM_DRM_MAX_INFLIGHT]; /* per submission, the fragment chain's */
     uint64_t seqno;
-@@ -73,6 +82,13 @@ struct mm_drm_gpu {
+@@ -73,6 +83,13 @@ struct mm_drm_gpu {
     struct mm_gpu_stats stats;
  };
  
@@ -3744,7 +3753,7 @@ index 04f7517..3cc7334 100644
  static uint64_t
  now_us(void)
  {
-@@ -382,13 +398,72 @@ drm_bo_free(void *impl, struct mm_bo *bo)
+@@ -382,13 +399,72 @@ drm_bo_free(void *impl, struct mm_bo *bo)
     pthread_mutex_unlock(&g->lock);
  }
  
@@ -3819,7 +3828,7 @@ index 04f7517..3cc7334 100644
        uint32_t *h = realloc(g->handles, cap * sizeof(uint32_t));
        if (!h) {
           pthread_mutex_unlock(&g->lock);
-@@ -402,6 +477,7 @@ drm_submit(void *impl, uint64_t vtc_jc, uint64_t frag_jc, uint64_t *seqno)
+@@ -402,6 +478,7 @@ drm_submit(void *impl, uint64_t vtc_jc, uint64_t frag_jc, uint64_t *seqno)
     bool ok = false;
     for (unsigned i = 0; i < g->nr_bos; i++)
        handles[i] = g->bos[i].handle;
@@ -3827,7 +3836,7 @@ index 04f7517..3cc7334 100644
     drm_host_sync(g, "before the submit");
     g->stats.submits++;
     g->stats.last_submit_vtc = g->stats.last_submit_frag = 0;
-@@ -424,6 +500,7 @@ drm_submit(void *impl, uint64_t vtc_jc, uint64_t frag_jc, uint64_t *seqno)
+@@ -424,6 +501,7 @@ drm_submit(void *impl, uint64_t vtc_jc, uint64_t frag_jc, uint64_t *seqno)
           .out_sync = vtc_out,
           .bo_handles = (uintptr_t)handles,
           .bo_handle_count = g->nr_bos,
@@ -3835,7 +3844,7 @@ index 04f7517..3cc7334 100644
        };
        const int r = drmIoctl(g->fd, DRM_IOCTL_PANFROST_SUBMIT, &s);
        g->stats.last_submit_vtc = r;
-@@ -444,7 +521,7 @@ drm_submit(void *impl, uint64_t vtc_jc, uint64_t frag_jc, uint64_t *seqno)
+@@ -444,7 +522,7 @@ drm_submit(void *impl, uint64_t vtc_jc, uint64_t frag_jc, uint64_t *seqno)
           .out_sync = *slot,
           .bo_handles = (uintptr_t)handles,
           .bo_handle_count = g->nr_bos,
@@ -3844,7 +3853,7 @@ index 04f7517..3cc7334 100644
        };
        const int r = drmIoctl(g->fd, DRM_IOCTL_PANFROST_SUBMIT, &s);
        g->stats.last_submit_frag = r;
-@@ -461,10 +538,167 @@ drm_submit(void *impl, uint64_t vtc_jc, uint64_t frag_jc, uint64_t *seqno)
+@@ -461,10 +539,187 @@ drm_submit(void *impl, uint64_t vtc_jc, uint64_t frag_jc, uint64_t *seqno)
     *seqno = n;
     ok = true;
  out:
@@ -4009,10 +4018,30 @@ index 04f7517..3cc7334 100644
 +   return drm_submit_each(impl, p, n, seqno);
 +}
 +
++static bool
++drm_took(void *impl, const uint64_t *seqnos, unsigned n, uint32_t *us)
++{
++   struct mm_drm_gpu *g = impl;
++   uint32_t handles[MM_SWEET_MAX_TOOK];
++   for (unsigned at = 0; at < n && !g->took_unknown; at += MM_SWEET_MAX_TOOK) {
++      const unsigned k = n - at < MM_SWEET_MAX_TOOK ? n - at : MM_SWEET_MAX_TOOK;
++      pthread_mutex_lock(&g->lock);
++      for (unsigned i = 0; i < k; i++) {
++         const uint64_t s = seqnos[at + i];
++         handles[i] = s && s <= g->seqno && g->seqno - s < MM_DRM_MAX_INFLIGHT ? g->syncobj[s % MM_DRM_MAX_INFLIGHT] : 0;
++      }
++      pthread_mutex_unlock(&g->lock);
++      struct mm_sweet_took t = {.handles = (uintptr_t)handles, .us = (uintptr_t)(us + at), .count = k};
++      if (drmIoctl(g->fd, DRM_IOCTL_SWEET_TOOK, &t))
++         g->took_unknown = true;
++   }
++   return !g->took_unknown;
++}
++
  static int
  drm_wait(void *impl, uint64_t seqno, uint64_t timeout_ns)
  {
-@@ -515,9 +749,17 @@ static const struct mm_gpu_ops drm_ops = {
+@@ -515,9 +770,18 @@ static const struct mm_gpu_ops drm_ops = {
     .bo_new = drm_bo_new,
     .bo_import = drm_bo_import,
     .bo_free = drm_bo_free,
@@ -4020,6 +4049,7 @@ index 04f7517..3cc7334 100644
 +   .submit_uses = drm_submit_uses,
     .submit = drm_submit,
 +   .submit_many = drm_submit_many,
++   .took = drm_took,
     .wait = drm_wait,
     .sync = drm_sync,
 +   .display = mm_panel_display,
@@ -4030,7 +4060,7 @@ index 04f7517..3cc7334 100644
  };
  
  struct mm_gpu *
-@@ -558,6 +800,9 @@ mm_drm_gpu_open(void)
+@@ -558,6 +822,9 @@ mm_drm_gpu_open(void)
     p = (struct drm_panfrost_get_param){.param = DRM_PANFROST_PARAM_MAX_THREADS};
     if (!drmIoctl(g->fd, DRM_IOCTL_PANFROST_GET_PARAM, &p))
        g->gpu.max_threads_per_core = (uint32_t)p.value;
@@ -4041,7 +4071,7 @@ index 04f7517..3cc7334 100644
     if (!drmIoctl(g->fd, DRM_IOCTL_PANFROST_GET_PARAM, &p))
        g->gpu.max_threads_per_wg = (uint32_t)p.value;
 diff --git a/mali-metal/src/encoder.c b/mali-metal/src/encoder.c
-index 5b494b7..c51df87 100644
+index 5b494b7..3a56256 100644
 --- a/mali-metal/src/encoder.c
 +++ b/mali-metal/src/encoder.c
 @@ -354,7 +354,7 @@ mm_device_new(struct mm_gpu *gpu)
@@ -4490,7 +4520,17 @@ index 5b494b7..c51df87 100644
     }
  
     const unsigned vertex_index =
-@@ -3011,9 +3152,14 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
+@@ -2984,7 +3125,8 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
+       pass->notes[pass->nr_notes++] = (struct mm_draw_note){
+          .vertex_job = vertex.gpu, .tiler_job = tiler.gpu, .pipeline = p, .first = first, .range = range,
+          .instances = instances, .padded = padded, .count = d->vertex_count, .index_size = d->index_size,
+-         .primitive = d->primitive, .textures = d->texture_count};
++         .primitive = d->primitive, .textures = d->texture_count, .positions = positions,
++         .box = {(uint16_t)minx, (uint16_t)miny, (uint16_t)maxx, (uint16_t)maxy}};
+    pass->jobs += mm_sw.no_tiler ? 1 : 2;
+    /* What the draw reads (its textures, vertex buffers and buffers bound by address) and what its shaders may write
+     * (a buffer, where a stage writes global memory), for the caller's cache maintenance of imported memory. The
+@@ -3011,9 +3153,14 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
              if (p->attrs[a].format && p->attrs[a].buffer == b)
                 end = MAX2(end, p->attrs[a].offset +
                                    util_format_get_blocksize(mm_vertex_pipe_format(p->attrs[a].format)));
@@ -4508,7 +4548,7 @@ index 5b494b7..c51df87 100644
        }
        if (lo < hi)
           mm_uses_add(&pass->uses, d->vertex_buffers[b] + lo, hi - lo, false, MM_USE_VERTEX, b);
-@@ -3075,12 +3221,28 @@ mm_pass_scratch(struct mm_pass *pass)
+@@ -3075,12 +3222,28 @@ mm_pass_scratch(struct mm_pass *pass)
     }
     pass->tls_info.tls.size = pass->max_tls;
     pass->tls_info.tls.ptr = pass->scratch = scratch.gpu;
@@ -4537,7 +4577,7 @@ index 5b494b7..c51df87 100644
  bool
  mm_pass_end(struct mm_pass *pass, uint64_t *vtc_jc, uint64_t *frag_jc)
  {
-@@ -3125,11 +3287,8 @@ mm_pass_end(struct mm_pass *pass, uint64_t *vtc_jc, uint64_t *frag_jc)
+@@ -3125,11 +3288,8 @@ mm_pass_end(struct mm_pass *pass, uint64_t *vtc_jc, uint64_t *frag_jc)
     }
  
     /* The framebuffer descriptor and its render target, by Mesa's own emitter (as panvk_vX_cmd_buffer.c). */
@@ -4550,7 +4590,7 @@ index 5b494b7..c51df87 100644
     const unsigned fbd_size = rts_offset + pass->layout.rt_count * pan_size(RENDER_TARGET);
     pass->fbd = pan_pool_alloc_aligned(&pass->pool.base, fbd_size, pan_alignment(FRAMEBUFFER));
     pass->frag_job = pan_pool_alloc_desc(&pass->pool.base, FRAGMENT_JOB);
-@@ -3187,7 +3346,7 @@ mm_kernel_new(struct mm_device *dev, const struct mm_air_function *fn)
+@@ -3187,7 +3347,7 @@ mm_kernel_new(struct mm_device *dev, const struct mm_air_function *fn)
        return NULL;
     }
     if (!mm_compile_air_kernel(dev, fn, k)) {
@@ -4559,7 +4599,7 @@ index 5b494b7..c51df87 100644
        return NULL;
     }
     return k;
-@@ -3196,9 +3355,17 @@ mm_kernel_new(struct mm_device *dev, const struct mm_air_function *fn)
+@@ -3196,9 +3356,17 @@ mm_kernel_new(struct mm_device *dev, const struct mm_air_function *fn)
  void
  mm_kernel_destroy(struct mm_kernel *k)
  {
@@ -4577,7 +4617,7 @@ index 5b494b7..c51df87 100644
  void
  mm_kernel_get_props(const struct mm_kernel *k, struct mm_kernel_props *out)
  {
-@@ -3207,7 +3374,8 @@ mm_kernel_get_props(const struct mm_kernel *k, struct mm_kernel_props *out)
+@@ -3207,7 +3375,8 @@ mm_kernel_get_props(const struct mm_kernel *k, struct mm_kernel_props *out)
        constant &= ~BITFIELD_BIT(k->cs.const_ubo);
     *out = (struct mm_kernel_props){
        .static_threadgroup_bytes = k->static_wls,
@@ -4587,7 +4627,7 @@ index 5b494b7..c51df87 100644
        .threadgroup_arg_base = k->tg_arg_base,
        .device_buffers = k->device_buffers,
        .constant_buffers = constant,
-@@ -3246,6 +3414,10 @@ mm_wls_props(const struct mm_gpu *gpu)
+@@ -3246,6 +3415,10 @@ mm_wls_props(const struct mm_gpu *gpu)
        .max_tasks_per_core = MAX2(gpu->max_tasks_per_core, 1),
     };
     p.max_threads_per_wg = gpu->max_threads_per_wg ? gpu->max_threads_per_wg : p.max_threads_per_core;
@@ -4598,7 +4638,7 @@ index 5b494b7..c51df87 100644
     return p;
  }
  
-@@ -3269,8 +3441,8 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
+@@ -3269,8 +3442,8 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
                     MM_DISPATCH_MAX_THREADS);
        return false;
     }
@@ -4609,7 +4649,7 @@ index 5b494b7..c51df87 100644
     /* INVOCATION packs the six counts minus one into 32 bits, each in ceil(log2) of them (pan_pack_work_groups_compute) */
     unsigned bits = 0;
     for (unsigned i = 0; i < 3; i++)
-@@ -3286,7 +3458,19 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
+@@ -3286,7 +3459,19 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
                     info->texture_count, info->sampler_count, d->texture_count, d->sampler_count);
        return false;
     }
@@ -4630,7 +4670,7 @@ index 5b494b7..c51df87 100644
     if (wls > MM_DISPATCH_MAX_WLS) {
        mm_set_error("mali-metal: %u bytes of threadgroup memory (at most %u)", wls, MM_DISPATCH_MAX_WLS);
        return false;
-@@ -3301,6 +3485,8 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
+@@ -3301,6 +3486,8 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
     uint32_t *tw = table.cpu;
     memcpy(tw + MM_KT_GROUP_SIZE / 4, l, 12);
     memcpy(tw + MM_KT_GROUPS / 4, g, 12);
@@ -4639,7 +4679,7 @@ index 5b494b7..c51df87 100644
     u_foreach_bit(i, k->device_buffers) {
        const struct mm_buffer_binding *b = &d->buffers[i];
        uint64_t addr = b->gpu;
-@@ -3362,15 +3548,16 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
+@@ -3362,15 +3549,16 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
      * texture n, its buffer record 2n the level's memory and 2n+1 that record's continuation with the level's size
      * and row stride; one empty record ends the buffers. */
     uint64_t attributes = 0, attribute_buffers = 0;
@@ -4660,7 +4700,7 @@ index 5b494b7..c51df87 100644
        if (!a.cpu || !ab.cpu)
           return false;
        struct mali_attribute_packed *attr = a.cpu;
-@@ -3378,16 +3565,25 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
+@@ -3378,16 +3566,25 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
        memset(attr, 0, n * pan_size(ATTRIBUTE));
        memset(bufs, 0, (2 * n + 1) * pan_size(ATTRIBUTE_BUFFER));
        for (unsigned i = 0; i < n; i++) {
@@ -4689,7 +4729,7 @@ index 5b494b7..c51df87 100644
                           img ? "is memoryless" : "the dispatch does not bind");
              return false;
           }
-@@ -3395,18 +3591,15 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
+@@ -3395,18 +3592,15 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
           const bool srgb = util_format_is_srgb(img->view.format) && mm_image_mutation != 3;
           const enum pipe_format format = srgb ? util_format_linear(img->view.format) : img->view.format;
           if (srgb)
@@ -4712,7 +4752,7 @@ index 5b494b7..c51df87 100644
              return false;
           }
           pan_pack(&attr[i], ATTRIBUTE, cfg) {
-@@ -3414,19 +3607,44 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
+@@ -3414,19 +3608,44 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
              cfg.offset_enable = false;
              cfg.format = hw;
           }
@@ -4760,7 +4800,7 @@ index 5b494b7..c51df87 100644
           }
        }
        attributes = mm_image_mutation == 2 ? 0 : a.gpu;
-@@ -3556,7 +3774,7 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
+@@ -3556,7 +3775,7 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
     /* What it reads and may write, for the cache maintenance of imported memory. */
     for (unsigned i = 0; i < info->texture_count; i++)
        mm_pass_use_image(pass, d->textures[i], false, MM_USE_TEXTURE, i);
@@ -4769,7 +4809,7 @@ index 5b494b7..c51df87 100644
        mm_pass_use_image(pass, d->textures[i], true, MM_USE_TEXTURE, i);
     for (unsigned i = 0; i < MM_MAX_BUFFERS; i++) {
        if (d->buffers[i].size && d->buffers[i].gpu)
-@@ -3596,6 +3814,44 @@ mm_pass_heap_used(const struct mm_pass *pass)
+@@ -3596,6 +3815,44 @@ mm_pass_heap_used(const struct mm_pass *pass)
     return bottom - h->gpu;
  }
  
@@ -4814,7 +4854,7 @@ index 5b494b7..c51df87 100644
  /* GPU_DONE: the pass's jobs completed cleanly (or never ran), so its buffers may serve the next passes. */
  void
  mm_pass_destroy_done(struct mm_pass *pass, bool gpu_done)
-@@ -3610,6 +3866,7 @@ mm_pass_destroy_done(struct mm_pass *pass, bool gpu_done)
+@@ -3610,6 +3867,7 @@ mm_pass_destroy_done(struct mm_pass *pass, bool gpu_done)
        mm_device_heap_drop(pass->dev, used);
     free(pass->expect);
     free(pass->notes);
@@ -4822,7 +4862,89 @@ index 5b494b7..c51df87 100644
     free(pass->uses.ranges);
     free(pass);
  }
-@@ -3775,7 +4032,7 @@ mm_pass_rt_report(const struct mm_pass *pass, unsigned rt, struct mm_rt_report *
+@@ -3626,6 +3884,81 @@ mm_pass_cpu(const struct mm_pass *pass, uint64_t gpu, uint64_t size)
+    return NULL;
+ }
+ 
++/* The box around N vertices, cut to the draw's own: its area. */
++static double
++mm_box_area(const struct mm_draw_note *n, const float *v, unsigned count)
++{
++   float x0 = INFINITY, y0 = INFINITY, x1 = -INFINITY, y1 = -INFINITY;
++   for (unsigned i = 0; i < count; i++) {
++      const float x = v[4 * i], y = v[4 * i + 1]; /* fminf and fmaxf leave a NaN out */
++      x0 = fminf(x0, x);
++      y0 = fminf(y0, y);
++      x1 = fmaxf(x1, x);
++      y1 = fmaxf(y1, y);
++   }
++   x0 = fmaxf(x0, n->box[0]);
++   y0 = fmaxf(y0, n->box[1]);
++   x1 = fminf(x1, n->box[2]);
++   y1 = fminf(y1, n->box[3]);
++   return x1 > x0 && y1 > y0 ? (double)(x1 - x0) * (y1 - y0) : 0.0;
++}
++
++/* About how many pixels a finished draw covered, by where the GPU left its vertices: quad by quad where all of them are
++ * quads (a run of glyphs), otherwise the box around them. */
++static double
++mm_note_area(const struct mm_pass *pass, const struct mm_draw_note *n)
++{
++   const unsigned instances = MIN2(MAX2(n->instances, 1), 256);
++   double area = 0;
++   if (!n->range || n->range > 4096)
++      return (double)(n->box[2] - n->box[0]) * (n->box[3] - n->box[1]);
++   for (unsigned k = 0; k < instances; k++) {
++      const float *v = mm_pass_cpu(pass, n->positions + 16ull * (n->first + (uint64_t)k * n->padded), 16ull * n->range);
++      if (!v)
++         break;
++      bool quads = n->range % 4 == 0 && n->range > 4;
++      double sum = 0;
++      for (unsigned q = 0; q < n->range && quads; q += 4) {
++         struct mm_draw_note all = *n;
++         all.box[0] = all.box[1] = 0;
++         all.box[2] = all.box[3] = UINT16_MAX;
++         quads = mm_box_area(&all, v + 4 * q, 4) > 0;
++         sum += mm_box_area(n, v + 4 * q, 4);
++      }
++      area += quads ? sum : mm_box_area(n, v, n->range);
++   }
++   return area;
++}
++
++unsigned
++mm_pass_costs(const struct mm_pass *pass, struct mm_pass_cost *out, unsigned max, struct mm_pass_size *size)
++{
++   *size = (struct mm_pass_size){.width = pass->layout.width_px, .height = pass->layout.height_px, .draws = pass->draws,
++                                 .loads = pass->frame_shader_code != 0 || pass->zs_frame_shader_code != 0,
++                                 .merged = pass->continued};
++   unsigned n = 0;
++   for (unsigned i = 0; i < pass->nr_notes; i++) {
++      const struct mm_draw_note *note = &pass->notes[i];
++      const struct mm_pipeline *p = note->pipeline;
++      const char *fs = strstr(p->label, " / ");
++      fs = fs ? fs + 3 : p->label;
++      const bool blended = (pass->rt_read_mask & 1) && !p->blend[0].opaque;
++      unsigned k = 0;
++      while (k < n && (strncmp(out[k].function, fs, sizeof(out[k].function) - 1) || out[k].blended != blended))
++         k++;
++      if (k == n) {
++         if (n == max)
++            continue;
++         out[n] = (struct mm_pass_cost){.blended = blended, .cycles = p->fs.info.stats.bifrost.cycles};
++         snprintf(out[n].function, sizeof(out[n].function), "%.*s", (int)sizeof(out[n].function) - 1, fs);
++         n++;
++      }
++      out[k].draws++;
++      out[k].area += mm_note_area(pass, note);
++   }
++   return n;
++}
++
+ bool
+ mm_pass_chain_faulted(const struct mm_pass *pass, uint64_t first_job)
+ {
+@@ -3775,7 +4108,7 @@ mm_pass_rt_report(const struct mm_pass *pass, unsigned rt, struct mm_rt_report *
  {
     if (!pass->fbd.cpu || rt >= pass->layout.rt_count)
        return false;
@@ -4831,7 +4953,7 @@ index 5b494b7..c51df87 100644
     pan_unpack((const struct mali_rgb_render_target_packed *)(rts + rt * pan_size(RENDER_TARGET)), RGB_RENDER_TARGET,
                r);
     *out = (struct mm_rt_report){
-@@ -3992,7 +4249,7 @@ mm_pass_same_targets(const struct mm_pass *pass, const struct mm_pass *next)
+@@ -3992,7 +4325,7 @@ mm_pass_same_targets(const struct mm_pass *pass, const struct mm_pass *next)
        return false;
     for (unsigned rt = 0; rt < pass->layout.rt_count; rt++)
        if (pass->target_base[rt] != next->target_base[rt] || pass->target_level[rt] != next->target_level[rt] ||
@@ -4840,7 +4962,7 @@ index 5b494b7..c51df87 100644
           return false;
     return true;
  }
-@@ -4016,7 +4273,7 @@ mm_pass_why_not_continue(const struct mm_pass *pass, const struct mm_pass *next)
+@@ -4016,7 +4349,7 @@ mm_pass_why_not_continue(const struct mm_pass *pass, const struct mm_pass *next)
        if (next->target_base[rt] && next->target_load[rt] == MM_LOAD_CLEAR)
           return (next->target_memoryless & BITFIELD_BIT(rt)) ? "memoryless cleared" : "clear";
     }
@@ -4849,7 +4971,7 @@ index 5b494b7..c51df87 100644
        return "uses";
     return NULL;
  }
-@@ -4314,6 +4571,6 @@ mm_pass_hang_report(const struct mm_pass *pass, const char *what, uint64_t vtc_j
+@@ -4314,6 +4647,6 @@ mm_pass_hang_report(const struct mm_pass *pass, const char *what, uint64_t vtc_j
            "0x%llx; frame shader 0x%llx", (unsigned long long)h->gpu, (unsigned long long)(h->gpu + h->size),
            (unsigned long long)(h->size >> 10), (unsigned long long)bottom, (unsigned long long)top,
            (unsigned long long)plist, (unsigned long long)pass->frame_shader_code);
@@ -4884,7 +5006,7 @@ index e71c5d9..2e3213b 100644
        pass->zs_frame_shader_code = fs->code;
     else
 diff --git a/mali-metal/src/mm_private.h b/mali-metal/src/mm_private.h
-index 23d3bb4..6b3ec6a 100644
+index 23d3bb4..200c370 100644
 --- a/mali-metal/src/mm_private.h
 +++ b/mali-metal/src/mm_private.h
 @@ -22,7 +22,7 @@
@@ -4939,7 +5061,15 @@ index 23d3bb4..6b3ec6a 100644
     struct mm_job_expect *expect;                     /* P3: every job's header as the encoder left it (mm_pass_record_jobs) */
     unsigned nr_expect;
     /* N1d, --verbose: the first draws' position buffers (filled with 0xee before the GPU writes them), for the dump */
-@@ -263,7 +272,7 @@ struct mm_pass {
+@@ -257,13 +266,15 @@ struct mm_pass {
+       uint64_t vertex_job, tiler_job;
+       const struct mm_pipeline *pipeline;
+       uint32_t first, range, instances, padded, count, index_size, primitive, textures;
++      uint64_t positions;             /* where its vertices come out, four floats each (mm_pass_costs) */
++      uint16_t box[4];                /* what the viewport and the scissor leave: x0, y0, x1, y1 */
+    } *notes;
+    unsigned nr_notes, cap_notes;
+    /* Pass merging (MM_PASS_MERGE, mm_pass_continue): the pass as it was begun -- each attachment's memory, level and
      * format, its load action, and the load and store before mm_pass_end's hygiene -- so an ended pass can take the
      * draws of a later encoder on the same attachments; the stats already folded into the device's; encoders merged. */
     uint64_t target_base[PAN_MAX_RTS];
@@ -4948,7 +5078,7 @@ index 23d3bb4..6b3ec6a 100644
     uint8_t target_load[PAN_MAX_RTS], target_store[PAN_MAX_RTS];
     uint32_t target_memoryless; /* bit rt: attachment rt is memoryless (the tile buffer only) */
     struct pan_fb_load load0;
-@@ -286,6 +295,9 @@ struct mm_pass {
+@@ -286,6 +297,9 @@ struct mm_pass {
  /* then a word: bit n, texture n is an sRGB texture a kernel writes or reads as an attribute image, bound as its linear
   * twin; the kernel encodes what it writes to it and decodes what it reads (mm_lower_srgb_images) */
  #define MM_KT_SRGB (MM_KT_TEXTURES + 16 * MM_MAX_TEXTURES)
@@ -4958,7 +5088,7 @@ index 23d3bb4..6b3ec6a 100644
  #define MM_KT_BYTES (MM_KT_SRGB + 16)
  struct mm_kernel {
     struct mm_device *dev;
-@@ -295,8 +307,10 @@ struct mm_kernel {
+@@ -295,8 +309,10 @@ struct mm_kernel {
     uint32_t device_buffers;  /* bit n: Metal buffer n is read or written as `device` memory */
     uint32_t texture_sizes;   /* bit n: texture n's size or level count is queried (MM_KT_TEXTURES) */
     uint32_t static_wls;      /* bytes of the kernel's own threadgroup arrays */
@@ -4970,7 +5100,7 @@ index 23d3bb4..6b3ec6a 100644
  };
  struct nir_shader;
  struct pan_varying_layout;
-@@ -307,7 +321,18 @@ bool mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *
+@@ -307,7 +323,18 @@ bool mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *
   * of the driver table's word MM_KT_SRGB is set; TABLE the table's uniform buffer. True when it changed the shader. */
  struct nir_shader;
  bool mm_lower_srgb_images(struct nir_shader *nir, int table);
@@ -6597,7 +6727,7 @@ index df04aaa..6bfbc3e 100644
                 rz.multisample_misc.depth_write_mask, rz.stencil_mask_misc.stencil_enable, rz.depth_units);
        }
 diff --git a/mali-metal/tests/test_drm.c b/mali-metal/tests/test_drm.c
-index 4931029..6fb9816 100644
+index 4931029..059e2ed 100644
 --- a/mali-metal/tests/test_drm.c
 +++ b/mali-metal/tests/test_drm.c
 @@ -21,6 +21,7 @@
@@ -6643,7 +6773,7 @@ index 4931029..6fb9816 100644
     if (s->in_sync_count)
        r->in0 = in[0];
     for (unsigned i = 0; i < s->in_sync_count; i++)
-@@ -149,21 +160,69 @@ k_submit(struct drm_panfrost_submit *s)
+@@ -149,21 +160,81 @@ k_submit(struct drm_panfrost_submit *s)
     return 0;
  }
  
@@ -6699,6 +6829,18 @@ index 4931029..6fb9816 100644
        return K.bad++, errno = EBADF, -1;
 +   if (request == DRM_IOCTL_SWEET_SUBMIT_MANY)
 +      return k_submit_many(arg);
++   if (request == DRM_IOCTL_SWEET_TOOK) {
++      const struct mm_sweet_took *t = arg;
++      if (K.no_many)
++         return errno = ENOSYS, -1;
++      if (!t->count || t->count > MM_SWEET_MAX_TOOK)
++         return K.bad++, errno = EINVAL, -1;
++      for (unsigned i = 0; i < t->count; i++) {
++         const uint32_t h = ((const uint32_t *)(uintptr_t)t->handles)[i];
++         ((uint32_t *)(uintptr_t)t->us)[i] = k_sync(h) && K.sync_signalled[h] ? 3000 + h : 0;
++      }
++      return 0;
++   }
     if (request == DRM_IOCTL_PANFROST_GET_PARAM) {
        struct drm_panfrost_get_param *p = arg;
        K.params++;
@@ -6715,7 +6857,7 @@ index 4931029..6fb9816 100644
        case DRM_PANFROST_PARAM_THREAD_MAX_WORKGROUP_SZ: p->value = 384; return 0;
        case DRM_PANFROST_PARAM_THREAD_FEATURES: p->value = 0x02000000 | 0x8000; return 0;
        default: return errno = EINVAL, -1;
-@@ -301,7 +360,7 @@ test_frame_on_drm(void)
+@@ -301,7 +372,7 @@ test_frame_on_drm(void)
     k_reset();
     mm_test_frame("panfrost", kernel_memory);
  
@@ -6724,7 +6866,7 @@ index 4931029..6fb9816 100644
     CHECK(K.bad == 0, "%u requests the kernel would refuse", K.bad);
     CHECK(K.imports == 1 && K.misaligned == 0, "one IMPORT_HOST, 16 KiB aligned (%u, %u misaligned)", K.imports,
           K.misaligned);
-@@ -319,6 +378,10 @@ test_frame_on_drm(void)
+@@ -319,6 +390,10 @@ test_frame_on_drm(void)
        CHECK(f->requirements == PANFROST_JD_REQ_FS && f->jc, "then the fragment chain, as fragment work");
        CHECK(f->in_count == 1 && f->in0 == v->out && f->in_signalled, "the fragment chain waits on the first's sync");
        CHECK(v->bos_ok && f->bos_ok && v->bo_count > 3, "every live buffer in each list, once (%u)", v->bo_count);
@@ -6735,7 +6877,7 @@ index 4931029..6fb9816 100644
     }
     CHECK(k_live_bos() == 0, "every buffer closed with the device (%u left)", k_live_bos());
     CHECK(K.fd > 0 && fcntl(K.fd, F_GETFD) == -1, "the descriptor closed with the device");
-@@ -328,6 +391,62 @@ test_frame_on_drm(void)
+@@ -328,6 +403,66 @@ test_frame_on_drm(void)
     CHECK(syncs == 0, "every sync object destroyed with the device (%u left)", syncs);
  }
  
@@ -6785,6 +6927,10 @@ index 4931029..6fb9816 100644
 +         CHECK(K.sub[3].named && K.sub[3].surfaces == 0, "the third pass uses none, and says so");
 +         CHECK(!K.sub[4].named && !K.sub[5].named, "the fourth may use anything");
 +         CHECK(g->ops->wait(g->impl, 5, 1000000) == 0 && g->ops->wait(g->impl, 2, 1000000) == 0, "each can be waited for");
++         uint32_t us[3] = {9, 9, 9};
++         const uint64_t asked[3] = {1, 0, 6};
++         CHECK(g->ops->took(g->impl, asked, 3, us) == (round != 1) && (round == 1 || (us[0] > 3000 && !us[1] && !us[2])),
++               "how long the first took, and nothing of what was never sent (%u, %u, %u)", us[0], us[1], us[2]);
 +         CHECK(g->ops->submit_many(g->impl, p, 5, &seqno) == 5 && seqno == 10 && K.many == (round == 0 ? 2 : 0), "again");
 +      }
 +      CHECK(K.bad == 0, "round %u: %u requests the kernel would refuse", round, K.bad);
@@ -6798,7 +6944,7 @@ index 4931029..6fb9816 100644
  static void
  test_failures(void)
  {
-@@ -338,7 +457,8 @@ test_failures(void)
+@@ -338,7 +473,8 @@ test_failures(void)
  
     k_reset();
     struct mm_gpu *g = mm_drm_gpu_open();
@@ -6808,7 +6954,7 @@ index 4931029..6fb9816 100644
     if (!g)
        return;
     struct mm_bo bo;
-@@ -1547,6 +1667,7 @@ mm_test_drm(void)
+@@ -1547,6 +1683,7 @@ mm_test_drm(void)
     test_many_buffers();
     test_unmapped_import();
     test_multi_range_sync();
@@ -7535,10 +7681,18 @@ index 22e27b0..bc2b30b 100644
 +   test_cache_build();
  }
 diff --git a/mali-metal/tests/test_n71.c b/mali-metal/tests/test_n71.c
-index 3c08300..b51028e 100644
+index 3c08300..1791327 100644
 --- a/mali-metal/tests/test_n71.c
 +++ b/mali-metal/tests/test_n71.c
-@@ -325,6 +325,105 @@ test_own_samplers(void)
+@@ -36,6 +36,7 @@
+ 
+ #include "util/format/u_format.h"
+ #include "mmt_tables.h"
++#include "queue/queue.h"
+ 
+ static struct {
+    unsigned calls;
+@@ -325,6 +326,126 @@ test_own_samplers(void)
     mmd_device_release(dev);
  }
  
@@ -7623,6 +7777,27 @@ index 3c08300..b51028e 100644
 +      for (unsigned i = 0; i < 3; i++)
 +         CHECK(tiler_sampler(f, subs, i, w) && !memcmp(w, want[i].opaque, 32), "sampler %u is the draw's %s", i,
 +               i == 2 ? "own" : "bound one");
++      /* what the pass cost, by where its vertices came out (nothing ran here: written by hand): half the target, of
++       * which the box leaves everything; then a corner outside it */
++      struct mm_pass_cost costs[4];
++      struct mm_pass_size size;
++      struct mm_pass *drawn = cb->nr_passes == 1 ? cb->passes[0].pass : NULL;
++      float *at = drawn && drawn->nr_notes == 1 ? mm_fake_gpu_cpu(f, drawn->notes[0].positions, 64) : NULL;
++      CHECK(at, "the draw is noted with where its vertices come out");
++      if (at) {
++         const float quad[16] = {0, 0, 0, 1, 32, 0, 0, 1, 0, 64, 0, 1, 32, 64, 0, 1};
++         memcpy(at, quad, sizeof(quad));
++         unsigned n = mm_pass_costs(drawn, costs, 4, &size);
++         CHECK(n == 1 && !strcmp(costs[0].function, "mm_samp3_fs") && costs[0].draws == 1 && costs[0].area == 32 * 64 &&
++                  costs[0].cycles > 0 && !costs[0].blended && size.width == 64 && size.draws == 1 && !size.loads,
++               "one function, half the target (%u: %s, %.0f pixels, %.2f cycles)", n, n ? costs[0].function : "", n ? costs[0].area : 0,
++               n ? (double)costs[0].cycles : 0);
++         at[4] = at[12] = 500;
++         at[5] = NAN;
++         n = mm_pass_costs(drawn, costs, 4, &size);
++         CHECK(n == 1 && costs[0].area == 64 * 64, "cut to the target (%.0f)", costs[0].area);
++         mo_cost_report(dev); /* nothing timed: says nothing */
++      }
 +      mmd_command_buffer_release(cb);
 +   }
 +   free(pass);
@@ -7644,7 +7819,7 @@ index 3c08300..b51028e 100644
  /* ---- Metal's null texture, and texture slots a draw leaves empty --------------------------------------------- */
  
  /* the first tiler job past submission FROM: its texture table's entry I */
-@@ -762,6 +861,7 @@ mm_test_n71(void)
+@@ -762,6 +883,7 @@ mm_test_n71(void)
  {
     test_texture_sizes();
     test_own_samplers();
@@ -8385,7 +8560,7 @@ index 0a4d4d3..bcee1df 100755
          break
  else:
 diff --git a/native-metal/include/mm_gpu.h b/native-metal/include/mm_gpu.h
-index 74ed912..b03da61 100644
+index 74ed912..823f458 100644
 --- a/native-metal/include/mm_gpu.h
 +++ b/native-metal/include/mm_gpu.h
 @@ -33,12 +33,32 @@ struct mm_range {
@@ -8422,17 +8597,20 @@ index 74ed912..b03da61 100644
  struct mm_gpu_ops {
     bool (*bo_new)(void *impl, uint64_t size, bool exec, const char *name, struct mm_bo *out);
     /* Maps caller-owned, page-aligned memory for the GPU (the IOSurface path); NULL where the backend cannot. */
-@@ -46,6 +66,9 @@ struct mm_gpu_ops {
+@@ -46,6 +66,12 @@ struct mm_gpu_ops {
     void (*bo_free)(void *impl, struct mm_bo *bo);
     /* One submission: the vertex/tiler chain (0: none), then the fragment chain (0: none). seqno: for wait. */
     bool (*submit)(void *impl, uint64_t vtc_jc, uint64_t frag_jc, uint64_t *seqno);
 +   /* Up to MM_SUBMIT_MANY passes at once, in order: how many were taken (fewer than N: mm_last_error() says what the next
 +    * one met) and the last one's seqno. What each uses comes with it (submit_uses is not asked). NULL: one by one. */
 +   unsigned (*submit_many)(void *impl, const struct mm_submission *passes, unsigned n, uint64_t *seqno);
++   /* How long the GPU ran the fragments of N finished submissions, us, 0 where it is not known. False: the kernel does
++    * not say. NULL likewise. */
++   bool (*took)(void *impl, const uint64_t *seqnos, unsigned n, uint32_t *us);
     /* 0 done, 1 timed out, -1 failed (fault). */
     int (*wait)(void *impl, uint64_t seqno, uint64_t timeout_ns);
     /* The caller's own memory (bo_import) kept coherent by hand, the Mali not snooping the processors' caches: the
-@@ -55,6 +78,20 @@ struct mm_gpu_ops {
+@@ -55,6 +81,20 @@ struct mm_gpu_ops {
     /* This imported memory is the IOSurface with that ID. NULL where the GPU's jobs all come one after the other, so that
      * nobody sees a surface half drawn. */
     void (*bo_surface)(void *impl, const struct mm_bo *bo, uint32_t surface);
@@ -8453,7 +8631,7 @@ index 74ed912..b03da61 100644
  };
  
  struct mm_gpu {
-@@ -71,6 +108,10 @@ struct mm_gpu {
+@@ -71,6 +111,10 @@ struct mm_gpu {
      * part has, which can only over-allocate). */
     uint64_t shader_present;
     uint32_t max_threads_per_core, max_threads_per_wg, max_tasks_per_core;
@@ -8498,7 +8676,7 @@ index 71eb992..67faf12 100644
  /* Metal's swizzle on the image's sampled view: MTLTextureSwizzleChannels as four bytes, red's lowest (each an
   * MTLTextureSwizzle: 0 zero, 1 one, 2 red, 3 green, 4 blue, 5 alpha), 0 the identity. Only sampling reads through it, as
 diff --git a/native-metal/include/mm_pass.h b/native-metal/include/mm_pass.h
-index 4c8bdbc..190d804 100644
+index 4c8bdbc..cb45f14 100644
 --- a/native-metal/include/mm_pass.h
 +++ b/native-metal/include/mm_pass.h
 @@ -62,6 +62,7 @@ struct mm_draw_zs {
@@ -8542,7 +8720,28 @@ index 4c8bdbc..190d804 100644
  /* Ends the pass: the vertex/tiler chain (0 when the pass drew nothing) and the fragment chain. The pass's
   * descriptors stay alive (and readable for the tests) until mm_pass_destroy. */
  bool mm_pass_end(struct mm_pass *, uint64_t *vtc_jc, uint64_t *frag_jc);
-@@ -148,6 +158,7 @@ struct mm_dispatch {
+@@ -132,6 +142,20 @@ struct mm_pass_stats {
+ };
+ void mm_pass_get_stats(const struct mm_pass *, struct mm_pass_stats *);
+ void mm_pass_draw_stats(const struct mm_pass *, struct mm_draw_stats *);
++/* What a finished render pass drew, one entry a fragment function: about how many pixels its draws covered, by where the
++ * GPU left their vertices, and the compiler's estimate of the cycles of one (0 for a function out of an old cache). */
++struct mm_pass_cost {
++   char function[48];
++   bool blended;
++   unsigned draws;
++   double area;
++   float cycles;
++};
++struct mm_pass_size {
++   unsigned width, height, draws, merged;
++   bool loads; /* its targets were read back first */
++};
++unsigned mm_pass_costs(const struct mm_pass *, struct mm_pass_cost *out, unsigned max, struct mm_pass_size *size);
+ /* A pass whose jobs the GPU did not finish, decoded enough to say which job of which draw (always, not MM_VERBOSE's
+  * dump): the chains' jobs by type and exception status, the first unfinished one and the draw it belongs to (its
+  * pipeline's functions, vertex range, instances and their padded size, indices, primitive), the framebuffer and its
+@@ -148,6 +172,7 @@ struct mm_dispatch {
     uint32_t groups[3];          /* threadgroups in the grid */
     uint32_t group_size[3];      /* threads in a threadgroup */
     uint32_t threadgroup_length; /* setThreadgroupMemoryLength:atIndex:0 */
@@ -8550,7 +8749,7 @@ index 4c8bdbc..190d804 100644
     struct mm_buffer_binding buffers[MM_MAX_BUFFERS];
     struct mm_image *textures[MM_MAX_TEXTURES];
     struct mm_sampler *samplers[MM_MAX_TEXTURES];
-@@ -182,6 +193,11 @@ bool mm_pass_record_jobs(struct mm_pass *, uint64_t vtc_jc, uint64_t frag_jc);
+@@ -182,6 +207,11 @@ bool mm_pass_record_jobs(struct mm_pass *, uint64_t vtc_jc, uint64_t frag_jc);
  bool mm_pass_same_targets(const struct mm_pass *pass, const struct mm_pass *next);
  const char *mm_pass_why_not_continue(const struct mm_pass *pass, const struct mm_pass *next);
  bool mm_pass_uses_conflict(const struct mm_pass *a, const struct mm_pass *b);
@@ -8908,7 +9107,7 @@ index db4ec75..4b0b583 100644
     mo_res_cache_finish(d);
     mm_device_destroy(d->dev);
 diff --git a/native-metal/src/device/device.h b/native-metal/src/device/device.h
-index 78630f8..39b056f 100644
+index 78630f8..2e10303 100644
 --- a/native-metal/src/device/device.h
 +++ b/native-metal/src/device/device.h
 @@ -55,12 +55,15 @@ struct NmbDevice {
@@ -8927,6 +9126,26 @@ index 78630f8..39b056f 100644
     /* Its queues alive. A device released while one is (a handler that drops the last references to its command
      * buffer, queue and device: the queue's threads still run) goes when the last of them does (mo_device_queue_gone). */
     pthread_mutex_t life_lock;
+@@ -140,6 +143,7 @@ extern _Thread_local struct mo_costs mo_tls_costs;
+ extern struct mo_cpu_work mo_cpu;
+ extern const char *const mo_merge_why_names[MO_MERGE_WHYS_N];
+ void mo_cpu_note(unsigned kind, double t0, uint64_t bytes, const char *what, uint64_t w, uint64_t h, uint64_t format);
++void mo_cost_report(NmbDevice *d); /* src/queue/cost.c */
+ void mo_perf_tick(NmbDevice *d, bool force, bool count_frame);
+ void mo_sync_why_add(NmbDevice *d, unsigned k, uint64_t bytes, const struct mm_range *use);
+ 
+diff --git a/native-metal/src/device/report.c b/native-metal/src/device/report.c
+index f9226de..140dbcd 100644
+--- a/native-metal/src/device/report.c
++++ b/native-metal/src/device/report.c
+@@ -267,6 +267,7 @@ mo_perf_tick(NmbDevice *d, bool force, bool count_frame)
+       if (ft.nslow)
+          mm_log(MM_DRIVER ": slowest gaps (ms): %s", sl);
+    }
++   mo_cost_report(d);
+ }
+ 
+ const char *const mm_sync_why_names[MM_SYNC_WHYS] = {
 diff --git a/native-metal/src/encode/arguments.c b/native-metal/src/encode/arguments.c
 new file mode 100644
 index 0000000..198351a
@@ -9961,6 +10180,183 @@ index 88d6fdb..4abd67c 100644
     mo_encoder_destroy(cb->free_enc);
     pthread_mutex_destroy(&cb->lock);
     pthread_cond_destroy(&cb->done);
+diff --git a/native-metal/src/queue/cost.c b/native-metal/src/queue/cost.c
+new file mode 100644
+index 0000000..8c7e796
+--- /dev/null
++++ b/native-metal/src/queue/cost.c
+@@ -0,0 +1,171 @@
++/* SPDX-License-Identifier: MIT */
++/* Which functions the GPU's time goes to, for the log: the passes past 2 ms, by the time the kernel measured for each of
++ * them (ops->took), shared out among their functions by the pixels covered and the compiler's cycles for one. An
++ * estimate: what the hardware leaves out (hidden pixels, untouched tiles) is counted. MM_COSTS=0 turns it off. */
++#include "device/device.h"
++#include "queue/queue.h"
++
++#define MO_COST_US 2000u
++#define MO_COST_FUNCTIONS 48
++#define MO_COST_SLOW 4
++#define MO_COST_READS 40 /* passes whose vertices are read between two lines: they lie in uncached memory */
++#define MO_COST_PASS 16
++
++struct mo_cost_total {
++   char function[48];
++   bool blended;
++   float cycles;
++   double us, area;
++   uint64_t draws;
++};
++
++struct mo_cost_slow {
++   uint32_t us;
++   struct mm_pass_size size;
++   unsigned n, pass, passes;
++   struct mm_pass_cost costs[MO_COST_PASS];
++};
++
++static struct {
++   pthread_mutex_t lock;
++   int on;
++   struct mo_cost_total total[MO_COST_FUNCTIONS];
++   unsigned nr_total, reads;
++   uint64_t passes, us, read_us, other_us;
++   struct mo_cost_slow slow[MO_COST_SLOW];
++} mo_cost = {.lock = PTHREAD_MUTEX_INITIALIZER, .on = -1};
++
++static double
++mo_cost_weight(const struct mm_pass_cost *c)
++{
++   return c->area * (c->cycles > 0.25f ? c->cycles : 0.25f);
++}
++
++static int
++mo_cost_heavier(const void *a, const void *b)
++{
++   const double x = mo_cost_weight(a), y = mo_cost_weight(b);
++   return x < y ? 1 : x > y ? -1 : 0;
++}
++
++/* With the lock: one timed pass into the totals and, when it is one of the slowest, kept whole */
++static void
++mo_cost_add(const struct mm_pass *pass, uint32_t us, unsigned at, unsigned passes)
++{
++   struct mo_cost_slow s = {.us = us, .pass = at, .passes = passes};
++   s.n = mm_pass_costs(pass, s.costs, MO_COST_PASS, &s.size);
++   double weight = s.size.loads ? (double)s.size.width * s.size.height * 0.5 : 0;
++   for (unsigned i = 0; i < s.n; i++)
++      weight += mo_cost_weight(&s.costs[i]);
++   for (unsigned i = 0; i < s.n; i++) {
++      const struct mm_pass_cost *c = &s.costs[i];
++      unsigned k = 0;
++      while (k < mo_cost.nr_total && (strcmp(mo_cost.total[k].function, c->function) || mo_cost.total[k].blended != c->blended))
++         k++;
++      const double share = weight > 0 ? us * mo_cost_weight(c) / weight : 0;
++      if (k == MO_COST_FUNCTIONS) {
++         mo_cost.other_us += (uint64_t)share;
++         continue;
++      }
++      struct mo_cost_total *t = &mo_cost.total[k];
++      if (k == mo_cost.nr_total) {
++         *t = (struct mo_cost_total){.blended = c->blended, .cycles = c->cycles};
++         memcpy(t->function, c->function, sizeof(t->function));
++         mo_cost.nr_total++;
++      }
++      t->us += share;
++      t->area += c->area;
++      t->draws += c->draws;
++   }
++   qsort(s.costs, s.n, sizeof(s.costs[0]), mo_cost_heavier);
++   for (unsigned i = 0; i < MO_COST_SLOW; i++) {
++      if (mo_cost.slow[i].us >= us)
++         continue;
++      memmove(&mo_cost.slow[i + 1], &mo_cost.slow[i], (MO_COST_SLOW - 1 - i) * sizeof(s));
++      mo_cost.slow[i] = s;
++      break;
++   }
++}
++
++/* A finished command buffer, on the completion thread, its passes' memory still there */
++void
++mo_cost_record(NmbDevice *d, NmbCommandBuffer *cb)
++{
++   struct mm_gpu *gpu = d->gpu;
++   if (!gpu->ops->took || gpu->simulated || !cb->nr_passes)
++      return;
++   if (mo_cost.on < 0) {
++      const char *v = getenv("MM_COSTS");
++      mo_cost.on = !(v && v[0] == '0');
++   }
++   if (!mo_cost.on)
++      return;
++   uint64_t seqnos[64];
++   uint32_t us[64];
++   const unsigned n = cb->nr_passes < 64 ? cb->nr_passes : 64;
++   for (unsigned i = 0; i < n; i++)
++      seqnos[i] = cb->passes[i].frag_jc ? cb->passes[i].seqno : 0;
++   if (!gpu->ops->took(gpu->impl, seqnos, n, us)) {
++      mo_cost.on = 0;
++      return;
++   }
++   pthread_mutex_lock(&mo_cost.lock);
++   for (unsigned i = 0; i < n; i++) {
++      mo_cost.passes++;
++      mo_cost.us += us[i];
++      if (us[i] < MO_COST_US || (mo_cost.reads >= MO_COST_READS && us[i] <= mo_cost.slow[MO_COST_SLOW - 1].us))
++         continue;
++      mo_cost.reads++;
++      mo_cost.read_us += us[i];
++      mo_cost_add(cb->passes[i].pass, us[i], i, cb->nr_passes);
++   }
++   pthread_mutex_unlock(&mo_cost.lock);
++}
++
++static int
++mo_cost_longer(const void *a, const void *b)
++{
++   const double x = ((const struct mo_cost_total *)a)->us, y = ((const struct mo_cost_total *)b)->us;
++   return x < y ? 1 : x > y ? -1 : 0;
++}
++
++void
++mo_cost_report(NmbDevice *d)
++{
++   (void)d;
++   char line[1400];
++   size_t at = 0;
++   pthread_mutex_lock(&mo_cost.lock);
++   if (!mo_cost.reads) {
++      mo_cost.passes = mo_cost.us = 0;
++      pthread_mutex_unlock(&mo_cost.lock);
++      return;
++   }
++   qsort(mo_cost.total, mo_cost.nr_total, sizeof(mo_cost.total[0]), mo_cost_longer);
++   for (unsigned i = 0; i < mo_cost.nr_total && i < 14 && at < sizeof(line); i++) {
++      const struct mo_cost_total *t = &mo_cost.total[i];
++      at += (size_t)snprintf(line + at, sizeof(line) - at, "%s%s%s %.1f (%llux, %.1f Mpx, %.1f cycles)", i ? ", " : "", t->function,
++                             t->blended ? "+" : "", t->us / 1e3, (unsigned long long)t->draws, t->area / 1e6, (double)t->cycles);
++   }
++   mm_log(MM_DRIVER ": GPU time by function (ms; %u passes past %u ms read, %.1f of the %.1f ms of %llu passes; + = blended): %s",
++          mo_cost.reads, MO_COST_US / 1000, (double)mo_cost.read_us / 1e3, (double)mo_cost.us / 1e3,
++          (unsigned long long)mo_cost.passes, line);
++   for (unsigned i = 0; i < MO_COST_SLOW && mo_cost.slow[i].us; i++) {
++      const struct mo_cost_slow *s = &mo_cost.slow[i];
++      const double whole = (double)s->size.width * s->size.height;
++      at = 0;
++      line[0] = 0;
++      for (unsigned k = 0; k < s->n && k < 8 && at < sizeof(line); k++)
++         at += (size_t)snprintf(line + at, sizeof(line) - at, "%s%s%s %ux %.2f (%.1f cycles)", k ? ", " : "", s->costs[k].function,
++                                s->costs[k].blended ? "+" : "", s->costs[k].draws, whole > 0 ? s->costs[k].area / whole : 0,
++                                (double)s->costs[k].cycles);
++      mm_log(MM_DRIVER ": slow pass %.1f ms: %ux%u, pass %u of %u, %u draws, %u encoders merged%s; functions, their area in targets: %s",
++             s->us / 1e3, s->size.width, s->size.height, s->pass + 1, s->passes, s->size.draws, s->size.merged,
++             s->size.loads ? ", loads" : "", line);
++   }
++   memset(mo_cost.total, 0, sizeof(mo_cost.total));
++   memset(mo_cost.slow, 0, sizeof(mo_cost.slow));
++   mo_cost.nr_total = mo_cost.reads = 0;
++   mo_cost.passes = mo_cost.us = mo_cost.read_us = mo_cost.other_us = 0;
++   pthread_mutex_unlock(&mo_cost.lock);
++}
 diff --git a/native-metal/src/queue/display.c b/native-metal/src/queue/display.c
 new file mode 100644
 index 0000000..43908e1
@@ -10216,10 +10612,18 @@ index 0000000..43908e1
 +   mm_set_error("%s", "");
 +}
 diff --git a/native-metal/src/queue/queue.h b/native-metal/src/queue/queue.h
-index b883058..ed1c438 100644
+index b883058..6643d1b 100644
 --- a/native-metal/src/queue/queue.h
 +++ b/native-metal/src/queue/queue.h
-@@ -111,6 +111,8 @@ struct NmbCommandBuffer {
+@@ -68,6 +68,7 @@ struct mmd_event_op {
+ struct mmd_pass {
+    struct mm_pass *pass;
+    uint64_t vtc_jc, frag_jc;
++   uint64_t seqno; /* its submission, 0: none */
+    struct mmd_xr_use *xr;
+    unsigned nr_xr;
+ };
+@@ -111,6 +112,8 @@ struct NmbCommandBuffer {
      * in this command buffer), a store owed at the commit */
     struct mo_conv_cbt *conv;
     unsigned nr_conv;
@@ -10228,15 +10632,16 @@ index b883058..ed1c438 100644
  };
  
  /* A queue's two threads (mo_submit_thread, mo_complete_thread) run the command buffers' handlers: the scheduled ones on
-@@ -160,6 +162,7 @@ bool mo_cb_needs_sync_steps(const NmbCommandBuffer *cb);
+@@ -160,6 +163,8 @@ bool mo_cb_needs_sync_steps(const NmbCommandBuffer *cb);
  bool mo_cb_signals_only(const NmbCommandBuffer *cb);
  bool mo_pass_checks_on(void);
  bool mo_submit_pass(NmbCommandBuffer *cb, struct mm_gpu *gpu, unsigned i, uint64_t *seqno);
++void mo_cost_record(NmbDevice *d, NmbCommandBuffer *cb);
 +unsigned mo_submit_passes(NmbCommandBuffer *cb, struct mm_gpu *gpu, unsigned first, unsigned end, uint64_t *seqno);
  uint64_t mo_retire_passes(NmbCommandBuffer *cb, struct mm_gpu *gpu, bool fake, unsigned first, unsigned end,
                            uint64_t last_seqno, bool has_seqno, uint64_t status, bool *hang_logged);
  
-@@ -171,6 +174,12 @@ void mo_frame_record(NmbDevice *d, NmbCommandBuffer *cb);
+@@ -171,6 +176,12 @@ void mo_frame_record(NmbDevice *d, NmbCommandBuffer *cb);
  
  void mo_wait_watched(NmbCommandBuffer *cb, int what);
  
@@ -10250,10 +10655,10 @@ index b883058..ed1c438 100644
  
  bool mo_event_ops(NmbCommandBuffer *cb, unsigned at);
 diff --git a/native-metal/src/queue/submit.c b/native-metal/src/queue/submit.c
-index 393ce61..e34de09 100644
+index 393ce61..95f1122 100644
 --- a/native-metal/src/queue/submit.c
 +++ b/native-metal/src/queue/submit.c
-@@ -184,6 +184,12 @@ mo_submit_pass(NmbCommandBuffer *cb, struct mm_gpu *gpu, unsigned i, uint64_t *s
+@@ -184,15 +184,47 @@ mo_submit_pass(NmbCommandBuffer *cb, struct mm_gpu *gpu, unsigned i, uint64_t *s
        mm_pass_report_queued(cb->passes[i].pass, mm_verbose_out(), cb->passes[i].vtc_jc, cb->passes[i].frag_jc);
     mo_xr_pass(&cb->passes[i], false);
     mo_pass_changed(&cb->passes[i], i, cb, false);
@@ -10266,7 +10671,10 @@ index 393ce61..e34de09 100644
     if (!gpu->ops->submit(gpu->impl, cb->passes[i].vtc_jc, cb->passes[i].frag_jc, seqno)) {
        snprintf(cb->error, sizeof(cb->error), "%s", mm_last_error());
        if (mm_verbose)
-@@ -193,6 +199,29 @@ mo_submit_pass(NmbCommandBuffer *cb, struct mm_gpu *gpu, unsigned i, uint64_t *s
+          mo_report_pass(i, &cb->passes[i], false, 0, -2);
+       return false;
+    }
++   cb->passes[i].seqno = *seqno;
     return true;
  }
  
@@ -10290,13 +10698,15 @@ index 393ce61..e34de09 100644
 +   const unsigned went = gpu->ops->submit_many(gpu->impl, many, n, seqno);
 +   if (!went)
 +      snprintf(cb->error, sizeof(cb->error), "%s", mm_last_error());
++   for (unsigned i = 0; i < went; i++)
++      cb->passes[first + i].seqno = *seqno - (went - 1 - i);
 +   return went;
 +}
 +
  /* Waits once for a segment `[first, end)` whose passes chained in the kernel's queue, then syncs written ranges,
   * updates XR shadows, and checks every submitted pass's job headers for faults. */
  uint64_t
-@@ -211,8 +240,10 @@ mo_retire_passes(NmbCommandBuffer *cb, struct mm_gpu *gpu, bool fake, unsigned f
+@@ -211,8 +243,10 @@ mo_retire_passes(NmbCommandBuffer *cb, struct mm_gpu *gpu, bool fake, unsigned f
        mo_sync_segment(cb, gpu, first, end, true);
     for (unsigned i = first; i < end; i++) {
        mo_pass_changed(&cb->passes[i], i, cb, true);
@@ -10321,10 +10731,19 @@ index 4a10b18..24c0741 100644
  mo_sync_segment_run(NmbCommandBuffer *cb, struct mm_gpu *gpu, unsigned first, unsigned end, bool after)
  {
 diff --git a/native-metal/src/queue/threads.c b/native-metal/src/queue/threads.c
-index 6b1e4c5..76ba838 100644
+index 6b1e4c5..18164eb 100644
 --- a/native-metal/src/queue/threads.c
 +++ b/native-metal/src/queue/threads.c
-@@ -137,13 +137,14 @@ mo_run_synced_cb(NmbCommandBuffer *cb)
+@@ -89,6 +89,8 @@ mo_complete_thread(void *arg)
+       const bool flow_after = mm_queue_mutation & MM_QM_FLOW_AFTER_HANDLERS;
+       if (!flow_after)
+          mo_flow_release(q);
++      if (status == 4)
++         mo_cost_record(q->device, cb);
+       mo_finish_cb(cb, status);
+       if (flow_after)
+          mo_flow_release(q);
+@@ -137,13 +139,14 @@ mo_run_synced_cb(NmbCommandBuffer *cb)
        bool has_seqno = false;
        while (i < seg_end) {
           uint64_t seqno = 0;
@@ -10341,7 +10760,7 @@ index 6b1e4c5..76ba838 100644
        }
        if (status == 4 && i == cb->nr_passes)
           mo_scheduled(cb);
-@@ -213,17 +214,17 @@ mo_submit_thread(void *arg)
+@@ -213,17 +216,17 @@ mo_submit_thread(void *arg)
           const uint32_t limit = mm_switch_pass_limit();
           const unsigned sync_end = cb->nr_passes < limit ? cb->nr_passes : limit;
           mo_sync_segment(cb, gpu, 0, sync_end, false);
@@ -10364,7 +10783,7 @@ index 6b1e4c5..76ba838 100644
              mo_state(q, MO_ROLE_SUBMIT, MO_SUBMITTING, cb->ticket);
           }
           mo_scheduled(cb);
-@@ -246,6 +247,24 @@ mo_submit_thread(void *arg)
+@@ -246,6 +249,24 @@ mo_submit_thread(void *arg)
     return NULL;
  }
  
@@ -10389,7 +10808,7 @@ index 6b1e4c5..76ba838 100644
  /* With the queue's lock */
  static bool
  mo_queue_start_threads(NmbQueue *q)
-@@ -255,13 +274,13 @@ mo_queue_start_threads(NmbQueue *q)
+@@ -255,13 +276,13 @@ mo_queue_start_threads(NmbQueue *q)
     if (q->threads_failed)
        return false;
     q->threads_alive = 1;
@@ -10405,7 +10824,7 @@ index 6b1e4c5..76ba838 100644
        q->threads_alive = 1;
        q->stopping = true;
        pthread_cond_broadcast(&q->sub_cond);
-@@ -285,6 +304,8 @@ mmd_command_buffer_commit(NmbCommandBuffer *cb)
+@@ -285,6 +306,8 @@ mmd_command_buffer_commit(NmbCommandBuffer *cb)
     }
     if (cb->nr_conv && !mo_conv_commit(cb)) /* G1: the stores its passes owe, passes at its end */
        return false;
