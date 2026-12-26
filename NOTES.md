@@ -6373,7 +6373,7 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
     (2686 + 961) from crossing all journals, the phone's own included (12 of those took 110-190 ms in backboardd).
   - Runs: xnu27 51948907097 failed (one call with the old argument), 51949654543 hung for 20 minutes in the cache's restore (cancelled), 51951898860 = the same source again, good (k20, commit 480f128); metal27 51951867955, good.
   - Tried in QEMU: X2 (k19 + novita12, `sweetmali=4`): "package 1798290666: 3650 files, 0 problems", lock screen, the gallery opened and scrolled, "POSTERSCALE: ... drawn at 1.200 pixels a point instead of 2.000", PosterBoard did not end.
-    X3 (k20, payload-ios27-5's boot-args): the same; a small program asked the new argument encoder for lengths, alignments and words: "ARGT: done, 0 BAD" (Metal's own three kinds; three of VFX's functions were not found by name and
+    X3 (k20, payload-ios27-5's boot-args): the same; a small program asked the new argument encoder for lengths, alignments and words: "ARGT: done, 0 BAD" (three of VFX's functions cannot be made without constants and were
     not checked). The light: in the overloaded guest the first new swap came after the 1 s limit ("lit all the same", 3 times); with the limit at 4 s, changed in the guest's memory: "the first new picture 1752 ms after the display on: the light
     with it". WeatherPoster started and did not abort, but it did not in X1 with the old front end either: the abort is not reproduced there. Posters ended only by runningboardd's time limit (0x8badf00d: the emulation is slow).
   - Not to be tried on a computer: the radio, 0234 in the kernel (`sweetmali=4` does not go through that queue).
