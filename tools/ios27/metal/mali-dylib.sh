@@ -38,7 +38,7 @@ for f in air_atomics air_groups air_bitcode air_fc air_layout air_metallib air_m
 	job "$AIR/$f.c" -std=c11 $COMMON -Wno-override-init "-I$AIR" $MESA
 done
 job "$O/gen/stubs.c" -std=c11 $COMMON -Werror "-I$MM/include" "-I$NM/include" "-I$BRIDGE" "-I$O/gen"
-job "$HERE/drm/sweet.mmdrm.c" -std=c11 $COMMON -Werror -D_DARWIN_C_SOURCE $MESA "-I$HERE/drm"
+job "$HERE/drm/sweet.mmdrm.c" -std=c11 $COMMON -Werror -D_DARWIN_C_SOURCE $MESA "-I$MM/include" "-I$HERE/drm"
 [ "$(sed 's/.* //' "$O/jobs" | sort | uniq -d | wc -l)" = 0 ] || { echo "two sources with one name" >&2; exit 1; }
 xargs -P "$(nproc)" -I{} sh -c '{}' < "$O/jobs"
 

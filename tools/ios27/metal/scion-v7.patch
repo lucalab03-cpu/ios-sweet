@@ -125,6 +125,38 @@ index eacf615..b4b6ea7 100644
  
  /* A colour attachment's blending, as mali-metal/tables translates Metal's (fixed function only; set: false is blending
   * off with every channel written). */
+diff --git a/mali-metal/include/mm_sweet_drm.h b/mali-metal/include/mm_sweet_drm.h
+new file mode 100644
+index 0000000..36d2e40
+--- /dev/null
++++ b/mali-metal/include/mm_sweet_drm.h
+@@ -0,0 +1,26 @@
++/* SPDX-License-Identifier: MIT */
++#pragma once
++/* SweetMali's request that is not Panfrost's (ios-sweet 0235, iokit/Kernel/arm/SweetMali.cpp): several SUBMITs in one,
++ * their chains in the order they would have gone, each waiting for what it would have waited for. A kernel without it
++ * answers ENOSYS. */
++#include <stdint.h>
++
++#include "drm-uapi/drm.h"
++
++#define MM_SWEET_MAX_CHAINS 32u
++#define MM_SWEET_MAX_SURFACES 512u
++
++struct mm_sweet_chain {
++   uint64_t jc;
++   uint32_t requirements; /* as SUBMIT's: PANFROST_JD_REQ_FS, "names its surfaces" (0234) */
++   uint32_t out_sync;     /* 0: none */
++   uint32_t surfaces, surface_count; /* where its surfaces begin in the list of all, how many */
++};
++
++struct mm_sweet_submit_many {
++   uint64_t chains, bo_handles, surfaces;
++   uint32_t chain_count, bo_handle_count, surface_count;
++   uint32_t queued; /* out: how many of the chains were taken, also when the request fails */
++};
++
++#define DRM_IOCTL_SWEET_SUBMIT_MANY DRM_IOWR(0x4d, struct mm_sweet_submit_many)
 diff --git a/mali-metal/mmtest/mmtest.c b/mali-metal/mmtest/mmtest.c
 index 782b048..340df07 100644
 --- a/mali-metal/mmtest/mmtest.c
@@ -3658,10 +3690,18 @@ index 2b05e6c..f6ba895 100644
     }
     out->cs.code = mm_code_upload(dev, binary.data, code_size);
 diff --git a/mali-metal/src/drm_gpu.c b/mali-metal/src/drm_gpu.c
-index 04f7517..df8f705 100644
+index 04f7517..3cc7334 100644
 --- a/mali-metal/src/drm_gpu.c
 +++ b/mali-metal/src/drm_gpu.c
-@@ -42,6 +42,12 @@
+@@ -35,6 +35,7 @@
+ 
+ #include "drm-uapi/panfrost_drm.h"
+ #include "mali_metal.h"
++#include "mm_sweet_drm.h"
+ #include "xf86drm.h"
+ 
+ #if defined(__APPLE__) && !defined(MM_DRM_MMAP_IS_ADDRESS)
+@@ -42,6 +43,12 @@
  #endif
  
  #define MM_DRM_MAX_INFLIGHT 512
@@ -3674,7 +3714,7 @@ index 04f7517..df8f705 100644
  /* StarbiteMali's IMPORT_HOST: a start and a length on 16 KiB (the kernel's page) */
  #define MM_DRM_IMPORT_PAGE_MASK 16383u
  
-@@ -55,6 +61,7 @@ struct mm_drm_bo {
+@@ -55,6 +62,7 @@ struct mm_drm_bo {
     bool host;   /* the caller's own pages (IMPORT_HOST): cached, kept coherent by hand */
     bool stale;  /* mapping changed after import: do not match in import cache */
     uint8_t kind; /* MM_BO_KIND_* */
@@ -3682,7 +3722,15 @@ index 04f7517..df8f705 100644
  };
  
  struct mm_drm_gpu {
-@@ -73,6 +80,13 @@ struct mm_drm_gpu {
+@@ -64,6 +72,7 @@ struct mm_drm_gpu {
+    unsigned nr_bos, cap_bos, nr_host_bos;
+    uint32_t *handles;
+    unsigned cap_handles;
++   bool one_by_one; /* the kernel does not know several SUBMITs in one */
+    uint32_t vtc_sync;
+    uint32_t syncobj[MM_DRM_MAX_INFLIGHT]; /* per submission, the fragment chain's */
+    uint64_t seqno;
+@@ -73,6 +82,13 @@ struct mm_drm_gpu {
     struct mm_gpu_stats stats;
  };
  
@@ -3696,7 +3744,7 @@ index 04f7517..df8f705 100644
  static uint64_t
  now_us(void)
  {
-@@ -382,13 +396,72 @@ drm_bo_free(void *impl, struct mm_bo *bo)
+@@ -382,13 +398,72 @@ drm_bo_free(void *impl, struct mm_bo *bo)
     pthread_mutex_unlock(&g->lock);
  }
  
@@ -3771,7 +3819,7 @@ index 04f7517..df8f705 100644
        uint32_t *h = realloc(g->handles, cap * sizeof(uint32_t));
        if (!h) {
           pthread_mutex_unlock(&g->lock);
-@@ -402,6 +475,7 @@ drm_submit(void *impl, uint64_t vtc_jc, uint64_t frag_jc, uint64_t *seqno)
+@@ -402,6 +477,7 @@ drm_submit(void *impl, uint64_t vtc_jc, uint64_t frag_jc, uint64_t *seqno)
     bool ok = false;
     for (unsigned i = 0; i < g->nr_bos; i++)
        handles[i] = g->bos[i].handle;
@@ -3779,7 +3827,7 @@ index 04f7517..df8f705 100644
     drm_host_sync(g, "before the submit");
     g->stats.submits++;
     g->stats.last_submit_vtc = g->stats.last_submit_frag = 0;
-@@ -424,6 +498,7 @@ drm_submit(void *impl, uint64_t vtc_jc, uint64_t frag_jc, uint64_t *seqno)
+@@ -424,6 +500,7 @@ drm_submit(void *impl, uint64_t vtc_jc, uint64_t frag_jc, uint64_t *seqno)
           .out_sync = vtc_out,
           .bo_handles = (uintptr_t)handles,
           .bo_handle_count = g->nr_bos,
@@ -3787,7 +3835,7 @@ index 04f7517..df8f705 100644
        };
        const int r = drmIoctl(g->fd, DRM_IOCTL_PANFROST_SUBMIT, &s);
        g->stats.last_submit_vtc = r;
-@@ -444,7 +519,7 @@ drm_submit(void *impl, uint64_t vtc_jc, uint64_t frag_jc, uint64_t *seqno)
+@@ -444,7 +521,7 @@ drm_submit(void *impl, uint64_t vtc_jc, uint64_t frag_jc, uint64_t *seqno)
           .out_sync = *slot,
           .bo_handles = (uintptr_t)handles,
           .bo_handle_count = g->nr_bos,
@@ -3796,7 +3844,7 @@ index 04f7517..df8f705 100644
        };
        const int r = drmIoctl(g->fd, DRM_IOCTL_PANFROST_SUBMIT, &s);
        g->stats.last_submit_frag = r;
-@@ -461,6 +536,7 @@ drm_submit(void *impl, uint64_t vtc_jc, uint64_t frag_jc, uint64_t *seqno)
+@@ -461,10 +538,167 @@ drm_submit(void *impl, uint64_t vtc_jc, uint64_t frag_jc, uint64_t *seqno)
     *seqno = n;
     ok = true;
  out:
@@ -3804,13 +3852,174 @@ index 04f7517..df8f705 100644
     pthread_mutex_unlock(&g->lock);
     return ok;
  }
-@@ -515,9 +591,16 @@ static const struct mm_gpu_ops drm_ops = {
+ 
++/* With the lock held: the imports that are IOSurfaces, for the passes of one drm_submit_many (each asks of every one of
++ * them, and the buffers they are among are hundreds). At most MAX: past it 0 comes back, and nothing is named. */
++struct drm_surface {
++   uint64_t lo, hi;
++   uint32_t surface;
++};
++
++static unsigned
++drm_surfaces(const struct mm_drm_gpu *g, struct drm_surface *out, unsigned max, bool *fit)
++{
++   unsigned n = 0;
++   *fit = true;
++   for (unsigned i = 0; i < g->nr_bos; i++) {
++      const struct mm_drm_bo *b = &g->bos[i];
++      if (!b->host || !b->surface)
++         continue;
++      if (n == max) {
++         *fit = false;
++         return 0;
++      }
++      out[n++] = (struct drm_surface){.lo = b->base_gpu, .hi = b->base_gpu + (b->hi - b->lo), .surface = b->surface};
++   }
++   return n;
++}
++
++/* The surfaces of one pass into OUT (room for MAX), as drm_pass_surfaces: their count, or MAX + 1 when they do not fit */
++static unsigned
++drm_name_surfaces(const struct mm_submission *p, const struct drm_surface *all, unsigned nr_all, uint32_t *out, unsigned max)
++{
++   unsigned n = 0;
++   for (unsigned i = 0; i < nr_all; i++) {
++      bool used = false, written = false;
++      for (unsigned r = 0; r < p->nr_uses && !written; r++) {
++         if (p->uses[r].gpu < all[i].hi && p->uses[r].gpu + p->uses[r].size > all[i].lo) {
++            used = true;
++            written = p->uses[r].written;
++         }
++      }
++      if (!used)
++         continue;
++      unsigned k = 0;
++      while (k < n && (out[k] & ~MM_DRM_WRITTEN) != all[i].surface)
++         k++;
++      if (k == max)
++         return max + 1;
++      if (k == n)
++         out[n++] = all[i].surface;
++      if (written)
++         out[k] |= MM_DRM_WRITTEN;
++   }
++   return n;
++}
++
++static unsigned
++drm_submit_each(void *impl, const struct mm_submission *p, unsigned n, uint64_t *seqno)
++{
++   for (unsigned i = 0; i < n; i++) {
++      drm_submit_uses(impl, p[i].uses, p[i].nr_uses, p[i].uses_all);
++      if (!drm_submit(impl, p[i].vtc_jc, p[i].frag_jc, seqno))
++         return i;
++   }
++   return n;
++}
++
++/* The passes of a command buffer in one request (a frame of the window server has up to 65 of them, two SUBMITs each, each
++ * with a list of up to 900 buffers: 3 ms of a frame's processor time, 25 of a heavy one's, seen on the phone 26/12). */
++static unsigned
++drm_submit_many(void *impl, const struct mm_submission *p, unsigned n, uint64_t *seqno)
++{
++   struct mm_drm_gpu *g = impl;
++   struct mm_sweet_chain chains[2 * MM_SUBMIT_MANY];
++   uint32_t surfaces[MM_SWEET_MAX_SURFACES];
++   struct drm_surface all[256];
++   unsigned nr_chains = 0, nr_surfaces = 0;
++
++   n = n < MM_SUBMIT_MANY ? n : MM_SUBMIT_MANY;
++   pthread_mutex_lock(&g->lock);
++   if (g->one_by_one || n < 2 || mm_verbose || !g->gpu.sync_by_caller)
++      goto each;
++   if (g->cap_handles < g->nr_bos + g->nr_host_bos) {
++      const unsigned cap = g->nr_bos + g->nr_host_bos;
++      uint32_t *h = realloc(g->handles, cap * sizeof(uint32_t));
++      if (!h)
++         goto each;
++      g->handles = h;
++      g->cap_handles = cap;
++   }
++   for (unsigned i = 0; i < g->nr_bos; i++)
++      g->handles[i] = g->bos[i].handle;
++
++   bool fit;
++   const unsigned nr_all = drm_surfaces(g, all, sizeof(all) / sizeof(all[0]), &fit);
++   for (unsigned i = 0; i < n; i++) {
++      uint32_t *slot = &g->syncobj[(g->seqno + 1 + i) % MM_DRM_MAX_INFLIGHT];
++      if (!*slot && drmSyncobjCreate(g->fd, 0, slot))
++         goto each;
++      uint32_t named = 0;
++      const unsigned at = nr_surfaces;
++      if (fit && !p[i].uses_all) {
++         const unsigned room = MM_SWEET_MAX_SURFACES - nr_surfaces;
++         const unsigned max = room < MM_DRM_MAX_SURFACES ? room : MM_DRM_MAX_SURFACES;
++         const unsigned k = drm_name_surfaces(&p[i], all, nr_all, surfaces + nr_surfaces, max);
++         if (k <= max) {
++            named = MM_DRM_NAMES_SURFACES;
++            nr_surfaces += k;
++         }
++      }
++      if (p[i].vtc_jc)
++         chains[nr_chains++] = (struct mm_sweet_chain){.jc = p[i].vtc_jc, .requirements = named, .surfaces = at,
++                                                       .surface_count = nr_surfaces - at,
++                                                       .out_sync = p[i].frag_jc ? 0 : *slot};
++      if (p[i].frag_jc)
++         chains[nr_chains++] = (struct mm_sweet_chain){.jc = p[i].frag_jc, .requirements = PANFROST_JD_REQ_FS | named,
++                                                       .surfaces = at, .surface_count = nr_surfaces - at, .out_sync = *slot};
++   }
++   if (nr_chains) {
++      struct mm_sweet_submit_many s = {
++         .chains = (uintptr_t)chains,
++         .bo_handles = (uintptr_t)g->handles,
++         .surfaces = (uintptr_t)surfaces,
++         .chain_count = nr_chains,
++         .bo_handle_count = g->nr_bos,
++         .surface_count = nr_surfaces,
++      };
++      const int r = drmIoctl(g->fd, DRM_IOCTL_SWEET_SUBMIT_MANY, &s);
++      if (r && !s.queued) {
++         /* an older kernel, or something SUBMIT itself will name */
++         g->one_by_one = errno == ENOSYS;
++         goto each;
++      }
++      g->stats.last_submit_vtc = g->stats.last_submit_frag = r;
++      g->stats.last_submit_errno = r ? errno : 0;
++      if (r) {
++         /* the passes that went whole; the next one's error is this one's */
++         mm_set_error("mali-metal: SUBMIT of %u chains, %u taken: %s", nr_chains, s.queued, strerror(errno));
++         unsigned whole = 0, c = 0;
++         while (whole < n) {
++            c += (p[whole].vtc_jc != 0) + (p[whole].frag_jc != 0);
++            if (c > s.queued)
++               break;
++            whole++;
++         }
++         n = whole;
++      }
++   }
++   g->stats.submits += n;
++   g->seqno += n;
++   if (n)
++      *seqno = g->seqno;
++   pthread_mutex_unlock(&g->lock);
++   return n;
++each:
++   pthread_mutex_unlock(&g->lock);
++   return drm_submit_each(impl, p, n, seqno);
++}
++
+ static int
+ drm_wait(void *impl, uint64_t seqno, uint64_t timeout_ns)
+ {
+@@ -515,9 +749,17 @@ static const struct mm_gpu_ops drm_ops = {
     .bo_new = drm_bo_new,
     .bo_import = drm_bo_import,
     .bo_free = drm_bo_free,
 +   .bo_surface = drm_bo_surface,
 +   .submit_uses = drm_submit_uses,
     .submit = drm_submit,
++   .submit_many = drm_submit_many,
     .wait = drm_wait,
     .sync = drm_sync,
 +   .display = mm_panel_display,
@@ -3821,7 +4030,7 @@ index 04f7517..df8f705 100644
  };
  
  struct mm_gpu *
-@@ -558,6 +641,9 @@ mm_drm_gpu_open(void)
+@@ -558,6 +800,9 @@ mm_drm_gpu_open(void)
     p = (struct drm_panfrost_get_param){.param = DRM_PANFROST_PARAM_MAX_THREADS};
     if (!drmIoctl(g->fd, DRM_IOCTL_PANFROST_GET_PARAM, &p))
        g->gpu.max_threads_per_core = (uint32_t)p.value;
@@ -6388,10 +6597,18 @@ index df04aaa..6bfbc3e 100644
                 rz.multisample_misc.depth_write_mask, rz.stencil_mask_misc.stencil_enable, rz.depth_units);
        }
 diff --git a/mali-metal/tests/test_drm.c b/mali-metal/tests/test_drm.c
-index 4931029..2be957e 100644
+index 4931029..6fb9816 100644
 --- a/mali-metal/tests/test_drm.c
 +++ b/mali-metal/tests/test_drm.c
-@@ -32,6 +32,8 @@ struct k_submit {
+@@ -21,6 +21,7 @@
+ #include "drm-uapi/panfrost_drm.h"
+ #include "mm_test.h"
+ #include "mmd_abi.h"
++#include "mm_sweet_drm.h"
+ #include "xf86drm.h"
+ 
+ #define K_FD        K.fd
+@@ -32,6 +33,8 @@ struct k_submit {
     uint64_t jc;
     uint32_t requirements, in_count, in0, out, bo_count;
     bool bos_ok, in_signalled;
@@ -6400,7 +6617,17 @@ index 4931029..2be957e 100644
  };
  
  static struct {
-@@ -110,8 +112,13 @@ k_submit(struct drm_panfrost_submit *s)
+@@ -48,6 +51,9 @@ static struct {
+    int64_t last_timeout;
+    bool leave_jobs; /* the GPU ran nothing: job headers left as encoded */
+    unsigned leave_sub_lo, leave_sub_hi; /* leave jobs unwritten for submissions in [lo, hi) (1-based) */
++   bool no_many;        /* a kernel before 0235 */
++   unsigned many;       /* requests of several SUBMITs taken */
++   unsigned many_fail;  /* such a request fails after this many chains (0: it does not) */
+    unsigned stop_after; /* N10: the GPU finished this many jobs of each chain, then hung (0: no hang) */
+    void (*on_close)(void *ctx);
+    void *on_close_ctx;
+@@ -110,8 +116,13 @@ k_submit(struct drm_panfrost_submit *s)
     struct k_submit *r = &K.sub[K.nr_subs++];
     const uint32_t *in = (const uint32_t *)(uintptr_t)s->in_syncs;
     const uint32_t *h = (const uint32_t *)(uintptr_t)s->bo_handles;
@@ -6416,7 +6643,63 @@ index 4931029..2be957e 100644
     if (s->in_sync_count)
        r->in0 = in[0];
     for (unsigned i = 0; i < s->in_sync_count; i++)
-@@ -158,12 +165,13 @@ drmIoctl(int fd, unsigned long request, void *arg)
+@@ -149,21 +160,69 @@ k_submit(struct drm_panfrost_submit *s)
+    return 0;
+ }
+ 
++/* 0235: each chain as a SUBMIT of its own, which has a sync object where the driver gave none */
++static int
++k_submit_many(struct mm_sweet_submit_many *m)
++{
++   const struct mm_sweet_chain *c = (const struct mm_sweet_chain *)(uintptr_t)m->chains;
++   const uint32_t *named = (const uint32_t *)(uintptr_t)m->surfaces;
++   static uint32_t handles[K_MAX_BOS + MM_SWEET_MAX_SURFACES];
++   static uint32_t inner;
++   if (K.no_many)
++      return errno = ENOSYS, -1;
++   if (!m->chain_count || m->chain_count > MM_SWEET_MAX_CHAINS || m->surface_count > MM_SWEET_MAX_SURFACES)
++      return K.bad++, errno = EINVAL, -1;
++   if (!k_sync(inner) && drmSyncobjCreate(K_FD, 0, &inner))
++      return -1;
++   int r = 0;
++   for (unsigned i = 0; i < m->chain_count && !r; i++) {
++      if (K.many_fail && i == K.many_fail) {
++         errno = EIO;
++         r = -1;
++         break;
++      }
++      if (c[i].surfaces + c[i].surface_count > m->surface_count || (c[i].requirements >> 8 & 0xffu)) {
++         K.bad++;
++         errno = EINVAL;
++         r = -1;
++         break;
++      }
++      memcpy(handles, (const void *)(uintptr_t)m->bo_handles, m->bo_handle_count * sizeof(uint32_t));
++      if (c[i].surface_count)
++         memcpy(handles + m->bo_handle_count, named + c[i].surfaces, c[i].surface_count * sizeof(uint32_t));
++      struct drm_panfrost_submit s = {
++         .jc = c[i].jc,
++         .out_sync = c[i].out_sync ? c[i].out_sync : inner,
++         .bo_handles = (uintptr_t)handles,
++         .bo_handle_count = m->bo_handle_count,
++         .requirements = c[i].requirements | c[i].surface_count << 8,
++      };
++      r = k_submit(&s);
++      m->queued += !r;
++   }
++   K.sync_live[inner] = false;
++   K.many += !r;
++   return r;
++}
++
+ int
+ drmIoctl(int fd, unsigned long request, void *arg)
+ {
+    if (fd != K_FD)
+       return K.bad++, errno = EBADF, -1;
++   if (request == DRM_IOCTL_SWEET_SUBMIT_MANY)
++      return k_submit_many(arg);
+    if (request == DRM_IOCTL_PANFROST_GET_PARAM) {
        struct drm_panfrost_get_param *p = arg;
        K.params++;
        switch (p->param) {
@@ -6432,7 +6715,7 @@ index 4931029..2be957e 100644
        case DRM_PANFROST_PARAM_THREAD_MAX_WORKGROUP_SZ: p->value = 384; return 0;
        case DRM_PANFROST_PARAM_THREAD_FEATURES: p->value = 0x02000000 | 0x8000; return 0;
        default: return errno = EINVAL, -1;
-@@ -301,7 +309,7 @@ test_frame_on_drm(void)
+@@ -301,7 +360,7 @@ test_frame_on_drm(void)
     k_reset();
     mm_test_frame("panfrost", kernel_memory);
  
@@ -6441,7 +6724,7 @@ index 4931029..2be957e 100644
     CHECK(K.bad == 0, "%u requests the kernel would refuse", K.bad);
     CHECK(K.imports == 1 && K.misaligned == 0, "one IMPORT_HOST, 16 KiB aligned (%u, %u misaligned)", K.imports,
           K.misaligned);
-@@ -319,6 +327,10 @@ test_frame_on_drm(void)
+@@ -319,6 +378,10 @@ test_frame_on_drm(void)
        CHECK(f->requirements == PANFROST_JD_REQ_FS && f->jc, "then the fragment chain, as fragment work");
        CHECK(f->in_count == 1 && f->in0 == v->out && f->in_signalled, "the fragment chain waits on the first's sync");
        CHECK(v->bos_ok && f->bos_ok && v->bo_count > 3, "every live buffer in each list, once (%u)", v->bo_count);
@@ -6452,7 +6735,70 @@ index 4931029..2be957e 100644
     }
     CHECK(k_live_bos() == 0, "every buffer closed with the device (%u left)", k_live_bos());
     CHECK(K.fd > 0 && fcntl(K.fd, F_GETFD) == -1, "the descriptor closed with the device");
-@@ -338,7 +350,8 @@ test_failures(void)
+@@ -328,6 +391,62 @@ test_frame_on_drm(void)
+    CHECK(syncs == 0, "every sync object destroyed with the device (%u left)", syncs);
+ }
+ 
++/* 0235: a command buffer's passes in one request: the same chains in the same order as one by one, with the same names */
++static void
++test_submit_many(void)
++{
++   for (unsigned round = 0; round < 4; round++) {
++      k_reset();
++      K.no_many = round == 1; /* an older kernel: one by one, for good */
++      struct mm_gpu *g = mm_drm_gpu_open();
++      if (!g)
++         return;
++      g->sync_by_caller = round != 2; /* 2: every import synced around each SUBMIT, which a request of many does not do */
++      struct mm_bo bo, surface;
++      void *host = aligned_alloc(16384, 32768);
++      CHECK(host && g->ops->bo_new(g->impl, 4096, false, "t", &bo) &&
++               g->ops->bo_import(g->impl, host, 32768, "s", &surface),
++            "a buffer and an import");
++      g->ops->bo_surface(g->impl, &surface, 77);
++      const struct mm_range drawn = {.gpu = surface.gpu, .size = 32768, .written = true};
++      const struct mm_range read[2] = {{.gpu = bo.gpu, .size = 64}, {.gpu = surface.gpu + 100, .size = 4}};
++      struct mm_submission p[5] = {
++         {.vtc_jc = bo.gpu, .frag_jc = bo.gpu + 64, .uses = &drawn, .nr_uses = 1},
++         {.vtc_jc = bo.gpu + 128, .uses = read, .nr_uses = 2}, /* a kernel: no fragments */
++         {.frag_jc = bo.gpu + 192, .uses = read, .nr_uses = 1},
++         {.vtc_jc = bo.gpu + 256, .frag_jc = bo.gpu + 320, .uses_all = true},
++         {.vtc_jc = bo.gpu + 384, .frag_jc = bo.gpu + 448, .uses = &drawn, .nr_uses = 1},
++      };
++      K.many_fail = round == 3 ? 4 : 0;
++      uint64_t seqno = 0;
++      const unsigned went = g->ops->submit_many(g->impl, p, 5, &seqno);
++      const uint64_t expect[8] = {bo.gpu, bo.gpu + 64, bo.gpu + 128, bo.gpu + 192, bo.gpu + 256, bo.gpu + 320, bo.gpu + 384, bo.gpu + 448};
++      if (round == 3) {
++         CHECK(went == 3 && seqno == 3 && K.nr_subs == 4, "4 of 8 chains taken: three passes went (%u, %llu)", went,
++               (unsigned long long)seqno);
++         CHECK(strstr(mm_last_error(), "4 taken"), "and why the fourth did not: %s", mm_last_error());
++      } else {
++         CHECK(went == 5 && seqno == 5 && K.nr_subs == 8, "round %u: five passes, eight chains (%u, %llu, %u)", round, went,
++               (unsigned long long)seqno, K.nr_subs);
++         CHECK(K.many == (round == 0), "in %u requests of many", K.many);
++         for (unsigned i = 0; i < 8 && i < K.nr_subs; i++)
++            CHECK(K.sub[i].jc == expect[i] && K.sub[i].bos_ok, "chain %u in its place, with every buffer", i);
++         CHECK(K.sub[0].named && K.sub[0].surfaces == 1 && K.sub[0].surface0 == (77u | 1u << 31) &&
++                  K.sub[1].surface0 == K.sub[0].surface0, "the first pass writes surface 77");
++         CHECK(K.sub[2].named && K.sub[2].surfaces == 1 && K.sub[2].surface0 == 77, "the kernel reads it");
++         CHECK(K.sub[3].named && K.sub[3].surfaces == 0, "the third pass uses none, and says so");
++         CHECK(!K.sub[4].named && !K.sub[5].named, "the fourth may use anything");
++         CHECK(g->ops->wait(g->impl, 5, 1000000) == 0 && g->ops->wait(g->impl, 2, 1000000) == 0, "each can be waited for");
++         CHECK(g->ops->submit_many(g->impl, p, 5, &seqno) == 5 && seqno == 10 && K.many == (round == 0 ? 2 : 0), "again");
++      }
++      CHECK(K.bad == 0, "round %u: %u requests the kernel would refuse", round, K.bad);
++      g->ops->bo_free(g->impl, &surface);
++      g->ops->bo_free(g->impl, &bo);
++      mm_drm_gpu_close(g);
++      free(host);
++   }
++}
++
+ static void
+ test_failures(void)
+ {
+@@ -338,7 +457,8 @@ test_failures(void)
  
     k_reset();
     struct mm_gpu *g = mm_drm_gpu_open();
@@ -6462,6 +6808,14 @@ index 4931029..2be957e 100644
     if (!g)
        return;
     struct mm_bo bo;
+@@ -1547,6 +1667,7 @@ mm_test_drm(void)
+    test_many_buffers();
+    test_unmapped_import();
+    test_multi_range_sync();
++   test_submit_many();
+    test_failures();
+    test_unfinished_jobs();
+    test_hang_report();
 diff --git a/mali-metal/tests/test_encoder.c b/mali-metal/tests/test_encoder.c
 index afde80e..004991e 100644
 --- a/mali-metal/tests/test_encoder.c
@@ -8031,10 +8385,10 @@ index 0a4d4d3..bcee1df 100755
          break
  else:
 diff --git a/native-metal/include/mm_gpu.h b/native-metal/include/mm_gpu.h
-index 74ed912..07a0cb3 100644
+index 74ed912..b03da61 100644
 --- a/native-metal/include/mm_gpu.h
 +++ b/native-metal/include/mm_gpu.h
-@@ -33,10 +33,22 @@ struct mm_range {
+@@ -33,12 +33,32 @@ struct mm_range {
     uint64_t big;
  };
  enum { MM_USE_TARGET, MM_USE_TEXTURE, MM_USE_INDEX, MM_USE_VERTEX, MM_USE_VS_CONSTANT, MM_USE_FS_CONSTANT,
@@ -8057,8 +8411,28 @@ index 74ed912..07a0cb3 100644
 +
  /* The GPU underneath: on the host, the fake GPU (src/fake_gpu.c); on the phone (M1), starbite-drm's panfrost
   * requests (DRM_PANFROST_CREATE_BO / MMAP_BO / SUBMIT / WAIT_BO). */
++#define MM_SUBMIT_MANY 16u
++struct mm_submission {
++   uint64_t vtc_jc, frag_jc;
++   const struct mm_range *uses; /* mm_pass_uses(), to stay until the call returns */
++   unsigned nr_uses;
++   bool uses_all;
++};
++
  struct mm_gpu_ops {
-@@ -55,6 +67,20 @@ struct mm_gpu_ops {
+    bool (*bo_new)(void *impl, uint64_t size, bool exec, const char *name, struct mm_bo *out);
+    /* Maps caller-owned, page-aligned memory for the GPU (the IOSurface path); NULL where the backend cannot. */
+@@ -46,6 +66,9 @@ struct mm_gpu_ops {
+    void (*bo_free)(void *impl, struct mm_bo *bo);
+    /* One submission: the vertex/tiler chain (0: none), then the fragment chain (0: none). seqno: for wait. */
+    bool (*submit)(void *impl, uint64_t vtc_jc, uint64_t frag_jc, uint64_t *seqno);
++   /* Up to MM_SUBMIT_MANY passes at once, in order: how many were taken (fewer than N: mm_last_error() says what the next
++    * one met) and the last one's seqno. What each uses comes with it (submit_uses is not asked). NULL: one by one. */
++   unsigned (*submit_many)(void *impl, const struct mm_submission *passes, unsigned n, uint64_t *seqno);
+    /* 0 done, 1 timed out, -1 failed (fault). */
+    int (*wait)(void *impl, uint64_t seqno, uint64_t timeout_ns);
+    /* The caller's own memory (bo_import) kept coherent by hand, the Mali not snooping the processors' caches: the
+@@ -55,6 +78,20 @@ struct mm_gpu_ops {
     /* This imported memory is the IOSurface with that ID. NULL where the GPU's jobs all come one after the other, so that
      * nobody sees a surface half drawn. */
     void (*bo_surface)(void *impl, const struct mm_bo *bo, uint32_t surface);
@@ -8079,7 +8453,7 @@ index 74ed912..07a0cb3 100644
  };
  
  struct mm_gpu {
-@@ -71,6 +97,10 @@ struct mm_gpu {
+@@ -71,6 +108,10 @@ struct mm_gpu {
      * part has, which can only over-allocate). */
     uint64_t shader_present;
     uint32_t max_threads_per_core, max_threads_per_wg, max_tasks_per_core;
@@ -9842,7 +10216,7 @@ index 0000000..43908e1
 +   mm_set_error("%s", "");
 +}
 diff --git a/native-metal/src/queue/queue.h b/native-metal/src/queue/queue.h
-index b883058..6deb9d9 100644
+index b883058..ed1c438 100644
 --- a/native-metal/src/queue/queue.h
 +++ b/native-metal/src/queue/queue.h
 @@ -111,6 +111,8 @@ struct NmbCommandBuffer {
@@ -9854,7 +10228,15 @@ index b883058..6deb9d9 100644
  };
  
  /* A queue's two threads (mo_submit_thread, mo_complete_thread) run the command buffers' handlers: the scheduled ones on
-@@ -171,6 +173,12 @@ void mo_frame_record(NmbDevice *d, NmbCommandBuffer *cb);
+@@ -160,6 +162,7 @@ bool mo_cb_needs_sync_steps(const NmbCommandBuffer *cb);
+ bool mo_cb_signals_only(const NmbCommandBuffer *cb);
+ bool mo_pass_checks_on(void);
+ bool mo_submit_pass(NmbCommandBuffer *cb, struct mm_gpu *gpu, unsigned i, uint64_t *seqno);
++unsigned mo_submit_passes(NmbCommandBuffer *cb, struct mm_gpu *gpu, unsigned first, unsigned end, uint64_t *seqno);
+ uint64_t mo_retire_passes(NmbCommandBuffer *cb, struct mm_gpu *gpu, bool fake, unsigned first, unsigned end,
+                           uint64_t last_seqno, bool has_seqno, uint64_t status, bool *hang_logged);
+ 
+@@ -171,6 +174,12 @@ void mo_frame_record(NmbDevice *d, NmbCommandBuffer *cb);
  
  void mo_wait_watched(NmbCommandBuffer *cb, int what);
  
@@ -9868,7 +10250,7 @@ index b883058..6deb9d9 100644
  
  bool mo_event_ops(NmbCommandBuffer *cb, unsigned at);
 diff --git a/native-metal/src/queue/submit.c b/native-metal/src/queue/submit.c
-index 393ce61..cc9d593 100644
+index 393ce61..e34de09 100644
 --- a/native-metal/src/queue/submit.c
 +++ b/native-metal/src/queue/submit.c
 @@ -184,6 +184,12 @@ mo_submit_pass(NmbCommandBuffer *cb, struct mm_gpu *gpu, unsigned i, uint64_t *s
@@ -9884,7 +10266,37 @@ index 393ce61..cc9d593 100644
     if (!gpu->ops->submit(gpu->impl, cb->passes[i].vtc_jc, cb->passes[i].frag_jc, seqno)) {
        snprintf(cb->error, sizeof(cb->error), "%s", mm_last_error());
        if (mm_verbose)
-@@ -211,8 +217,10 @@ mo_retire_passes(NmbCommandBuffer *cb, struct mm_gpu *gpu, bool fake, unsigned f
+@@ -193,6 +199,29 @@ mo_submit_pass(NmbCommandBuffer *cb, struct mm_gpu *gpu, unsigned i, uint64_t *s
+    return true;
+ }
+ 
++/* Passes [first, end) into the kernel's queue, as many as the backend takes at once: how many went (0: cb->error says
++ * why the first of them did not). */
++unsigned
++mo_submit_passes(NmbCommandBuffer *cb, struct mm_gpu *gpu, unsigned first, unsigned end, uint64_t *seqno)
++{
++   if (!gpu->ops->submit_many || mm_verbose || end - first < 2)
++      return mo_submit_pass(cb, gpu, first, seqno) ? 1 : 0;
++   struct mm_submission many[MM_SUBMIT_MANY];
++   unsigned n = 0;
++   while (n < MM_SUBMIT_MANY && first + n < end) {
++      const struct mmd_pass *rec = &cb->passes[first + n];
++      mo_xr_pass(&cb->passes[first + n], false);
++      mo_pass_changed(rec, first + n, cb, false);
++      many[n] = (struct mm_submission){.vtc_jc = rec->vtc_jc, .frag_jc = rec->frag_jc};
++      many[n].nr_uses = mm_pass_uses(rec->pass, &many[n].uses, &many[n].uses_all);
++      n++;
++   }
++   const unsigned went = gpu->ops->submit_many(gpu->impl, many, n, seqno);
++   if (!went)
++      snprintf(cb->error, sizeof(cb->error), "%s", mm_last_error());
++   return went;
++}
++
+ /* Waits once for a segment `[first, end)` whose passes chained in the kernel's queue, then syncs written ranges,
+  * updates XR shadows, and checks every submitted pass's job headers for faults. */
+ uint64_t
+@@ -211,8 +240,10 @@ mo_retire_passes(NmbCommandBuffer *cb, struct mm_gpu *gpu, bool fake, unsigned f
        mo_sync_segment(cb, gpu, first, end, true);
     for (unsigned i = first; i < end; i++) {
        mo_pass_changed(&cb->passes[i], i, cb, true);
@@ -9909,10 +10321,50 @@ index 4a10b18..24c0741 100644
  mo_sync_segment_run(NmbCommandBuffer *cb, struct mm_gpu *gpu, unsigned first, unsigned end, bool after)
  {
 diff --git a/native-metal/src/queue/threads.c b/native-metal/src/queue/threads.c
-index 6b1e4c5..59cadb5 100644
+index 6b1e4c5..76ba838 100644
 --- a/native-metal/src/queue/threads.c
 +++ b/native-metal/src/queue/threads.c
-@@ -246,6 +246,24 @@ mo_submit_thread(void *arg)
+@@ -137,13 +137,14 @@ mo_run_synced_cb(NmbCommandBuffer *cb)
+       bool has_seqno = false;
+       while (i < seg_end) {
+          uint64_t seqno = 0;
+-         if (!mo_submit_pass(cb, gpu, i, &seqno)) {
++         const unsigned went = mo_submit_passes(cb, gpu, i, seg_end, &seqno);
++         if (!went) {
+             status = 5;
+             break;
+          }
+          last_seqno = seqno;
+          has_seqno = true;
+-         i++;
++         i += went;
+       }
+       if (status == 4 && i == cb->nr_passes)
+          mo_scheduled(cb);
+@@ -213,17 +214,17 @@ mo_submit_thread(void *arg)
+          const uint32_t limit = mm_switch_pass_limit();
+          const unsigned sync_end = cb->nr_passes < limit ? cb->nr_passes : limit;
+          mo_sync_segment(cb, gpu, 0, sync_end, false);
+-         for (unsigned i = 0; i < cb->nr_passes; i++) {
+-            if (i >= limit)
+-               continue;
++         for (unsigned i = 0; i < sync_end;) {
+             uint64_t seqno = 0;
+-            if (!mo_submit_pass(cb, gpu, i, &seqno)) {
++            const unsigned went = mo_submit_passes(cb, gpu, i, sync_end, &seqno);
++            if (!went) {
+                cb->submit_failed = true;
+                break;
+             }
++            i += went;
+             cb->last_seqno = seqno;
+             cb->has_gpu_wait = true;
+-            cb->submitted_passes = i + 1;
++            cb->submitted_passes = i;
+             mo_state(q, MO_ROLE_SUBMIT, MO_SUBMITTING, cb->ticket);
+          }
+          mo_scheduled(cb);
+@@ -246,6 +247,24 @@ mo_submit_thread(void *arg)
     return NULL;
  }
  
@@ -9937,7 +10389,7 @@ index 6b1e4c5..59cadb5 100644
  /* With the queue's lock */
  static bool
  mo_queue_start_threads(NmbQueue *q)
-@@ -255,13 +273,13 @@ mo_queue_start_threads(NmbQueue *q)
+@@ -255,13 +274,13 @@ mo_queue_start_threads(NmbQueue *q)
     if (q->threads_failed)
        return false;
     q->threads_alive = 1;
@@ -9953,7 +10405,7 @@ index 6b1e4c5..59cadb5 100644
        q->threads_alive = 1;
        q->stopping = true;
        pthread_cond_broadcast(&q->sub_cond);
-@@ -285,6 +303,8 @@ mmd_command_buffer_commit(NmbCommandBuffer *cb)
+@@ -285,6 +304,8 @@ mmd_command_buffer_commit(NmbCommandBuffer *cb)
     }
     if (cb->nr_conv && !mo_conv_commit(cb)) /* G1: the stores its passes owe, passes at its end */
        return false;

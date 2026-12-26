@@ -7658,10 +7658,10 @@ index 0000000..9bfa8ba
 +#endif /* ARM64_BOARD_CONFIG_SWEET */
 diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
 new file mode 100644
-index 0000000..c0113e1
+index 0000000..c4ea325
 --- /dev/null
 +++ b/bsd/dev/sweet_mali.c
-@@ -0,0 +1,4937 @@
+@@ -0,0 +1,4961 @@
 +/*
 + * Moto G05 (MT6768 "lamu") Mali-G52 MC2 bring-up from XNU, steps 1 to 6.
 + *
@@ -9259,6 +9259,7 @@ index 0000000..c0113e1
 +static struct queue_slot {
 +	struct queued_job jobs[QUEUE_JOBS];
 +	uint8_t status[QUEUE_JOBS];            /* by seq % QUEUE_JOBS: how each recent chain ended (0 = done) */
++	uint32_t took_us[QUEUE_JOBS];          /* 0235: and how long the GPU ran it */
 +	uint32_t head, count;                  /* jobs[head] is the oldest not finished; seq n is always at (n - 1) % QUEUE_JOBS */
 +	uint32_t run;                           /* 0234: the index of the one that runs (when `running`) */
 +	uint64_t stuckReported;                 /* seq of the head chain last reported as not starting (0137) */
@@ -9890,6 +9891,7 @@ index 0000000..c0113e1
 +		qstats.bothSince = 0;
 +	}
 +	q->status[job->seq % QUEUE_JOBS] = (uint8_t)(status > 0xff ? 0xff : status);
++	q->took_us[job->seq % QUEUE_JOBS] = (uint32_t)MIN(abs_to_us(took), UINT32_MAX);
 +	job->state = JOB_OVER;
 +	q->running = false;
 +	while (q->count != 0 && q->jobs[q->head].state == JOB_OVER) {
@@ -10420,6 +10422,22 @@ index 0000000..c0113e1
 +	return status;
 +}
 +
++/* 0235: how long the GPU ran a finished chain, us; 0: not finished, or too long ago. */
++static uint32_t
++queue_took(uint64_t fence)
++{
++	const uint32_t s = (uint32_t)(fence >> FENCE_SLOT_SHIFT) & 1;
++	const uint64_t seq = fence & FENCE_SEQ_MASK;
++	uint32_t us = 0;
++
++	lck_mtx_lock(&queue_lock);
++	if (seq != 0 && fence_finished(fence) && slots[s].submitted - seq < QUEUE_JOBS) {
++		us = slots[s].took_us[seq % QUEUE_JOBS];
++	}
++	lck_mtx_unlock(&queue_lock);
++	return us;
++}
++
 +/* 0218: whether a chain runs, for the log only (without the lock) */
 +static bool
 +queue_running(void)
@@ -10527,6 +10545,12 @@ index 0000000..c0113e1
 +sweet_mali_fence_status(uint64_t fence)
 +{
 +	return queue_on() && fence != 0 ? queue_status(fence) : 0;
++}
++
++uint32_t
++sweet_mali_fence_took(uint64_t fence)
++{
++	return queue_on() && fence != 0 ? queue_took(fence) : 0;
 +}
 +
 +/* Until the fences finished (all, or one), or the absolute deadline (0: none); true if they did. */
@@ -20361,10 +20385,10 @@ index 0000000..ac7e616
 +}
 diff --git a/iokit/Kernel/arm/SweetMali.cpp b/iokit/Kernel/arm/SweetMali.cpp
 new file mode 100644
-index 0000000..b722727
+index 0000000..d9bae59
 --- /dev/null
 +++ b/iokit/Kernel/arm/SweetMali.cpp
-@@ -0,0 +1,1647 @@
+@@ -0,0 +1,1842 @@
 +/*
 + * SweetMali: the Mali-G52 of the Moto G05 for programs to draw with.
 + *
@@ -20419,6 +20443,7 @@ index 0000000..b722727
 +bool sweet_mali_fence_done(uint64_t fence);
 +extern int sweet_mali_ahead_override;  /* patch 0179: sysctl sweetmali.ahead, -1 = not set */
 +uint32_t sweet_mali_fence_status(uint64_t fence);
++uint32_t sweet_mali_fence_took(uint64_t fence);        /* 0235 */
 +bool sweet_mali_fences_wait(const uint64_t * fences, uint32_t count, bool all, uint64_t deadline, uint32_t * first);
 +void sweet_mali_finished(uint64_t out[2]);
 +void sweet_core_speed(void);            /* patch 0211 */
@@ -20437,6 +20462,8 @@ index 0000000..b722727
 +	kPanfrostGetBOOffset    = 0x45,
 +	kPanfrostMadvise        = 0x48,
 +	kPanfrostSetLabelBO     = 0x49,
++	kSweetTook              = 0x4c,         /* ours (0235): how long the GPU ran the chains of some syncobjs */
++	kSweetSubmitMany        = 0x4d,         /* ours (0235): several SUBMITs in one */
 +	kSweetImportHost        = 0x4e,         /* ours: a program's own pages as a buffer (VK_EXT_external_memory_host) */
 +	kSweetMode              = 0x4f,         /* ours (0135): a client asks for queued SUBMITs and real syncobjs */
 +	kDrmSyncobjCreate       = 0xbf,         /* Linux's drm_syncobj.h: what Mesa's panfrost waits with */
@@ -20461,6 +20488,29 @@ index 0000000..b722727
 +	uint32_t jm_ctx_handle, pad;            /* newer than Mesa 25.0.7, which sends 48 bytes */
 +};
 +#define SWEET_PANFROST_JD_REQ_FS (1u << 0)
++/*
++ * 0235: several SUBMITs in one, for a client in queued mode: its chains in their order, each waiting for what it would have waited
++ * for. A frame of iOS 27's window server is up to 130 chains, each SUBMIT with the list of all its buffers (up to 900): 3 ms of a
++ * frame's processor time on the phone, 25 of a heavy frame's (ios27-log 3, 26/12: "submits").
++ */
++struct sweet_chain_in {
++	uint64_t jc;
++	uint32_t requirements;                  /* as SUBMIT's (SWEET_NAMES_SURFACES without the count) */
++	uint32_t out_sync;                      /* 0: none */
++	uint32_t surfaces, surface_count;       /* where its surfaces begin in the list of all, how many */
++};
++struct sweet_submit_many {
++	uint64_t chains, bo_handles, surfaces;
++	uint32_t chain_count, bo_handle_count, surface_count;
++	uint32_t queued;                        /* out: how many of the chains were taken */
++};
++/* 0235: how long the GPU ran the chain that signalled each syncobj, us (0: not known), for the driver's log of what a frame costs */
++struct sweet_took {
++	uint64_t handles, us;                   /* two lists of 32-bit words */
++	uint32_t count, pad;
++};
++#define SWEET_MANY_CHAINS       32
++#define SWEET_MANY_SURFACES     512
 +struct sweet_panfrost_wait_bo {
 +	uint32_t handle, pad;
 +	int64_t timeout_ns;
@@ -20660,6 +20710,11 @@ index 0000000..b722727
 +	struct sweet_mali_buffer * freeSlot(uint32_t * handle);
 +	IOReturn submit(struct sweet_panfrost_submit * request);
 +	IOReturn submitDirect(struct sweet_panfrost_submit * request);
++	IOReturn submitMany(struct sweet_submit_many * request);
++	IOReturn took(const struct sweet_took * request);
++	void waitAhead(uint32_t coming);
++	void toMemory(const uint32_t * handles, uint32_t count);
++	void usedBy(const uint32_t * handles, uint32_t count, const uint64_t fences[2]);
 +	struct sweet_syncobj * syncobj(uint32_t handle);
 +	void invalidateImported(void);
 +	IOReturn syncobjWait(struct sweet_syncobj_wait * request);
@@ -21363,7 +21418,7 @@ index 0000000..b722727
 +	return each != 0 ? 1 : 0;
 +}
 +
-+/* How many chains a queued client may have in front of the GPU (patch 0136): boot-arg sweetmaliahead, default 64 (0219; was 8). */
++/* How many chains a queued client may have in front of the GPU (patch 0136): boot-arg sweetmaliahead, default 128 (0235: a frame is up to 130; was 8, 0219: 64). */
 +static uint32_t
 +sweet_mali_ahead(void)
 +{
@@ -21374,7 +21429,7 @@ index 0000000..b722727
 +		return (uint32_t) set;     /* patch 0179 */
 +	}
 +	if (ahead < 0 && !PE_parse_boot_argn("sweetmaliahead", &ahead, sizeof(ahead))) {
-+		ahead = 64;
++		ahead = 128;
 +	}
 +	return ahead > 0 ? (uint32_t) ahead : 0;
 +}
@@ -21410,34 +21465,10 @@ index 0000000..b722727
 +	return deadline;
 +}
 +
-+/*
-+ * SUBMIT. Without the queue (sweetmaliasync=0) the chain runs to its end here (submitDirect). With it, the chain is
-+ * queued after the chains its in_syncs wait for and after the client's own previous chains: Linux's panfrost orders
-+ * two jobs that name a buffer in common (it takes every buffer as written), and PanVK names its tiler heap in every
-+ * job, so a program's chains never overlapped there either -- the next pass's tiler would overwrite the polygon lists
-+ * the previous pass's fragment jobs still read. What runs at the same time is the GPU and the program (it records the
-+ * next frame while the GPU draws this one), and the chains of different programs. A client in queued mode
-+ * (kSweetMode) gets the call back at once and its out_sync signals when the chain ends; any other client still waits
-+ * here for its chain, as before.
-+ */
-+IOReturn
-+SweetMaliUserClient::submit(struct sweet_panfrost_submit * request)
++/* With the lock, let go while it waits: until `coming` chains more are not too many ahead of the GPU. */
++void
++SweetMaliUserClient::waitAhead(uint32_t coming)
 +{
-+	uint32_t * handles = NULL, inSyncs[SWEET_SYNC_HANDLES_MAX];
-+	uint32_t count = request->bo_handle_count, nin = request->in_sync_count;
-+	const bool named = (request->requirements & SWEET_NAMES_SURFACES) != 0;
-+	const uint32_t surfaces = named ? SWEET_SURFACES(request->requirements) : 0;
-+	uint64_t deps[SWEET_SYNC_HANDLES_MAX + 2], fence;
-+	uint32_t ndeps = 0;
-+	bool fragment = (request->requirements & SWEET_PANFROST_JD_REQ_FS) != 0;
-+	IOReturn ret = kIOReturnSuccess;
-+
-+	if (!sweet_mali_async()) {
-+		return submitDirect(request);
-+	}
-+	if (request->jc == 0 || count > SWEET_MALI_BUFFERS || nin > SWEET_SYNC_HANDLES_MAX) {
-+		return kIOReturnBadArgument;
-+	}
 +	/*
 +	 * Patch 0136: a client in queued mode may be at most `ahead` chains in front of the GPU (boot-arg sweetmaliahead,
 +	 * default 8, 0 = no limit). Boot 2026-11-24 00:20: backboardd queued far ahead (chains waited 18-160 ms each in
@@ -21446,7 +21477,9 @@ index 0000000..b722727
 +	const uint32_t ahead = MIN(sweet_mali_ahead(), (uint32_t) SWEET_AHEAD_MAX);
 +	if (fAsync && ahead != 0) {
 +		/* 0179: one ring of SWEET_AHEAD_MAX whatever the limit: the chain sent `ahead` SUBMITs ago (the limit may change) */
-+		uint64_t oldest = fAheadAt >= ahead ? fAhead[(fAheadAt - ahead) % SWEET_AHEAD_MAX] : 0, deadline;
++		/* 0235: more coming than may be ahead: the last one sent has to be over */
++		const uint32_t at = fAheadAt + MIN(coming, ahead) - 1;
++		uint64_t oldest = at >= ahead ? fAhead[(at - ahead) % SWEET_AHEAD_MAX] : 0, deadline;
 +
 +		if (oldest != 0 && !sweet_mali_fence_done(oldest)) {
 +			if (fAheadWaits++ == 0) {
@@ -21464,34 +21497,12 @@ index 0000000..b722727
 +			}
 +		}
 +	}
-+	for (uint32_t s = 0; s < 2; s++) {
-+		if (fLast[s] != 0 && !sweet_mali_fence_done(fLast[s])) {
-+			deps[ndeps++] = fLast[s];
-+		}
-+	}
-+	if (fAsync && nin != 0) {
-+		if (copyin((user_addr_t) request->in_syncs, inSyncs, nin * sizeof(uint32_t)) != 0) {
-+			return kIOReturnVMError;
-+		}
-+		for (uint32_t i = 0; i < nin && ndeps < SWEET_SYNC_HANDLES_MAX; i++) {
-+			struct sweet_syncobj * so = syncobj(inSyncs[i]);
++}
 +
-+			if (so != NULL && !so->signalled && so->fence != 0) {
-+				deps[ndeps++] = so->fence;
-+			}
-+		}
-+	}
-+	if (count + surfaces != 0) {
-+		handles = IONewData(uint32_t, count + surfaces);
-+		if (handles == NULL) {
-+			return kIOReturnNoMemory;
-+		}
-+		if (copyin((user_addr_t) request->bo_handles, handles, (count + surfaces) * sizeof(uint32_t)) != 0) {
-+			IOFreeData(handles, (count + surfaces) * sizeof(uint32_t));
-+			return kIOReturnVMError;
-+		}
-+	}
-+	fSubmits++;
++/* What the processor wrote and the coming chains read, to memory: before the first of them is queued. */
++void
++SweetMaliUserClient::toMemory(const uint32_t * handles, uint32_t count)
++{
 +	/*
 +	 * The processor's writes to imported pages, and (sweetmaliwc=0) to the small buffers the chain names, to memory.
 +	 * Not for a self-coherent client (0151): it cleans exactly the pages a command uses, by address, before the commit.
@@ -21520,6 +21531,93 @@ index 0000000..b722727
 +			sweet_mali_to_memory(b->memory->getBytesNoCopy(), b->size);
 +		}
 +	}
++}
++
++/* The newest chain on each slot (0: none) that may use these buffers: closing one waits for it. */
++void
++SweetMaliUserClient::usedBy(const uint32_t * handles, uint32_t count, const uint64_t fences[2])
++{
++	/* what the chains may use: the buffers they name, and every imported one (they are not always named) */
++	for (uint32_t s = 0; s < 2; s++) {
++		if (fences[s] == 0) {
++			continue;
++		}
++		for (uint32_t i = 0; i < count; i++) {
++			struct sweet_mali_buffer * b = buffer(handles[i]);
++
++			if (b != NULL) {
++				b->used[s] = fences[s];
++			}
++		}
++		/*
++		 * Patch 0159: the imported buffers from their list, not from a walk of all 4096 handles -- that walk (224 KB of
++		 * table, read on every SUBMIT, ~1600 SUBMITs a second) was about a third of the window server's kernel time
++		 * (round ai profile: the loop in submit()).
++		 */
++		for (uint32_t k = 0; fImported != NULL && k < fImportedCount; k++) {
++			fBuffers[fImported[k]].used[s] = fences[s];
++		}
++	}
++}
++
++/*
++ * SUBMIT. Without the queue (sweetmaliasync=0) the chain runs to its end here (submitDirect). With it, the chain is
++ * queued after the chains its in_syncs wait for and after the client's own previous chains: Linux's panfrost orders
++ * two jobs that name a buffer in common (it takes every buffer as written), and PanVK names its tiler heap in every
++ * job, so a program's chains never overlapped there either -- the next pass's tiler would overwrite the polygon lists
++ * the previous pass's fragment jobs still read. What runs at the same time is the GPU and the program (it records the
++ * next frame while the GPU draws this one), and the chains of different programs. A client in queued mode
++ * (kSweetMode) gets the call back at once and its out_sync signals when the chain ends; any other client still waits
++ * here for its chain, as before.
++ */
++IOReturn
++SweetMaliUserClient::submit(struct sweet_panfrost_submit * request)
++{
++	uint32_t * handles = NULL, inSyncs[SWEET_SYNC_HANDLES_MAX];
++	uint32_t count = request->bo_handle_count, nin = request->in_sync_count;
++	const bool named = (request->requirements & SWEET_NAMES_SURFACES) != 0;
++	const uint32_t surfaces = named ? SWEET_SURFACES(request->requirements) : 0;
++	uint64_t deps[SWEET_SYNC_HANDLES_MAX + 2], fence;
++	uint32_t ndeps = 0;
++	bool fragment = (request->requirements & SWEET_PANFROST_JD_REQ_FS) != 0;
++	IOReturn ret = kIOReturnSuccess;
++
++	if (!sweet_mali_async()) {
++		return submitDirect(request);
++	}
++	if (request->jc == 0 || count > SWEET_MALI_BUFFERS || nin > SWEET_SYNC_HANDLES_MAX) {
++		return kIOReturnBadArgument;
++	}
++	waitAhead(1);
++	for (uint32_t s = 0; s < 2; s++) {
++		if (fLast[s] != 0 && !sweet_mali_fence_done(fLast[s])) {
++			deps[ndeps++] = fLast[s];
++		}
++	}
++	if (fAsync && nin != 0) {
++		if (copyin((user_addr_t) request->in_syncs, inSyncs, nin * sizeof(uint32_t)) != 0) {
++			return kIOReturnVMError;
++		}
++		for (uint32_t i = 0; i < nin && ndeps < SWEET_SYNC_HANDLES_MAX; i++) {
++			struct sweet_syncobj * so = syncobj(inSyncs[i]);
++
++			if (so != NULL && !so->signalled && so->fence != 0) {
++				deps[ndeps++] = so->fence;
++			}
++		}
++	}
++	if (count + surfaces != 0) {
++		handles = IONewData(uint32_t, count + surfaces);
++		if (handles == NULL) {
++			return kIOReturnNoMemory;
++		}
++		if (copyin((user_addr_t) request->bo_handles, handles, (count + surfaces) * sizeof(uint32_t)) != 0) {
++			IOFreeData(handles, (count + surfaces) * sizeof(uint32_t));
++			return kIOReturnVMError;
++		}
++	}
++	fSubmits++;
++	toMemory(handles, count);
 +	{
 +		struct sweet_mali_chain chain = {};
 +
@@ -21543,21 +21641,11 @@ index 0000000..b722727
 +	}
 +	fLast[fragment ? 0 : 1] = fence;
 +	fAhead[fAheadAt++ % SWEET_AHEAD_MAX] = fence;     /* 0179: always, so a limit set later finds the past */
-+	/* what the chain may use: the buffers it names, and every imported one (they are not always named) */
-+	for (uint32_t i = 0; i < count; i++) {
-+		struct sweet_mali_buffer * b = buffer(handles[i]);
++	{
++		uint64_t fences[2] = { 0, 0 };
 +
-+		if (b != NULL) {
-+			b->used[fragment ? 0 : 1] = fence;
-+		}
-+	}
-+	/*
-+	 * Patch 0159: the imported buffers from their list, not from a walk of all 4096 handles -- that walk (224 KB of
-+	 * table, read on every SUBMIT, ~1600 SUBMITs a second) was about a third of the window server's kernel time
-+	 * (round ai profile: the loop in submit()).
-+	 */
-+	for (uint32_t k = 0; fImported != NULL && k < fImportedCount; k++) {
-+		fBuffers[fImported[k]].used[fragment ? 0 : 1] = fence;
++		fences[fragment ? 0 : 1] = fence;
++		usedBy(handles, count, fences);
 +	}
 +	if (count == 0) {
 +		fUnnamed = true;
@@ -21604,6 +21692,129 @@ index 0000000..b722727
 +	}
 +	fImportedStored = false;              /* 0173: the processor has its pages back */
 +	return ret;
++}
++
++/* boot-arg sweetmalimany=0: the program is told that there is no such request, and sends its chains one by one */
++static bool
++sweet_mali_many(void)
++{
++	static int on = -1;
++
++	if (on < 0) {
++		int v = 1;
++
++		(void)PE_parse_boot_argn("sweetmalimany", &v, sizeof(v));
++		on = v != 0;
++	}
++	return on != 0;
++}
++
++/*
++ * 0235: as many SUBMITs as there are chains, their list of buffers read and marked once, the lock taken once, one call from the
++ * program. The chains of one client run in the order they come (each waits for the last one on either slot), as before.
++ */
++IOReturn
++SweetMaliUserClient::submitMany(struct sweet_submit_many * request)
++{
++	struct sweet_chain_in chains[SWEET_MANY_CHAINS];
++	const uint32_t n = request->chain_count, count = request->bo_handle_count, surfaces = request->surface_count;
++	uint32_t * words, * handles, * names;
++	uint64_t newest[2] = { 0, 0 };
++	IOReturn ret = kIOReturnSuccess;
++
++	request->queued = 0;
++	if (!sweet_mali_async() || !fAsync || !sweet_mali_many()) {
++		return kIOReturnUnsupported;
++	}
++	if (n == 0 || n > SWEET_MANY_CHAINS || count == 0 || count > SWEET_MALI_BUFFERS || surfaces > SWEET_MANY_SURFACES) {
++		return kIOReturnBadArgument;
++	}
++	if (copyin((user_addr_t) request->chains, chains, n * sizeof(chains[0])) != 0) {
++		return kIOReturnVMError;
++	}
++	for (uint32_t i = 0; i < n; i++) {
++		if (chains[i].jc == 0 || chains[i].surfaces > surfaces || chains[i].surface_count > surfaces - chains[i].surfaces) {
++			return kIOReturnBadArgument;
++		}
++	}
++	words = IONewData(uint32_t, count + surfaces);
++	if (words == NULL) {
++		return kIOReturnNoMemory;
++	}
++	handles = words;
++	names = words + count;
++	if (copyin((user_addr_t) request->bo_handles, handles, count * sizeof(uint32_t)) != 0 ||
++	    (surfaces != 0 && copyin((user_addr_t) request->surfaces, names, surfaces * sizeof(uint32_t)) != 0)) {
++		IOFreeData(words, (count + surfaces) * sizeof(uint32_t));
++		return kIOReturnVMError;
++	}
++	waitAhead(n);
++	toMemory(handles, count);
++	for (uint32_t i = 0; i < n; i++) {
++		const bool fragment = (chains[i].requirements & SWEET_PANFROST_JD_REQ_FS) != 0;
++		struct sweet_mali_chain chain = {};
++		uint64_t deps[2], fence;
++		uint32_t ndeps = 0;
++
++		for (uint32_t s = 0; s < 2; s++) {
++			if (fLast[s] != 0) {            /* finished ones are left out by the queue */
++				deps[ndeps++] = fLast[s];
++			}
++		}
++		chain.chain = chains[i].jc;
++		chain.deps = deps;
++		chain.ndeps = ndeps;
++		chain.surfaces = chains[i].surface_count != 0 ? names + chains[i].surfaces : NULL;
++		chain.nsurfaces = chains[i].surface_count;
++		chain.name = fName;
++		chain.owner = (uint32_t) fPid;
++		chain.turn = fTurn;
++		chain.fragment = fragment;
++		chain.named = (chains[i].requirements & SWEET_NAMES_SURFACES) != 0;
++		fence = sweet_mali_queue(&chain);
++		if (fence == 0) {
++			ret = kIOReturnNoResources;
++			break;
++		}
++		fSubmits++;
++		newest[fragment ? 0 : 1] = fence;
++		fLast[fragment ? 0 : 1] = fence;
++		fAhead[fAheadAt++ % SWEET_AHEAD_MAX] = fence;
++
++		struct sweet_syncobj * out = chains[i].out_sync != 0 ? syncobj(chains[i].out_sync) : NULL;
++
++		if (out != NULL) {
++			out->fence = fence;
++			out->waitedSince = 0;
++			out->reported = 0;
++			out->signalled = 0;
++		}
++		request->queued = i + 1;
++	}
++	usedBy(handles, count, newest);
++	IOFreeData(words, (count + surfaces) * sizeof(uint32_t));
++	IOLockWakeup(gSweetMaliLock, &gSyncChanged, false);
++	return ret;
++}
++
++IOReturn
++SweetMaliUserClient::took(const struct sweet_took * request)
++{
++	uint32_t words[SWEET_SYNC_HANDLES_MAX];
++	const uint32_t n = request->count;
++
++	if (n == 0 || n > SWEET_SYNC_HANDLES_MAX) {
++		return kIOReturnBadArgument;
++	}
++	if (copyin((user_addr_t) request->handles, words, n * sizeof(words[0])) != 0) {
++		return kIOReturnVMError;
++	}
++	for (uint32_t i = 0; i < n; i++) {
++		const struct sweet_syncobj * so = syncobj(words[i]);
++
++		words[i] = so != NULL ? sweet_mali_fence_took(so->fence) : 0;
++	}
++	return copyout(words, (user_addr_t) request->us, n * sizeof(words[0])) != 0 ? kIOReturnVMError : kIOReturnSuccess;
 +}
 +
 +/*
@@ -21877,6 +22088,8 @@ index 0000000..b722727
 +	union {
 +		struct sweet_drm_gem_close close;
 +		struct sweet_panfrost_submit submit;
++		struct sweet_submit_many many;
++		struct sweet_took took;
 +		struct sweet_panfrost_wait_bo wait;
 +		struct sweet_panfrost_create_bo create;
 +		struct sweet_panfrost_mmap_bo mmap;
@@ -21932,6 +22145,12 @@ index 0000000..b722727
 +		break;
 +	case kPanfrostSubmit:
 +		ret = submit(&r.submit);
++		break;
++	case kSweetTook:
++		ret = took(&r.took);
++		break;
++	case kSweetSubmitMany:
++		ret = submitMany(&r.many);
 +		break;
 +	case kPanfrostWaitBO:                   /* without queued mode every job is finished when its call returns */
 +		ret = waitBO(&r.wait);

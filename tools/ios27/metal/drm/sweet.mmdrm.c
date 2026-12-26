@@ -23,6 +23,7 @@
 #include <unistd.h>
 
 #include "drm-uapi/panfrost_drm.h"
+#include "mm_sweet_drm.h"
 #include "xf86drm.h"
 
 #ifdef __APPLE__
@@ -52,6 +53,7 @@ extern kern_return_t IOConnectUnmapMemory64(io_connect_t, uint32_t type, task_t,
 #define NR_MMAP_BO              0x43
 #define NR_GET_PARAM            0x44
 #define NR_GET_BO_OFFSET        0x45
+#define NR_SUBMIT_MANY          0x4d    /* SweetMali's (0235) */
 #define NR_IMPORT_HOST          0x4e    /* SweetMali's (0128) */
 #define NR_MODE                 0x4f    /* SweetMali's (0135, 0151) */
 #define NR_SYNCOBJ_CREATE       0xbf
@@ -220,6 +222,14 @@ nothing_call(unsigned number, void *data)
 	case NR_SUBMIT:
 		nothing_done(((struct drm_panfrost_submit *)data)->jc);
 		break;
+	case NR_SUBMIT_MANY: {
+		struct mm_sweet_submit_many *m = data;
+
+		for (m->queued = 0; m->queued < m->chain_count; m->queued++) {
+			nothing_done(((const struct mm_sweet_chain *)(uintptr_t)m->chains)[m->queued].jc);
+		}
+		break;
+	}
 	case NR_SYNCOBJ_DESTROY:
 	case NR_SYNCOBJ_WAIT:
 		break;
