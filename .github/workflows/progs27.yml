@@ -1,0 +1,26 @@
+# iOS 27's small programs of our own that need Apple's SDK (tools/ios27/telephony).
+name: progs27
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: 'runner image'
+        default: 'macos-26-intel'
+  push:
+    paths:
+      - '.github/workflows/progs27.yml'
+      - 'tools/ios27/telephony/telephonyd.m'
+      - 'tools/ios27/telephony/build-mac.sh'
+permissions:
+  contents: read
+jobs:
+  programs:
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: tools/ios27/telephony/build-mac.sh out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: progs27
+          path: out

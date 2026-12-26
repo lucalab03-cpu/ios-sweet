@@ -70,7 +70,11 @@ def class_of(isa):
 
 
 def show(va):
-    print(f'{va:#x} {class_of(word(va))}')
+    try:
+        name = class_of(word(va))
+    except LookupError as e:                                   # its class's page is not mapped at this moment
+        name = f'(class at {word(va) & PTR:#x}, {e} not mapped)'
+    print(f'{va:#x} {name}')
     for i in range(64):
         x = word(va + 8 * i)
         note = ''
