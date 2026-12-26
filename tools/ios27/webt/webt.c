@@ -49,23 +49,28 @@ static void *serve(void *p)
 static void *opener(void *a)
 {
 	sleep((unsigned)(long)a);
-	void *sbs = dlopen("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices", RTLD_NOW);
-	void *cf = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", RTLD_NOW);
-	int (*open_url)(void *, int) = sbs ? dlsym(sbs, "SBSOpenSensitiveURLAndUnlock") : 0;
-	void *(*str)(void *, const char *, unsigned) = cf ? dlsym(cf, "CFStringCreateWithCString") : 0;
-	void *(*url)(void *, void *, void *) = cf ? dlsym(cf, "CFURLCreateWithString") : 0;
-	if (!open_url || !str || !url) { say("WEBT: no way to open: %p %p %p", open_url, str, url); return 0; }
+	dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", RTLD_NOW);
+	void *(*cls)(const char *) = dlsym(RTLD_DEFAULT, "objc_getClass"), *(*sel)(const char *) = dlsym(RTLD_DEFAULT, "sel_registerName"), *send = dlsym(RTLD_DEFAULT, "objc_msgSend");
+	if (!cls || !sel || !send) { say("WEBT: no way to open"); return 0; }
+	void *(*s0)(void *, void *) = send, *(*s1)(void *, void *, const void *) = send;
+	signed char (*open_url)(void *, void *, void *, void *, void **) = send;
+	void *text = s1(cls("NSString"), sel("stringWithUTF8String:"), "http://127.0.0.1:8080/");
+	void *url = s1(cls("NSURL"), sel("URLWithString:"), text), *ls = s0(cls("LSApplicationWorkspace"), sel("defaultWorkspace"));
+	void *yes = ((void *(*)(void *, void *, int))send)(cls("NSNumber"), sel("numberWithBool:"), 1);
+	void *how = ((void *(*)(void *, void *, void *, void *))send)(cls("NSDictionary"), sel("dictionaryWithObject:forKey:"), yes, s1(cls("NSString"), sel("stringWithUTF8String:"), "__UnlockDevice"));
 	for (int i = 0; i < 12 && !asked; i++) {
-		int r = open_url(url(0, str(0, "http://127.0.0.1:8080/", 0x08000100), 0), 1);
-		say("WEBT: opened the page: %d", r);
-		sleep(60);
+		void *error = 0;
+		int ok = open_url(ls, sel("openSensitiveURL:withOptions:error:"), url, how, &error);
+		void *why = error ? s0(error, sel("description")) : 0;
+		say("WEBT: opened the page: %d %s", ok, why ? ((const char *(*)(void *, void *))send)(why, sel("UTF8String")) : "");
+		sleep(ok ? 60 : 20);
 	}
 	return 0;
 }
 
 int main(int c, char **v)
 {
-	/* started by the package itself (mkdrop.py --run), which waits for its end; a launchd job comes minutes later in QEMU */
+	/* a launchd job of the user "mobile" (AbandonProcessGroup): FrontBoard refuses what a program outside the user's session asks (the package's own --run) */
 	if (fork() > 0) return 0;
 	setsid(); signal(SIGHUP, SIG_IGN); chdir("/");
 	int s = socket(AF_INET, SOCK_STREAM, 0), on = 1;

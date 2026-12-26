@@ -6344,6 +6344,11 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   - `disable-attention-checks=1` (Apple's) stays in the payload: without it AttentionAwareness wants the Face ID camera.
   - Seen to the end with telephonyd in, no old touches (S4, `sweetmali=4`, 03:40-03:51 UTC): lock screen, Power off and on, then the 6 s timer ran out and "display off", "backlight 0" came by itself; Power brought the light back to 542. The computer
     is overloaded (about 680 threads waiting for 4 processors), so the notice took about 90 s to reach SpringBoard there. InCallService was not started: in S1-S3 it was the Emergency SOS screen, from my own replayed key presses, not from telephonyd.
+  - SAFARI WITH A REAL PAGE (S6-S8, tools/ios27/webt: a server inside iOS and a job of the user "mobile" that opens its page; FrontBoard refuses the same from the package's own `--run`): "page loaded, 375x645 dpr 2 cores 4", fib(27) 366 ms, a loop of
+    20 million 324 ms, regular expressions, WebAssembly (42), a worker (42), canvas and WebGL ("WebKit WebGL"; their pixels read 0 because `sweetmali=4` draws nothing). WebKit's GPU process works with our driver.
+    In QEMU only with one word changed in the guest: Safari ends its GPU process when it does not answer for 3 s (`GPUProcessProxy::didBecomeUnresponsive`), and with 700 threads waiting for 4 emulated processors it never does. Not expected on the phone (no such crowd after the first
+    7 s), but if a page there stays white, look for "SWEET END: com.apple.WebKit.GPU ... Terminate process" first.
+  - `iosfile pack` of the package with other files (what `ios27.sh avvia` does for the radio's firmware) tried with the real one under qemu-aarch64: the same 8626 entries and the new one.
   - The package to hand over, novita.pkg (package 1798254594, 8626 files, sha256 c7d23a5a...; private, it holds shaders made from Apple's): driver 4C4C4443-..., 8615 ready-made shaders, telephonyd, launchd.plist; empties iOS's icon cache once.
     Put into the card as a whole (S5): "8626 files, 0 problems". Payloads with k17: payload-ios27-3 (03e41c23..., battery + Wi-Fi + light), -3b (5e7dc63c..., without them), -3c (4aba0b2b..., also the fork's own scheduler and memory clock).
 - 26/12 02:40 (UTC+1): **A GROUP THAT NEVER SLEEPS NEVER GOT ITS TURN** (0230, ef00b3e; run 51878438521)
