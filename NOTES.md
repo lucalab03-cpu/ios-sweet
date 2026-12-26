@@ -6351,6 +6351,21 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   - `iosfile pack` of the package with other files (what `ios27.sh avvia` does for the radio's firmware) tried with the real one under qemu-aarch64: the same 8626 entries and the new one.
   - The package to hand over, novita.pkg (package 1798254594, 8626 files, sha256 c7d23a5a...; private, it holds shaders made from Apple's): driver 4C4C4443-..., 8615 ready-made shaders, telephonyd, launchd.plist; empties iOS's icon cache once.
     Put into the card as a whole (S5): "8626 files, 0 problems". Payloads with k17: payload-ios27-3 (03e41c23..., battery + Wi-Fi + light), -3b (5e7dc63c..., without them), -3c (4aba0b2b..., also the fork's own scheduler and memory clock).
+- 26/12 09:10 (UTC+1): **LAST TOUR WITH THE FILES OF THE HAND-OVER; the gallery of wallpapers; Astronomy** (QEMU V2, V3: k19, novita10.pkg, payload-ios27-4's boot-args, `sweetmali=4`)
+  - V2: "package 1798264592: 15254 files, 0 problems"; home, App Library, widgets, search, notifications, Control Center, a menu, edit, Settings, switcher: nothing of the interface ended. Shaders missing from the package: 2.
+  - V2, once: the second Power press, 6 s after the first and with the guest overloaded, did not light the display (our own line "a Power press 3 s ago and iOS has not lit the display: lit all the same" came, the lock screen did not);
+    a third press did. With 15 s between them every time right. Not seen on the phone, not looked into.
+  - The gallery's previews ARE made: 12 `Snapshot.pks/Resources/*.atx` (ASTC 4x4, 375x835) under /private/var/mobile/Library/Application Support/PRBPosterExtensionDataStore, 7 of Kaleidoscope, also Photos, Gradient, Mercury.
+    PosterBoard makes one at a time per provider and gives each 30 s (PBFPosterSnapshotThrottlePolicy); in QEMU 14 ran out of time ("Error during snapshotting"). Read with breakpoints on -[PFTFuture finishWithError:] (V3):
+    only `_PUIPosterSnapshotSQLiteCacheAsyncImplementation` code -1, the cache that has no such picture yet. So slowness, as far as a computer can say; the phone has to say the rest.
+  - **Astronomy (AegirPoster) aborts for want of its own files**: stage.py leaves only Info.plist of NanoUniverse.framework, and `-[NUNICalliopeResourceManager _generatePipeline...]` gets nil from newDefaultLibraryWithBundle.
+    382 files, 126 MB (93 MB with gzip). MauiAUSP (a voice) fails for the same reason (TextToSpeechMauiSupport, 123 MB). Apple's disk can be read again without downloading it whole: fromapple's `disk()` behind a
+    FUSE file (go-fuse, 60 lines), then apfs-fuse over it; only the pieces asked for are fetched.
+    V4, with them put back (package 1798272006, "382 files, 0 problems"): AegirPoster no longer aborts; it opens its maps (ASTC, 1024x1024 with 11 levels) and its 6 pipelines (calliope_starfield, star, earth_surface,
+    sprite_sun, earth_homosphere, atmosphere) are all built, 0.1 to 0.2 s each in QEMU; then the 30 s of a preview run out, as for the others. Not seen drawn yet (sweetmali=4 draws nothing).
+    Its 13 shaders are in the package; made by the host's compiler too: 11 the same byte by byte, 1 not (2252 bytes against the guest's 2284, not looked into; the guest's was taken).
+  - Compared Apple's whole disk with the volume: nothing else is missing but what stage.py leaves out on purpose (CarPlay, Diagnostics, RAW camera files, Watch faces, other languages, a voice, pictures of headphones).
+  - **THE PACKAGE TO HAND OVER is now novita11.pkg**: package 1798272774, 15648 files, 179162862 bytes, sha256 f143c4473c71... = novita10 + NanoUniverse + its 13 shaders. V5: "15649 files, 0 problems". Private, as before.
 - 26/12 08:05 (UTC+1): **EVERY HEIC MADE OF TILES WAS BLACK** (so every photograph an iPhone took, and the wallpapers' previews of 750x1670): solved in QEMU with a boot-arg, `sweetsurfbook=15`
   - Seen: H3, 1440x2960 (18 tiles) written and read back at 5 dB; H4 (tools: a small program that writes and reads back 1024x1024 and 750x1670): every tile black, "CMPhotoScaleAndRotateSession signalled err=-16990" at
     lines 2479 and 2483 (the tile's right or lower edge lies outside the destination's clean aperture), then "decodeImageImp failed - NULL _blockArray".

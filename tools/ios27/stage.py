@@ -28,8 +28,9 @@ OUT_NAMES = re.compile(r'\.(hwx|symbols)$')
 OUT_ASSETS = re.compile('/PreinstalledAssetsV2/.*(VoiceServices|SharingDeviceAssets|TTSAX|SiriVoice|Trial_Siri|MacinTalk)')
 LINGUISTIC = re.compile('/System/Library/LinguisticData/RequiredAssets_(?!en|it|root)')
 # only their Info.plist stays. The first volume had 80 such frameworks (a21s-ios27's list, for a phone with 8 GB for iOS): passd and biomed ended
-# at every start for want of FinanceKit's and IntelligencePlatformCore's files, and 25 daemons were not there at all
-EMPTY_FRAMEWORKS = set('NanoUniverse HeadphoneAssets TextToSpeechMauiSupport'.split())
+# at every start for want of FinanceKit's and IntelligencePlatformCore's files, and 25 daemons were not there at all. NanoUniverse is the Astronomy
+# wallpaper's (it aborts without its shaders and maps); the volume on the phone was made without it and gets it with novita.pkg
+EMPTY_FRAMEWORKS = set('HeadphoneAssets TextToSpeechMauiSupport'.split())
 OUT_APPS = set('''
 Setup DiagnosticsService Diagnostics SOSBuddy ContinuityCaptureShieldUI FTMInternal CompanionSetup CarPlaySettings ClarityCamera ClarityPhotos
 CheckerBoard Climate Vehicle TirePressure Trip Media Closures CheckerBoardRemoteSetup FMDMagSafeSetupRemoteUI RecoverDeviceUI
