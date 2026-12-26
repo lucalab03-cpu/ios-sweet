@@ -22316,10 +22316,10 @@ index 1c2b26f..5ec98b3 100644
  extern uint32_t                 processor_avail_count_user;
  #if CONFIG_SCHED_SMT
 diff --git a/osfmk/kern/sched_clutch.c b/osfmk/kern/sched_clutch.c
-index 098fc1c..b5aaecc 100644
+index 098fc1c..d98c61c 100644
 --- a/osfmk/kern/sched_clutch.c
 +++ b/osfmk/kern/sched_clutch.c
-@@ -1357,6 +1357,24 @@ static uint32_t sched_clutch_bucket_group_pending_delta_us[TH_BUCKET_SCHED_MAX]
+@@ -1357,6 +1357,27 @@ static uint32_t sched_clutch_bucket_group_pending_delta_us[TH_BUCKET_SCHED_MAX]
  };
  static uint64_t sched_clutch_bucket_group_pending_delta[TH_BUCKET_SCHED_MAX] = {0};
  
@@ -22333,10 +22333,13 @@ index 098fc1c..b5aaecc 100644
 + * 390 s, while groups with a score took all the turns. So:
 + * - a group that waited an interval counts as blocked for this long at least, and gets its point;
 + * - an interval is the time in which the others in the bucket have had a quantum each: on N processors, an Nth of what it is on one;
-+ * - each thread that waits counts, up to this many: a turn per thread, not one for all of them.
++ * - each thread that waits counts, up to this many: a turn per thread, not one for all of them;
++ * - sweetturns=2: "this long" is for each thread that waits, up to that many: SpringBoard with 96 threads waiting gets two or three quanta in a round and
++ *   not one, as a program with one thread does.
 + */
 +#define SWEET_TURNS_BLOCKED_US          1000
 +#define SWEET_TURNS_THREADS             8
++#define SWEET_TURNS_CREDIT              16
 +int sweet_group_turns = 1;
 +static uint64_t sweet_turns_blocked;
 +#endif /* ARM64_BOARD_CONFIG_LAMU */
@@ -22344,19 +22347,20 @@ index 098fc1c..b5aaecc 100644
  /*
   * sched_clutch_bucket_init()
   *
-@@ -2024,6 +2042,11 @@ sched_clutch_bucket_group_cpu_adjust(
+@@ -2024,6 +2045,12 @@ sched_clutch_bucket_group_cpu_adjust(
  		        cpu_used = cpu_used / SCHED_CLUTCH_BUCKET_GROUP_ADJUST_RATIO;
  		        cpu_blocked = cpu_blocked / SCHED_CLUTCH_BUCKET_GROUP_ADJUST_RATIO;
  		}
 +#if defined(ARM64_BOARD_CONFIG_LAMU)
-+		if (pending_intervals != 0 && sweet_group_turns != 0 && cpu_blocked < sweet_turns_blocked) {
-+		        cpu_blocked = sweet_turns_blocked;      /* ios-sweet 0230 */
++		if (pending_intervals != 0 && sweet_group_turns != 0) {
++		        /* ios-sweet 0230 */
++		        cpu_blocked = MAX(cpu_blocked, sweet_turns_blocked * (sweet_group_turns < 2 ? 1 : MIN(clutch_bucket_group->scbg_pending_data.scct_count, SWEET_TURNS_CREDIT)));
 +		}
 +#endif /* ARM64_BOARD_CONFIG_LAMU */
  		/* Use the shift passed in to ageout the CPU usage */
  		cpu_used = (clutch_cpu_data_t)sched_clutch_bucket_group_cpu_pending_adjust(cpu_used, cpu_blocked, pending_intervals);
  		new_cpu_data.cpu_data.scbcd_cpu_used = cpu_used;
-@@ -2636,6 +2659,11 @@ sched_clutch_bucket_group_pending_ageout(
+@@ -2636,6 +2663,11 @@ sched_clutch_bucket_group_pending_ageout(
  	if (old_update || no_pending_time || no_bucket_load) {
  		return 0;
  	}
@@ -22368,7 +22372,7 @@ index 098fc1c..b5aaecc 100644
  	uint64_t pending_delta = timestamp - old_pending_ts;
  	/*
  	 * Other buckets should get a chance to run first before artificially boosting
-@@ -2647,6 +2675,15 @@ sched_clutch_bucket_group_pending_ageout(
+@@ -2647,6 +2679,15 @@ sched_clutch_bucket_group_pending_ageout(
  		return 0;
  	}
  	uint8_t cpu_usage_shift = (pending_delta / interactivity_delta);
@@ -22384,7 +22388,7 @@ index 098fc1c..b5aaecc 100644
  	clutch_bucket_group->scbg_pending_data.scct_timestamp = old_pending_ts + (cpu_usage_shift * interactivity_delta);
  	return cpu_usage_shift;
  }
-@@ -3207,6 +3244,10 @@ sched_clutch_thread_group_recommendation_change(struct thread_group *tg, cluster
+@@ -3207,6 +3248,10 @@ sched_clutch_thread_group_recommendation_change(struct thread_group *tg, cluster
  
  #endif /* !SCHED_TEST_HARNESS */
  
@@ -22395,7 +22399,7 @@ index 098fc1c..b5aaecc 100644
  const struct sched_dispatch_table sched_clutch_dispatch = {
  	.sched_name                                     = "clutch",
  	.init                                           = sched_clutch_init,
-@@ -3227,8 +3268,13 @@ const struct sched_dispatch_table sched_clutch_dispatch = {
+@@ -3227,8 +3272,13 @@ const struct sched_dispatch_table sched_clutch_dispatch = {
  	.processor_runq_count                           = sched_clutch_runq_count,
  	.processor_bound_count                          = sched_clutch_processor_bound_count,
  	.multiple_psets_enabled                         = TRUE,
@@ -22409,7 +22413,7 @@ index 098fc1c..b5aaecc 100644
  	.update_thread_bucket                           = sched_clutch_update_thread_bucket,
  	.cpu_init_completed                             = NULL,
  	.thread_eligible_for_pset                       = NULL,
-@@ -3332,6 +3378,9 @@ sched_clutch_tunables_init(void)
+@@ -3332,6 +3382,9 @@ sched_clutch_tunables_init(void)
  	    NSEC_PER_USEC, &sched_clutch_bucket_group_adjust_threshold);
  	assert(sched_clutch_bucket_group_adjust_threshold <= CLUTCH_CPU_DATA_MAX);
  	sched_clutch_us_to_abstime(sched_clutch_bucket_group_pending_delta_us, sched_clutch_bucket_group_pending_delta);
@@ -22419,7 +22423,7 @@ index 098fc1c..b5aaecc 100644
  }
  
  static void
-@@ -3354,6 +3403,104 @@ sched_clutch_pri_greater_than_tiebreak(int pri_one, int pri_two, bool one_wins_t
+@@ -3354,6 +3407,104 @@ sched_clutch_pri_greater_than_tiebreak(int pri_one, int pri_two, bool one_wins_t
  	}
  }
  
@@ -22524,7 +22528,7 @@ index 098fc1c..b5aaecc 100644
  /*
   * sched_clutch_processor_highest_thread()
   *
-@@ -3378,6 +3525,20 @@ sched_clutch_processor_highest_thread(
+@@ -3378,6 +3529,20 @@ sched_clutch_processor_highest_thread(
  	bool has_prev_thread = mode == SCHED_CLUTCH_TRAVERSE_CHECK_PREEMPT || mode == SCHED_CLUTCH_TRAVERSE_REMOVE_CONSIDER_CURRENT;
  	thread_t prev_thread = has_prev_thread ? processor->active_thread : NULL;
  
@@ -22545,7 +22549,7 @@ index 098fc1c..b5aaecc 100644
  	if (bound_runq->count == 0 && root_clutch->scr_thr_count == 0) {
  		/* The runqueue is totally empty */
  		assert(bound_pri < MINPRI && clutch_pri < MINPRI);
-@@ -3400,6 +3561,11 @@ sched_clutch_processor_highest_thread(
+@@ -3400,6 +3565,11 @@ sched_clutch_processor_highest_thread(
  	bool prev_thread_is_not_processor_bound = has_prev_thread && (prev_thread->bound_processor == NULL);
  	bool prev_thread_is_processor_bound = has_prev_thread && (prev_thread->bound_processor != NULL);
  	thread_t next_thread = prev_thread;
@@ -22557,7 +22561,7 @@ index 098fc1c..b5aaecc 100644
  	if (clutch_pri > bound_pri) {
  		if (root_clutch->scr_thr_count == 0) {
  			goto found_thread;
-@@ -3439,6 +3605,12 @@ sched_clutch_processor_enqueue(
+@@ -3439,6 +3609,12 @@ sched_clutch_processor_enqueue(
  	boolean_t       result;
  
  	thread_set_runq_locked(thread, processor);
@@ -22570,7 +22574,7 @@ index 098fc1c..b5aaecc 100644
  	if (SCHED_CLUTCH_THREAD_ELIGIBLE(thread)) {
  		sched_clutch_root_t pset_clutch_root = sched_clutch_processor_root_clutch(processor);
  		result = sched_clutch_thread_insert(pset_clutch_root, thread, options);
-@@ -3549,6 +3721,11 @@ sched_clutch_processor_queue_remove(
+@@ -3549,6 +3725,11 @@ sched_clutch_processor_queue_remove(
  		 * Thread is on a run queue and we have a lock on
  		 * that run queue.
  		 */
