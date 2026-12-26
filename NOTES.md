@@ -6351,7 +6351,7 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   - `iosfile pack` of the package with other files (what `ios27.sh avvia` does for the radio's firmware) tried with the real one under qemu-aarch64: the same 8626 entries and the new one.
   - The package to hand over, novita.pkg (package 1798254594, 8626 files, sha256 c7d23a5a...; private, it holds shaders made from Apple's): driver 4C4C4443-..., 8615 ready-made shaders, telephonyd, launchd.plist; empties iOS's icon cache once.
     Put into the card as a whole (S5): "8626 files, 0 problems". Payloads with k17: payload-ios27-3 (03e41c23..., battery + Wi-Fi + light), -3b (5e7dc63c..., without them), -3c (4aba0b2b..., also the fork's own scheduler and memory clock).
-- 26/12 05:55 (UTC+1): **TWO MORE CAUSES OF STUTTERS, AND FOUR MENDINGS FROM THE S9 PORTS** (kernel run 51899005256 = k18, frontend run 51899252476; nothing on the phone yet)
+- 26/12 05:55 (UTC+1): **TWO MORE CAUSES OF STUTTERS, AND FOUR MENDINGS FROM THE S9 PORTS** (kernel run 51899005256 = k18, frontend run 51900153530; nothing on the phone yet)
   - **The kernel took the eMMC for a disk that turns** (0231). The boot logs say "isssd is (0)": bsd/dev/sweet_ufs.c did not answer DKIOCISSOLIDSTATE. A program of low
     priority then sleeps 40/85/200 ms at each turn of its reads (throttle tiers 1 to 3) instead of 5/15/25, and HFS+ looks for "hot files" to move together. Counted in QEMU, 300 s after the
     start (`thr.py`, reads sweet_throttle_sleeps): tier 1 547 sleeps, 151 s; tier 2 48 sleeps, 421 s. Source: Scion-Project/xnu 1d68d4d4 (#190); there, on a Galaxy S9, frames two refreshes
@@ -6359,6 +6359,12 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   - **SpringBoard asks for 15 to 30 pictures a second** for much of its own motion (scion-kernel docs/ios27/PACING.md section 7; on their S9 flicks 43.8 -> 58.7 pictures a second once raised).
     tools/ios27/sbfps, put in by the kernel's own boot-arg `sweetinject=/usr/local/lib/sbfps.dylib,SpringBoard`; off: `sb_fps=0`. Costs 1 to 3 degrees there. Whether iPhone12,1's files ask so too:
     its line "SBFPS: ... of ... requests raised" says it.
+    One thing theirs gets wrong for us: the Clock icon's second hand (SBHClockApplicationIconImageView, a display link of 10..120 preferring 10, there as long as the home screen is) would run at
+    60, so the GPU would draw 60 pictures a second of a screen that stands still. Ours leaves alone whoever prefers less than 15.
+  - 0232 (run 51900735847 = k19): a library named in `sweetinject=` that is not on the volume is left out instead of ending the program: the payload starts without its package too.
+  - **No HEIC picture can be written on iOS 27**: VideoToolbox has an HEVC encoder only with Apple's hardware, and the wallpaper gallery's previews (PosterBoard) and the widgets' icons (chronod) are
+    HEIC (scion-kernel docs/ios27/HEVC-ENCODE.md; CMPhoto -12782). Their software encoder (kvazaar, BSD-3) built by progs27 (tools/ios27/hevcenc, run 51900462099), put into videocodecd by
+    `sweetinject=...;/usr/lib/hevcenc27.dylib,videocodecd hevcenc=1`. Never run on any phone; to be tried in QEMU with its probe.
   - Taken with it from Scion-Project/xnu after our commit: c3ee49e (mmu_kvtop_wpreflight reads PAR_EL1 after its isb), fb85434 (a copy through a window waits for the user's page), b1f2c49 +
     scion-kernel b79bc6e (an IOSurface let go in two steps: a memmove in backboardd's IOSurfaceClientGetBulkAttachments); from scion-kernel 3bfefa3 (**iOS 27 reads a Wi-Fi join's outcome from the event:
     ours was empty, so every join would have counted as failed and the network would not be remembered**), all found by danstronics/ios27-s9plus-exynos. xnu27/scion.patch holds what is not in the fork.
