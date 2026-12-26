@@ -7552,10 +7552,10 @@ index 0000000..9bfa8ba
 +#endif /* ARM64_BOARD_CONFIG_SWEET */
 diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
 new file mode 100644
-index 0000000..0a3a0b4
+index 0000000..c0113e1
 --- /dev/null
 +++ b/bsd/dev/sweet_mali.c
-@@ -0,0 +1,4936 @@
+@@ -0,0 +1,4937 @@
 +/*
 + * Moto G05 (MT6768 "lamu") Mali-G52 MC2 bring-up from XNU, steps 1 to 6.
 + *
@@ -9062,7 +9062,8 @@ index 0000000..0a3a0b4
 +sweet_mali_submit(uint64_t chain, bool fragment)
 +{
 +	if (queue_on()) {
-+		uint64_t fence = queue_submit(chain, fragment, NULL, 0), deadline;
++		const struct sweet_mali_chain alone = { .chain = chain, .turn = SWEET_MALI_TURN_PROGRAM, .fragment = fragment };
++		uint64_t fence = queue_submit(&alone), deadline;
 +
 +		if (fence == 0) {
 +			return 0xfe;
