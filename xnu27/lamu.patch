@@ -458,10 +458,10 @@ index 0000000..77f9fb1
 +#endif /* ARM64_BOARD_CONFIG_LAMU */
 diff --git a/bsd/dev/lamu_connsys.c b/bsd/dev/lamu_connsys.c
 new file mode 100644
-index 0000000..60ad946
+index 0000000..c991ac9
 --- /dev/null
 +++ b/bsd/dev/lamu_connsys.c
-@@ -0,0 +1,2345 @@
+@@ -0,0 +1,2434 @@
 +/*
 + * LAMU (Moto G05, MediaTek MT6768 + MT6631): imported from github.com/oosexgang/xnu-kernel-mtk-helio, branch ios27, commit c408a46 (2026-11-19),
 + * kernel/overlay/bsd/dev/mtk_connsys.c, MIT licence (LICENSES/MIT.txt there: "Everything else is under the MIT licence unless a file's header says otherwise").
@@ -682,7 +682,9 @@ index 0000000..60ad946
 +		hakios_host_keep_add("connsys: step 3: XO_WCN: DCXO_CW00/CW01 not read (the wrapper did not answer)");
 +		return;
 +	}
-+	known = (cw00 & ~0x20u) == (0x4e1du & ~0x20u);
++	/* (the enables of the buffers apart, bits 5, 8, 11: Luca's G05 has 0x4f1d, buffer 3's enable set, after an Android
++	 * whose radio has slept -- 26/12, first run on that phone) */
++	known = (cw00 & ~0x920u) == (0x4e1du & ~0x920u) && cw01 == 0x6d55;
 +	if (wanted != 0 && known && (cw00 & 0x20u) == 0) {
 +		(void)connsys_pmic_update(0x788, 0x20u, 0x20u);
 +		delay_for_interval(2, NSEC_PER_MSEC);
@@ -740,7 +742,84 @@ index 0000000..60ad946
 +	return false;
 +}
 +
++/*
++ * CONNSYS powered down first, when it is found powered (26/12, first run on Luca's G05, which starts XNU from a running
++ * Android and not from LK): Android had switched its Wi-Fi and Bluetooth off, and had left the domain on (PWR_STATUS bits
++ * 1 and 31, PWR_RST_B released) with the radio asleep inside. The power-on below then changed nothing -- no reset, no
++ * ack to wait for -- and every register of the radio read 0xdeadfeed, the bus's answer for a sleeping one: the PLL, the
++ * clock settings and the ROM's word were all lost. So: the MCU held in reset, the bus protections up, the domain down, in
++ * the order of this phone's own Android (spm_mtcmos_ctrl_conn_bus_prot and _conn_pwr, STA_POWER_DOWN, of
++ * clk-mt6768-pg.c, LineageOS/android_kernel_motorola_lamu-modules); then its four supplies off, which only the radio
++ * uses, for the MT6631 beside it to start afresh too. Each wait has an end. Boot-arg connsys_cycle=0: not done.
++ */
++static bool
++connsys_wait_clear(vm_offset_t base, uint32_t offset, uint32_t bit)
++{
++	for (unsigned n = 0; n < 10000; n++) {
++		if (!(rd(base, offset) & bit)) {
++			return true;
++		}
++		delay(10);
++	}
++	return false;
++}
++
++static bool
++connsys_wait_set(vm_offset_t base, uint32_t offset, uint32_t bits)
++{
++	for (unsigned n = 0; n < 1000; n++) {
++		if ((rd(base, offset) & bits) == bits) {
++			return true;
++		}
++		delay(10);
++	}
++	return false;
++}
++
 +static void
++connsys_power_down(vm_offset_t spm)
++{
++	vm_offset_t rgu = ml_io_map((vm_offset_t)hakios_board()->blocks.toprgu, 0x1000);
++	vm_offset_t infra = ml_io_map((vm_offset_t)hakios_board()->blocks.infracfg_ao, 0x1000);
++	uint32_t before = rd(spm, SPM_PWR_STATUS), reset = rd(rgu, 0x18), cycle = 1;
++	bool protected[3], off, supplies;
++
++	(void)PE_parse_boot_argn("connsys_cycle", &cycle, sizeof(cycle));
++	if (cycle == 0) {
++		hakios_host_keep_add("connsys: step 3: found powered (PWR_STATUS %#x), left so (connsys_cycle=0)", before);
++		return;
++	}
++#define W(base, offset, value) (*(volatile uint32_t *)((base) + (offset)) = (value))
++	W(rgu, 0x18, reset | (1u << 12) | (0x88u << 24));                     /* the CPU's software reset on */
++	delay(1000);
++	W(infra, 0x2a0, 1u << 13);
++	protected[0] = connsys_wait_set(infra, 0x228, 1u << 13);
++	W(infra, 0x2a8, 1u << 18);
++	protected[1] = connsys_wait_set(infra, 0x258, 1u << 18);
++	W(infra, 0x2a0, (1u << 14) | (1u << 16));
++	protected[2] = connsys_wait_set(infra, 0x228, (1u << 14) | (1u << 16));
++	W(spm, 0x000, (rd(spm, 0x000) & 0xffffu) | 0x0b160001u);              /* SPM's write key */
++	W(spm, SPM_TOP1_PWR_CTRL, rd(spm, SPM_TOP1_PWR_CTRL) | (1u << 1));    /* isolation */
++	W(spm, SPM_TOP1_PWR_CTRL, rd(spm, SPM_TOP1_PWR_CTRL) | (1u << 4));    /* the bus clock off */
++	W(spm, SPM_TOP1_PWR_CTRL, rd(spm, SPM_TOP1_PWR_CTRL) & ~(1u << 0));   /* the domain's reset */
++	W(spm, SPM_TOP1_PWR_CTRL, rd(spm, SPM_TOP1_PWR_CTRL) & ~(1u << 2));   /* power, and its second part */
++	W(spm, SPM_TOP1_PWR_CTRL, rd(spm, SPM_TOP1_PWR_CTRL) & ~(1u << 3));
++#undef W
++	off = connsys_wait_clear(spm, SPM_PWR_STATUS, 1u << 1) & connsys_wait_clear(spm, SPM_PWR_STATUS_2ND, 1u << 1);
++	supplies = connsys_pmic_update(0x1d2a, 1, 0) &&         /* LDO_VCN33_CON0_1 (Wi-Fi's) */
++	    connsys_pmic_update(0x1d1c, 1, 0) &&                /* LDO_VCN33_CON0_0 (Bluetooth's) */
++	    connsys_pmic_update(0x1d88, 1, 0) &&                /* LDO_VCN28_CON0 */
++	    connsys_pmic_write(0x1c5a, 1) &&                    /* LDO_VCN18_OP_EN: SW */
++	    connsys_pmic_update(0x1c58, 1, 0);                  /* LDO_VCN18_CON0 */
++	delay(20000);
++	hakios_host_keep_add("connsys: step 3 [%u ms]: found powered, as Android left it (PWR_STATUS %#x, RGU %#x): powered down: "
++	    "TOP1_PWR_CTRL %#x, PWR_STATUS %#x/%#x (%s); bus protections %s %s %s; supplies %s", connsys_ms(), before, reset,
++	    rd(spm, SPM_TOP1_PWR_CTRL), rd(spm, SPM_PWR_STATUS), rd(spm, SPM_PWR_STATUS_2ND), off ? "OFF" : "STILL ON",
++	    protected[0] ? "ok" : "NO ACK", protected[1] ? "ok" : "NO ACK", protected[2] ? "ok" : "NO ACK",
++	    supplies ? "off for 20 ms" : "NOT WRITTEN");
++}
++
++static bool
 +connsys_power_on(vm_offset_t spm)
 +{
 +	vm_offset_t pinmux = ml_io_map((vm_offset_t)hakios_board()->blocks.gpio, 0x1000), rgu = ml_io_map((vm_offset_t)hakios_board()->blocks.toprgu, 0x1000);
@@ -755,11 +834,11 @@ index 0000000..60ad946
 +	W(spm, 0x000, (rd(spm, 0x000) & 0xffffu) | 0x0b160001u);              /* SPM's write key */
 +	W(spm, SPM_TOP1_PWR_CTRL, rd(spm, SPM_TOP1_PWR_CTRL) | (1u << 2));    /* on-domain power */
 +	if (!connsys_wait(spm, SPM_PWR_STATUS, 1u << 1, "on-domain power")) {
-+		return;
++		return false;
 +	}
 +	W(spm, SPM_TOP1_PWR_CTRL, rd(spm, SPM_TOP1_PWR_CTRL) | (1u << 3));    /* ... its second part */
 +	if (!connsys_wait(spm, SPM_PWR_STATUS_2ND, 1u << 1, "on-domain power, second part")) {
-+		return;
++		return false;
 +	}
 +	W(spm, SPM_TOP1_PWR_CTRL, rd(spm, SPM_TOP1_PWR_CTRL) & ~(1u << 4));   /* the bus clock */
 +	W(spm, SPM_TOP1_PWR_CTRL, rd(spm, SPM_TOP1_PWR_CTRL) & ~(1u << 1));   /* isolation off */
@@ -804,7 +883,7 @@ index 0000000..60ad946
 +		if (!(both & (1u << 1)) || !(both & ((1u << 30) | (1u << 31)))) {
 +			/* (a read of a block that is not powered can hang the bus, and the phone with it) */
 +			hakios_host_keep_add("connsys: step 4 [%u ms]: the off-domain is not powered (%#x): its registers are not read", connsys_ms(), both);
-+			return;
++			return false;
 +		}
 +		hakios_host_keep_add("connsys: step 4 [%u ms]: CONN_HIF_ON CPUPCR %#x", connsys_ms(), rd(ml_io_map((vm_offset_t)hakios_board()->blocks.conn_hif_on, 0x1000), 0x104));
 +	}
@@ -814,6 +893,7 @@ index 0000000..60ad946
 +	}
 +	hakios_host_keep_add("connsys: step 4 [%u ms]: IP version %#x: %s", connsys_ms(), version,
 +	    version == CONSYS_IP_VER_ID ? "CONNSYS LIVES (the MT6768's)" : "not the expected 0x10020501");
++	return version == CONSYS_IP_VER_ID;
 +}
 +
 +/*
@@ -2776,17 +2856,26 @@ index 0000000..60ad946
 +	if (step >= 2) {
 +		connsys_power_report();
 +	}
++	if (step >= 4 && ((status | status2) & PWR_STATUS_CONN)) {
++		connsys_power_down(spm);
++		on = false;
++	}
 +	if (step >= 3 && !on) {
 +		connsys_supplies_on();
 +	}
-+	if (step >= 4 && !on) {
++	if (step >= 4) {
 +		/* from step 7 BTIF comes up only once CONNSYS's ROM has (connsys_firmware_thread), as Android's btif_open
 +		 * after CONSYS-HW-PWR-ON: up before the power-on, its line was there while the ROM started, and the first
 +		 * command after was lost (runs 357-372, all but 356, 366, 371) */
 +		if (step == 6) {
 +			connsys_btif_init();
 +		}
-+		connsys_power_on(spm);
++		if (!connsys_power_on(spm) && (rd(spm, SPM_PWR_STATUS) & PWR_STATUS_CONN)) {
++			/* once more from the beginning */
++			connsys_power_down(spm);
++			connsys_supplies_on();
++			(void)connsys_power_on(spm);
++		}
 +		if (step >= 5 && (rd(spm, SPM_PWR_STATUS) & 2)) {
 +			thread_t thread;
 +
@@ -3005,10 +3094,10 @@ index 0000000..1c37f42
 +#endif /* ARM64_BOARD_CONFIG_LAMU */
 diff --git a/bsd/dev/lamu_panel.c b/bsd/dev/lamu_panel.c
 new file mode 100644
-index 0000000..794bc24
+index 0000000..fd86f22
 --- /dev/null
 +++ b/bsd/dev/lamu_panel.c
-@@ -0,0 +1,232 @@
+@@ -0,0 +1,274 @@
 +/*
 + * LAMU (Motorola Moto G05): the panel's backlight, so that the screen goes dark when iOS turns it off and iOS's brightness is the panel's.
 + *
@@ -3023,6 +3112,9 @@ index 0000000..794bc24
 + * Who asks: AppleARMBacklight (SweetBacklight.cpp, boot-arg backlight=1) with CoreBrightness's nits at each step of the slider and of a dim, and
 + * the framebuffer (SweetFramebufferLamu.h) when iOS turns the display off and on (selector 12). The pictures go on being scanned out in the dark:
 + * only the light goes, which is most of what the screen uses. A thread of its own sends, the newest level only: a command waits for the porch.
++ *
++ * Back on, the light waits for the first picture iOS shows after it: the one on the panel is from before the lock, and it was seen for an
++ * instant (26/12: iOS's display on, the light with it, the lock screen's first picture 150 to 700 ms later). 1 s at most.
 + *
 + * Never left in the dark by a fault: a Power press that iOS does not answer with "display on" within 3 s lights the screen again.
 + *
@@ -3067,6 +3159,7 @@ index 0000000..794bc24
 +#define LEVEL_START             823             /* where Android was in the log of its start; until iOS says one */
 +#define SENT_TRIES              5
 +#define RELIGHT_NS              3000000000ULL
++#define HOLD_NS         1000000000ull           /* the light waits no longer than this for a new picture */
 +
 +static volatile uint32_t *dsi;
 +static int panel_mode = 1;                      /* sweetpanel= */
@@ -3074,6 +3167,8 @@ index 0000000..794bc24
 +static int panel_level = -1;                    /* what iOS wants while lit (-1: nothing said yet) */
 +static bool panel_dark;                         /* iOS turned the display off */
 +static uint64_t panel_dark_at;
++static bool panel_held;                         /* it is on again, no new picture is on the panel yet */
++static uint64_t panel_on_at;
 +static int panel_chan, panel_sent_chan;
 +
 +static uint32_t
@@ -3125,6 +3220,24 @@ index 0000000..794bc24
 +	return since >= RELIGHT_NS;
 +}
 +
++/* on again and still the picture from before; false once a second has gone by */
++static bool
++panel_holds(void)
++{
++	uint64_t held = 0;
++
++	if (!__atomic_load_n(&panel_held, __ATOMIC_ACQUIRE)) {
++		return false;
++	}
++	absolutetime_to_nanoseconds(mach_absolute_time() - __atomic_load_n(&panel_on_at, __ATOMIC_RELAXED), &held);
++	if (held < HOLD_NS) {
++		return true;
++	}
++	__atomic_store_n(&panel_held, false, __ATOMIC_RELEASE);
++	printf("SWEET PANEL: no new picture %llu ms after the display on: lit all the same\n", held / 1000000);
++	return false;
++}
++
 +static void
 +panel_thread(__unused void *arg, __unused wait_result_t wr_)
 +{
@@ -3134,7 +3247,7 @@ index 0000000..794bc24
 +	for (;;) {
 +		bool dark = __atomic_load_n(&panel_dark, __ATOMIC_ACQUIRE);
 +		int level = __atomic_load_n(&panel_level, __ATOMIC_RELAXED);
-+		int want = dark ? 0 : level >= 0 ? level : sent == 0 ? LEVEL_START : -1;
++		int want = dark || panel_holds() ? 0 : level >= 0 ? level : sent == 0 ? LEVEL_START : -1;
 +
 +		if (want < 0 || want == sent) {
 +			/* (woken by panel_wake(); one lost between the look above and this sleep costs a tenth of a second) */
@@ -3195,10 +3308,28 @@ index 0000000..794bc24
 +	}
 +	if (!on) {
 +		__atomic_store_n(&panel_dark_at, mach_absolute_time(), __ATOMIC_RELAXED);
++		__atomic_store_n(&panel_held, false, __ATOMIC_RELAXED);
++	} else if (__atomic_load_n(&panel_dark, __ATOMIC_RELAXED)) {
++		__atomic_store_n(&panel_on_at, mach_absolute_time(), __ATOMIC_RELAXED);
++		__atomic_store_n(&panel_held, true, __ATOMIC_RELEASE);
 +	}
 +	__atomic_store_n(&panel_dark, !on, __ATOMIC_RELEASE);
 +	panel_wake();
 +	return true;
++}
++
++/* a picture iOS made after its display on is on its way to the panel (the framebuffer, at every one: cheap when nobody waits) */
++void
++sweet_panel_picture(void)
++{
++	uint64_t held = 0;
++
++	if (!__atomic_load_n(&panel_held, __ATOMIC_ACQUIRE) || !__atomic_exchange_n(&panel_held, false, __ATOMIC_ACQ_REL)) {
++		return;
++	}
++	absolutetime_to_nanoseconds(mach_absolute_time() - __atomic_load_n(&panel_on_at, __ATOMIC_RELAXED), &held);
++	printf("SWEET PANEL: the first new picture %llu ms after the display on: the light with it\n", held / 1000000);
++	panel_wake();
 +}
 +
 +/* for the cores' clock (sweet_keys.c, big_cores_dark()) */
@@ -7421,10 +7552,10 @@ index 0000000..9bfa8ba
 +#endif /* ARM64_BOARD_CONFIG_SWEET */
 diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
 new file mode 100644
-index 0000000..1482523
+index 0000000..0a3a0b4
 --- /dev/null
 +++ b/bsd/dev/sweet_mali.c
-@@ -0,0 +1,4563 @@
+@@ -0,0 +1,4936 @@
 +/*
 + * Moto G05 (MT6768 "lamu") Mali-G52 MC2 bring-up from XNU, steps 1 to 6.
 + *
@@ -7473,6 +7604,7 @@ index 0000000..1482523
 +#include <kern/cpu_number.h>
 +#include <kern/cpu_data.h>
 +#include <machine/atomic.h>
++#include <sys/sweet_mali_queue.h>
 +
 +extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
 +extern kern_return_t thread_terminate(thread_t);
@@ -8914,7 +9046,7 @@ index 0000000..1482523
 +	wr(mali, MMU_INT_CLEAR, 0xffffffffu);
 +}
 +
-+static uint64_t queue_submit(uint64_t chain, bool fragment, const uint64_t *deps, uint32_t ndeps);
++static uint64_t queue_submit(const struct sweet_mali_chain *c);
 +static bool queue_wait(const uint64_t *fences, uint32_t count, bool all, uint64_t deadline, uint32_t *first);
 +static uint32_t queue_status(uint64_t fence);
 +
@@ -8995,7 +9127,7 @@ index 0000000..1482523
 + * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 +
 +#define QUEUE_JOBS          512             /* per slot; a SUBMIT waits for room past this */
-+#define QUEUE_DEPS          8
++#define QUEUE_DEPS          16
 +#define FENCE_SLOT_SHIFT    62
 +#define FENCE_SEQ_MASK      ((1ull << FENCE_SLOT_SHIFT) - 1)
 +#define JS_COMMAND_NOP      0u
@@ -9005,19 +9137,74 @@ index 0000000..1482523
 +struct queued_job {
 +	uint64_t chain, seq, queued, started;
 +	uint64_t deps[QUEUE_DEPS];
++	uint64_t floor[2];                     /* 0234: besides, every chain of each slot up to this one (0: none) */
 +	uint32_t ndeps;
 +	uint32_t size;                         /* 0217: a fragment chain's target, width | height << 16 in pixels; 0: not known */
++	uint32_t owner;                        /* 0234: the program's pid */
++	uint8_t turn;                          /* 0234: SWEET_MALI_TURN_*, its own or that of a chain that waits for it */
++	uint8_t state;                         /* 0234: JOB_* */
 +};
++
++#define JOB_QUEUED          1
++#define JOB_RUNNING         2
++#define JOB_OVER            3
 +
 +static struct queue_slot {
 +	struct queued_job jobs[QUEUE_JOBS];
 +	uint8_t status[QUEUE_JOBS];            /* by seq % QUEUE_JOBS: how each recent chain ended (0 = done) */
-+	uint32_t head, count;                  /* jobs[head] is the oldest not finished (running when `running`) */
++	uint32_t head, count;                  /* jobs[head] is the oldest not finished; seq n is always at (n - 1) % QUEUE_JOBS */
++	uint32_t run;                           /* 0234: the index of the one that runs (when `running`) */
 +	uint64_t stuckReported;                 /* seq of the head chain last reported as not starting (0137) */
-+	uint64_t submitted, finished;          /* seqs */
++	uint64_t submitted, finished;          /* seqs; every chain up to `finished` is over (0234: some after it may be, too) */
 +	bool running;
 +	uint32_t js;
 +} slots[2];
++
++/*
++ * ios-sweet 0234 (2026-12-26): the window server's chains first.
++ *
++ * Until now each slot ran its chains in the order they came, whoever sent them, and a swap waited for the newest chain of
++ * anybody. The first start of iOS 27 with everything on (log of 26/12) shows what that does while something else draws -- the
++ * widgets' renderer, the wallpapers' previews, the moving wallpaper behind the lock screen, 13 ms a chain: half of the window
++ * server's frames took 13 ms from commit to end, one in twenty 90-210 ms, the longest 489, with ~60 chains in the queue. Linux's
++ * drivers let a client have a priority (Panthor's group priorities, kbase's per-context ones); here:
++ *  - a chain has a turn: 2 the window server's, 1 other programs', 0 those that draw for later (previews, widgets, icons). It gives
++ *    its turn to the chains it waits for, so that nobody important waits for somebody who has to let everyone else go first;
++ *  - of the chains that may start, the highest turn goes first, then the oldest. No lower one starts while a higher one waits or
++ *    runs, nor in the queue_quiet us after the window server's last chain came or ended: the passes of one frame come one by one,
++ *    ~100 us apart, and a chain cannot be interrupted;
++ *  - every queue_starve ms at the least one of the lower ones goes, whatever the others do.
++ * Chains of one program stay in their order (SweetMali.cpp makes each wait for the ones before it). What the common order gave
++ * besides was that nobody reads an IOSurface another program is still drawing: programs now name the surfaces each chain reads
++ * and writes, by IOSurface ID, and a chain waits for those of others that write what it uses, or read what it writes. A chain
++ * that names none of its surfaces (another driver) keeps its place among all of them: it waits for every one before it, and
++ * every later one for it.
++ * Boot-arg sweetmaliturns=0, sysctl sweetmali.turns: one order for everybody, as before.
++ */
++static uint32_t queue_turns = 1;
++static uint32_t queue_quiet = 400;          /* us; sweetmaliquiet */
++static uint32_t queue_starve = 100;         /* ms; sweetmalistarve */
++static uint32_t queue_waiting[SWEET_MALI_TURNS];        /* chains queued, by turn, both slots */
++static uint64_t queue_quiet_until, queue_low_started;
++static uint64_t queue_barrier[2];           /* the newest chain that did not name its surfaces, a fence for each slot */
++static uint64_t queue_top_last[2];          /* the window server's newest chain on each slot */
++static uint64_t queue_walk[2 * QUEUE_JOBS]; /* queue_give_turn()'s list */
++#define QSURFACES           128
++static struct queue_surface {
++	uint32_t id, writer_owner, reader_owner[2];
++	uint64_t writer, reader[2];             /* fences */
++} qsurfaces[QSURFACES];
++#define QPROGRAMS           16
++static struct queue_program {
++	uint32_t owner /* pid */, turn, chains;
++	uint64_t busy, waited, longest;
++	char name[20];
++} qprograms[QPROGRAMS];                     /* who had the GPU since the last line; the last one: all the others */
++
++SYSCTL_UINT(_sweetmali, OID_AUTO, turns, CTLFLAG_RW | CTLFLAG_LOCKED, &queue_turns, 0,
++    "0234: 1 the window server's chains first, 0 all in the order they came");
++SYSCTL_UINT(_sweetmali, OID_AUTO, quiet, CTLFLAG_RW | CTLFLAG_LOCKED, &queue_quiet, 0,
++    "0234: us after the window server's last chain in which no other starts");
 +
 +static LCK_MTX_DECLARE(queue_lock, &mali_lock_group);
 +static int queue_mode = -1;                 /* -1: not decided; 0: off; 1: on and the thread runs */
@@ -9207,12 +9394,21 @@ index 0000000..1482523
 +	uint32_t slot = (uint32_t)(fence >> FENCE_SLOT_SHIFT) & 1;
 +	uint64_t seq = fence & FENCE_SEQ_MASK;
 +
-+	return fence == 0 || slots[slot].finished >= seq;
++	if (fence == 0 || slots[slot].finished >= seq) {
++		return true;
++	}
++	/* 0234: one that ended before older ones of its slot */
++	const struct queued_job *job = &slots[slot].jobs[(seq - 1) % QUEUE_JOBS];
++
++	return job->seq == seq && job->state == JOB_OVER;
 +}
 +
 +static bool
 +deps_finished(const struct queued_job *job)
 +{
++	if (slots[0].finished < job->floor[0] || slots[1].finished < job->floor[1]) {
++		return false;
++	}
 +	for (uint32_t i = 0; i < job->ndeps; i++) {
 +		if (!fence_finished(job->deps[i])) {
 +			return false;
@@ -9220,6 +9416,8 @@ index 0000000..1482523
 +	}
 +	return true;
 +}
++
++static struct queued_job *pick_job(uint32_t slot, uint64_t now);
 +
 +static uint64_t
 +abs_to_us(uint64_t abs)
@@ -9272,6 +9470,104 @@ index 0000000..1482523
 +	}
 +}
 +
++/* 0234, with queue_lock held: the chain a fence stands for, NULL when it is over */
++static struct queued_job *
++job_of(uint64_t fence)
++{
++	struct queued_job *job = &slots[(fence >> FENCE_SLOT_SHIFT) & 1].jobs[((fence & FENCE_SEQ_MASK) - 1) % QUEUE_JOBS];
++
++	return fence_finished(fence) || job->seq != (fence & FENCE_SEQ_MASK) ? NULL : job;
++}
++
++/* 0234, with queue_lock held: `job`'s turn to every chain it waits for, and to those they wait for */
++static void
++queue_give_turn(const struct queued_job *job)
++{
++	const uint8_t turn = job->turn;
++	uint32_t n = 0;
++
++	for (;;) {
++		for (uint32_t i = 0; i < job->ndeps + 2; i++) {
++			struct queued_job *before;
++
++			if (i < job->ndeps) {
++				before = job_of(job->deps[i]);
++				if (before != NULL && before->turn < turn && n < (2 * QUEUE_JOBS)) {
++					if (before->state == JOB_QUEUED) {
++						queue_waiting[before->turn]--;
++						queue_waiting[turn]++;
++					}
++					before->turn = turn;
++					queue_walk[n++] = job->deps[i];
++				}
++				continue;
++			}
++			/* (a chain with a floor waits for all the older ones: each of them, and nothing more to follow) */
++			const uint32_t s = i - job->ndeps;
++
++			for (uint64_t seq = slots[s].finished + 1; seq <= job->floor[s]; seq++) {
++				before = &slots[s].jobs[(seq - 1) % QUEUE_JOBS];
++				if (before->state != JOB_OVER && before->turn < turn) {
++					if (before->state == JOB_QUEUED) {
++						queue_waiting[before->turn]--;
++						queue_waiting[turn]++;
++					}
++					before->turn = turn;
++				}
++			}
++		}
++		do {
++			if (n == 0) {
++				return;
++			}
++			job = job_of(queue_walk[--n]);
++		} while (job == NULL);
++	}
++}
++
++/* 0234, with queue_lock held: the chain `slot` should start now, or NULL */
++static struct queued_job *
++pick_job(uint32_t slot, uint64_t now)
++{
++	struct queue_slot *q = &slots[slot];
++	struct queued_job *best = NULL, *low = NULL;
++	uint32_t least = 0;
++
++	if (q->running || q->count == 0) {
++		return NULL;
++	}
++	if (queue_turns == 0) {
++		best = &q->jobs[q->head];
++		return best->state == JOB_QUEUED && deps_finished(best) ? best : NULL;
++	}
++	for (uint32_t turn = SWEET_MALI_TURNS - 1; turn > 0 && least == 0; turn--) {
++		if (queue_waiting[turn] != 0 || (slots[slot ^ 1].running && slots[slot ^ 1].jobs[slots[slot ^ 1].run].turn >= turn)) {
++			least = turn;
++		}
++	}
++	if (now < queue_quiet_until) {
++		least = SWEET_MALI_TURN_FIRST;
++	}
++	for (uint32_t n = 0; n < q->count; n++) {
++		struct queued_job *job = &q->jobs[(q->head + n) % QUEUE_JOBS];
++
++		if (job->state != JOB_QUEUED) {
++			continue;
++		}
++		if (job->turn < least) {
++			if (low == NULL && deps_finished(job)) {
++				low = job;              /* the oldest of those that should wait */
++			}
++		} else if ((best == NULL || job->turn > best->turn) && deps_finished(job)) {
++			best = job;
++		}
++	}
++	if (low != NULL && abs_to_us(now - MAX(low->queued, queue_low_started)) >= queue_starve * 1000ull) {
++		return low;
++	}
++	return best;
++}
++
 +/*
 + * Patch 0178 (metal7, fetchult53): with fp16 the GPU worked only ~50 % of each 256-chain window although chains waited
 + * ~14 ms each in the queue: ~0.6 ms of idle GPU a chain, and the two slots never at once. Where that time goes, by the
@@ -9299,22 +9595,21 @@ index 0000000..1482523
 +		int k = 0;
 +
 +		for (uint32_t s = 0; s < 2; s++) {
-+			const struct queue_slot *q = &slots[s];
 +			int here;
 +
-+			if (q->count == 0) {
++			if (slots[s].count == 0) {
 +				continue;
 +			}
-+			here = (queue_holds != 0 || queue_reset_wanted) ? 2 : deps_finished(&q->jobs[q->head]) ? 1 : 3;
++			here = (queue_holds != 0 || queue_reset_wanted) ? 2 : pick_job(s, now) != NULL ? 1 : 3;
 +			k = k == 0 ? here : MIN(k, here);
 +		}
 +		qstats.idle[k] += d;
 +	} else {
-+		const struct queue_slot *o = slots[0].running ? &slots[1] : &slots[0];
++		const uint32_t o = slots[0].running ? 1 : 0;
 +
-+		if (o->count == 0) {
++		if (slots[o].count == 0) {
 +			qstats.one[0] += d;
-+		} else if (queue_holds == 0 && !queue_reset_wanted && !deps_finished(&o->jobs[o->head])) {
++		} else if (queue_holds == 0 && !queue_reset_wanted && pick_job(o, now) == NULL) {
 +			qstats.one[1] += d;
 +		} else {
 +			qstats.one[2] += d;
@@ -9322,12 +9617,90 @@ index 0000000..1482523
 +	}
 +}
 +
-+/* With queue_lock held: the oldest chain of `slot` is started. */
++/* 0234, with queue_lock held: no other program's chain for the next queue_quiet us */
 +static void
-+start_job(uint32_t s)
++queue_quiet_for(uint64_t now)
++{
++	uint64_t quiet;
++
++	nanoseconds_to_absolutetime((uint64_t)queue_quiet * NSEC_PER_USEC, &quiet);
++	queue_quiet_until = now + quiet;
++}
++
++/* 0234, with queue_lock held: whose chain it was, how long it waited and ran; and the line, which starts over */
++static void
++program_took(const struct queued_job *job, uint64_t took)
++{
++	for (uint32_t i = 0; i < QPROGRAMS; i++) {
++		struct queue_program *p = &qprograms[i];
++
++		if (p->owner == job->owner || i == QPROGRAMS - 1) {
++			const uint64_t waited = job->started - job->queued;
++
++			p->chains++;
++			p->busy += took;
++			p->waited += waited;
++			p->longest = MAX(p->longest, waited);
++			return;
++		}
++	}
++}
++
++static void
++program_name(const struct queued_job *job, const char *name)
++{
++	uint32_t free = QPROGRAMS - 1;
++
++	for (uint32_t i = 0; i < QPROGRAMS - 1; i++) {
++		if (qprograms[i].owner == job->owner) {
++			return;
++		}
++		if (free == QPROGRAMS - 1 && qprograms[i].chains == 0) {
++			free = i;
++		}
++	}
++	qprograms[free].owner = free == QPROGRAMS - 1 ? 0 : job->owner;
++	qprograms[free].turn = job->turn;
++	strlcpy(qprograms[free].name, free == QPROGRAMS - 1 ? "others" : name, sizeof(qprograms[free].name));
++}
++
++static void
++program_line(void)
++{
++	char text[320];
++	size_t at = 0;
++
++	text[0] = 0;
++	for (unsigned n = 0; n < 5; n++) {
++		struct queue_program *best = NULL;
++
++		for (uint32_t i = 0; i < QPROGRAMS; i++) {
++			if (qprograms[i].chains != 0 && (best == NULL || qprograms[i].busy > best->busy)) {
++				best = &qprograms[i];
++			}
++		}
++		if (best == NULL || at >= sizeof(text)) {
++			break;
++		}
++		at += (size_t)snprintf(text + at, sizeof(text) - at, "%s%s[%u] (%u) %ux %llu ms, a wait of %llu us, longest %llu",
++		    n != 0 ? "; " : "", best->name, best->owner, best->turn, best->chains, abs_to_us(best->busy) / 1000,
++		    abs_to_us(best->waited / best->chains), abs_to_us(best->longest));
++		best->chains = 0;
++	}
++	for (uint32_t i = 0; i < QPROGRAMS; i++) {
++		qprograms[i].chains = 0;                /* (their names stay, for the chains they have in the queue) */
++		qprograms[i].busy = qprograms[i].waited = qprograms[i].longest = 0;
++	}
++	if (at != 0) {
++		printf("SWEET MALI: whose they were (0234): %s\n", text);
++	}
++}
++
++/* With queue_lock held: a chain of `slot` is started. */
++static void
++start_job(uint32_t s, struct queued_job *job)
 +{
 +	struct queue_slot *q = &slots[s];
-+	struct queued_job *job = &q->jobs[q->head];
 +	uint32_t js = q->js, bits = (1u << s) | (1u << (s + 16));
 +	uint64_t now;
 +
@@ -9341,8 +9714,14 @@ index 0000000..1482523
 +	wr(mali, js + JS_CONFIG_NEXT, JS_CONFIG);
 +	wr(mali, js + JS_COMMAND_NEXT, 1);
 +	q->running = true;
++	q->run = (uint32_t)(job - q->jobs);
 +	job->started = now;
 +	queue_started = now;                    /* 0219 */
++	job->state = JOB_RUNNING;
++	queue_waiting[job->turn]--;
++	if (job->turn != SWEET_MALI_TURN_FIRST) {
++		queue_low_started = now;
++	}
 +	qstats.waitQueue += now - job->queued;
 +	if (slots[s ^ 1].running) {
 +		qstats.bothSince = now;
@@ -9359,7 +9738,7 @@ index 0000000..1482523
 +finish_job(uint32_t s, uint32_t status, uint64_t now)
 +{
 +	struct queue_slot *q = &slots[s];
-+	struct queued_job *job = &q->jobs[q->head];
++	struct queued_job *job = &q->jobs[q->run];
 +	uint64_t took = now - job->started;
 +
 +	/*
@@ -9404,10 +9783,17 @@ index 0000000..1482523
 +		qstats.bothSince = 0;
 +	}
 +	q->status[job->seq % QUEUE_JOBS] = (uint8_t)(status > 0xff ? 0xff : status);
-+	q->finished = job->seq;
-+	q->head = (q->head + 1) % QUEUE_JOBS;
-+	q->count--;
++	job->state = JOB_OVER;
 +	q->running = false;
++	while (q->count != 0 && q->jobs[q->head].state == JOB_OVER) {
++		q->finished = q->jobs[q->head].seq;
++		q->head = (q->head + 1) % QUEUE_JOBS;
++		q->count--;
++	}
++	if (job->turn == SWEET_MALI_TURN_FIRST) {
++		queue_quiet_for(now);           /* 0234 */
++	}
++	program_took(job, took);                /* 0234 */
 +	qstats.chains++;
 +	if (dvfsrc != 0) {
 +		uint32_t cur = (rd(dvfsrc, DVFSRC_LEVEL_REG) >> 16) & 0xffffu;   /* one-hot */
@@ -9486,6 +9872,7 @@ index 0000000..1482523
 +			therm_line();           /* 0202 */
 +		}
 +		size_line();
++		program_line();                 /* 0234 */
 +		for (int live = 0; live < 2; live++) {
 +			const uint64_t changes = os_atomic_xchg(&map_stats[live].changes, 0, relaxed);
 +			const uint64_t running = os_atomic_xchg(&map_stats[live].running, 0, relaxed);
@@ -9552,7 +9939,7 @@ index 0000000..1482523
 +			uint64_t fault = rd(mali, AS0 + 0x20) | ((uint64_t)rd(mali, AS0 + 0x24) << 32);
 +
 +			printf("SWEET MALI: chain %#llx on slot %u ended with status %#x (MMU irq %#x, fault %#x at %#llx)\n",
-+			    q->jobs[q->head].chain, s, status, rd(mali, MMU_INT_RAWSTAT), rd(mali, AS0 + AS_FAULTSTATUS),
++			    q->jobs[q->run].chain, s, status, rd(mali, MMU_INT_RAWSTAT), rd(mali, AS0 + AS_FAULTSTATUS),
 +			    (unsigned long long)fault);
 +			wr(mali, q->js + JS_COMMAND_NEXT, JS_COMMAND_NOP);
 +			wr(mali, JOB_INT_CLEAR, done | failed);
@@ -9570,14 +9957,14 @@ index 0000000..1482523
 +		} else if (raw & done) {
 +			wr(mali, JOB_INT_CLEAR, done);
 +			finish_job(s, 0, now);
-+		} else if (faulted || now - q->jobs[q->head].started > queue_timeout) {
++		} else if (faulted || now - q->jobs[q->run].started > queue_timeout) {
 +			/* a chain that has not ended in 2 s hangs; 0226: at once when the MMU says why */
 +			if (faulted) {
 +				queue_faults++;
 +			}
 +			if (!faulted || queue_faults <= 100) {
-+				printf("SWEET MALI: chain %#llx on slot %u did not end in %llu us (status %#x)%s\n", q->jobs[q->head].chain, s,
-+				    abs_to_us(now - q->jobs[q->head].started), rd(mali, q->js + JS_STATUS),
++				printf("SWEET MALI: chain %#llx on slot %u did not end in %llu us (status %#x)%s\n", q->jobs[q->run].chain, s,
++				    abs_to_us(now - q->jobs[q->run].started), rd(mali, q->js + JS_STATUS),
 +				    faulted ? ": it stands on an MMU fault (0226)" : "");
 +				/*
 +				 * Patch 0182: before the reset loses it. MMU_INT_RAWSTAT bit 0: AS0 page fault, bit 16: AS0 bus
@@ -9600,8 +9987,9 @@ index 0000000..1482523
 +
 +					printf("SWEET MALI: at the hang (0182): slot %u %s chain %#llx (#%llu), on job %#llx, last job %#llx, "
 +					    "status %#x, %u queued\n", o, slots[o].running ? "runs" : "is idle; its oldest",
-+					    (unsigned long long)slots[o].jobs[slots[o].head].chain,
-+					    (unsigned long long)slots[o].jobs[slots[o].head].seq, (unsigned long long)head,
++					    (unsigned long long)slots[o].jobs[slots[o].running ? slots[o].run : slots[o].head].chain,
++					    (unsigned long long)slots[o].jobs[slots[o].running ? slots[o].run : slots[o].head].seq,
++					    (unsigned long long)head,
 +					    (unsigned long long)tail, rd(mali, js + JS_STATUS), slots[o].count);
 +				}
 +			}
@@ -9634,9 +10022,12 @@ index 0000000..1482523
 +		struct queue_slot *q = &slots[s];
 +		struct queued_job *job = &q->jobs[q->head];
 +
-+		if (q->running || q->count == 0 || now - job->queued < second || q->stuckReported == job->seq) {
++		static uint32_t told;
++
++		if (q->running || q->count == 0 || now - job->queued < second || q->stuckReported == job->seq || told >= 200) {
 +			continue;
 +		}
++		told++;
 +		q->stuckReported = job->seq;
 +		printf("SWEET MALI: chain %#llx (slot %u, #%llu) waits %llu ms to start: holds %u, reset wanted %d, other slot %s, "
 +		    "%u dependencies, first %#llx (%s), finished: slot 0 #%llu, slot 1 #%llu\n", job->chain, s, job->seq,
@@ -9659,11 +10050,13 @@ index 0000000..1482523
 +		}
 +		queue_reset("a chain ended with a fault");
 +	}
-+	for (uint32_t s = 0; s < 2; s++) {
-+		struct queue_slot *q = &slots[s];
++	/* (slot 1 first: a chain the window server's next fragment chain waits for keeps the others' from slot 0) */
++	for (uint32_t n = 0; n < 2; n++) {
++		const uint32_t s = n ^ 1;
++		struct queued_job *job = pick_job(s, mach_absolute_time());
 +
-+		if (!q->running && q->count != 0 && deps_finished(&q->jobs[q->head])) {
-+			start_job(s);
++		if (job != NULL) {
++			start_job(s, job);
 +		}
 +	}
 +}
@@ -9721,8 +10114,17 @@ index 0000000..1482523
 +		} else {
 +			/* nothing runs: woken by a SUBMIT or the end of a hold; a chain whose dependency never finishes is
 +			 * looked at again every 10 ms */
-+			uint64_t deadline;
++			uint64_t deadline, now = mach_absolute_time();
 +
++			if ((slots[0].count || slots[1].count) && queue_turns != 0 && now < queue_quiet_until) {
++				/* 0234: somebody's turn comes when the window server has sent nothing more for a moment */
++				(void)assert_wait_deadline_with_leeway((event_t)&queue_thread_chan, THREAD_UNINT,
++				    TIMEOUT_URGENCY_SYS_CRITICAL | TIMEOUT_URGENCY_LEEWAY, queue_quiet_until, 0);
++				lck_mtx_unlock(&queue_lock);
++				(void)thread_block(THREAD_CONTINUE_NULL);
++				lck_mtx_lock(&queue_lock);
++				continue;
++			}
 +			clock_interval_to_deadline(10, NSEC_PER_MSEC, &deadline);
 +			(void)lck_mtx_sleep_deadline(&queue_lock, LCK_SLEEP_DEFAULT, (event_t)&queue_thread_chan, THREAD_UNINT,
 +			    (slots[0].count || slots[1].count) ? deadline : 0);
@@ -9730,11 +10132,91 @@ index 0000000..1482523
 +	}
 +}
 +
++/* 0234, with queue_lock held: `fence` among what the chain waits for */
++static void
++job_waits_for(struct queued_job *job, uint64_t fence)
++{
++	if (fence_finished(fence)) {
++		return;
++	}
++	for (uint32_t i = 0; i < job->ndeps; i++) {
++		if (job->deps[i] == fence) {
++			return;
++		}
++	}
++	if (job->ndeps < QUEUE_DEPS) {
++		job->deps[job->ndeps++] = fence;
++	} else {
++		/* more than there is room for: every chain of that slot up to this one */
++		const uint32_t s = (uint32_t)(fence >> FENCE_SLOT_SHIFT) & 1;
++
++		job->floor[s] = MAX(job->floor[s], fence & FENCE_SEQ_MASK);
++	}
++}
++
++/*
++ * 0234, with queue_lock held: the IOSurfaces a chain uses (sweet_mali_chain): it waits for the chains of other programs that
++ * write one of them, or that read one it writes; and it is known from now on as the one that writes or reads them.
++ */
++static void
++job_surfaces(struct queued_job *job, uint64_t fence, const uint32_t *surfaces, uint32_t count)
++{
++	for (uint32_t n = 0; n < count; n++) {
++		const uint32_t id = surfaces[n] & ~SWEET_MALI_WRITTEN;
++		const bool written = (surfaces[n] & SWEET_MALI_WRITTEN) != 0;
++		struct queue_surface *e = NULL, *idle = NULL;
++
++		for (uint32_t i = 0; i < QSURFACES; i++) {
++			if (qsurfaces[i].id == id) {
++				e = &qsurfaces[i];
++				break;
++			}
++			if (idle == NULL && fence_finished(qsurfaces[i].writer) && fence_finished(qsurfaces[i].reader[0]) &&
++			    fence_finished(qsurfaces[i].reader[1])) {
++				idle = &qsurfaces[i];
++			}
++		}
++		if (e == NULL) {
++			if (idle == NULL) {
++				/* no room to remember it: this chain keeps its place among all of them */
++				queue_barrier[fence >> FENCE_SLOT_SHIFT] = fence;
++				job->floor[0] = MAX(job->floor[0], slots[0].submitted - (fence >> FENCE_SLOT_SHIFT == 0 ? 1 : 0));
++				job->floor[1] = MAX(job->floor[1], slots[1].submitted - (fence >> FENCE_SLOT_SHIFT == 1 ? 1 : 0));
++				continue;
++			}
++			e = idle;
++			bzero(e, sizeof(*e));
++			e->id = id;
++		}
++		if (e->writer_owner != job->owner) {
++			job_waits_for(job, e->writer);
++		}
++		if (written) {
++			for (uint32_t r = 0; r < 2; r++) {
++				if (e->reader_owner[r] != job->owner) {
++					job_waits_for(job, e->reader[r]);
++				}
++			}
++			e->writer = fence;
++			e->writer_owner = job->owner;
++		} else {
++			uint32_t r = e->reader_owner[0] == job->owner ? 0 : e->reader_owner[1] == job->owner ? 1 :
++			    fence_finished(e->reader[0]) ? 0 : 1;
++
++			if (e->reader_owner[r] != job->owner && !fence_finished(e->reader[r])) {
++				job_waits_for(job, e->reader[r]);       /* a third reader stands for the one it takes the place of */
++			}
++			e->reader[r] = fence;
++			e->reader_owner[r] = job->owner;
++		}
++	}
++}
++
 +/* The chain into its slot's queue: its fence, or 0 (no queue). Waits for room when the slot has QUEUE_JOBS waiting. */
 +static uint64_t
-+queue_submit(uint64_t chain, bool fragment, const uint64_t *deps, uint32_t ndeps)
++queue_submit(const struct sweet_mali_chain *c)
 +{
-+	uint32_t s = fragment ? 0 : 1;
++	uint32_t s = c->fragment ? 0 : 1;
 +	struct queue_slot *q = &slots[s];
 +	struct queued_job *job;
 +	uint64_t fence;
@@ -9745,29 +10227,40 @@ index 0000000..1482523
 +	}
 +	job = &q->jobs[(q->head + q->count) % QUEUE_JOBS];
 +	bzero(job, sizeof(*job));
-+	job->chain = chain;
++	job->chain = c->chain;
 +	job->seq = ++q->submitted;
 +	job->queued = mach_absolute_time();
-+	job->size = fragment ? chain_size(chain) : 0;   /* 0217 */
-+	for (uint32_t i = 0; i < ndeps; i++) {
-+		if (!fence_finished(deps[i])) {
-+			if (job->ndeps == QUEUE_DEPS) {
-+				/* more than this: the newest of each slot stands for the others (chains end in order) */
-+				uint32_t ds = (uint32_t)(deps[i] >> FENCE_SLOT_SHIFT) & 1;
-+				for (uint32_t k = 0; k < job->ndeps; k++) {
-+					if (((job->deps[k] >> FENCE_SLOT_SHIFT) & 1) == ds && job->deps[k] < deps[i]) {
-+						job->deps[k] = deps[i];
-+					}
-+				}
-+				continue;
-+			}
-+			job->deps[job->ndeps++] = deps[i];
-+		}
++	job->size = c->fragment ? chain_size(c->chain) : 0;   /* 0217 */
++	job->owner = c->owner;
++	job->turn = (uint8_t)MIN(c->turn, SWEET_MALI_TURN_FIRST);
++	fence = fence_of(s, job->seq);
++	for (uint32_t i = 0; i < c->ndeps; i++) {
++		job_waits_for(job, c->deps[i]);
 +	}
++	/* 0234 */
++	for (uint32_t k = 0; k < 2; k++) {
++		job_waits_for(job, queue_barrier[k]);
++	}
++	if (c->named) {
++		job_surfaces(job, fence, c->surfaces, c->nsurfaces);
++	} else {
++		queue_barrier[s] = fence;
++		job->floor[s] = job->seq - 1;
++		job->floor[s ^ 1] = slots[s ^ 1].submitted;
++	}
++	if (job->turn == SWEET_MALI_TURN_FIRST) {
++		queue_top_last[s] = fence;
++		queue_quiet_for(job->queued);
++	}
++	program_name(job, c->name);
 +	queue_account();
++	job->state = JOB_QUEUED;
++	queue_waiting[job->turn]++;
 +	q->count++;
 +	q->status[job->seq % QUEUE_JOBS] = 0;
-+	fence = fence_of(s, job->seq);
++	if (job->turn != 0) {
++		queue_give_turn(job);
++	}
 +	start_ready();
 +	thread_wakeup((event_t)&queue_thread_chan);
 +	lck_mtx_unlock(&queue_lock);
@@ -9873,6 +10366,11 @@ index 0000000..1482523
 +	(void)PE_parse_boot_argn("sweetmalispin", &queue_spin_us, sizeof(queue_spin_us));
 +	(void)PE_parse_boot_argn("sweetmalifault", &queue_fault_us, sizeof(queue_fault_us));
 +	(void)PE_parse_boot_argn("sweetmalitight", &queue_tight, sizeof(queue_tight));
++	(void)PE_parse_boot_argn("sweetmaliturns", &queue_turns, sizeof(queue_turns));
++	(void)PE_parse_boot_argn("sweetmaliquiet", &queue_quiet, sizeof(queue_quiet));
++	(void)PE_parse_boot_argn("sweetmalistarve", &queue_starve, sizeof(queue_starve));
++	printf("SWEET MALI: %s (0234)\n", queue_turns != 0 ? "the window server's chains go first" :
++	    "every chain in the order it came (sweetmaliturns=0)");
 +	nanoseconds_to_absolutetime((uint64_t)JOB_TIMEOUT_MS * NSEC_PER_MSEC, &queue_timeout);
 +	slots[0].js = JS0;
 +	slots[1].js = JS1;
@@ -9899,9 +10397,9 @@ index 0000000..1482523
 +
 +/* The chain queued after the fences in `deps`: its fence, 0 if there is no queue. */
 +uint64_t
-+sweet_mali_queue(uint64_t chain, bool fragment, const uint64_t *deps, uint32_t ndeps)
++sweet_mali_queue(const struct sweet_mali_chain *chain)
 +{
-+	return queue_on() ? queue_submit(chain, fragment, deps, ndeps) : 0;
++	return queue_on() ? queue_submit(chain) : 0;
 +}
 +
 +bool
@@ -9946,8 +10444,14 @@ index 0000000..1482523
 +		return;
 +	}
 +	lck_mtx_lock(&queue_lock);
-+	out[0] = slots[0].submitted ? fence_of(0, slots[0].submitted) : 0;
-+	out[1] = slots[1].submitted ? fence_of(1, slots[1].submitted) : 0;
++	if (queue_turns != 0 && (queue_top_last[0] | queue_top_last[1]) != 0) {
++		/* 0234: who asks is the display, for the picture the window server has just drawn: its own chains */
++		out[0] = queue_top_last[0];
++		out[1] = queue_top_last[1];
++	} else {
++		out[0] = slots[0].submitted ? fence_of(0, slots[0].submitted) : 0;
++		out[1] = slots[1].submitted ? fence_of(1, slots[1].submitted) : 0;
++	}
 +	lck_mtx_unlock(&queue_lock);
 +}
 +
@@ -15247,23 +15751,24 @@ index 95e59bc..45bae5f 100644
  			(void) hfs_relocate(vp, hfsmp->nextAllocation + 4096,
  					vfs_context_ucred(ap->a_context),
 diff --git a/bsd/sys/Makefile b/bsd/sys/Makefile
-index 64c681f..dd1a612 100644
+index 64c681f..33864ad 100644
 --- a/bsd/sys/Makefile
 +++ b/bsd/sys/Makefile
-@@ -286,6 +286,7 @@ XNU_ONLY_EXPORTS = \
+@@ -286,6 +286,8 @@ XNU_ONLY_EXPORTS = \
  	hakios.starlte_warm.h \
  	hakios.starlte_wifi.h \
  	hakios.sweet_bl.h \
 +	lamu_panel.h \
++	sweet_mali_queue.h \
  	hakios.sweet_fb.h \
  	hakios.sweet_hid.h \
  	hakios.sweet_media.h \
 diff --git a/bsd/sys/lamu_panel.h b/bsd/sys/lamu_panel.h
 new file mode 100644
-index 0000000..23c83b6
+index 0000000..942240a
 --- /dev/null
 +++ b/bsd/sys/lamu_panel.h
-@@ -0,0 +1,24 @@
+@@ -0,0 +1,27 @@
 +/*
 + * LAMU (Moto G05): the panel's backlight (bsd/dev/lamu_panel.c), for the framebuffer and the backlight service.
 + */
@@ -15282,12 +15787,57 @@ index 0000000..23c83b6
 +
 +bool sweet_panel_display(bool on);
 +
++/* a picture made after the display on is being shown: the light waits for it */
++void sweet_panel_picture(void);
++
 +/* how long iOS's display has been off, in ms; 0: it is on */
 +uint64_t sweet_panel_dark_ms(void);
 +
 +__END_DECLS
 +
 +#endif /* _SYS_LAMU_PANEL_H_ */
+diff --git a/bsd/sys/sweet_mali_queue.h b/bsd/sys/sweet_mali_queue.h
+new file mode 100644
+index 0000000..72ff529
+--- /dev/null
++++ b/bsd/sys/sweet_mali_queue.h
+@@ -0,0 +1,36 @@
++/*
++ * ios-sweet 0234 (2026-12-26): one job chain for the Mali's queue, from the service (iokit/Kernel/arm/SweetMali.cpp) to
++ * the queue (bsd/dev/sweet_mali.c, which says what the turns are for).
++ */
++#ifndef _SYS_SWEET_MALI_QUEUE_H_
++#define _SYS_SWEET_MALI_QUEUE_H_
++
++#include <stdint.h>
++#include <stdbool.h>
++
++#define SWEET_MALI_TURN_LATER   0u      /* pictures for later: previews, widgets, icons */
++#define SWEET_MALI_TURN_PROGRAM 1u      /* any other program */
++#define SWEET_MALI_TURN_FIRST   2u      /* the window server */
++#define SWEET_MALI_TURNS        3u
++
++#define SWEET_MALI_WRITTEN      (1u << 31)      /* in `surfaces`: the chain writes it */
++
++struct sweet_mali_chain {
++	uint64_t chain;                 /* its first job */
++	const uint64_t *deps;           /* the fences it waits for */
++	const uint32_t *surfaces;       /* the IOSurfaces it uses, by ID, with SWEET_MALI_WRITTEN */
++	const char *name;
++	uint32_t ndeps, nsurfaces, owner /* pid */, turn;
++	bool fragment;
++	bool named;                     /* `surfaces` is all of them; false: it may use any */
++};
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++uint64_t sweet_mali_queue(const struct sweet_mali_chain *chain);
++#ifdef __cplusplus
++}
++#endif
++
++#endif /* _SYS_SWEET_MALI_QUEUE_H_ */
 diff --git a/bsd/vfs/vfs_attrlist.c b/bsd/vfs/vfs_attrlist.c
 index f83e29b..8d97996 100644
 --- a/bsd/vfs/vfs_attrlist.c
@@ -16735,10 +17285,10 @@ index dcade7f..8a4c472 100644
 +#endif /* !ARM64_BOARD_CONFIG_LAMU */
 diff --git a/iokit/Kernel/arm/SweetFramebufferLamu.h b/iokit/Kernel/arm/SweetFramebufferLamu.h
 new file mode 100644
-index 0000000..0e34e95
+index 0000000..ac7e616
 --- /dev/null
 +++ b/iokit/Kernel/arm/SweetFramebufferLamu.h
-@@ -0,0 +1,2954 @@
+@@ -0,0 +1,2963 @@
 +/*
 + * SweetFramebuffer.cpp for the Moto G05 (LAMU), included by it in place of its own body: ios-sweet's framebuffer of iOS 16
 + * (xnu 8796, patches 0135 to 0216: the presenter thread that waits for the GPU, the tear-free switch of the panel's three
@@ -17199,6 +17749,7 @@ index 0000000..0e34e95
 +	bool          fDirty;
 +	uint32_t      fFlushTicks;    /* vsync ticks between panel copies */
 +	bool          fPowerOff;      /* RequestPowerChange(0) */
++	uint64_t      fLightSeq;      /* the newest swap when the display came on again: the panel's light waits for one after it */
 +	uint32_t      fFadeStep;      /* fade-out steps done while off */
 +	uint64_t      fPendingGPU[2]; /* the GPU chains queued when the pending swap came (0140) */
 +	IOLock       *fPresentLock;   /* one copy into the panel at a time (0140) */
@@ -19017,6 +19568,9 @@ index 0000000..0e34e95
 +		sweet_fb_scanout_settle(seq);           /* 0206: the shadows of the swaps before it are not needed any more */
 +	}
 +	fShownSwapID = get32(rec, 0x50);
++	if (seq > fLightSeq) {
++		sweet_panel_picture();
++	}
 +}
 +
 +static uint32_t sweet_fb_xmap[2048];
@@ -19610,6 +20164,11 @@ index 0000000..0e34e95
 +				if (off && !sbl_off_allowed(now_ns, press_ns, first_ns)) {
 +					IOLog("SWEET FB: display off ignored (no Power press in 3 s, on for less than 30)\n");
 +				} else {
++					if (!off && sweet_panel_dark_ms() != 0) {
++						IOLockLock(fFB->fLock);
++						fFB->fLightSeq = fFB->fSeq;
++						IOLockUnlock(fFB->fLock);
++					}
 +					bool ours = sweet_panel_display(!off);
 +
 +					IOLog("SWEET FB: display %s%s\n", off ? "off" : "on", ours ? "" : ": the light is not ours, it stays");
@@ -19695,10 +20254,10 @@ index 0000000..0e34e95
 +}
 diff --git a/iokit/Kernel/arm/SweetMali.cpp b/iokit/Kernel/arm/SweetMali.cpp
 new file mode 100644
-index 0000000..3a238b2
+index 0000000..b722727
 --- /dev/null
 +++ b/iokit/Kernel/arm/SweetMali.cpp
-@@ -0,0 +1,1599 @@
+@@ -0,0 +1,1647 @@
 +/*
 + * SweetMali: the Mali-G52 of the Moto G05 for programs to draw with.
 + *
@@ -19734,6 +20293,7 @@ index 0000000..3a238b2
 +#include <kern/clock.h>                 /* mach_absolute_time(): what cleaning imported pages costs */
 +#include <kern/task.h>                  /* current_task(): the caller of IMPORT_HOST */
 +#include <sys/proc.h>                   /* proc_selfname(): who waits (patch 0137) */
++#include <sys/sweet_mali_queue.h>       /* 0234 */
 +
 +extern "C" {
 +/* bsd/dev/sweet_mali.c */
@@ -19749,7 +20309,6 @@ index 0000000..3a238b2
 +uint32_t sweet_mali_submit(uint64_t chain, bool fragment);
 +/* the job queue (patch 0135) */
 +bool sweet_mali_async(void);
-+uint64_t sweet_mali_queue(uint64_t chain, bool fragment, const uint64_t * deps, uint32_t ndeps);
 +bool sweet_mali_fence_done(uint64_t fence);
 +extern int sweet_mali_ahead_override;  /* patch 0179: sysctl sweetmali.ahead, -1 = not set */
 +uint32_t sweet_mali_fence_status(uint64_t fence);
@@ -19809,6 +20368,12 @@ index 0000000..3a238b2
 + * and compares by itself. An older kernel leaves the words as they came, which says so.
 + */
 +#define SWEET_TELL_SUBMIT       (1u << 31)
++/*
++ * 0234: a program that names its IOSurfaces: this bit in SUBMIT's requirements, their count in bits 8-15, and after the
++ * handles in bo_handles as many words more: each an IOSurface's ID, with SWEET_MALI_WRITTEN when the chain writes it.
++ */
++#define SWEET_NAMES_SURFACES    (1u << 16)
++#define SWEET_SURFACES(r)       (((r) >> 8) & 0xffu)
 +#define SWEET_TELL_WAIT         0x54454c4cu
 +#define SWEET_TOLD              0x544f4c44u
 +#define SWEET_FENCE_SEQ         ((1ull << 62) - 1)      /* sweet_mali.c's FENCE_SEQ_MASK: above it, the slot */
@@ -19978,6 +20543,8 @@ index 0000000..3a238b2
 +	} fFree[SWEET_MALI_FREE];
 +	bool                       fImportedStored;     /* 0173: the imported pages are in memory for the chains queued since */
 +	char                       fName[24];   /* 0180: the process that opened it, for the heap lines */
++	int                        fPid;
++	uint32_t                   fTurn;       /* 0234: SWEET_MALI_TURN_* */
 +
 +	struct sweet_mali_buffer * buffer(uint32_t handle);
 +	void freeBuffer(struct sweet_mali_buffer * b);
@@ -20004,6 +20571,28 @@ index 0000000..3a238b2
 +
 +OSDefineMetaClassAndStructors(SweetMaliUserClient, IOUserClient);
 +
++/*
++ * 0234: whose chains go first (bsd/dev/sweet_mali.c). By name: what the task's role would say (whether its app is in front) does
++ * not tell these apart, they are all extensions and daemons. What one of them draws for the picture on the screen goes first
++ * all the same: the window server's chain that reads its surface gives it its turn.
++ */
++static uint32_t
++sweet_mali_turn(const char * name)
++{
++	static const char * const later[] = { "WidgetRenderer", "iconservicesage", "PosterBoard", "Poster", "chronod", "mediaanalysis",
++	    "photoanalysis", "photolibraryd", "assetsd", "Thumbnail", "Snapshot", "QuickLook" };
++
++	if (strcmp(name, "backboardd") == 0) {
++		return SWEET_MALI_TURN_FIRST;
++	}
++	for (uint32_t i = 0; i < sizeof(later) / sizeof(later[0]); i++) {
++		if (strnstr(name, later[i], 24) != NULL) {
++			return SWEET_MALI_TURN_LATER;
++		}
++	}
++	return SWEET_MALI_TURN_PROGRAM;
++}
++
 +bool
 +SweetMaliUserClient::start(IOService * provider)
 +{
@@ -20012,7 +20601,9 @@ index 0000000..3a238b2
 +		return false;
 +	}
 +	proc_selfname(fName, sizeof(fName));   /* 0180: start() runs in the opening process */
-+	IOLog("SweetMali: a client opened the GPU (%s)\n", fName);
++	fPid = proc_selfpid();
++	fTurn = sweet_mali_turn(fName);
++	IOLog("SweetMali: a client opened the GPU (%s, turn %u)\n", fName, fTurn);
 +	/*
 +	 * Patch 0209: without these properties IOKit takes a user client's read/write lock around every call, shared for
 +	 * externalMethod and exclusive for IOConnectMapMemory. SYNCOBJ_WAIT holds it shared until the GPU is done, so a
@@ -20727,7 +21318,9 @@ index 0000000..3a238b2
 +{
 +	uint32_t * handles = NULL, inSyncs[SWEET_SYNC_HANDLES_MAX];
 +	uint32_t count = request->bo_handle_count, nin = request->in_sync_count;
-+	uint64_t deps[SWEET_SYNC_HANDLES_MAX], fence;
++	const bool named = (request->requirements & SWEET_NAMES_SURFACES) != 0;
++	const uint32_t surfaces = named ? SWEET_SURFACES(request->requirements) : 0;
++	uint64_t deps[SWEET_SYNC_HANDLES_MAX + 2], fence;
 +	uint32_t ndeps = 0;
 +	bool fragment = (request->requirements & SWEET_PANFROST_JD_REQ_FS) != 0;
 +	IOReturn ret = kIOReturnSuccess;
@@ -20781,13 +21374,13 @@ index 0000000..3a238b2
 +			}
 +		}
 +	}
-+	if (count != 0) {
-+		handles = IONewData(uint32_t, count);
++	if (count + surfaces != 0) {
++		handles = IONewData(uint32_t, count + surfaces);
 +		if (handles == NULL) {
 +			return kIOReturnNoMemory;
 +		}
-+		if (copyin((user_addr_t) request->bo_handles, handles, count * sizeof(uint32_t)) != 0) {
-+			IOFreeData(handles, count * sizeof(uint32_t));
++		if (copyin((user_addr_t) request->bo_handles, handles, (count + surfaces) * sizeof(uint32_t)) != 0) {
++			IOFreeData(handles, (count + surfaces) * sizeof(uint32_t));
 +			return kIOReturnVMError;
 +		}
 +	}
@@ -20820,10 +21413,24 @@ index 0000000..3a238b2
 +			sweet_mali_to_memory(b->memory->getBytesNoCopy(), b->size);
 +		}
 +	}
-+	fence = sweet_mali_queue(request->jc, fragment, deps, ndeps);
++	{
++		struct sweet_mali_chain chain = {};
++
++		chain.chain = request->jc;
++		chain.deps = deps;
++		chain.ndeps = ndeps;
++		chain.surfaces = surfaces != 0 ? handles + count : NULL;
++		chain.nsurfaces = surfaces;
++		chain.name = fName;
++		chain.owner = (uint32_t) fPid;
++		chain.turn = fTurn;
++		chain.fragment = fragment;
++		chain.named = named;
++		fence = sweet_mali_queue(&chain);
++	}
 +	if (fence == 0) {
 +		if (handles != NULL) {
-+			IOFreeData(handles, count * sizeof(uint32_t));
++			IOFreeData(handles, (count + surfaces) * sizeof(uint32_t));
 +		}
 +		return kIOReturnNoResources;
 +	}
@@ -20849,7 +21456,7 @@ index 0000000..3a238b2
 +		fUnnamed = true;
 +	}
 +	if (handles != NULL) {
-+		IOFreeData(handles, count * sizeof(uint32_t));
++		IOFreeData(handles, (count + surfaces) * sizeof(uint32_t));
 +	}
 +	if (fAsync) {
 +		struct sweet_syncobj * out = syncobj(request->out_sync);
