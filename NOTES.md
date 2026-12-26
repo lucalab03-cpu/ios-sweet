@@ -6365,7 +6365,8 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
     sprite_sun, earth_homosphere, atmosphere) are all built, 0.1 to 0.2 s each in QEMU; then the 30 s of a preview run out, as for the others. Not seen drawn yet (sweetmali=4 draws nothing).
     Its 13 shaders are in the package; made by the host's compiler too: 11 the same byte by byte, 1 not (2252 bytes against the guest's 2284, not looked into; the guest's was taken).
   - Compared Apple's whole disk with the volume: nothing else is missing but what stage.py leaves out on purpose (CarPlay, Diagnostics, RAW camera files, Watch faces, other languages, a voice, pictures of headphones).
-  - **THE PACKAGE TO HAND OVER is now novita11.pkg**: package 1798272774, 15648 files, 179162862 bytes, sha256 f143c4473c71... = novita10 + NanoUniverse + its 13 shaders. V5: "15649 files, 0 problems". Private, as before.
+  - **THE PACKAGE TO HAND OVER is now novita11.pkg**: package 1798272774, 15648 files, 179162862 bytes, sha256 f143c4473c71... = novita10 + NanoUniverse + its 13 shaders. V5: "15649 files, 0 problems"; Astronomy's pipelines now 13 to 18 ms each (the first two 0.1 s, pages read in), no abort in the 90 s it was watched. Private, as before.
+    **State: not on the phone yet; waiting for Luca's PC** (encrypted parts in the project's files, the key only in the container).
 - 26/12 08:05 (UTC+1): **EVERY HEIC MADE OF TILES WAS BLACK** (so every photograph an iPhone took, and the wallpapers' previews of 750x1670): solved in QEMU with a boot-arg, `sweetsurfbook=15`
   - Seen: H3, 1440x2960 (18 tiles) written and read back at 5 dB; H4 (tools: a small program that writes and reads back 1024x1024 and 750x1670): every tile black, "CMPhotoScaleAndRotateSession signalled err=-16990" at
     lines 2479 and 2483 (the tile's right or lower edge lies outside the destination's clean aperture), then "decodeImageImp failed - NULL _blockArray".
