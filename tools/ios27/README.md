@@ -22,6 +22,10 @@ programs that run). `guestobj.py` counts the Objective-C objects of a class in i
 `sign.py PROGRAM ENTITLEMENTS.plist IDENTIFIER` signs a test program that was linked on Linux, with entitlements. `webt/`: a page of our own in Safari (a small server and the program that opens
 it; a job of the user "mobile" in launchd.plist, `ProcessType` Interactive); what the page finds out comes on the console as "WEBT: ...".
 
+`sbfps/`: SpringBoard asks CoreAnimation for 15 to 30 pictures a second for much of its own motion; this library asks for 60 (after scion-kernel's docs/ios27/PACING.md).
+Built with `cc -O2 -Wall -D_DARWIN_C_SOURCE -dynamiclib sbfps.c -install_name /usr/local/lib/sbfps.dylib`, put in by the boot-arg
+`sweetinject=/usr/local/lib/sbfps.dylib,SpringBoard`; `sb_fps=0` turns it off.
+
 `phone.py PAYLOAD KERNEL OUT map|nomap ARGS...` makes the payload; with `connsys_step=17` in it (the radio) iOS's own Wi-Fi program is started too.
 
 `ios27.sh` does it all on the phone, step by step: Apple's download and the volume out of it (`fromapple`), the 24 GB file (`tools/iosfile`), the start, the logs.

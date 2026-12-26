@@ -54,6 +54,7 @@ grep -v '^#' "$DIR/scion/profiles/ios-27.copy" | while read -r src dst _; do
 	mkdir -p "$(dirname "$TREE/$dst")"
 	cp "$DIR/scion/$src" "$TREE/$dst"
 done
+patch -s -p1 -d "$TREE" < "$HERE/scion.patch"       # what scion-kernel mended after SCION_SHA
 python3 "$DIR/scion/tools/fork-conf-files.py" "$DIR/scion/profiles/ios-27.copy" "$TREE" | tail -1
 python3 "$HERE/sync.py" "$TREE" "$DXB/xnu"
 rm -rf "$TREE"

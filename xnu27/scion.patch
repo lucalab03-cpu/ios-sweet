@@ -1,0 +1,195 @@
+Two changes that scion-kernel (MIT) made after the commit in pins, to files its profiles/ios-27.copy puts into the kernel's tree. build.sh
+applies them after the copy; they go when SCION_SHA moves past them.
+- 3bfefa3 "apple80211: iOS 27 reads a join's outcome from the event": without it every joined Wi-Fi network counts as failed, is not
+  remembered and not joined again by itself.
+- b79bc6e "IOSurface: the rules of a release in two steps" (the fork's half, b1f2c49, is in lamu.patch).
+
+diff --git a/bsd/dev/hakios.apple80211.c b/bsd/dev/hakios.apple80211.c
+index 17d66ae..4136999 100644
+--- a/bsd/dev/hakios.apple80211.c
++++ b/bsd/dev/hakios.apple80211.c
+@@ -715,12 +715,22 @@ hakios_apple80211_event(enum hakios_sta_event event, int status)
+ 		lck_mtx_unlock(&apple80211_lock);
+ 		post(EVENT_SCAN_DONE, NULL, 0);
+ 		break;
+-	case HAKIOS_STA_JOIN_DONE:
++	case HAKIOS_STA_JOIN_DONE: {
++		uint32_t result = status == 0 ? 1 : status == EAUTH ? 21 : status == ETIMEDOUT ? 9 : 2;
++
+ 		lck_mtx_lock(&apple80211_lock);
+-		join_result = status == 0 ? 1 : status == EAUTH ? 21 : status == ETIMEDOUT ? 9 : 2;
++		join_result = result;
+ 		lck_mtx_unlock(&apple80211_lock);
++#ifdef HAKIOS_APPLE80211_27
++		struct apple80211_assoc_done done;
++
++		hakios_assoc_done_event(&done, result);
++		post(EVENT_ASSOC_DONE, &done, sizeof(done));
++#else
+ 		post(EVENT_ASSOC_DONE, NULL, 0);
++#endif
+ 		break;
++	}
+ 	case HAKIOS_STA_LINK: {
+ 		struct apple80211_link_changed link;
+ 		struct hakios_sta_state *state = kalloc_data(sizeof(*state), Z_WAITOK | Z_ZERO);
+diff --git a/bsd/dev/hakios.apple80211_lqm.h b/bsd/dev/hakios.apple80211_lqm.h
+index 2d83b7a..298c3b8 100644
+--- a/bsd/dev/hakios.apple80211_lqm.h
++++ b/bsd/dev/hakios.apple80211_lqm.h
+@@ -1,8 +1,8 @@
+ /* SPDX-License-Identifier: MIT-0 */
+ /*
+  * The link's quality as the kernel tells it to wifid: Apple80211's link event (4) and RSSI event (39), filled from what
+- * the radio's firmware measured and nothing else. Plain C over integers, no kernel: bsd/dev/hakios.apple80211.c
+- * (drivers/wifi/hakios.apple80211.c) includes it, tools/apple80211_lqm_test.c checks it on a host
++ * the radio's firmware measured and nothing else; and the outcome of a join (event 9). Plain C over integers, no kernel:
++ * bsd/dev/hakios.apple80211.c (drivers/wifi/hakios.apple80211.c) includes it, tools/apple80211_lqm_test.c checks it on a host
+  * (tools/apple80211-lqm-test.sh).
+  *
+  * What iOS 27 (24B156) does with these, read from its IO80211.framework, wifid and SpringBoard (behaviour only):
+@@ -74,6 +74,32 @@ _Static_assert(sizeof(struct apple80211_link_changed) == 32 && offsetof(struct a
+     offsetof(struct apple80211_link_changed, involuntary) == 0x10 && offsetof(struct apple80211_link_changed, reason) == 0x14,
+     "the link event as Darwin userland reads it");
+ 
++/*
++ * The outcome of a join, the data of iOS 27's event 9 (ASSOC_DONE). IO80211.framework (27.2) reads it without a look at the
++ * event's length: with nothing in the event it reads the 0xaa its own buffer is filled with, and wifid takes the join for
++ * failed, does not keep the network among the known ones and never joins it by itself. Found and tested by danstronics on
++ * a Galaxy S9+ (docs/star2lte-absorb.md). 16.5 reads nothing here: its event stays empty.
++ */
++struct apple80211_assoc_done {
++	uint8_t steps[10][52];                  /* how each step of the join went: zero, nothing told */
++	uint32_t flags, unused;
++	uint32_t extended_status;
++	uint32_t status;                        /* as ASSOCIATE_RESULT's: 1 joined, 2, 9, 21 why not */
++	uint32_t status_here;                   /* 1: the two above are the answer; 0: it asks with ASSOCIATE_RESULT */
++};
++
++_Static_assert(sizeof(struct apple80211_assoc_done) == 0x21c && offsetof(struct apple80211_assoc_done, extended_status) == 0x210 &&
++    offsetof(struct apple80211_assoc_done, status) == 0x214 && offsetof(struct apple80211_assoc_done, status_here) == 0x218,
++    "the outcome of a join as iOS 27 reads it");
++
++static inline void
++hakios_assoc_done_event(struct apple80211_assoc_done *done, uint32_t result)
++{
++	memset(done, 0, sizeof(*done));
++	done->status = result;
++	done->status_here = 1;
++}
++
+ /* A kernel event's size as kev_post_msg() counts it: its header, the interface's name, the payload. */
+ #define HAKIOS_LQM_KEV_HEADER   24u
+ #define HAKIOS_LQM_KEV_NAME     16u
+diff --git a/iokit/Kernel/arm/hakios.sweetsurf_ref.h b/iokit/Kernel/arm/hakios.sweetsurf_ref.h
+new file mode 100644
+index 0000000..20cf40e
+--- /dev/null
++++ b/iokit/Kernel/arm/hakios.sweetsurf_ref.h
+@@ -0,0 +1,72 @@
++/* SPDX-License-Identifier: MIT-0 */
++/*
++ * How a process lets an IOSurface go: the IOSurface stand-in's count of a process's clients of one surface. Plain C, no
++ * kernel: the xnu fork's iokit/Kernel/arm/SweetSurface.cpp keeps one of these with each surface it mapped into a process,
++ * tools/sweetsurf_ref_test.c checks it on a host.
++ *
++ * Why. iOS 27.2's IOSurfaceClientRelease lets a surface go in two steps: trap 4 under the framework's lock, as its client
++ * leaves the framework's table; then, with the lock let go, trap 5 as the client itself goes. Between the two another thread
++ * may look the same surface up. The stand-in took one count at each trap: the mapping was gone after trap 4, the lookup in
++ * between made a new one, and the old client's trap 5 took that one away from under its owner (backboardd, a memmove in
++ * IOSurfaceClientGetBulkAttachments; found by danstronics/ios27-s9plus-exynos, 25 December 2026, on an S9+).
++ *
++ * So trap 4 only marks a count as going: no lookup finds it any more, its mapping stays. Trap 5 takes a going count first,
++ * and one that was not marked only when none is (a client the framework could not make: it sends trap 5 alone).
++ *
++ * A framework that sent trap 4 alone would leave a mapping behind each time. None is known; should there be one, a process
++ * keeps SSR_GOING_MAX going counts and the oldest one goes when another comes.
++ */
++#ifndef HAKIOS_SWEETSURF_REF_H
++#define HAKIOS_SWEETSURF_REF_H
++
++#include <stdint.h>
++
++#define SSR_GOING_MAX   16u
++
++/* one process's clients of one mapping of a surface; its own lock is held for every change */
++struct ssr_ref {
++	uint32_t count;         /* clients the process has, going ones too */
++	uint32_t going;         /* of them, those that sent trap 4 and not yet trap 5 */
++};
++
++/* A lookup, a use count or trap 4 finds a mapping some client still has whole. */
++static inline int
++ssr_live(const struct ssr_ref *r)
++{
++	return r->count > r->going;
++}
++
++/* trap 4, of a live one */
++static inline void
++ssr_detach(struct ssr_ref *r)
++{
++	r->going++;
++}
++
++/* How well a mapping of the surface suits a trap 5: 2 it has a going count, 1 only live ones, 0 not at all. The best of the
++ * process's mappings of that surface is taken, the oldest of equals. */
++static inline int
++ssr_suits_finish(const struct ssr_ref *r)
++{
++	return r->going != 0 ? 2 : r->count != 0 ? 1 : 0;
++}
++
++/* trap 5. True when that was the last client: the mapping goes. */
++static inline int
++ssr_finish(struct ssr_ref *r)
++{
++	if (r->going != 0) {
++		r->going--;
++	}
++	return --r->count == 0;
++}
++
++/* One live count taken back at once: a client that never came to be (its id could not be told), and every trap of
++ * sweetsurfbook= without SSU_BOOK_RELEASE. True as above. */
++static inline int
++ssr_drop(struct ssr_ref *r)
++{
++	return --r->count == 0;
++}
++
++#endif /* HAKIOS_SWEETSURF_REF_H */
+diff --git a/iokit/Kernel/arm/hakios.sweetsurf_use.h b/iokit/Kernel/arm/hakios.sweetsurf_use.h
+index b1ba229..8419029 100644
+--- a/iokit/Kernel/arm/hakios.sweetsurf_use.h
++++ b/iokit/Kernel/arm/hakios.sweetsurf_use.h
+@@ -17,8 +17,9 @@
+  *
+  * sweetsurfbook=N (boot argument; read once): the bookkeeping iOS 27 expects of the stand-in and did not get, a sum of
+  * SSU_BOOK_*: 1 use counts, 2 attachments taken away again (hakios.sweetsurf_attach.h), 4 a plane's extended pixels passed on
+- * (hakios.sweetsurf_extend.h). 0: none, the behaviour before. Without the argument all are on for the Pixel 10 and off
+- * elsewhere, until they were tried on the phone.
++ * (hakios.sweetsurf_extend.h), 8 a surface let go in the two steps iOS 27 does it in (hakios.sweetsurf_ref.h). 0: none, the
++ * behaviour before. Without the argument all are on for the Pixel 10. Elsewhere only the last is: its author runs it on an
++ * S9+, and nobody has tried the others there yet.
+  */
+ #ifndef HAKIOS_SWEETSURF_USE_H
+ #define HAKIOS_SWEETSURF_USE_H
+@@ -31,13 +32,14 @@
+ #define SSU_BOOK_USE            1u
+ #define SSU_BOOK_REMOVE         2u
+ #define SSU_BOOK_EXTEND         4u
+-#define SSU_BOOK_ALL            (SSU_BOOK_USE | SSU_BOOK_REMOVE | SSU_BOOK_EXTEND)
++#define SSU_BOOK_RELEASE        8u
++#define SSU_BOOK_ALL            (SSU_BOOK_USE | SSU_BOOK_REMOVE | SSU_BOOK_EXTEND | SSU_BOOK_RELEASE)
+ 
+-/* sweetsurfbook= as given (`found`, `value`), or the board's own: on when `board_on` */
++/* sweetsurfbook= as given (`found`, `value`), or the board's own: all of it when `board_on` */
+ static inline uint32_t
+ ssu_book(int found, uint32_t value, int board_on)
+ {
+-	return found ? value & SSU_BOOK_ALL : board_on ? SSU_BOOK_ALL : 0;
++	return found ? value & SSU_BOOK_ALL : board_on ? SSU_BOOK_ALL : SSU_BOOK_RELEASE;
+ }
+ 
+ /*

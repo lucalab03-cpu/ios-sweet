@@ -3393,15 +3393,16 @@ index 0000000..70de108
 +}
 diff --git a/bsd/dev/lamu_top.c b/bsd/dev/lamu_top.c
 new file mode 100644
-index 0000000..8267b26
+index 0000000..777c895
 --- /dev/null
 +++ b/bsd/dev/lamu_top.c
-@@ -0,0 +1,131 @@
+@@ -0,0 +1,143 @@
 +/*
 + * LAMU (Motorola Moto G05): who uses the processors. After st_top() of bsd/dev/starlte_smp.c (Scion Project), which is the S9's alone.
 + *
 + * Every 10 s: "SWEET TOP: 10 s, 412 % of 800, ...: SpringBoard[32] 88 ...": the programs that used the most time, in per cent of
-+ * one core, and the memory. Boot-arg sweettop=0: off.
++ * one core, and the memory; and how long threads had to wait since the start because something more important was reading the card too
++ * (the throttle of low-priority I/O; "SWEET THROTTLE", 0231). Boot-arg sweettop=0: off.
 + */
 +#include <pexpert/arm64/board_config.h>
 +
@@ -3418,6 +3419,7 @@ index 0000000..8267b26
 +
 +extern unsigned int vm_page_free_count;
 +extern uint32_t c_segment_pages_compressed;
++extern uint64_t sweet_throttle_sleeps[4], sweet_throttle_us[4];         /* bsd/miscfs/specfs/spec_vnops.c: tiers 1 to 3 */
 +
 +#define TOP_PROCS       640
 +#define TOP_SHOWN       9
@@ -3492,6 +3494,16 @@ index 0000000..8267b26
 +		top_used[best] = 0;
 +	}
 +	printf("%s\n", line);
++
++	static uint64_t said;
++	uint64_t us = sweet_throttle_us[1] + sweet_throttle_us[2] + sweet_throttle_us[3];
++
++	if (us - said >= 1000000) {
++		said = us;
++		printf("SWEET THROTTLE: since the start %llu waits of %llu ms, %llu of %llu, %llu of %llu ms in all (tiers 1, 2, 3)\n",
++		    sweet_throttle_sleeps[1], sweet_throttle_us[1] / 1000, sweet_throttle_sleeps[2], sweet_throttle_us[2] / 1000,
++		    sweet_throttle_sleeps[3], sweet_throttle_us[3] / 1000);
++	}
 +}
 +
 +static void
@@ -12749,10 +12761,10 @@ index 0000000..7dad6cb
 +#endif /* ARM64_BOARD_CONFIG_SWEET */
 diff --git a/bsd/dev/sweet_ufs.c b/bsd/dev/sweet_ufs.c
 new file mode 100644
-index 0000000..5385adf
+index 0000000..9266cc1
 --- /dev/null
 +++ b/bsd/dev/sweet_ufs.c
-@@ -0,0 +1,1986 @@
+@@ -0,0 +1,1998 @@
 +/*
 + * SWEET internal storage root device (MT6768 variant: eMMC on MSDC0).
 + *
@@ -14141,6 +14153,18 @@ index 0000000..5385adf
 +	case DKIOCISWRITABLE:
 +		*f = su.writable;
 +		return 0;
++	case DKIOCISSOLIDSTATE: {
++		/*
++		 * Flash, not a turning disk (0231). Unanswered, spec_open() and the mount take it for one ("isssd is (0)" in the boot
++		 * log): the throttle of low-priority I/O then makes a thread wait 40, 85 or 200 ms a turn, not 5, 15 or 25, whenever
++		 * something more important reads too, and HFS+ looks for frequently used files to move. As Scion-Project/xnu 1d68d4d4
++		 * (#190) for the Galaxy S9's drivers. Boot-arg sweetssd=0: a turning disk, as before.
++		 */
++		uint32_t ssd = 1;
++		PE_parse_boot_argn("sweetssd", &ssd, sizeof(ssd));
++		*f = ssd != 0;
++		return 0;
++	}
 +	case DKIOCSYNCHRONIZE:
 +	case DKIOCSYNCHRONIZECACHE: {
 +		if (!su.writable) {
@@ -21433,6 +21457,257 @@ index 1c70f48..d1294de 100644
  #endif
  	return true;
  }
+diff --git a/iokit/Kernel/arm/SweetSurface.cpp b/iokit/Kernel/arm/SweetSurface.cpp
+index a94dc9e..8a142b5 100644
+--- a/iokit/Kernel/arm/SweetSurface.cpp
++++ b/iokit/Kernel/arm/SweetSurface.cpp
+@@ -13,7 +13,8 @@
+  *   sel 34  lookup by mach port: scalar [port name], struct out = lock result
+  *   sel 35  create mach port: scalars [id, options], scalar out [port name]
+  *   traps   0/1 use count +/- (id, category), 2 lock / 3 unlock
+- *           (id, options, &seed), 4/5 release (id), iOS 27: 8 take away all
++ *           (id, options, &seed), 4/5 release (id) in two steps
++ *           (hakios.sweetsurf_ref.h), iOS 27: 8 take away all
+  *           attachments (id, a pointer nobody reads), 9 those of a mask (id, mask)
+  *
+  * The lock result tells the library where the surface lives in the
+@@ -41,6 +42,7 @@
+ #include "hakios.sweetsurf_format.h"
+ #include "hakios.sweetsurf_attach.h"
+ #include "hakios.sweetsurf_extend.h"
++#include "hakios.sweetsurf_ref.h"
+ #include "hakios.sweetsurf_use.h"
+ #include <IOKit/IOService.h>
+ #include <IOKit/IOUserClient.h>
+@@ -510,7 +512,7 @@ sweet_surface_create_dim(void)
+ 	return m;
+ }
+ 
+-/* sweetsurfbook=N: use counts, attachments taken away, extended pixels (hakios.sweetsurf_use.h); read once */
++/* sweetsurfbook=N: use counts, attachments taken away, extended pixels, release in two steps (hakios.sweetsurf_use.h); read once */
+ static uint32_t
+ sweet_surface_book(void)
+ {
+@@ -650,7 +652,7 @@ public:
+ 	SweetSurface *surface;
+ 	IOMemoryMap  *data;
+ 	IOMemoryMap  *state;
+-	uint32_t      count;
++	struct ssr_ref clients;                 /* the task's clients of it (hakios.sweetsurf_ref.h) */
+ 	uint32_t      uses[SSU_CATEGORIES];     /* the client's use counts, part of those in the state page */
+ 
+ 	bool init() APPLE_KEXT_OVERRIDE { return OSObject::init(); }
+@@ -727,6 +729,9 @@ class IOSurfaceRootUserClient : public IOUserClient {
+ 	char     fName[20];
+ 
+ 	SweetSurfaceRef *findRef(uint32_t id, unsigned int *index);
++	SweetSurfaceRef *findGoing(uint32_t id, unsigned int *index);
++	bool limitGoing(void);
++	void undoRef(SweetSurfaceRef *ref);
+ 	IOReturn addRef(SweetSurface *s, SweetSurfaceRef **refOut, bool *existing);
+ 	IOReturn returnSurface(SweetSurface *s, IOExternalMethodArguments *args);
+ 	IOReturn create(IOExternalMethodArguments *args);
+@@ -749,6 +754,7 @@ public:
+ 	IOReturn trapUnuse(void *id, void *category, void *, void *, void *, void *);
+ 	IOReturn trapLock(void *id, void *options, void *seedOut, void *, void *, void *);
+ 	IOReturn trapUnlock(void *id, void *options, void *seedOut, void *, void *, void *);
++	IOReturn trapDetach(void *id, void *, void *, void *, void *, void *);
+ 	IOReturn trapRelease(void *id, void *, void *, void *, void *, void *);
+ 	IOReturn clearAttachments(uint32_t id, uint64_t mask);
+ 	IOReturn trapClearAll(void *id, void *, void *, void *, void *, void *);
+@@ -833,7 +839,7 @@ IOSurfaceRootUserClient::census(uint32_t counts[4])
+ 		counts[0]++;
+ 		counts[1] += ref->surface->allocSize >> 10;
+ 		counts[2] += ref->surface->mfcFrame ? 1 : 0;
+-		counts[3] += ref->count > 1 ? 1 : 0;
++		counts[3] += ref->clients.count > 1 ? 1 : 0;
+ 	}
+ 	IOLockUnlock(fLock);
+ }
+@@ -879,13 +885,13 @@ IOSurfaceRootUserClient::clientClose(void)
+ 	return kIOReturnSuccess;
+ }
+ 
+-/* Lock held. */
++/* This task's mapping of the surface, one that is not on its way out. Lock held. */
+ SweetSurfaceRef *
+ IOSurfaceRootUserClient::findRef(uint32_t id, unsigned int *index)
+ {
+ 	for (unsigned int i = 0; i < fRefs->getCount(); i++) {
+ 		SweetSurfaceRef *ref = (SweetSurfaceRef *)fRefs->getObject(i);
+-		if (ref->surface->id == id) {
++		if (ref->surface->id == id && ssr_live(&ref->clients)) {
+ 			if (index != NULL) {
+ 				*index = i;
+ 			}
+@@ -895,9 +901,67 @@ IOSurfaceRootUserClient::findRef(uint32_t id, unsigned int *index)
+ 	return NULL;
+ }
+ 
++/* The mapping a trap 5 is about: one on its way out before any other, the oldest first. Lock held. */
++SweetSurfaceRef *
++IOSurfaceRootUserClient::findGoing(uint32_t id, unsigned int *index)
++{
++	SweetSurfaceRef *best = NULL;
++	int suits = 0;
++
++	for (unsigned int i = 0; i < fRefs->getCount(); i++) {
++		SweetSurfaceRef *ref = (SweetSurfaceRef *)fRefs->getObject(i);
++		if (ref->surface->id == id && ssr_suits_finish(&ref->clients) > suits) {
++			suits = ssr_suits_finish(&ref->clients);
++			best = ref;
++			*index = i;
++		}
++	}
++	return best;
++}
++
++/* More than SSR_GOING_MAX clients wait for their trap 5: the oldest one goes now. Lock held. */
++bool
++IOSurfaceRootUserClient::limitGoing(void)
++{
++	unsigned int oldest = 0;
++	uint32_t going = 0;
++
++	for (unsigned int i = fRefs->getCount(); i-- > 0;) {
++		SweetSurfaceRef *ref = (SweetSurfaceRef *)fRefs->getObject(i);
++		if (ref->clients.going != 0) {
++			going += ref->clients.going;
++			oldest = i;
++		}
++	}
++	if (going <= SSR_GOING_MAX) {
++		return false;
++	}
++	if (ssr_finish(&((SweetSurfaceRef *)fRefs->getObject(oldest))->clients)) {
++		fRefs->removeObject(oldest);
++	}
++	return true;
++}
++
++/* The task never learns of the client addRef counted for it. */
++void
++IOSurfaceRootUserClient::undoRef(SweetSurfaceRef *ref)
++{
++	IOLockLock(fLock);
++	for (unsigned int i = 0; i < fRefs->getCount(); i++) {
++		if (fRefs->getObject(i) == ref) {
++			if (ssr_drop(&ref->clients)) {
++				fRefs->removeObject(i);
++			}
++			break;
++		}
++	}
++	IOLockUnlock(fLock);
++}
++
+ /*
+  * Count one more create/lookup of s by this client, mapping it into the
+- * task the first time. Takes over the caller's user count on s.
++ * task the first time. Takes over the caller's user count on s. *refOut is
++ * retained: another thread may let the surface go before the caller is done.
+  *
+  * A lookup of a surface this client already has maps nothing and counts
+  * nothing (*existing): IOSurface.framework then gets base address -1 in the
+@@ -913,6 +977,7 @@ IOSurfaceRootUserClient::addRef(SweetSurface *s, SweetSurfaceRef **refOut, bool
+ 	IOLockLock(fLock);
+ 	SweetSurfaceRef *ref = findRef(s->id, NULL);
+ 	if (ref != NULL && ref->surface == s) {
++		ref->retain();
+ 		IOLockUnlock(fLock);
+ 		sweet_surface_put(s);
+ 		*refOut = ref;
+@@ -929,7 +994,7 @@ IOSurfaceRootUserClient::addRef(SweetSurface *s, SweetSurfaceRef **refOut, bool
+ 	}
+ 	s->retain();
+ 	ref->surface = s;
+-	ref->count = 1;
++	ref->clients = (struct ssr_ref){ 1, 0 };
+ 	ref->data = s->memory->createMappingInTask(fTask, 0, kIOMapAnywhere | s->mapCache);
+ 	ref->state = s->state->createMappingInTask(fTask, 0, kIOMapAnywhere | kIOMapReadOnly);
+ 	if (ref->data == NULL || ref->state == NULL) {
+@@ -940,7 +1005,8 @@ IOSurfaceRootUserClient::addRef(SweetSurface *s, SweetSurfaceRef **refOut, bool
+ 	SweetSurfaceRef *raced = findRef(s->id, NULL);
+ 	if (raced != NULL && raced->surface == s) {
+ 		/* Another thread mapped it meanwhile: count there, drop ours. */
+-		raced->count++;
++		raced->clients.count++;
++		raced->retain();
+ 		IOLockUnlock(fLock);
+ 		ref->release();
+ 		*refOut = raced;
+@@ -948,8 +1014,7 @@ IOSurfaceRootUserClient::addRef(SweetSurface *s, SweetSurfaceRef **refOut, bool
+ 	}
+ 	fRefs->setObject(ref);
+ 	IOLockUnlock(fLock);
+-	ref->release();         /* fRefs holds it */
+-	*refOut = ref;
++	*refOut = ref;          /* fRefs holds it too */
+ 	return kIOReturnSuccess;
+ }
+ 
+@@ -1102,8 +1167,9 @@ IOSurfaceRootUserClient::returnSurface(SweetSurface *s, IOExternalMethodArgument
+ 	}
+ 	if (ret != kIOReturnSuccess && !existing) {
+ 		/* The caller never learns the id: undo this create/lookup. */
+-		trapRelease((void *)(uintptr_t)s->id, NULL, NULL, NULL, NULL, NULL);
++		undoRef(ref);
+ 	}
++	ref->release();
+ 	return ret;
+ }
+ 
+@@ -1761,6 +1827,30 @@ IOSurfaceRootUserClient::trapUnlock(void *id, void *options, void *seedOut,
+ 	return ret;
+ }
+ 
++/*
++ * iOS 27.2 lets a surface go with trap 4 as its client leaves the framework's table, under the framework's lock, and trap 5 as the
++ * client goes, outside it (hakios.sweetsurf_ref.h). Without SSU_BOOK_RELEASE each takes a count.
++ */
++IOReturn
++IOSurfaceRootUserClient::trapDetach(void *id, void *, void *, void *, void *, void *)
++{
++	if ((sweet_surface_book() & SSU_BOOK_RELEASE) == 0) {
++		return trapRelease(id, NULL, NULL, NULL, NULL, NULL);
++	}
++	bool limited = false;
++	IOLockLock(fLock);
++	SweetSurfaceRef *ref = findRef((uint32_t)(uintptr_t)id, NULL);
++	if (ref != NULL) {
++		ssr_detach(&ref->clients);
++		limited = limitGoing();
++	}
++	IOLockUnlock(fLock);
++	if (limited) {
++		sweet_surf_log_once("trap 4 without its trap 5:", kSweetSurfaceTrapRelease);
++	}
++	return ref != NULL ? kIOReturnSuccess : kIOReturnNotFound;
++}
++
+ IOReturn
+ IOSurfaceRootUserClient::trapRelease(void *id, void *, void *, void *, void *, void *)
+ {
+@@ -1774,8 +1864,8 @@ IOSurfaceRootUserClient::trapRelease(void *id, void *, void *, void *, void *, v
+ 		}
+ 	}
+ 	IOLockLock(fLock);
+-	SweetSurfaceRef *ref = findRef((uint32_t)(uintptr_t)id, &index);
+-	if (ref != NULL && --ref->count == 0) {
++	SweetSurfaceRef *ref = findGoing((uint32_t)(uintptr_t)id, &index);
++	if (ref != NULL && ssr_finish(&ref->clients)) {
+ 		fRefs->removeObject(index);     /* unmaps and drops the user count */
+ 	}
+ 	IOLockUnlock(fLock);
+@@ -1874,7 +1964,7 @@ static IOExternalTrap sweet_surface_traps[] = {
+ 	[kSweetSurfaceTrapDecrementUse]  = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapUnuse },
+ 	[kSweetSurfaceTrapLock]          = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapLock },
+ 	[kSweetSurfaceTrapUnlock]        = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapUnlock },
+-	[kSweetSurfaceTrapRelease]       = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapRelease },
++	[kSweetSurfaceTrapRelease]       = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapDetach },
+ 	[kSweetSurfaceTrapReleaseFailed] = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapRelease },
+ 	[kSweetSurfaceTrapClearAll]      = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapClearAll },
+ 	[kSweetSurfaceTrapClear]         = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapClear },
 diff --git a/iokit/Kernel/arm/hid/IOHIDEventServiceUserClient.cpp b/iokit/Kernel/arm/hid/IOHIDEventServiceUserClient.cpp
 index e350451..383f60b 100644
 --- a/iokit/Kernel/arm/hid/IOHIDEventServiceUserClient.cpp
@@ -21883,6 +22158,71 @@ index 0000000..02668a9
 +	return UINT32_MAX;
 +}
 +#endif /* ARM64_BOARD_CONFIG_LAMU */
+diff --git a/osfmk/arm64/loose_ends.c b/osfmk/arm64/loose_ends.c
+index 2f5845f..dbde465 100644
+--- a/osfmk/arm64/loose_ends.c
++++ b/osfmk/arm64/loose_ends.c
+@@ -69,9 +69,31 @@
+ #define BCOPY_PHYS_SRC_IS_USER(flags) (((flags) & (cppvPsrc | cppvKmap)) == 0)
+ #define BCOPY_PHYS_DST_IS_USER(flags) (((flags) & (cppvPsnk | cppvKmap)) == 0)
+ 
++#define BCOPY_PHYS_WINDOW_TRIES 8       /* a page brought in may be taken again before the copy gets to it */
++
++/*
++ * The user's end of a copy through a window, brought in: vm_fault() does nothing with preemption off, as it is while a window
++ * is in use, so a page that is not there yet fails the copy. A piece is at most a page long: its two ends are all its
++ * pages. For a copy to the user the ends are written too; the copy writes them again.
++ */
++static bool
++bcopy_phys_bring_in(user_addr_t at, vm_size_t count, bool write)
++{
++	const user_addr_t ends[2] = { at, at + count - 1 };
++	char c;
++
++	for (unsigned int i = 0; i < 2; i++) {
++		if (copyin(ends[i], &c, 1) != 0 || (write && copyout(&c, ends[i], 1) != 0)) {
++			return false;
++		}
++	}
++	return true;
++}
++
+ static kern_return_t
+ bcopy_phys_internal(addr64_t src, addr64_t dst, vm_size_t bytes, int flags)
+ {
++	unsigned int    window_tries = 0;
+ 	unsigned int    src_index;
+ 	unsigned int    dst_index;
+ 	vm_offset_t     src_offset;
+@@ -243,7 +265,14 @@ bcopy_phys_internal(addr64_t src, addr64_t dst, vm_size_t bytes, int flags)
+ 		}
+ 		if (use_copy_window_src || use_copy_window_dst) {
+ 			mp_enable_preemption();
++			if (res != KERN_SUCCESS && get_preemption_level() == 0 && window_tries++ < BCOPY_PHYS_WINDOW_TRIES &&
++			    ((BCOPY_PHYS_SRC_IS_USER(flags) && bcopy_phys_bring_in((user_addr_t)src, count, false)) ||
++			    (BCOPY_PHYS_DST_IS_USER(flags) && bcopy_phys_bring_in((user_addr_t)dst, count, true)))) {
++				res = KERN_SUCCESS;
++				continue;       /* the same piece again */
++			}
+ 		}
++		window_tries = 0;
+ 
+ 		src += count;
+ 		dst += count;
+diff --git a/osfmk/arm64/machine_routines_asm.s b/osfmk/arm64/machine_routines_asm.s
+index df3ead6..e90f9ef 100644
+--- a/osfmk/arm64/machine_routines_asm.s
++++ b/osfmk/arm64/machine_routines_asm.s
+@@ -465,9 +465,7 @@ LEXT(mmu_kvtop_wpreflight)
+ 	mrs		x2, DAIF									// Load current DAIF
+ 	msr		DAIFSet, #(DAIFSC_STANDARD_DISABLE)		// Disable all asynchronous exceptions
+ 	at		s1e1w, x0									// Translation Stage 1 EL1
+-#if !defined(ARM64_BOARD_CONFIG_A5XELTE) && !defined(ARM64_BOARD_CONFIG_SWEET)
+ 	isb		sy											// PAR_EL1 holds the result only after a context synchronization, as in mmu_kvtop
+-#endif
+ 	mrs		x1, PAR_EL1									// Read result
+ 	msr		DAIF, x2									// Restore interrupt state
+ 	tbnz	x1, #0, L_mmu_kvtop_wpreflight_invalid		// Test Translation not valid
 diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
 index 6764792..5b24f61 100644
 --- a/osfmk/arm64/sleh.c
