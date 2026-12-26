@@ -35,3 +35,8 @@ itself is made before the root, because iOS's Wi-Fi program looks for it once, a
 
 **Battery** (never on the phone yet): `mtkbatt=1` starts `bsd/dev/lamu_battery.c`, from the same source (`mtk_battery.c`, MIT + the kernel's own licence): the MT6358's fuel gauge and
 charger state, read every few seconds over the PMIC's bus. `SweetBattery.cpp` publishes it in place of the fixed 100 % that it says without; the cell is this phone's (5200 mAh).
+
+**The screen's light** (since 26/12; never on the phone yet): `backlight=1` publishes the `AppleARMBacklight` that iOS 27's CoreBrightness looks for (Scion's `SweetBacklight.cpp`; without it iOS never
+turns the display off), and `bsd/dev/lamu_panel.c` gives its nits to the panel (0 to 500 on 0 to 2047) and puts the light out at iOS's own display off. The commands are the panel's own driver's, read in
+LineageOS/android_kernel_motorola_lamu-modules (`txd_setbacklight_cmdq`, `mtk_dsi_vm_cmdq`): DCS 0x51 in the front porch. The pictures go on in the dark; a Power press that iOS does not answer within
+3 s lights the screen all the same. `sweetpanel=0`: nothing is sent, 2: every level is said ("SWEET PANEL: ...").

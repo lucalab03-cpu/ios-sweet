@@ -25,15 +25,16 @@ index 79efb74..ce8adea 100644
  # (and its kmem_alloc_contig() is starlte_wifi.c's: the radio's 44 MB, taken at boot while memory is in large pieces)
  hakios.lx.o_CFLAGS_ADD += -DHAKIOS_WIFI_STA -Dkmem_alloc_contig_guard=starlte_wifi_kmem_alloc_contig_guard -include vm/vm_kern_xnu.h
 diff --git a/bsd/conf/files b/bsd/conf/files
-index c875da2..fc8eb47 100644
+index c875da2..3439c2b 100644
 --- a/bsd/conf/files
 +++ b/bsd/conf/files
-@@ -174,6 +174,19 @@ bsd/dev/herolte_gpu.c	optional scion_generic_arm64
+@@ -174,6 +174,20 @@ bsd/dev/herolte_gpu.c	optional scion_generic_arm64
  bsd/dev/a5xelte_keys.c	optional scion_generic_arm64
  bsd/dev/a5xelte_touch.c	optional scion_generic_arm64
  bsd/dev/sweet_sample.c	optional scion_generic_arm64
 +bsd/dev/lamu_stubs.c	optional scion_lamu
 +bsd/dev/lamu_top.c	optional scion_lamu
++bsd/dev/lamu_panel.c	optional scion_lamu
 +bsd/dev/sweet_ufs.c	optional scion_lamu
 +bsd/dev/sweet_keys.c	optional scion_lamu
 +bsd/dev/sweet_touch.c	optional scion_lamu
@@ -2999,6 +3000,224 @@ index 0000000..1c37f42
 +	}
 +	if (radio && kernel_thread_start(connsys_later, NULL, &thread) == KERN_SUCCESS) {
 +		thread_deallocate(thread);
++	}
++}
++#endif /* ARM64_BOARD_CONFIG_LAMU */
+diff --git a/bsd/dev/lamu_panel.c b/bsd/dev/lamu_panel.c
+new file mode 100644
+index 0000000..1cd75f5
+--- /dev/null
++++ b/bsd/dev/lamu_panel.c
+@@ -0,0 +1,212 @@
++/*
++ * LAMU (Motorola Moto G05): the panel's backlight, so that the screen goes dark when iOS turns it off and iOS's brightness is the panel's.
++ *
++ * The panel (txd,ili9883c, 720x1604, a video-mode DSI panel) makes the backlight's level itself: DCS 0x51 with two bytes, 0 to 2047. Android sends
++ * it between two pictures, in the vertical front porch, through the DSI's "video-mode command" registers, and so does this. Read, not copied:
++ * LineageOS/android_kernel_motorola_lamu-modules, branch lineage-23.2 (this very phone's modules):
++ *  - oem/panel/dsi_panel_txd_ili9883c_667_720x1604_vdo_90hz/...: txd_setbacklight_cmdq() (0x51, the level's bits 11:8, its bits 7:0);
++ *    oem/panel/backlight_i2c_map.h: Android's 0..255 as 7..2047; the panel's own start sends 0 before its first picture (dark);
++ *  - drivers/gpu/drm/mediatek/mediatek_v2/mtk_dsi.c: mt6768_dsi_driver_data (VM_CMD_CON 0x130, VM_CMD_DATA0 0x134), mtk_dsi_vm_cmdq() and what
++ *    follows it: INTSTA's bit 5 cleared, START's bit 16 down and up, INTSTA's bit 5 waited for, both cleared.
++ *
++ * Who asks: AppleARMBacklight (SweetBacklight.cpp, boot-arg backlight=1) with CoreBrightness's nits at each step of the slider and of a dim, and
++ * the framebuffer (SweetFramebufferLamu.h) when iOS turns the display off and on (selector 12). The pictures go on being scanned out in the dark:
++ * only the light goes, which is most of what the screen uses. A thread of its own sends, the newest level only: a command waits for the porch.
++ *
++ * Never left in the dark by a fault: a Power press that iOS does not answer with "display on" within 3 s lights the screen again.
++ *
++ * Boot-arg sweetpanel=0: nothing is sent; 1 (default): as above; 2: also each level in the log. On a computer (sweetmali=4) nothing is there
++ * and the levels are only said.
++ */
++#include <pexpert/arm64/board_config.h>
++
++#if defined(ARM64_BOARD_CONFIG_LAMU)
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/proc.h>
++#include <kern/clock.h>
++#include <kern/thread.h>
++#include <pexpert/pexpert.h>
++#include <sys/hakios.sweet_hid.h>
++#include <sys/lamu_panel.h>
++
++extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
++extern kern_return_t kernel_thread_start(thread_continue_t, void *, thread_t *);
++
++#define DSI0_PHYS               0x14014000
++#define DSI_START               0x000
++#define DSI_START_VM_CMD        (1u << 16)
++#define DSI_INTEN               0x008
++#define DSI_INTSTA              0x00c
++#define DSI_INTSTA_VM_CMD_DONE  (1u << 5)
++#define DSI_CON_CTRL            0x010
++#define DSI_MODE_CTRL           0x014
++#define DSI_VM_CMD_CON          0x130
++#define DSI_VM_CMD_EN           (1u << 0)
++#define DSI_VM_CMD_LONG         (1u << 1)
++#define DSI_VM_CMD_TS_VFP       (1u << 5)
++#define DSI_VM_CMD_DATA0        0x134
++
++#define DCS_LONG_WRITE          0x39
++#define DCS_BRIGHTNESS          0x51
++
++#define LEVEL_MIN               7               /* Android's lowest */
++#define LEVEL_MAX               2047
++#define LEVEL_START             823             /* where Android was in the log of its start; until iOS says one */
++#define SENT_TRIES              5
++#define RELIGHT_NS              3000000000ULL
++
++static volatile uint32_t *dsi;
++static int panel_mode = 1;                      /* sweetpanel= */
++static bool panel_there, panel_up;              /* it can be sent to; the thread runs */
++static int panel_level = -1;                    /* what iOS wants while lit (-1: nothing said yet) */
++static bool panel_dark;                         /* iOS turned the display off */
++static uint64_t panel_dark_at;
++static int panel_chan;
++
++static uint32_t
++rd(uint32_t at)
++{
++	return dsi[at / 4];
++}
++
++static void
++wr(uint32_t at, uint32_t value)
++{
++	dsi[at / 4] = value;
++	__asm__ volatile ("dsb sy" ::: "memory");
++}
++
++/* one DCS write of three bytes in the next front porch; false: the DSI did not say done within three pictures */
++static bool
++panel_send(int level)
++{
++	bool done = false;
++
++	wr(DSI_VM_CMD_DATA0, DCS_BRIGHTNESS | ((uint32_t)level >> 8 & 0xf) << 8 | ((uint32_t)level & 0xff) << 16);
++	wr(DSI_VM_CMD_CON, 3u << 16 | DCS_LONG_WRITE << 8 | DSI_VM_CMD_TS_VFP | DSI_VM_CMD_LONG | DSI_VM_CMD_EN);
++	wr(DSI_INTSTA, rd(DSI_INTSTA) & ~DSI_INTSTA_VM_CMD_DONE);
++	wr(DSI_START, rd(DSI_START) & ~DSI_START_VM_CMD);
++	wr(DSI_START, rd(DSI_START) | DSI_START_VM_CMD);
++	for (int i = 0; i < 100 && !done; i++) {
++		delay(500);
++		done = (rd(DSI_INTSTA) & DSI_INTSTA_VM_CMD_DONE) != 0;
++	}
++	wr(DSI_START, rd(DSI_START) & ~DSI_START_VM_CMD);
++	wr(DSI_INTSTA, rd(DSI_INTSTA) & ~DSI_INTSTA_VM_CMD_DONE);
++	return done;
++}
++
++/* iOS was asked for the display by the Power key and has not lit it: a fault somewhere, and nobody could see it */
++static bool
++panel_forgotten(void)
++{
++	uint64_t press = __atomic_load_n(&sweet_hid_power_down_at, __ATOMIC_RELAXED), since = 0;
++	uint64_t dark_at = __atomic_load_n(&panel_dark_at, __ATOMIC_RELAXED), now = mach_absolute_time();
++
++	if (press <= dark_at || press > now) {
++		return false;
++	}
++	absolutetime_to_nanoseconds(now - press, &since);
++	return since >= RELIGHT_NS;
++}
++
++static void
++panel_thread(__unused void *arg, __unused wait_result_t wr_)
++{
++	int sent = -1, failed = 0;
++	unsigned said = 0;
++
++	for (;;) {
++		bool dark = __atomic_load_n(&panel_dark, __ATOMIC_ACQUIRE);
++		int level = __atomic_load_n(&panel_level, __ATOMIC_RELAXED);
++		int want = dark ? 0 : level >= 0 ? level : sent == 0 ? LEVEL_START : -1;
++
++		if (want < 0 || want == sent) {
++			/* (woken by panel_wake(); one lost between the look above and this sleep costs a tenth of a second) */
++			(void)tsleep(&panel_chan, PZERO, "sweetpanel", hz / 10);
++			if (dark && panel_forgotten()) {
++				printf("SWEET PANEL: a Power press 3 s ago and iOS has not lit the display: lit all the same\n");
++				__atomic_store_n(&panel_dark, false, __ATOMIC_RELEASE);
++			}
++			continue;
++		}
++		bool ok = panel_there ? panel_send(want) : true;
++		if (said < 40 || panel_mode >= 2 || !ok || want == 0 || sent == 0) {
++			said++;
++			printf("SWEET PANEL: backlight %d of %d%s%s\n", want, LEVEL_MAX, want == 0 ? " (display off)" : "",
++			    !panel_there ? ", nothing sent: a computer" : ok ? "" : ": the DSI did not take it");
++		}
++		if (ok) {
++			sent = want;
++			failed = 0;
++		} else if (++failed < SENT_TRIES || sent == 0) {
++			(void)tsleep(&panel_chan, PZERO, "sweetpanel", hz / 10);        /* (never given up in the dark) */
++		} else {
++			printf("SWEET PANEL: %d times in a row: no more is sent in this start\n", failed);
++			panel_there = false;
++			sent = want;
++		}
++	}
++}
++
++static void
++panel_wake(void)
++{
++	wakeup(&panel_chan);
++}
++
++/* CoreBrightness's nits, 16.16; the panel's light is as good as straight in its level. 0: the end of a lock, the display's own off makes it dark */
++void
++sweet_panel_nits(uint64_t fixed, uint32_t max_nits)
++{
++	if (!panel_up || fixed == 0 || max_nits == 0) {
++		return;
++	}
++	uint64_t level = (MIN(fixed, (uint64_t)max_nits << 16) * LEVEL_MAX / max_nits + 0x8000) >> 16;
++	__atomic_store_n(&panel_level, (int)MAX(level, (uint64_t)LEVEL_MIN), __ATOMIC_RELAXED);
++	panel_wake();
++}
++
++/* iOS's display off and on. False: the light is not ours to turn off */
++bool
++sweet_panel_display(bool on)
++{
++	if (!panel_up) {
++		return false;
++	}
++	if (!on) {
++		__atomic_store_n(&panel_dark_at, mach_absolute_time(), __ATOMIC_RELAXED);
++	}
++	__atomic_store_n(&panel_dark, !on, __ATOMIC_RELEASE);
++	panel_wake();
++	return true;
++}
++
++/* once, by the framebuffer; computer: no DSI at its address */
++void
++sweet_panel_start(bool computer)
++{
++	thread_t thread;
++
++	(void)PE_parse_boot_argn("sweetpanel", &panel_mode, sizeof(panel_mode));
++	if (panel_mode == 0 || panel_up) {
++		return;
++	}
++	if (!computer && (dsi = (volatile uint32_t *)ml_io_map(DSI0_PHYS, 0x1000)) != NULL) {
++		uint32_t start = rd(DSI_START), mode = rd(DSI_MODE_CTRL);
++
++		panel_there = start != 0xffffffff && (start & 1) != 0 && (mode & 3) != 0;
++		printf("SWEET PANEL: DSI0 start %#x inten %#x intsta %#x con %#x mode %#x vm_cmd_con %#x data %#x: %s\n", start, rd(DSI_INTEN),
++		    rd(DSI_INTSTA), rd(DSI_CON_CTRL), mode, rd(DSI_VM_CMD_CON), rd(DSI_VM_CMD_DATA0),
++		    panel_there ? "a video-mode panel, its backlight is ours" : "no video-mode picture going out, left alone");
++		if (!panel_there) {
++			return;
++		}
++	}
++	if (kernel_thread_start(panel_thread, NULL, &thread) == KERN_SUCCESS) {
++		thread_deallocate(thread);
++		panel_up = true;
 +	}
 +}
 +#endif /* ARM64_BOARD_CONFIG_LAMU */
@@ -14828,6 +15047,45 @@ index ddbfb41..4312bf7 100644
  #define SWEET_SBX_EXT_DEFAULT   1
  #else
  #define SWEET_SBX_EXT_DEFAULT   0
+diff --git a/bsd/sys/Makefile b/bsd/sys/Makefile
+index 64c681f..dd1a612 100644
+--- a/bsd/sys/Makefile
++++ b/bsd/sys/Makefile
+@@ -286,6 +286,7 @@ XNU_ONLY_EXPORTS = \
+ 	hakios.starlte_warm.h \
+ 	hakios.starlte_wifi.h \
+ 	hakios.sweet_bl.h \
++	lamu_panel.h \
+ 	hakios.sweet_fb.h \
+ 	hakios.sweet_hid.h \
+ 	hakios.sweet_media.h \
+diff --git a/bsd/sys/lamu_panel.h b/bsd/sys/lamu_panel.h
+new file mode 100644
+index 0000000..fb450fa
+--- /dev/null
++++ b/bsd/sys/lamu_panel.h
+@@ -0,0 +1,21 @@
++/*
++ * LAMU (Moto G05): the panel's backlight (bsd/dev/lamu_panel.c), for the framebuffer and the backlight service.
++ */
++#ifndef _SYS_LAMU_PANEL_H_
++#define _SYS_LAMU_PANEL_H_
++
++#include <sys/cdefs.h>
++#include <stdbool.h>
++#include <stdint.h>
++
++__BEGIN_DECLS
++
++void sweet_panel_start(bool computer);
++
++void sweet_panel_nits(uint64_t fixed, uint32_t max_nits);
++
++bool sweet_panel_display(bool on);
++
++__END_DECLS
++
++#endif /* _SYS_LAMU_PANEL_H_ */
 diff --git a/bsd/vfs/vfs_attrlist.c b/bsd/vfs/vfs_attrlist.c
 index f83e29b..8d97996 100644
 --- a/bsd/vfs/vfs_attrlist.c
@@ -15771,7 +16029,7 @@ index 0000000..ee5c2db
 +}
 +#endif /* ARM64_BOARD_CONFIG_SWEET */
 diff --git a/iokit/Kernel/arm/SweetBacklight.cpp b/iokit/Kernel/arm/SweetBacklight.cpp
-index 6c4e5f8..a7d902f 100644
+index 6c4e5f8..123b048 100644
 --- a/iokit/Kernel/arm/SweetBacklight.cpp
 +++ b/iokit/Kernel/arm/SweetBacklight.cpp
 @@ -31,7 +31,7 @@
@@ -15783,6 +16041,28 @@ index 6c4e5f8..a7d902f 100644
  #include <IOKit/IOLib.h>
  #include <IOKit/IOService.h>
  #include <IOKit/IOUserClient.h>
+@@ -45,6 +45,9 @@
+ #include <pexpert/pexpert.h>
+ #include <sys/hakios.s6e3ha8.h>          /* hakios_panel_brightness_nits: whichever panel registered */
+ #include <sys/hakios.sweet_bl.h>
++#if defined(ARM64_BOARD_CONFIG_LAMU)
++#include <sys/lamu_panel.h>
++#endif
+ #include "hakios.sweetbl_policy.h"      /* scion-kernel drivers/display/sweetfb, profiles/ios-27.copy */
+ 
+ #define SWEET_BL_SAID   48      /* lines of each kind */
+@@ -221,6 +224,11 @@ AppleARMBacklight::setProperties(OSObject *properties)
+ 			sweet_bl_nits(num->unsigned64BitValue());
+ 			continue;
+ 		}
++#elif defined(ARM64_BOARD_CONFIG_LAMU)
++		if (num != NULL && strcmp(key->getCStringNoCopy(), "brightness-nits") == 0) {
++			sweet_panel_nits(num->unsigned64BitValue(), SBL_NITS_MAX);
++			continue;
++		}
+ #endif
+ 		if (key != NULL && fSets < SWEET_BL_SAID) {
+ 			fSets++;
 diff --git a/iokit/Kernel/arm/SweetBattery.cpp b/iokit/Kernel/arm/SweetBattery.cpp
 index 6b02b23..17bd219 100644
 --- a/iokit/Kernel/arm/SweetBattery.cpp
@@ -16253,10 +16533,10 @@ index dcade7f..8a4c472 100644
 +#endif /* !ARM64_BOARD_CONFIG_LAMU */
 diff --git a/iokit/Kernel/arm/SweetFramebufferLamu.h b/iokit/Kernel/arm/SweetFramebufferLamu.h
 new file mode 100644
-index 0000000..9a409c1
+index 0000000..0e34e95
 --- /dev/null
 +++ b/iokit/Kernel/arm/SweetFramebufferLamu.h
-@@ -0,0 +1,2929 @@
+@@ -0,0 +1,2954 @@
 +/*
 + * SweetFramebuffer.cpp for the Moto G05 (LAMU), included by it in place of its own body: ios-sweet's framebuffer of iOS 16
 + * (xnu 8796, patches 0135 to 0216: the presenter thread that waits for the GPU, the tear-free switch of the panel's three
@@ -16270,7 +16550,7 @@ index 0000000..9a409c1
 + * the GPU's chains, then for the overlay engine's frame done, and switches OVL0 to it. Without a shadow the CPU scales.
 + *
 + * Boot-args other than 0140-0216's: sweetfb_relbuf (default 0), sweetfb_cav (1), sweetfb_layers (1), sweetfb_align (0),
-+ * sweetfb_keepon (1: the display off asked for by iOS is not done), sweetfb_fbcache (default 0 here).
++ * sweetfb_keepon (1: the display off asked for by iOS puts out the panel's light alone, the pictures stay), sweetfb_fbcache (default 0 here).
 + */
 +#include "SweetSurface.h"
 +
@@ -16329,6 +16609,9 @@ index 0000000..9a409c1
 +#include <sys/proc.h>
 +#include <sys/hakios.sweet_fb.h>
 +#include <sys/hakios.sweet_bl.h>        /* SweetBacklight.cpp: its way back (sweet_bl_backboardd_gone) */
++#include <sys/hakios.sweet_hid.h>       /* the last Power key down (sweet_hid_power_down_at) */
++#include <sys/lamu_panel.h>             /* the panel's light (bsd/dev/lamu_panel.c) */
++#include "hakios.sweetbl_policy.h"      /* scion-kernel drivers/display/sweetfb: which display off is iOS's own */
 +#include <arm64/sweet_speed.h>          /* boot-arg sweetspeed (osfmk/arm64/sweet_a64e.c) */
 +#include <IOKit/IOMemoryDescriptor.h>
 +#include <IOKit/IOBufferMemoryDescriptor.h>
@@ -16843,6 +17126,7 @@ index 0000000..9a409c1
 +	uint32_t            fPortLast;                          /* the type of the one registered last */
 +	uint32_t            fFIMask;                            /* 0210: the frame info keys turned on, a bit each */
 +	uint64_t            fOpenedAt;      /* mach_absolute_time() of the open */
++	uint64_t            fFirstOn;       /* of its first RequestPowerChange(1), 0 = none yet */
 +	bool                fBackboardd;    /* opened by backboardd (SweetBacklight.cpp's way back counts its ends) */
 +	int                 fPid;           /* of the process that opened it */
 +	bool                fGone;          /* clientClose counted */
@@ -17090,6 +17374,7 @@ index 0000000..9a409c1
 +		/* On a computer (iOS 27 in QEMU: sweetmali=4) there is no overlay engine at its address, nor anything else. */
 +		int mali = 0;
 +		(void)PE_parse_boot_argn("sweetmali", &mali, sizeof(mali));
++		sweet_panel_start(mali == 4 || mali == 0);
 +		if (mali == 4) {
 +			IOLog("SWEET FB: sweetmali=4: a computer, no overlay engine: frames copied at any time\n");
 +		} else {
@@ -18906,6 +19191,7 @@ index 0000000..9a409c1
 +	char who[24];
 +	proc_selfname(who, sizeof(who));
 +	fOpenedAt = mach_absolute_time();
++	fFirstOn = 0;
 +	fBackboardd = strcmp(who, "backboardd") == 0;
 +	fPid = proc_selfpid();
 +	return true;
@@ -19103,13 +19389,32 @@ index 0000000..9a409c1
 +		if (args->scalarInputCount >= 1) {
 +			bool off = args->scalarInput[0] == 0;
 +			sweet_fb_cav_power = off ? 0 : 1;
-+			/* No touch or power key yet to wake the panel again: keep showing the last
-+			 * frame when iOS idles the display (sweetfb_keepon=0 restores the blanking). */
++			/*
++			 * The last frame stays (sweetfb_keepon=0 restores the blanking), only the panel's light goes (lamu_panel.c). Not at every
++			 * off: backboardd asks for one by itself some seconds after it starts, in front of a user who looks at the screen; one
++			 * after a Power press or once the display has been on for 30 s is the user's or the auto-lock's (sbl_off_allowed()).
++			 */
 +			int keepon = 1;
 +			PE_parse_boot_argn("sweetfb_keepon", &keepon, sizeof(keepon));
-+			if (off && keepon) {
-+				IOLog("SWEET FB: display off ignored (sweetfb_keepon)\n");
-+				break;
++			if (!off && fFirstOn == 0) {
++				fFirstOn = mach_absolute_time();
++			}
++			if (keepon) {
++				uint64_t now_ns = 0, press_ns = 0, first_ns = 0;
++
++				absolutetime_to_nanoseconds(mach_absolute_time(), &now_ns);
++				absolutetime_to_nanoseconds(__atomic_load_n(&sweet_hid_power_down_at, __ATOMIC_RELAXED), &press_ns);
++				absolutetime_to_nanoseconds(fFirstOn, &first_ns);
++				if (off && !sbl_off_allowed(now_ns, press_ns, first_ns)) {
++					IOLog("SWEET FB: display off ignored (no Power press in 3 s, on for less than 30)\n");
++				} else {
++					bool ours = sweet_panel_display(!off);
++
++					IOLog("SWEET FB: display %s%s\n", off ? "off" : "on", ours ? "" : ": the light is not ours, it stays");
++				}
++				if (off) {
++					break;
++				}
 +			}
 +			IOLockLock(fFB->fLock);
 +			if (off != fFB->fPowerOff) {
