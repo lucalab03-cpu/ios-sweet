@@ -14777,7 +14777,7 @@ index 3ed5bf5..310d8ea 100644
  	 * mode 000 + an ACL; HFS only honours ACLs with extended security on the mount) */
  	{
 diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
-index 4ada731..e05a261 100644
+index 4ada731..b3f76b3 100644
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
 @@ -5471,7 +5471,7 @@ bad:
@@ -14789,7 +14789,22 @@ index 4ada731..e05a261 100644
  		/*
  		 * boot-arg sweetspeed&32 logs launchd's spawn resource limits; sweetspeed&256 drops the kqworkloop limits (their
  		 * hard-limit notification has no receiver here, so the "fatal port" kills the daemon at once from its own
-@@ -7326,6 +7326,104 @@ exec_extract_strings(struct image_params *imgp)
+@@ -7119,6 +7119,14 @@ sweet_exec_inject_env(struct image_params *imgp, char *env, size_t size)
+ 			}
+ 		}
+ 		if (matched && !denied && liblen != 0 && used + 1 + liblen < size) {
++			/* lamu, 0232: a library that is not on the volume is left out. dyld ends a program whose inserted library is missing, and with
++			 * SpringBoard that would be a payload started before its package. */
++			strlcpy(env + used + 1, library, liblen + 1);
++			if (!sweet_compat_file_exists(imgp, env + used + 1)) {
++				printf("SWEET INJECT: %s for %s is not on the volume: left out (0232)\n", env + used + 1, name);
++				env[used] = 0;
++				continue;
++			}
+ 			if (any) {
+ 				env[used++] = ':';
+ 			}
+@@ -7326,6 +7334,104 @@ exec_extract_strings(struct image_params *imgp)
  	}
  #endif
  
@@ -14894,7 +14909,7 @@ index 4ada731..e05a261 100644
  	/* Save space for envv[] NULL terminator */
  	if (imgp->ip_argspace < new_ptr_size) {
  		error = E2BIG;
-@@ -7681,7 +7779,17 @@ exec_add_apple_strings(struct image_params *imgp,
+@@ -7681,7 +7787,17 @@ exec_add_apple_strings(struct image_params *imgp,
  	{
  		char inject_env[1024];
  
