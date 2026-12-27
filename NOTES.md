@@ -6387,7 +6387,13 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
     0xc0200000-0xffffffff, 1022 MB more, is free too, but it is where Linux puts the buffers of devices with 32-bit addresses (display's command queue GCE, USB): not used, watched ("SWEET RAM: ... changed"; sweetramwatch=0). If it stays quiet for a few
     hours on the phone it can be given next.
     "SWEET MEM" every 10 s: KB out of and into the compressor, read from the card, faults.
-    In QEMU (m1, k23, a window like the phone's instead of the 2 GB used until now): "extra RAM 0x100000000..0x13fdfffff (1022 MB) given to the VM", 4909 MB free at the start, home, no canary changed.
+    In QEMU (m1 k23, r1 k24; a window like the phone's instead of the 2 GB used until now): "extra RAM 0x100000000..0x13fdfffff (1022 MB) given to the VM", 4909 MB free at the start; 15 apps opened one after the other, 294 programs, 132 MB free, nothing
+    in the compressor. The canary's thread was begun on the S9 only: lamu_top_start() begins it here (in m1 it did not run; in r1 "round 30: 0 of 256 pages changed").
+    The watched gigabyte is only read: quiet there says that nobody writes, not that nobody reads. Before it is given: does anything Android left on read tables or commands from there (the display's OVL goes past the M4U, 0188)?
+  - **THE FOURTH PACKAGE** (handed over 27/12 as a replacement of the third, which was not tried yet): payload-ios27-7.bin 23e380b9... (kernel k25 = run 52045668818, 7bdf6f1: 0236-0239), novita.pkg = novita14.pkg 51b101ad... (package 1798338631, 4563 files:
+    the third's with the new driver, 43beeb34..., more shaders and the first recall file), correzioni.txt 1c52477e... (QuartzCore's two words). Way back: payload-ios27-6.bin, then payload-ios27-5.bin (its start is proven on the phone), with the same package.
+    In QEMU (r1, k24, whole package): "4563 files, 0 problems", 638 binaries and 516 functions recalled, home, 8 apps opened, no program of ours ended, both watches 0 changed. r2: the start with k25.
+    To read in the log: "recall:", "GPU time by function", "SWEET PERF", "SWEET HEAT", "SWEET PROF" (prof.py), "SWEET MEM", "SWEET RAM", "extra RAM canary", "message 3 came after message 2 sent", chains ended with 0x5a/0x5b, Photos' crash reports.
   - QEMU (g5, g6): 17 apps opened one after the other (Settings, Photos, Notes, Clock, Maps, TV, App Store, Games, Health, Wallet, FaceTime, Calendar, Mail, Phone, Safari, Music, Messages), none ended. The only crashes are the speech synthesisers'
     (extension check-in timeout: the emulator's slowness; none in the phone's log).
   - tools/ios27/prof.py names the "SWEET PROF" lines by function. Under emulation a quarter of backboardd's time is TLB maintenance (tlbi in arm_clear_fast_fault and arm_force_fast_fault): QEMU's cost, not to be read as the phone's.
