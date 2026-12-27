@@ -3524,10 +3524,10 @@ index 0000000..70de108
 +}
 diff --git a/bsd/dev/lamu_top.c b/bsd/dev/lamu_top.c
 new file mode 100644
-index 0000000..80c079f
+index 0000000..57cc135
 --- /dev/null
 +++ b/bsd/dev/lamu_top.c
-@@ -0,0 +1,180 @@
+@@ -0,0 +1,275 @@
 +/*
 + * LAMU (Motorola Moto G05): who uses the processors. After st_top() of bsd/dev/starlte_smp.c (Scion Project), which is the S9's alone.
 + *
@@ -3535,6 +3535,7 @@ index 0000000..80c079f
 + * one core, and the memory; and how long threads had to wait since the start because something more important was reading the card too
 + * (the throttle of low-priority I/O; "SWEET THROTTLE", 0231). Boot-arg sweettop=0: off. And, when backboardd and SpringBoard worked, where in the
 + * code ("SWEET PROF", 0238; osfmk/arm64/sweet_prof.c); boot-arg sweetprof_us=N: a sample every N us (2000), 0 off.
++ * "SWEET MEM" (0239): what the lack of memory cost meanwhile. "SWEET RAM" (0239): the RAM nobody uses yet, watched.
 + */
 +#include <pexpert/arm64/board_config.h>
 +
@@ -3550,6 +3551,9 @@ index 0000000..80c079f
 +#include <sys/hakios.xnu.h>
 +#include <arm64/sweet_prof.h>
 +#include <kern/sweet_diag.h>
++#include <kern/host_statistics.h>
++#include <arm/machine_routines.h>
++#include <pexpert/device_tree.h>
 +
 +extern unsigned int vm_page_free_count;
 +extern uint32_t c_segment_pages_compressed;
@@ -3667,6 +3671,95 @@ index 0000000..80c079f
 +	sweet_prof_report_of(pids, n, slide, (unsigned)(window_ns * 8 / 100 / ((uint64_t)sweet_prof_period() * NSEC_PER_USEC)));
 +}
 +
++/*
++ * 0239: the pages that came back out of the compressor (each one a program that waited for it), those that went in, those read from the card, and the
++ * faults. In the phone's fifth start up to 1204 MB were in the compressor, with 27 to 100 MB free, while 4 GB of the 8 were not used at all.
++ */
++static void
++top_memory(void)
++{
++	static uint64_t before[4];
++	uint64_t now[4] = {
++		counter_load(&vm_statistics_decompressions), counter_load(&vm_statistics_compressions),
++		counter_load(&vm_statistics_pageins), counter_load(&vm_statistics_faults)
++	}, d[4];
++
++	for (unsigned i = 0; i < 4; i++) {
++		d[i] = now[i] - before[i];
++		before[i] = now[i];
++	}
++	if (d[0] + d[1] >= 64) {
++		printf("SWEET MEM: %llu KB out of the compressor, %llu KB into it, %llu KB read from the card, %llu faults\n",
++		    d[0] * PAGE_SIZE >> 10, d[1] * PAGE_SIZE >> 10, d[2] * PAGE_SIZE >> 10, d[3]);
++	}
++}
++
++/*
++ * 0239: RAM the kernel leaves alone (/chosen "sweet-ram-watch", pairs of 64-bit base and size) and could have: eight words in every 4 MB hold their own
++ * address, read again every 10 s, past the caches (it is not in the kernel's tables: ml_phys_*() goes through an uncached window). One that changed says
++ * that a device Android left running still writes there. Boot-arg sweetramwatch=0: off.
++ */
++#define WATCH_STEP      (4ull << 20)
++#define WATCH_WORDS     8
++#define WATCH_WORD(pa)  ((pa) ^ 0xC0FFEE005CA1AB1Eull)
++
++static void
++top_watch(void)
++{
++	static const uint64_t *ranges;
++	static unsigned nranges, round, all;
++	static int state;                       /* 0: not begun, 1: watching, 2: nothing to watch */
++	unsigned changed = 0, places = 0;
++
++	if (state == 2) {
++		return;
++	}
++	if (state == 0) {
++		DTEntry chosen;
++		unsigned size = 0;
++		uint32_t on = 1;
++
++		state = 2;
++		(void)PE_parse_boot_argn("sweetramwatch", &on, sizeof(on));
++		if (on == 0 || SecureDTLookupEntry(NULL, "/chosen", &chosen) != kSuccess ||
++		    SecureDTGetProperty(chosen, "sweet-ram-watch", (void const **)&ranges, &size) != kSuccess || size < 16) {
++			return;
++		}
++		nranges = size / 16;
++	}
++	for (unsigned i = 0; i < nranges; i++) {
++		const uint64_t end = ranges[2 * i] + ranges[2 * i + 1];
++
++		for (uint64_t at = ranges[2 * i]; at + PAGE_SIZE <= end; at += WATCH_STEP) {
++			bool bad = false;
++
++			places++;
++			for (unsigned w = 0; w < WATCH_WORDS; w++) {
++				/* spread over the 4 KB, and not the same words from one place to the next */
++				const uint64_t pa = at + (((at / WATCH_STEP) * 40 + w * 520) & 4088);
++				const uint64_t is = state == 1 ? ml_phys_read_double_64(pa) : WATCH_WORD(pa);
++
++				if (is != WATCH_WORD(pa)) {
++					if (!bad && all + changed < 32) {
++						printf("SWEET RAM: 0x%llx, which nobody uses, holds 0x%llx now\n", pa, is);
++					}
++					bad = true;
++				}
++				if (state != 1 || is != WATCH_WORD(pa)) {
++					ml_phys_write_double_64(pa, WATCH_WORD(pa));
++				}
++			}
++			changed += bad;
++		}
++	}
++	all += changed;
++	if (state != 1 || changed != 0 || round % 30 == 0) {
++		printf("SWEET RAM: %u places of RAM nobody uses watched: %u changed in the last 10 s, %u since the start (0239)\n", places, changed, all);
++	}
++	state = 1;
++	round++;
++}
++
 +static void
 +top_thread(__unused void *arg, __unused wait_result_t wr)
 +{
@@ -3680,7 +3773,9 @@ index 0000000..80c079f
 +		if (last != 0) {
 +			absolutetime_to_nanoseconds(now - last, &window);
 +			top_say(window);
++			top_memory();
 +			top_prof(window);
++			top_watch();
 +		}
 +		bcopy(top_now, top_last, sizeof(top_now[0]) * top_n);
 +		top_last_n = top_n;
@@ -23326,10 +23421,48 @@ index 58d0c44..54ca691 100644
  		low_global_vr_mask = 0xFFFFFFFFFF800000;
  		low_global_vr_size = 0x800000;
 diff --git a/osfmk/arm64/arm_vm_init.c b/osfmk/arm64/arm_vm_init.c
-index dd8a692..110921a 100644
+index dd8a692..2b08b5f 100644
 --- a/osfmk/arm64/arm_vm_init.c
 +++ b/osfmk/arm64/arm_vm_init.c
-@@ -2094,7 +2094,8 @@ init_ptpages(tt_entry_t *tt, vm_map_address_t start, vm_map_address_t end, bool
+@@ -421,18 +421,36 @@ hakios_extra_ram_init(void)
+ 	unsigned int size = 0, first_pai = (unsigned int)atop(mem_size);
+ 	uint32_t on = 0, mask = 0xffffffffu, cap_mb = 0;
+ 
++#if defined(ARM64_BOARD_CONFIG_LAMU)
++	/* ios-sweet 0239: the Moto G05's device tree names such RAM only when it is meant to be used (tools/ios27/extraram.py): on, unless extra_ram=0 */
++	on = 1;
++	(void)PE_parse_boot_argn("extra_ram", &on, sizeof(on));
++	if (on == 0) {
++		return;
++	}
++#else
+ 	if (!PE_parse_boot_argn("extra_ram", &on, sizeof(on)) || on == 0) {
+ 		return;
+ 	}
++#endif
+ 	(void)PE_parse_boot_argn("extra_ram_mask", &mask, sizeof(mask));
+ 	uint32_t canary = 0;
+ 	uint32_t canary_bit = 0;
+-#if defined(ARM64_BOARD_CONFIG_SWEET) || defined(ARM64_BOARD_CONFIG_A5XELTE)
++#if defined(ARM64_BOARD_CONFIG_LAMU)
++	canary = 1;     /* (0239: until some hours on the phone have said that nothing else writes there; extra_ram_canary=0: off) */
++	(void)PE_parse_boot_argn("extra_ram_canary", &canary, sizeof(canary));
++	canary_bit = canary;
++	canary = 0;
++#elif defined(ARM64_BOARD_CONFIG_SWEET) || defined(ARM64_BOARD_CONFIG_A5XELTE)
+ 	/* sweetspeed&32768 = extra_ram_canary=1 (for a command line that is full) */
+ 	canary_bit = sweet_speed_flags() & SWEET_SPEED_RAM_CANARY;
+ #endif
++#if defined(ARM64_BOARD_CONFIG_LAMU)
++	if (canary_bit != 0) {
++#else
+ 	if (canary_bit != 0 ||
+ 	    (PE_parse_boot_argn("extra_ram_canary", &canary, sizeof(canary)) && canary != 0)) {
++#endif
+ 		hakios_extra_ram_canary_stride = (unsigned int)((4u << 20) / PAGE_SIZE);
+ 	}
+ 	cap_mb = on > 1 ? on : 0;
+@@ -2094,7 +2112,8 @@ init_ptpages(tt_entry_t *tt, vm_map_address_t start, vm_map_address_t end, bool
   * Use the otherwise empty 32MB block above low globals and below gVirtBase
   * for a Normal-NC framebuffer alias that survives bootstrap TTBR0 teardown.
   */
@@ -23339,7 +23472,7 @@ index dd8a692..110921a 100644
  
  static void
  sweet_early_map_final(void)
-@@ -2106,7 +2107,7 @@ sweet_early_map_final(void)
+@@ -2106,7 +2125,7 @@ sweet_early_map_final(void)
  	tt_entry_t *l2 = (tt_entry_t *)phystokv(l1 & ARM_TTE_TABLE_MASK);
  	tt_entry_t *slot = &l2[(va & ARM_TT_L2_INDEX_MASK) >> ARM_TT_L2_SHIFT];
  	assert(*slot == ARM_TTE_EMPTY);
