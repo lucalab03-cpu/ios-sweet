@@ -6875,10 +6875,10 @@ index 0000000..03c575c
 +#endif /* ARM64_BOARD_CONFIG_SWEET */
 diff --git a/bsd/dev/sweet_keys.c b/bsd/dev/sweet_keys.c
 new file mode 100644
-index 0000000..9bfa8ba
+index 0000000..d5d27b9
 --- /dev/null
 +++ b/bsd/dev/sweet_keys.c
-@@ -0,0 +1,777 @@
+@@ -0,0 +1,838 @@
 +/*
 + * Moto G05 (MT6768 "lamu") hardware keys, polled; read-only access.
 + *
@@ -7353,22 +7353,83 @@ index 0000000..9bfa8ba
 +	return true;
 +}
 +
++/*
++ * ios-sweet 0236 (2026-12-27): a hot chip is slowed down. Nothing did under XNU: Android's thermal service is not there, and iOS's reads the
++ * sensors of an iPhone. Once a second the hottest of the chip's eight sensors (0202; 49 C the most in the first hours of iOS 27):
++ *  - sweethot (850, tenths of a degree) or more for two seconds: the A75s go to 849 MHz and 0.675 V, the way they go in the dark;
++ *  - 10 C more: the GPU on the bus's clock too (syspll_d3, 364 MHz), where every change of its own clock parks it (0195);
++ *  - back when it is 5 C under the GPU's mark, 10 C under the A75s', for five seconds.
++ * 85 C is what MediaTek gives for its chips with these cores (passive trips of 82 to 90 C, critical 103 to 115: "thermal adjustments for
++ * MT8186, MT8188 and MT8195", linux-mediatek, May 2025). The controller's own reset at 117 C stays as Android's loader left it.
++ * A sensor that does not answer changes nothing. Boot-arg sweethot=N tenths of a degree, 0 off.
++ */
++extern int sweet_soc_hottest(int *gpu, int *cpu);
++extern bool sweet_gpu_slow(bool slow);
++
++static bool
++chip_hot(void)
++{
++	static int trip = 850, step, over, under, minute, most = -9999;
++	static bool asked, gpu_slow;
++	int gpu, cpu, now, was = step;
++
++	if (!asked) {
++		asked = true;
++		(void)PE_parse_boot_argn("sweethot", &trip, sizeof(trip));
++		printf("SWEET HEAT: %s at %d.%d C (0236)\n", trip > 0 ? "the chip is slowed down" : "not watched (sweethot=0);", trip / 10, trip % 10);
++	}
++	if (trip <= 0 || (now = sweet_soc_hottest(&gpu, &cpu)) < -400 || now > 1500) {
++		return step > 0;
++	}
++	most = MAX(most, now);
++	if (++minute >= 60) {
++		printf("SWEET HEAT: %d.%d C the most in a minute; now GPU %d.%d C, processors %d.%d C%s (0236)\n", most / 10, most % 10, gpu / 10,
++		    gpu % 10, cpu / 10, cpu % 10, step == 0 ? "" : step == 1 ? "; the A75s are held" : "; the A75s and the GPU are held");
++		minute = 0;
++		most = -9999;
++	}
++	over = step < 2 && now >= trip + 100 * step ? over + 1 : 0;
++	under = step > 0 && now <= trip - 100 + (step == 2 ? 150 : 0) ? under + 1 : 0;
++	if (over >= 2) {
++		step++;
++		over = 0;
++	} else if (under >= 5) {
++		step--;
++		under = 0;
++	}
++	if (step != was) {
++		if (gpu_slow != (step == 2)) {
++			gpu_slow = sweet_gpu_slow(step == 2);
++		}
++		printf("SWEET HEAT: GPU %d.%d C, processors %d.%d C: step %d -> %d (1: the A75s at 849 MHz, 2: the GPU at 364 too)%s (0236)\n", gpu / 10,
++		    gpu % 10, cpu / 10, cpu % 10, was, step, step == 2 && !gpu_slow ? "; the GPU's clock could not be changed" : "");
++	}
++	return step > 0;
++}
++
 +/* from the keys' thread, 50 times a second; press: the Power key went down just now */
 +static void
 +big_cores_dark(bool press)
 +{
 +	static unsigned after_s = 20;
-+	static int state = -2;                  /* -2 not looked at the boot-arg, -1 off, 0 at full clock, 1 low */
++	static int state = -2;                  /* -2 not looked at the boot-arg, -1 a step did not read back, 0 at full clock, 1 low */
 +	static unsigned rounds;                 /* since the last Power press, at 0: a press that lights nothing is no reason to go down at once */
++
++	static unsigned second;
++	static bool hot;
 +
 +	if (state == -2) {
 +		(void)PE_parse_boot_argn("sweetdark", &after_s, sizeof(after_s));
-+		state = after_s == 0 ? -1 : 0;
++		state = 0;
 +	}
 +	rounds = press ? 0 : rounds + 1;
-+	if (state == 0 && rounds > after_s * 50u && sweet_panel_dark_ms() > after_s * 1000ull) {
++	if (++second >= 50) {                   /* 0236 */
++		second = 0;
++		hot = chip_hot();
++	}
++	if (state == 0 && (hot || (after_s != 0 && rounds > after_s * 50u && sweet_panel_dark_ms() > after_s * 1000ull))) {
 +		state = big_cores_low() ? 1 : -1;
-+	} else if (state == 1 && (press || sweet_panel_dark_ms() == 0)) {
++	} else if (state == 1 && !hot && (press || sweet_panel_dark_ms() == 0)) {
 +		big_cores_clock(true);
 +		state = 0;
 +	}
@@ -7658,10 +7719,10 @@ index 0000000..9bfa8ba
 +#endif /* ARM64_BOARD_CONFIG_SWEET */
 diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
 new file mode 100644
-index 0000000..c4ea325
+index 0000000..d7f8db2
 --- /dev/null
 +++ b/bsd/dev/sweet_mali.c
-@@ -0,0 +1,4961 @@
+@@ -0,0 +1,5137 @@
 +/*
 + * Moto G05 (MT6768 "lamu") Mali-G52 MC2 bring-up from XNU, steps 1 to 6.
 + *
@@ -9135,6 +9196,9 @@ index 0000000..c4ea325
 +	return (rd(mali, JOB_INT_RAWSTAT) & mask) == want;
 +}
 +
++static vm_offset_t perf_page;                   /* 0237: the GPU's counters; 0: off */
++static void perf_configure(bool on);
++
 +/* The soft reset after a hang or a bus fault, and everything a reset loses: power, address space, interrupts. */
 +static void
 +gpu_reset_and_restore(void)
@@ -9148,6 +9212,9 @@ index 0000000..c4ea325
 +	wr(mali, SHADER_PWRON, shader_mask);
 +	(void)wait_for(mali, SHADER_READY, shader_mask, shader_mask, 50);
 +	as0_update(pt_top_phys, TRANSCFG_AARCH64_4K);
++	if (perf_page != 0) {
++		perf_configure(true);           /* 0237 */
++	}
 +	lck_mtx_unlock(&mali_lock);
 +	wr(mali, MMU_INT_CLEAR, 0xffffffffu);
 +}
@@ -9448,6 +9515,15 @@ index 0000000..c4ea325
 +	therm_gpu_hot = MAX(therm_gpu_hot, gpu);
 +	printf("SWEET TEMP: GPU (TS_MCU2) %s%d.%d C, A55s %s%d.%d C, A75s %s%d.%d C; GPU hottest so far %s%d.%d C (0202)\n",
 +	    THERM_C(gpu), THERM_C(a55), THERM_C(a75), THERM_C(therm_gpu_hot));
++}
++
++/* 0236: the hottest of the eight sensors now, tenths of a degree (the GPU's, and the hottest of the others); -9999: not read */
++int
++sweet_soc_hottest(int *gpu, int *cpu)
++{
++	*gpu = therm_read(1);
++	*cpu = MAX(therm_read(0), therm_max(2, 7));
++	return MAX(*gpu, *cpu);
 +}
 +
 +static bool
@@ -9928,6 +10004,144 @@ index 0000000..c4ea325
 +	}
 +}
 +
++/*
++ * ios-sweet 0237 (2026-12-27): what the GPU's time goes into, from its own counters. 67 % of it goes into passes the size of the screen, 2.25 ms each,
++ * and the pass that scales a frame to the panel takes 1.21 ms for 9.6 MB: whether they wait for the memory or for the shader cores decides what is
++ * worth doing (smaller pictures in memory, or lighter programs). The counters run all the time and are taken once a second at the most, between two
++ * chains, 5 blocks of 64 (job manager, tiler, L2, the two cores); they are 32 bits wide and start again at each taking. One line every 10 s.
++ * As Linux: drivers/gpu/drm/panfrost/panfrost_perfcnt.c (order, configuration) and Mesa's src/panfrost/perf/G52.xml (what each one counts).
++ * Boot-arg sweetmaliperf=0: off. An answer that does not come three times ends it.
++ */
++#define PRFCNT_BASE_LO      0x060u
++#define PRFCNT_BASE_HI      0x064u
++#define PRFCNT_CONFIG       0x068u
++#define PRFCNT_JM_EN        0x06cu
++#define PRFCNT_SHADER_EN    0x070u
++#define PRFCNT_TILER_EN     0x074u
++#define PRFCNT_MMU_L2_EN    0x07cu
++#define L2_FEATURES         0x004u
++#define CMD_PRFCNT_CLEAR    3u
++#define CMD_PRFCNT_SAMPLE   4u
++#define CMD_CLEAN_CACHES    7u
++#define IRQ_PRFCNT_SAMPLED  (1u << 16)
++#define IRQ_CACHES_CLEANED  (1u << 17)
++#define PERF_GPU            0x00140000ull       /* the first job's page is at FIRST_JOB_GPU, everybody's from GPU_ADDRESS_FIRST */
++#define PERF_BLOCKS         5u                  /* two cores, one L2 */
++static uint64_t perf_sum[PERF_BLOCKS][64];
++static unsigned perf_taken, perf_missed;
++static uint64_t perf_spent;
++
++static void
++perf_configure(bool on)
++{
++	const uint32_t all = on ? 0xffffffffu : 0;
++
++	if (on) {
++		wr(mali, GPU_CMD, CMD_PRFCNT_CLEAR);
++	}
++	wr(mali, PRFCNT_JM_EN, all);
++	wr(mali, PRFCNT_SHADER_EN, all);
++	wr(mali, PRFCNT_MMU_L2_EN, all);
++	wr(mali, PRFCNT_TILER_EN, all);
++	wr(mali, PRFCNT_CONFIG, on ? 1u : 0);   /* taken by command, address space 0, the first set */
++}
++
++/* At bring-up, the address space set, before the first chain of a program. */
++static void
++perf_setup(void)
++{
++	int on = 1;
++	uint64_t phys = 0;
++	vm_offset_t page;
++
++	(void)PE_parse_boot_argn("sweetmaliperf", &on, sizeof(on));
++	if (!on || shader_mask != 3 || (page = phys_page(&phys)) == 0 || !map_page(PERF_GPU, phys)) {
++		printf("SWEET PERF: the GPU's counters are not read (sweetmaliperf %d, cores %#x) (0237)\n", on, shader_mask);
++		return;
++	}
++	perf_page = page;
++	perf_configure(true);
++}
++
++/* With queue_lock held. */
++static void
++perf_take(void)
++{
++	const uint64_t began = mach_absolute_time();
++
++	if (perf_page == 0) {
++		return;
++	}
++	wr(mali, PRFCNT_BASE_LO, (uint32_t)PERF_GPU);
++	wr(mali, PRFCNT_BASE_HI, (uint32_t)(PERF_GPU >> 32));
++	wr(mali, GPU_INT_CLEAR, IRQ_PRFCNT_SAMPLED | IRQ_CACHES_CLEANED);
++	wr(mali, GPU_CMD, CMD_PRFCNT_SAMPLE);
++	bool ok = false;
++	for (unsigned i = 0; i < 250 && !(ok = (rd(mali, GPU_INT_RAWSTAT) & IRQ_PRFCNT_SAMPLED) != 0); i++) {
++		delay(2);
++	}
++	if (ok) {
++		ok = false;
++		wr(mali, GPU_CMD, CMD_CLEAN_CACHES);    /* they are written into the L2 */
++		for (unsigned i = 0; i < 500 && !(ok = (rd(mali, GPU_INT_RAWSTAT) & IRQ_CACHES_CLEANED) != 0); i++) {
++			delay(2);
++		}
++	}
++	if (!ok) {
++		if (++perf_missed >= 3) {
++			perf_configure(false);
++			perf_page = 0;
++			printf("SWEET PERF: the GPU does not hand out its counters (raw %#x): off (0237)\n", rd(mali, GPU_INT_RAWSTAT));
++		}
++		return;
++	}
++	FlushPoC_DcacheRegion(perf_page, PERF_BLOCKS * 256);
++	const volatile uint32_t *c = (const volatile uint32_t *)perf_page;
++	for (unsigned b = 0; b < PERF_BLOCKS; b++) {
++		for (unsigned i = 0; i < 64; i++) {
++			perf_sum[b][i] += c[b * 64 + i];
++		}
++	}
++	perf_taken++;
++	perf_spent += mach_absolute_time() - began;
++}
++
++static void
++perf_line(void)
++{
++	if (perf_taken == 0) {
++		return;
++	}
++	const uint64_t *jm = perf_sum[0], *tl = perf_sum[1], *l2 = perf_sum[2];
++	uint64_t sc[64];
++	const uint64_t active = MAX(jm[6], 1);
++	const uint32_t beat = 1u << (MAX(rd(mali, L2_FEATURES) >> 24, 3u) - 3u);        /* bytes on the bus */
++
++	for (unsigned i = 0; i < 64; i++) {
++		sc[i] = perf_sum[3][i] + perf_sum[4][i];
++	}
++	const uint64_t exec = MAX(sc[26], 1), reads = MAX(l2[37] + l2[38] + l2[39] + l2[40] + l2[41], 1);
++
++#define PC(a, b) ((unsigned)((a) * 100 / (b)))
++	printf("SWEET PERF: GPU %llu M cycles: pixels %u %%, vertices %u %%; of the two cores' time: a tile in work %u %%, programs %u %%; of the programs' "
++	    "time: arithmetic %u %%, textures %u %%, memory %u %%, varyings %u %% (0237)\n", active / 1000000, PC(jm[10], active), PC(jm[18], active),
++	    PC(sc[4], 2 * active), PC(sc[26], 2 * active), PC(sc[28], 2 * exec), PC(sc[43], exec), PC(sc[44] + sc[45] + sc[46] + sc[47] + sc[48], exec),
++	    PC((sc[50] + sc[51]) / 4, exec));
++	printf("SWEET PERF: bus (%u bytes a beat): read %llu MB, written %llu MB, %llu bytes in 100 cycles; held back: reads %u %%, writes %u %% of the cycles; "
++	    "reads answered in under 128 cycles %u %%, 192 %u %%, 256 %u %%, 320 %u %%, 384 %u %%, later %u %%\n", beat, (l2[32] * beat) >> 20,
++	    (l2[47] * beat) >> 20, (l2[32] + l2[47]) * beat * 100 / active, PC(l2[33], active), PC(l2[48], active), PC(l2[37], MAX(l2[29], reads)),
++	    PC(l2[38], MAX(l2[29], reads)), PC(l2[39], MAX(l2[29], reads)), PC(l2[40], MAX(l2[29], reads)), PC(l2[41], MAX(l2[29], reads)),
++	    PC(MAX(l2[29], reads) - reads, MAX(l2[29], reads)));
++	printf("SWEET PERF: from outside: tile loads %llu MB, textures %llu MB, memory %llu MB; tiles written %llu MB; %llu k tiles (%llu k not written back), %llu k warps "
++	    "(%u %% not full), %llu k quads (%u %% killed early); %llu k triangles, %u %% seen; taken %u times, %llu us each (0237)\n", (sc[55] * 16) >> 20,
++	    (sc[59] * 16) >> 20, (sc[57] * 16) >> 20, (sc[62] * 16) >> 20, sc[18] / 1000, sc[19] / 1000, sc[9] / 1000, PC(sc[10], MAX(sc[9], 1)), sc[11] / 1000,
++	    PC(sc[14] + sc[16], MAX(sc[11], 1)), tl[6] / 1000, PC(tl[11], MAX(tl[6], 1)), perf_taken, abs_to_us(perf_spent) / perf_taken);
++#undef PC
++	bzero(perf_sum, sizeof(perf_sum));
++	perf_taken = 0;
++	perf_spent = 0;
++}
++
 +/* With queue_lock held, after a chain ended and (0219) the next one started: the lines, and whoever waits for its end. */
 +static void
 +queue_tell(void)
@@ -9950,6 +10164,7 @@ index 0000000..c4ea325
 +		static uint32_t ddr_told;
 +		static uint64_t therm_told;
 +
++		perf_take();                    /* 0237 */
 +		printf("SWEET MALI: %llu chains in %llu ms: GPU %llu ms (slot 0 %llu, slot 1 %llu), both slots at once %llu ms, "
 +		    "longest %llu ms, waiting in the queue %llu ms, %llu faults, %llu resets, %u MHz\n", qstats.chains,
 +		    abs_to_us(qstats.last - qstats.first) / 1000, abs_to_us(qstats.busy[0] + qstats.busy[1]) / 1000,
@@ -9979,6 +10194,7 @@ index 0000000..c4ea325
 +		if (therm_told == 0 || abs_to_us(now - therm_told) >= 10000000) {
 +			therm_told = now;
 +			therm_line();           /* 0202 */
++			perf_line();            /* 0237 */
 +		}
 +		size_line();
 +		program_line();                 /* 0234 */
@@ -10763,6 +10979,26 @@ index 0000000..c4ea325
 +	wr(topckgen, CLK_CFG_1_CLR, 3u);        /* the source only; the gate (bit 7) stays as it is */
 +	wr(topckgen, CLK_CFG_1_SET, sel);
 +	wr(topckgen, CLK_CFG_UPDATE, MFG_SEL_UPD);      /* 0196: as clk-mux.c's set_parent; round 52 parked nothing without */
++}
++
++/*
++ * 0236: a hot chip's GPU on syspll_d3 for as long as it stays hot; the mux changes over between two edges, with jobs running too (Android's
++ * gpufreq parks the GPU there at each of its steps). The voltage stays the faster clock's. Whether it is slow now.
++ */
++bool
++sweet_gpu_slow(bool slow)
++{
++	static bool parked;
++
++	if (topckgen == 0 || slow == parked) {
++		return parked;
++	}
++	if (slow && (rd(topckgen, CLK_CFG_1) & 3u) != MFG_SEL_MFGPLL) {
++		return false;                   /* not on its own clock: nothing to take it from, nor to give back */
++	}
++	mfg_sel_to(slow ? MFG_SEL_SYSPLL_D3 : MFG_SEL_MFGPLL);
++	parked = slow;
++	return parked;
 +}
 +
 +/* The GPU parked on syspll_d3 while MFGPLL takes con1, then back on MFGPLL; the parked clock counted on the way. */
@@ -11674,6 +11910,7 @@ index 0000000..c4ea325
 +	}
 +	printf("SWEET MALI: came up to step %u of 6\n", reached);
 +	if (mode >= 3 && reached == 6) {
++		perf_setup();                   /* 0237 */
 +		queue_start();
 +		SweetMaliStart();
 +	}

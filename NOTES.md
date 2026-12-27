@@ -6369,6 +6369,13 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
     first one, of the 756 known pipelines (636 binaries, 516 functions, 8.4 MB), goes into the package. With it a pipeline takes 0.3 ms on the host, everything included.
     In QEMU (g3): backboardd reads it (636 and 516; 16 s under emulation at start's crowd, 51 ms on the host) and has nothing to add, SpringBoard begins its own (39 binaries, 17 functions); 1703 passes traced, not one generic draw.
   - Driver, also: a function handed to another one as a value and called there (RenderBox's primitive_custom_fragment_depth: icons with depth, eleven pipelines refused before; none in QEMU now).
+  - Recall's thread, first tried at utility priority: in QEMU, 340 of its 516 functions in nine minutes (the start's crowd leaves nothing to it). Now with the interface's own (user initiated) while it reads and makes, utility only
+    while it writes: 516 in 22 s there (g4), SpringBoard reads its own back (39 and 17).
+  - **Kernel 0236: a hot chip is slowed down** (bsd/dev/sweet_keys.c chip_hot). Nothing did. At 85.0 C (sweethot, tenths; 0 off) for two seconds the A75s go to 849 MHz the way they go in the dark; at 95 the GPU onto syspll_d3 too (364 MHz);
+    back 10 and 15 C lower. The marks are MediaTek's for its chips with these cores (linux-mediatek 2025-05, "thermal adjustments for MT8186, MT8188 and MT8195": passive 82-90 C, critical 103-115). A line a minute with the hottest reading.
+    Hottest so far on the phone: GPU 49.3 C, processors 46 C (fifth start). Tried on the host with made-up temperatures; not on the phone.
+  - **Kernel 0237: the GPU's own counters** ("SWEET PERF", three lines every 10 s; sweetmaliperf=0: off), as Linux's panfrost_perfcnt.c, names from Mesa's G52.xml: whether the big passes wait for the memory (bus stalls, bytes in 100 cycles) or for the
+    programs (arithmetic, textures). It decides the next lever: compressed targets (AFBC, on iOS 16 -6 % of GPU time) or lighter programs. Never run on a GPU yet; it switches itself off when no answer comes.
   - Host test: 21715 checks (new: test_recall.c, mm_linkptr_fs). lightsMeshFragment (Pride's wallpaper) and the wallpapers' 1D textures, refused in the phone's hour, translate since the third package.
 - 26/12 20:05 (UTC+1): **THE STUTTER: WHAT THE FIFTH START'S LOG SAYS, KERNEL 0235, AND THE THIRD PACKAGE**
   - Observed in that hour (kernel's and driver's 10-second lines, 210 s of GPU work in all): 67 % of the GPU's time is passes the size of the whole screen (62615 of them, 2.25 ms each, 3.8 a frame), 9.5 % the scaling to the panel's 720 pixels (1.2 ms a
