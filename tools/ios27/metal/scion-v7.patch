@@ -10956,10 +10956,10 @@ index 25b5d9c..96d6726 100644
     const nir_shader_compiler_options *compiler = mm_air_nir_options(fn->stage);
 diff --git a/native-metal/src/mesa/recall.c b/native-metal/src/mesa/recall.c
 new file mode 100644
-index 0000000..5a13e7c
+index 0000000..44d0dd4
 --- /dev/null
 +++ b/native-metal/src/mesa/recall.c
-@@ -0,0 +1,631 @@
+@@ -0,0 +1,644 @@
 +/* SPDX-License-Identifier: MIT */
 +/* recall.h: a program's binaries and functions of last time. */
 +#include <errno.h>
@@ -11268,6 +11268,17 @@ index 0000000..5a13e7c
 +   return n;
 +}
 +
++/* What is read and made is waited for: the first gestures after a start ask for it, and a start leaves nothing to a thread
++ * of low priority (in an emulated one of four processors, 340 of 516 functions in nine minutes). It is a second or two
++ * of one processor, once. What is written can wait. */
++static void
++mm_recall_hurry(bool yes)
++{
++#ifdef __APPLE__
++   pthread_set_qos_class_self_np(yes ? QOS_CLASS_USER_INITIATED : QOS_CLASS_UTILITY, 0);
++#endif
++}
++
 +static void *
 +mm_recall_thread(void *arg)
 +{
@@ -11287,6 +11298,7 @@ index 0000000..5a13e7c
 +         struct mm_air_library *l = r->libraries[--r->num_libraries];
 +         pthread_mutex_unlock(&r->lock);
 +         unsigned made = 0;
++         mm_recall_hurry(true);
 +         clock_gettime(CLOCK_MONOTONIC, &t0);
 +         for (unsigned i = 0; i < r->stats.functions && !__atomic_load_n(&r->quit, __ATOMIC_RELAXED); i++)
 +            made += mm_recall_make(r->functions[i], mm_recall_contents_size(r->functions[i]), l);
@@ -11304,6 +11316,7 @@ index 0000000..5a13e7c
 +         r->added = NULL;
 +         r->added_end = &r->added;
 +         pthread_mutex_unlock(&r->lock);
++         mm_recall_hurry(false);
 +         const unsigned n = mm_recall_write(r, list);
 +         pthread_mutex_lock(&r->lock);
 +         r->stats.added += n;
@@ -11382,7 +11395,7 @@ index 0000000..5a13e7c
 +      pthread_attr_t attr;
 +      pthread_attr_init(&attr);
 +#ifdef __APPLE__
-+      pthread_attr_set_qos_class_np(&attr, QOS_CLASS_UTILITY, 0);
++      pthread_attr_set_qos_class_np(&attr, QOS_CLASS_USER_INITIATED, 0);
 +      pthread_attr_setstacksize(&attr, 2u << 20); /* it reads shaders, which other threads do on Metal's stacks */
 +#endif
 +      if (pthread_create(&r->thread, &attr, mm_recall_thread, r) != 0) {
@@ -11593,7 +11606,7 @@ index 0000000..5a13e7c
 +}
 diff --git a/native-metal/src/mesa/recall.h b/native-metal/src/mesa/recall.h
 new file mode 100644
-index 0000000..b3f82c9
+index 0000000..eca2b3b
 --- /dev/null
 +++ b/native-metal/src/mesa/recall.h
 @@ -0,0 +1,52 @@
@@ -11605,7 +11618,7 @@ index 0000000..b3f82c9
 + * after a start. An animation that begins with ten effects stands still for them. So a program that is listed
 + * (MM_RECALL, by default the window server and SpringBoard) has a file of its own beside the cache: the binaries its
 + * pipelines took and the functions they were made of, in the order they were first asked for. At the next start a thread
-+ * of low priority reads it in one go and makes the functions as soon as their library is there; what is asked for the
++ * of its own reads it in one go and makes the functions as soon as their library is there; what is asked for the
 + * first time now is added at the end. The file is only ever a copy: without it, or with a damaged one, everything is
 + * found where it was. */
 +#ifndef NM_RECALL_H
