@@ -9,3 +9,6 @@
 # while the wallpaper gallery was scrolled (26/12/2026; cache-words-lamu.txt has the whole story):
 /System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.09 5765fbc f100013f f101013f 5765fc0 52800408 52800808 5765fc4 9a890108 9a899108
 /System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.09 57667d4 f100013f f101013f 57667d8 52800408 52800808 57667dc 9a890108 9a899108
+# CoreAnimation draws each layer with the pipeline made for it from the first frame, when our shader cache has it, instead of the generic one that costs hundreds of times
+# as much a pixel until the other comes from the background (27/12/2026; cache-words-lamu.txt has the whole story):
+/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.01 408d4dc 34001408 d503201f 4125dd0 d0325780 14000019

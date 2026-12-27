@@ -29,3 +29,11 @@
 0x1a5b667d4 f100013f f101013f CoreImage: rows on 64 bytes (1)
 0x1a5b667d8 52800408 52800808 CoreImage: rows on 64 bytes (2)
 0x1a5b667dc 9a890108 9a899108 CoreImage: rows on 64 bytes (3)
+# CoreAnimation draws with a generic pipeline (fixed_frag_lph_cpf: every effect decided pixel by pixel, 989 cycles a pixel here against 1-3) until the one made for the
+# layer comes from a queue in the background. On Apple's GPUs that is a frame or two; here it is 2 ms of GPU a pass, at the start of every animation (640 pipelines in the
+# hour of the phone's fifth start). draw() can also take the pipeline at once by its name, out of an archive (MetalContext::load_pipeline_state, which never compiles:
+# MTLPipelineOptionFailOnBinaryArchiveMiss), but asks only for Apple's list of names and only under two flags. Our driver answers those from its shader cache, any name's:
+# so always ask (1: cbz w8 -> nop), and without the list (2: past the dictionary and the GPU families of its entry). What is not in the cache is made in the background as before
+# (27/12/2026; tools/ios27/coreanimation-names.c reads all known names back).
+0x18448d4dc 34001408 d503201f CoreAnimation: a layer's own pipeline from the first frame (1)
+0x184525dd0 d0325780 14000019 CoreAnimation: a layer's own pipeline from the first frame (2)

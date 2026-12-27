@@ -1,5 +1,5 @@
 diff --git a/mali-metal/Makefile b/mali-metal/Makefile
-index 326c352..f939dbc 100644
+index 326c352..15d665b 100644
 --- a/mali-metal/Makefile
 +++ b/mali-metal/Makefile
 @@ -22,7 +22,7 @@ MESA_LIBS   = $(shell cat $(MESA_OUT)/mali-metal.libs 2>/dev/null)
@@ -19,7 +19,7 @@ index 326c352..f939dbc 100644
 +SRC   = src/encoder.c src/frame.c src/shaders.c src/air.c src/states.c src/gpu.c src/pass_report.c src/fake_gpu.c src/drm_gpu.c src/panel.c tables/src/mmt_raster.c \
          tables/src/mmt_blend.c tables/src/mmt_format.c tables/src/mmt_sampler.c tables/src/mmt_depth.c tables/src/mmt_pass.c
 -TESTS = tests/main.c tests/decode.c tests/test_encoder.c tests/test_objects.c tests/test_queue.c tests/test_drm.c tests/test_replay.c tests/test_guard.c tests/test_m3.c tests/test_compute.c tests/test_visible.c tests/test_n5.c tests/test_n71.c tests/test_n8.c tests/test_n9.c tests/test_n10.c tests/test_n11.c tests/test_n11_xr.c tests/test_p5.c tests/test_pmerge.c tests/test_g1_conv.c tests/test_lazy.c tests/test_depth.c tests/test_depth_abi.c tests/test_msaa.c tests/test_msaa_abi.c tests/test_cube.c tests/test_swizzle.c tests/test_d32s8.c tests/test_array.c tests/test_afbc.c tests/test_loop_blocks.c tests/test_ra_livelist.c tests/test_position.c tests/test_clip.c
-+TESTS = tests/main.c tests/decode.c tests/test_encoder.c tests/test_objects.c tests/test_queue.c tests/test_drm.c tests/test_replay.c tests/test_guard.c tests/test_m3.c tests/test_compute.c tests/test_visible.c tests/test_n5.c tests/test_n71.c tests/test_n8.c tests/test_n9.c tests/test_n10.c tests/test_n11.c tests/test_n11_xr.c tests/test_p5.c tests/test_pmerge.c tests/test_g1_conv.c tests/test_lazy.c tests/test_depth.c tests/test_depth_abi.c tests/test_msaa.c tests/test_msaa_abi.c tests/test_cube.c tests/test_swizzle.c tests/test_d32s8.c tests/test_array.c tests/test_afbc.c tests/test_loop_blocks.c tests/test_ra_livelist.c tests/test_position.c tests/test_clip.c tests/test_args.c tests/test_small.c
++TESTS = tests/main.c tests/decode.c tests/test_encoder.c tests/test_objects.c tests/test_queue.c tests/test_drm.c tests/test_replay.c tests/test_guard.c tests/test_m3.c tests/test_compute.c tests/test_visible.c tests/test_n5.c tests/test_n71.c tests/test_n8.c tests/test_n9.c tests/test_n10.c tests/test_n11.c tests/test_n11_xr.c tests/test_p5.c tests/test_pmerge.c tests/test_g1_conv.c tests/test_lazy.c tests/test_depth.c tests/test_depth_abi.c tests/test_msaa.c tests/test_msaa_abi.c tests/test_cube.c tests/test_swizzle.c tests/test_d32s8.c tests/test_array.c tests/test_afbc.c tests/test_loop_blocks.c tests/test_ra_livelist.c tests/test_position.c tests/test_clip.c tests/test_args.c tests/test_small.c tests/test_recall.c
  GEN   = $(OUT)/gen
  SHARED_OBJS = $(patsubst $(SHARED)/src/%.c,$(OUT)/shared/%.o,$(SHARED_SRC))
  OBJS  = $(patsubst %.c,$(OUT)/%.o,$(SRC) $(TESTS)) $(SHARED_OBJS) $(OUT)/gen/stubs.o
@@ -37,7 +37,7 @@ index 326c352..f939dbc 100644
  $(GEN)/mm_tri_air.h: shaders/mm_tri_vs.ll shaders/mm_tri_fs.ll shaders/mm_tint_vs.ll shaders/mm_tint_fs.ll shaders/mm_fc_fs.ll \
                      shaders/mm_mrt_fs.ll shaders/mm_fetch_fs.ll shaders/mm_tg_cs.ll shaders/mm_sample_cs.ll \
 -                    shaders/mm_texw_cs.ll shaders/mm_stitch_cs.ll shaders/mm_visible_fn.ll shaders/mm_ballot_cs.ll shaders/mm_scratch_cs.ll shaders/mm_sample1d_cs.ll shaders/mm_vid_vs.ll shaders/mm_np_fs.ll shaders/mm_sm_fs.ll shaders/mm_fcfold_fs.ll shaders/mm_devbuf_vs.ll shaders/mm_devbuf_fs.ll shaders/mm_devbuf_unused_fs.ll shaders/mm_fcscratch_fs.ll shaders/mm_txs_fs.ll shaders/mm_ctex_fs.ll shaders/mm_tex3_fs.ll shaders/mm_hole_vs.ll shaders/mm_tex3d_fs.ll shaders/mm_ahole_vs.ll shaders/mm_psiz_vs.ll shaders/mm_ptint_vs.ll shaders/mm_ptint_fs.ll shaders/mm_cube_fs.ll shaders/mm_texsz_cs.ll shaders/mm_linked_fs.ll shaders/mm_tile_cs.ll shaders/mm_fcvary_vs.ll shaders/mm_fcvary_fs.ll shaders/mm_vtex_vs.ll shaders/mm_clip_vs.ll shaders/embed.py $(LLVM23)
-+                    shaders/mm_args_fs.ll shaders/mm_args_cs.ll shaders/mm_cubew_cs.ll shaders/mm_levelw_cs.ll shaders/mm_ops_cs.ll shaders/mm_glob_fs.ll shaders/mm_samp3_fs.ll shaders/mm_texarr_fs.ll shaders/mm_tg2_cs.ll shaders/mm_msread_fs.ll shaders/mm_texw_cs.ll shaders/mm_stitch_cs.ll shaders/mm_visible_fn.ll shaders/mm_ballot_cs.ll shaders/mm_scratch_cs.ll shaders/mm_sample1d_cs.ll shaders/mm_vid_vs.ll shaders/mm_np_fs.ll shaders/mm_sm_fs.ll shaders/mm_fcfold_fs.ll shaders/mm_devbuf_vs.ll shaders/mm_devbuf_fs.ll shaders/mm_devbuf_unused_fs.ll shaders/mm_fcscratch_fs.ll shaders/mm_txs_fs.ll shaders/mm_ctex_fs.ll shaders/mm_tex3_fs.ll shaders/mm_hole_vs.ll shaders/mm_tex3d_fs.ll shaders/mm_ahole_vs.ll shaders/mm_psiz_vs.ll shaders/mm_ptint_vs.ll shaders/mm_ptint_fs.ll shaders/mm_cube_fs.ll shaders/mm_texsz_cs.ll shaders/mm_linked_fs.ll shaders/mm_tile_cs.ll shaders/mm_fcvary_vs.ll shaders/mm_fcvary_fs.ll shaders/mm_vtex_vs.ll shaders/mm_clip_vs.ll shaders/mm_atomic_cs.ll shaders/mm_half_cs.ll shaders/mm_slicew_cs.ll shaders/embed.py $(LLVM23)
++                    shaders/mm_args_fs.ll shaders/mm_args_cs.ll shaders/mm_cubew_cs.ll shaders/mm_levelw_cs.ll shaders/mm_ops_cs.ll shaders/mm_glob_fs.ll shaders/mm_samp3_fs.ll shaders/mm_texarr_fs.ll shaders/mm_tg2_cs.ll shaders/mm_msread_fs.ll shaders/mm_texw_cs.ll shaders/mm_stitch_cs.ll shaders/mm_visible_fn.ll shaders/mm_ballot_cs.ll shaders/mm_scratch_cs.ll shaders/mm_sample1d_cs.ll shaders/mm_vid_vs.ll shaders/mm_np_fs.ll shaders/mm_sm_fs.ll shaders/mm_fcfold_fs.ll shaders/mm_devbuf_vs.ll shaders/mm_devbuf_fs.ll shaders/mm_devbuf_unused_fs.ll shaders/mm_fcscratch_fs.ll shaders/mm_txs_fs.ll shaders/mm_ctex_fs.ll shaders/mm_tex3_fs.ll shaders/mm_hole_vs.ll shaders/mm_tex3d_fs.ll shaders/mm_ahole_vs.ll shaders/mm_psiz_vs.ll shaders/mm_ptint_vs.ll shaders/mm_ptint_fs.ll shaders/mm_cube_fs.ll shaders/mm_texsz_cs.ll shaders/mm_linked_fs.ll shaders/mm_linkptr_fs.ll shaders/mm_tile_cs.ll shaders/mm_fcvary_vs.ll shaders/mm_fcvary_fs.ll shaders/mm_vtex_vs.ll shaders/mm_clip_vs.ll shaders/mm_atomic_cs.ll shaders/mm_half_cs.ll shaders/mm_slicew_cs.ll shaders/embed.py $(LLVM23)
  	@mkdir -p $(GEN)
  	@[ -n "$(LLVM_AS)" ] || { echo "mali-metal: no llvm-as (LLVM's assembler) for shaders/*.ll: install LLVM or set LLVM_AS="; exit 1; }
  	$(LLVM_AS) shaders/mm_tri_vs.ll -o $(GEN)/mm_tri_vs.bc
@@ -46,7 +46,7 @@ index 326c352..f939dbc 100644
  	$(LLVM_AS) shaders/mm_mrt_fs.ll -o $(GEN)/mm_mrt_fs.bc
  	$(LLVM_AS) shaders/mm_fetch_fs.ll -o $(GEN)/mm_fetch_fs.bc
 -	for k in mm_tg_cs mm_sample_cs mm_texw_cs mm_stitch_cs mm_visible_fn mm_ballot_cs mm_scratch_cs mm_sample1d_cs mm_vid_vs mm_np_fs mm_sm_fs mm_fcfold_fs mm_devbuf_vs mm_devbuf_fs mm_devbuf_unused_fs mm_fcscratch_fs mm_txs_fs mm_ctex_fs mm_tex3_fs mm_hole_vs mm_tex3d_fs mm_ahole_vs mm_psiz_vs mm_ptint_vs mm_ptint_fs mm_cube_fs mm_texsz_cs mm_linked_fs mm_tile_cs mm_fcvary_vs mm_fcvary_fs mm_vtex_vs mm_clip_vs; do $(LLVM_AS) shaders/$$k.ll -o $(GEN)/$$k.bc || exit 1; done
-+	for k in mm_args_fs mm_args_cs mm_cubew_cs mm_levelw_cs mm_ops_cs mm_glob_fs mm_samp3_fs mm_texarr_fs mm_tg2_cs mm_msread_fs mm_tg_cs mm_sample_cs mm_texw_cs mm_stitch_cs mm_visible_fn mm_ballot_cs mm_scratch_cs mm_sample1d_cs mm_vid_vs mm_np_fs mm_sm_fs mm_fcfold_fs mm_devbuf_vs mm_devbuf_fs mm_devbuf_unused_fs mm_fcscratch_fs mm_txs_fs mm_ctex_fs mm_tex3_fs mm_hole_vs mm_tex3d_fs mm_ahole_vs mm_psiz_vs mm_ptint_vs mm_ptint_fs mm_cube_fs mm_texsz_cs mm_linked_fs mm_tile_cs mm_fcvary_vs mm_fcvary_fs mm_vtex_vs mm_clip_vs mm_atomic_cs mm_half_cs mm_slicew_cs; do $(LLVM_AS) shaders/$$k.ll -o $(GEN)/$$k.bc || exit 1; done
++	for k in mm_args_fs mm_args_cs mm_cubew_cs mm_levelw_cs mm_ops_cs mm_glob_fs mm_samp3_fs mm_texarr_fs mm_tg2_cs mm_msread_fs mm_tg_cs mm_sample_cs mm_texw_cs mm_stitch_cs mm_visible_fn mm_ballot_cs mm_scratch_cs mm_sample1d_cs mm_vid_vs mm_np_fs mm_sm_fs mm_fcfold_fs mm_devbuf_vs mm_devbuf_fs mm_devbuf_unused_fs mm_fcscratch_fs mm_txs_fs mm_ctex_fs mm_tex3_fs mm_hole_vs mm_tex3d_fs mm_ahole_vs mm_psiz_vs mm_ptint_vs mm_ptint_fs mm_cube_fs mm_texsz_cs mm_linked_fs mm_linkptr_fs mm_tile_cs mm_fcvary_vs mm_fcvary_fs mm_vtex_vs mm_clip_vs mm_atomic_cs mm_half_cs mm_slicew_cs; do $(LLVM_AS) shaders/$$k.ll -o $(GEN)/$$k.bc || exit 1; done
  	python3 shaders/embed.py $@ mm_tri_vs_bc=$(GEN)/mm_tri_vs.bc mm_tri_fs_bc=$(GEN)/mm_tri_fs.bc \
  		mm_tint_vs_bc=$(GEN)/mm_tint_vs.bc mm_tint_fs_bc=$(GEN)/mm_tint_fs.bc mm_fc_fs_bc=$(GEN)/mm_fc_fs.bc \
  		mm_mrt_fs_bc=$(GEN)/mm_mrt_fs.bc mm_fetch_fs_bc=$(GEN)/mm_fetch_fs.bc \
@@ -55,8 +55,9 @@ index 326c352..f939dbc 100644
  		mm_stitch_cs_bc=$(GEN)/mm_stitch_cs.bc mm_visible_fn_bc=$(GEN)/mm_visible_fn.bc \
  		mm_ballot_cs_bc=$(GEN)/mm_ballot_cs.bc \
  		mm_scratch_cs_bc=$(GEN)/mm_scratch_cs.bc mm_sample1d_cs_bc=$(GEN)/mm_sample1d_cs.bc \
- 		mm_vid_vs_bc=$(GEN)/mm_vid_vs.bc mm_np_fs_bc=$(GEN)/mm_np_fs.bc mm_sm_fs_bc=$(GEN)/mm_sm_fs.bc mm_fcfold_fs_bc=$(GEN)/mm_fcfold_fs.bc mm_devbuf_vs_bc=$(GEN)/mm_devbuf_vs.bc mm_devbuf_fs_bc=$(GEN)/mm_devbuf_fs.bc mm_devbuf_unused_fs_bc=$(GEN)/mm_devbuf_unused_fs.bc mm_fcscratch_fs_bc=$(GEN)/mm_fcscratch_fs.bc mm_txs_fs_bc=$(GEN)/mm_txs_fs.bc mm_ctex_fs_bc=$(GEN)/mm_ctex_fs.bc mm_tex3_fs_bc=$(GEN)/mm_tex3_fs.bc mm_hole_vs_bc=$(GEN)/mm_hole_vs.bc mm_tex3d_fs_bc=$(GEN)/mm_tex3d_fs.bc mm_ahole_vs_bc=$(GEN)/mm_ahole_vs.bc mm_psiz_vs_bc=$(GEN)/mm_psiz_vs.bc mm_ptint_vs_bc=$(GEN)/mm_ptint_vs.bc mm_ptint_fs_bc=$(GEN)/mm_ptint_fs.bc mm_cube_fs_bc=$(GEN)/mm_cube_fs.bc mm_texsz_cs_bc=$(GEN)/mm_texsz_cs.bc mm_linked_fs_bc=$(GEN)/mm_linked_fs.bc mm_tile_cs_bc=$(GEN)/mm_tile_cs.bc mm_fcvary_vs_bc=$(GEN)/mm_fcvary_vs.bc mm_fcvary_fs_bc=$(GEN)/mm_fcvary_fs.bc \
+-		mm_vid_vs_bc=$(GEN)/mm_vid_vs.bc mm_np_fs_bc=$(GEN)/mm_np_fs.bc mm_sm_fs_bc=$(GEN)/mm_sm_fs.bc mm_fcfold_fs_bc=$(GEN)/mm_fcfold_fs.bc mm_devbuf_vs_bc=$(GEN)/mm_devbuf_vs.bc mm_devbuf_fs_bc=$(GEN)/mm_devbuf_fs.bc mm_devbuf_unused_fs_bc=$(GEN)/mm_devbuf_unused_fs.bc mm_fcscratch_fs_bc=$(GEN)/mm_fcscratch_fs.bc mm_txs_fs_bc=$(GEN)/mm_txs_fs.bc mm_ctex_fs_bc=$(GEN)/mm_ctex_fs.bc mm_tex3_fs_bc=$(GEN)/mm_tex3_fs.bc mm_hole_vs_bc=$(GEN)/mm_hole_vs.bc mm_tex3d_fs_bc=$(GEN)/mm_tex3d_fs.bc mm_ahole_vs_bc=$(GEN)/mm_ahole_vs.bc mm_psiz_vs_bc=$(GEN)/mm_psiz_vs.bc mm_ptint_vs_bc=$(GEN)/mm_ptint_vs.bc mm_ptint_fs_bc=$(GEN)/mm_ptint_fs.bc mm_cube_fs_bc=$(GEN)/mm_cube_fs.bc mm_texsz_cs_bc=$(GEN)/mm_texsz_cs.bc mm_linked_fs_bc=$(GEN)/mm_linked_fs.bc mm_tile_cs_bc=$(GEN)/mm_tile_cs.bc mm_fcvary_vs_bc=$(GEN)/mm_fcvary_vs.bc mm_fcvary_fs_bc=$(GEN)/mm_fcvary_fs.bc \
 -		mm_vtex_vs_bc=$(GEN)/mm_vtex_vs.bc mm_clip_vs_bc=$(GEN)/mm_clip_vs.bc \
++		mm_vid_vs_bc=$(GEN)/mm_vid_vs.bc mm_np_fs_bc=$(GEN)/mm_np_fs.bc mm_sm_fs_bc=$(GEN)/mm_sm_fs.bc mm_fcfold_fs_bc=$(GEN)/mm_fcfold_fs.bc mm_devbuf_vs_bc=$(GEN)/mm_devbuf_vs.bc mm_devbuf_fs_bc=$(GEN)/mm_devbuf_fs.bc mm_devbuf_unused_fs_bc=$(GEN)/mm_devbuf_unused_fs.bc mm_fcscratch_fs_bc=$(GEN)/mm_fcscratch_fs.bc mm_txs_fs_bc=$(GEN)/mm_txs_fs.bc mm_ctex_fs_bc=$(GEN)/mm_ctex_fs.bc mm_tex3_fs_bc=$(GEN)/mm_tex3_fs.bc mm_hole_vs_bc=$(GEN)/mm_hole_vs.bc mm_tex3d_fs_bc=$(GEN)/mm_tex3d_fs.bc mm_ahole_vs_bc=$(GEN)/mm_ahole_vs.bc mm_psiz_vs_bc=$(GEN)/mm_psiz_vs.bc mm_ptint_vs_bc=$(GEN)/mm_ptint_vs.bc mm_ptint_fs_bc=$(GEN)/mm_ptint_fs.bc mm_cube_fs_bc=$(GEN)/mm_cube_fs.bc mm_texsz_cs_bc=$(GEN)/mm_texsz_cs.bc mm_linked_fs_bc=$(GEN)/mm_linked_fs.bc mm_linkptr_fs_bc=$(GEN)/mm_linkptr_fs.bc mm_tile_cs_bc=$(GEN)/mm_tile_cs.bc mm_fcvary_vs_bc=$(GEN)/mm_fcvary_vs.bc mm_fcvary_fs_bc=$(GEN)/mm_fcvary_fs.bc \
 +		mm_vtex_vs_bc=$(GEN)/mm_vtex_vs.bc mm_clip_vs_bc=$(GEN)/mm_clip_vs.bc mm_atomic_cs_bc=$(GEN)/mm_atomic_cs.bc mm_half_cs_bc=$(GEN)/mm_half_cs.bc mm_slicew_cs_bc=$(GEN)/mm_slicew_cs.bc \
  		mm_tri_vs_llvm23_bc=shaders/llvm23/mm_tri_vs.bc mm_tri_fs_llvm23_bc=shaders/llvm23/mm_tri_fs.bc \
  		mm_tint_vs_llvm23_bc=shaders/llvm23/mm_tint_vs.bc mm_tint_fs_llvm23_bc=shaders/llvm23/mm_tint_fs.bc
@@ -2895,6 +2896,55 @@ index 0000000..a54b97b
 +!5 = !{i32 0, !"air.texture", !"air.location_index", i32 3, i32 1, !"air.read_write", !"air.arg_type_name", !"texture2d<float, read_write>", !"air.arg_name", !"t"}
 +!6 = !{i32 1, !"air.buffer", !"air.buffer_size", i32 4, !"air.location_index", i32 0, i32 1, !"air.read", !"air.address_space", i32 2, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"level"}
 +!7 = !{i32 2, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint2", !"air.arg_name", !"gid"}
+diff --git a/mali-metal/shaders/mm_linkptr_fs.ll b/mali-metal/shaders/mm_linkptr_fs.ll
+new file mode 100644
+index 0000000..c4edae7
+--- /dev/null
++++ b/mali-metal/shaders/mm_linkptr_fs.ll
+@@ -0,0 +1,43 @@
++; mm_linkptr_fs: mm_linked_fs with the call made by a helper that is handed the function, as RenderBox's
++; primitive_custom_fragment_depth hands custom_fn to sample_custom (iOS 27): the declaration
++; `mm_visible_fn.MTL_VISIBLE_FN_REF` is an argument, and the helper calls through it.
++;
++; Hand-written, ours, MIT.
++
++source_filename = "mm_linkptr_fs"
++target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
++target triple = "air64-apple-ios16.5.0"
++
++declare { <4 x float>, i8 } @air.sample_texture_2d.v4f32(ptr addrspace(1), ptr addrspace(2), <2 x float>, i1, <2 x i32>, i1, float, float, i32)
++declare <4 x float> @mm_visible_fn.MTL_VISIBLE_FN_REF(<4 x float>, float) local_unnamed_addr
++
++define <4 x float> @mm_linkptr_fs(<2 x float> %uv, ptr addrspace(1) %t, ptr addrspace(2) %s, ptr addrspace(2) noalias nocapture readonly align 16 dereferenceable(16) %tint) local_unnamed_addr {
++  %r = tail call { <4 x float>, i8 } @air.sample_texture_2d.v4f32(ptr addrspace(1) %t, ptr addrspace(2) %s, <2 x float> %uv, i1 true, <2 x i32> zeroinitializer, i1 false, float 0.000000e+00, float 0.000000e+00, i32 0)
++  %v = extractvalue { <4 x float>, i8 } %r, 0
++  %k = load <4 x float>, ptr addrspace(2) %tint, align 16
++  %a = extractelement <4 x float> %k, i32 1
++  %o = tail call fastcc <4 x float> @mm_apply(<4 x float> %v, float %a, ptr @mm_visible_fn.MTL_VISIBLE_FN_REF)
++  ret <4 x float> %o
++}
++
++define internal fastcc <4 x float> @mm_apply(<4 x float> %v, float %a, ptr nocapture readonly %f) unnamed_addr {
++  %o = tail call <4 x float> %f(<4 x float> %v, float %a)
++  ret <4 x float> %o
++}
++
++!air.version = !{!0}
++!air.language_version = !{!1}
++!air.fragment = !{!2}
++!air.visible_function_references = !{!10}
++
++!0 = !{i32 2, i32 5, i32 0}
++!1 = !{!"Metal", i32 3, i32 0, i32 0}
++!2 = !{ptr @mm_linkptr_fs, !3, !5}
++!3 = !{!4}
++!4 = !{!"air.render_target", i32 0, i32 0, !"air.arg_type_name", !"float4"}
++!5 = !{!6, !7, !8, !9}
++!6 = !{i32 0, !"air.fragment_input", !"generated(2uvDv2_f)", !"air.center", !"air.perspective", !"air.arg_type_name", !"float2", !"air.arg_name", !"uv"}
++!7 = !{i32 1, !"air.texture", !"air.location_index", i32 0, i32 1, !"air.sample", !"air.arg_type_name", !"texture2d<float, sample>", !"air.arg_name", !"t"}
++!8 = !{i32 2, !"air.sampler", !"air.location_index", i32 0, i32 1, !"air.arg_type_name", !"sampler", !"air.arg_name", !"s"}
++!9 = !{i32 3, !"air.buffer", !"air.buffer_size", i32 16, !"air.location_index", i32 0, i32 1, !"air.read", !"air.address_space", i32 2, !"air.arg_type_size", i32 16, !"air.arg_type_align_size", i32 16, !"air.arg_type_name", !"float4", !"air.arg_name", !"tint"}
++!10 = !{!"air.visible_function_reference", ptr @mm_visible_fn.MTL_VISIBLE_FN_REF, !"mm_visible_fn"}
 diff --git a/mali-metal/shaders/mm_msread_fs.ll b/mali-metal/shaders/mm_msread_fs.ll
 new file mode 100644
 index 0000000..e045887
@@ -3293,7 +3343,7 @@ index 0000000..9dca9c4
 +!9 = !{i32 4, !"air.thread_index_in_threadgroup", !"air.arg_type_name", !"uint", !"air.arg_name", !"i"}
 +!10 = !{i32 5, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint3", !"air.arg_name", !"gid"}
 diff --git a/mali-metal/src/air.c b/mali-metal/src/air.c
-index 2b05e6c..f6ba895 100644
+index 2b05e6c..b72cd8d 100644
 --- a/mali-metal/src/air.c
 +++ b/mali-metal/src/air.c
 @@ -26,6 +26,7 @@
@@ -3389,8 +3439,16 @@ index 2b05e6c..f6ba895 100644
  const nir_shader_compiler_options *
  mm_air_nir_options(mesa_shader_stage stage)
  {
-@@ -403,6 +482,31 @@ mm_device_set_cache(struct mm_device *dev, const char *dir)
+@@ -401,8 +480,39 @@ mm_device_set_cache(struct mm_device *dev, const char *dir)
+    mm_shader_cache_open(&dev->cache, dir);
+ }
  
++struct mm_recall *
++mm_device_recall(struct mm_device *dev)
++{
++   return dev->cache.recall;
++}
++
  /* ---- compiling ------------------------------------------------------------------------------------------- */
  
 +/* The build that compiles is part of the key (Mach-O's LC_UUID, ELF's build-id), as in Mesa's own disk cache: what a
@@ -3421,7 +3479,7 @@ index 2b05e6c..f6ba895 100644
  static bool
  lower_viewport(nir_builder *b, nir_intrinsic_instr *intr, void *data)
  {
-@@ -486,6 +590,14 @@ mm_simd_group_intrinsic(nir_intrinsic_op op)
+@@ -486,6 +596,14 @@ mm_simd_group_intrinsic(nir_intrinsic_op op)
     }
  }
  
@@ -3436,7 +3494,7 @@ index 2b05e6c..f6ba895 100644
  /* What this path does not bind yet, found before the Bifrost compiler asserts on it: refused instead. Constant
   * buffers are bound (the encoder's uniform buffer table, by Metal buffer index): *ubo_mask is the ones read. */
  static const char *
-@@ -495,7 +607,7 @@ mm_air_unsupported(nir_shader *nir, uint32_t *ubo_mask)
+@@ -495,7 +613,7 @@ mm_air_unsupported(nir_shader *nir, uint32_t *ubo_mask)
     /* MM_VISIBLE: a kernel's stores to and loads from 2D textures are attribute images the dispatch binds
      * (mm_pass_dispatch); every other image operation, and an image in a vertex or fragment function, refuses */
     const bool images = nir->info.stage == MESA_SHADER_COMPUTE && mm_switch_visible();
@@ -3445,7 +3503,7 @@ index 2b05e6c..f6ba895 100644
        return "texture writes and read-write textures (v6 has them as attribute images, which the encoder does not "
               "bind)";
     if (nir->info.num_ssbos)
-@@ -526,8 +638,9 @@ mm_air_unsupported(nir_shader *nir, uint32_t *ubo_mask)
+@@ -526,8 +644,9 @@ mm_air_unsupported(nir_shader *nir, uint32_t *ubo_mask)
                                nir_intrinsic_infos[intr->intrinsic].name);
                       return what;
                    }
@@ -3457,7 +3515,7 @@ index 2b05e6c..f6ba895 100644
                    if (!nir_src_is_const(intr->src[0]) || nir_src_as_uint(intr->src[0]) >= MM_MAX_TEXTURES)
                       return "a written texture chosen at run time";
                 }
-@@ -575,6 +688,8 @@ mm_noperspective_mask(const struct mm_air_function *vs_fn, const struct mm_air_f
+@@ -575,6 +694,8 @@ mm_noperspective_mask(const struct mm_air_function *vs_fn, const struct mm_air_f
     return mask;
  }
  
@@ -3466,7 +3524,7 @@ index 2b05e6c..f6ba895 100644
  /* What Metal gives a kernel at dispatch time, from the driver's table (MM_KT_*): the threadgroup size and the grid,
   * which Bifrost has only as the job's INVOCATION fields, and each `device` buffer's address and length. nir_lower_ssbo
   * has made every device access a global one at load_ssbo_address(index) + offset. */
-@@ -596,6 +711,13 @@ lower_kernel_table(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+@@ -596,6 +717,13 @@ lower_kernel_table(nir_builder *b, nir_intrinsic_instr *intr, void *data)
     case nir_intrinsic_load_num_workgroups:
        offset = MM_KT_GROUPS, comps = 3, bits = 32;
        break;
@@ -3480,7 +3538,7 @@ index 2b05e6c..f6ba895 100644
     case nir_intrinsic_load_ssbo_address:
     case nir_intrinsic_get_ssbo_size: {
        if (!nir_src_is_const(intr->src[0])) {
-@@ -700,8 +822,8 @@ lower_tex_query(nir_builder *b, nir_instr *instr, void *data)
+@@ -700,8 +828,8 @@ lower_tex_query(nir_builder *b, nir_instr *instr, void *data)
     if (tex->op != nir_texop_txs && tex->op != nir_texop_query_levels && tex->op != nir_texop_texture_samples)
        return false;
     b->cursor = nir_before_instr(&tex->instr);
@@ -3491,7 +3549,7 @@ index 2b05e6c..f6ba895 100644
        return true;
     }
     if (nir_tex_instr_src_index(tex, nir_tex_src_texture_offset) >= 0 ||
-@@ -781,6 +903,45 @@ lower_srgb_image(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+@@ -781,6 +909,45 @@ lower_srgb_image(nir_builder *b, nir_intrinsic_instr *intr, void *data)
     return true;
  }
  
@@ -3537,7 +3595,7 @@ index 2b05e6c..f6ba895 100644
  bool
  mm_lower_srgb_images(nir_shader *nir, int table)
  {
-@@ -811,6 +972,37 @@ mm_lower_tex_queries(nir_shader *nir, const char *entry, int *table, uint32_t *t
+@@ -811,6 +978,37 @@ mm_lower_tex_queries(nir_shader *nir, const char *entry, int *table, uint32_t *t
     return true;
  }
  
@@ -3575,7 +3633,7 @@ index 2b05e6c..f6ba895 100644
  bool
  mm_compile_air(struct mm_device *dev, const struct mm_air_function *fn, const struct mm_air_function *vs_fn,
                 const struct pan_varying_layout *vs_layout, struct pan_varying_layout *vs_layout_out,
-@@ -845,6 +1037,7 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
+@@ -845,6 +1043,7 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
     const uint32_t sizes[3] = {MM_CACHE_VERSION, sizeof(struct pan_shader_info), sizeof(struct pan_varying_layout)};
     _mesa_blake3_init(&b);
     _mesa_blake3_update(&b, "mali-metal air", 14);
@@ -3583,7 +3641,7 @@ index 2b05e6c..f6ba895 100644
     _mesa_blake3_update(&b, sizes, sizeof(sizes));
     _mesa_blake3_update(&b, &gpu_id, sizeof(gpu_id));
     _mesa_blake3_update(&b, &stage, sizeof(stage));
-@@ -987,6 +1180,7 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
+@@ -987,6 +1186,7 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
        if (with_ext)
           mm_nir_ubo_extents(nir, &ext);
        pan_shader_compile(nir, &inputs, &binary, &out->info);
@@ -3591,7 +3649,7 @@ index 2b05e6c..f6ba895 100644
        out->info.ubo_mask = ubo_mask; /* the compiler's is every UBO when it pushes none: the encoder binds these */
        if (binary.size == 0) {
           mm_set_error("mali-metal: the Bifrost compiler gave no code for %s", fn->entry);
-@@ -995,6 +1189,8 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
+@@ -995,6 +1195,8 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
        /* The binary's trailer, cached with it: the constant data, its size and its uniform buffer (-1: none). */
        const uint32_t csize = const_ubo >= 0 ? info.constant_data_size : 0;
        const int32_t cubo = csize ? const_ubo : -1;
@@ -3600,7 +3658,7 @@ index 2b05e6c..f6ba895 100644
        /* P8: the device extents, past the code, before the UBO extents (where P7's build looks for those) */
        if (with_dev && kl.buffers)
           util_dynarray_append_array(&binary, uint8_t, &dext, sizeof(dext));
-@@ -1044,6 +1240,10 @@ compiled:
+@@ -1044,6 +1246,10 @@ compiled:
     struct mm_dev_ext dext;
     bool has_ubo, has_dev;
     uint32_t code_size = mm_entry_code(&binary, &ext, &has_ubo, &dext, &has_dev);
@@ -3611,7 +3669,7 @@ index 2b05e6c..f6ba895 100644
     if (has_ubo) {
        /* P7: a constant buffer with no air.buffer_size is cut to what the loads reach (16 bytes at least) */
        if (mm_ubo_mutation != 2) {
-@@ -1066,7 +1266,7 @@ compiled:
+@@ -1066,7 +1272,7 @@ compiled:
        if (!cd.cpu)
           goto fail;
        memset(cd.cpu, 0, ALIGN_POT(csize, 16));
@@ -3620,7 +3678,7 @@ index 2b05e6c..f6ba895 100644
        out->const_data = cd.gpu;
     }
     if (!(out->code = mm_code_upload(dev, binary.data, code_size)))
-@@ -1094,8 +1294,8 @@ fail:
+@@ -1094,8 +1300,8 @@ fail:
  
  /* ---- kernels (M3) ------------------------------------------------------------------------------------------ */
  
@@ -3631,7 +3689,7 @@ index 2b05e6c..f6ba895 100644
  
  bool
  mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, struct mm_kernel *out)
-@@ -1114,6 +1314,7 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
+@@ -1114,6 +1320,7 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
     const mesa_shader_stage stage = MESA_SHADER_COMPUTE;
     _mesa_blake3_init(&b);
     _mesa_blake3_update(&b, "mali-metal air kernel", 21);
@@ -3639,7 +3697,7 @@ index 2b05e6c..f6ba895 100644
     _mesa_blake3_update(&b, sizes, sizeof(sizes));
     _mesa_blake3_update(&b, &gpu_id, sizeof(gpu_id));
     _mesa_blake3_update(&b, &stage, sizeof(stage));
-@@ -1125,7 +1326,17 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
+@@ -1125,7 +1332,17 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
     struct pan_varying_layout layout;
     memset(&layout, 0, sizeof(layout));
  
@@ -3658,7 +3716,7 @@ index 2b05e6c..f6ba895 100644
        if (mm_shader_cache_only_miss(fn->entry))
           goto fail;
        void *ctx = ralloc_context(NULL);
-@@ -1138,7 +1349,7 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
+@@ -1138,7 +1355,7 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
        nir->info.shared_size = info.threadgroup_bytes;
        air_lower_panfrost_nir(nir);
        const int const_ubo = air_lower_constant_data_to_ubo(nir, &info);
@@ -3667,7 +3725,7 @@ index 2b05e6c..f6ba895 100644
           mm_set_error("mali-metal: not supported: function %s: texture writes and read-write textures (v6 has them "
                        "as attribute images, which the encoder does not bind; MM_VISIBLE=1 turns them on)", fn->entry);
           goto fail_ctx;
-@@ -1155,10 +1366,13 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
+@@ -1155,10 +1372,13 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
        uint32_t tex_sizes = 0;
        if (!mm_lower_tex_queries(nir, fn->entry, &kl.table, &tex_sizes))
           goto fail_ctx;
@@ -3682,7 +3740,7 @@ index 2b05e6c..f6ba895 100644
        if (unsupported) {
           mm_set_error("mali-metal: not supported: function %s: %s", fn->entry, unsupported);
           goto fail_ctx;
-@@ -1172,23 +1386,26 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
+@@ -1172,23 +1392,26 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
           goto fail_ctx;
        }
        pan_shader_compile(nir, &inputs, &binary, &out->cs.info);
@@ -3714,7 +3772,7 @@ index 2b05e6c..f6ba895 100644
        dev->air_compiles++;
        goto compiled;
     fail_ctx:
-@@ -1212,16 +1429,33 @@ compiled:;
+@@ -1212,16 +1435,33 @@ compiled:;
     uint32_t trailer[MM_KERNEL_TRAILER];
     memcpy(trailer, (const uint8_t *)binary.data + binary.size - tail, sizeof(trailer));
     if (csize > binary.size - tail || (csize && (cubo < 0 || cubo >= (int32_t)out->cs.info.ubo_count)) ||
@@ -3751,7 +3809,7 @@ index 2b05e6c..f6ba895 100644
     out->cs.const_ubo = csize ? cubo : -1;
     out->cs.table_ubo = -1; /* the kernel's own (out->table_ubo) is filled at dispatch */
     out->cs.const_size = csize;
-@@ -1230,7 +1464,7 @@ compiled:;
+@@ -1230,7 +1470,7 @@ compiled:;
        if (!cd.cpu)
           goto fail;
        memset(cd.cpu, 0, ALIGN_POT(csize, 16));
@@ -4134,7 +4192,7 @@ index 04f7517..c242ad2 100644
     if (!drmIoctl(g->fd, DRM_IOCTL_PANFROST_GET_PARAM, &p))
        g->gpu.max_threads_per_wg = (uint32_t)p.value;
 diff --git a/mali-metal/src/encoder.c b/mali-metal/src/encoder.c
-index 5b494b7..3a56256 100644
+index 5b494b7..0d25237 100644
 --- a/mali-metal/src/encoder.c
 +++ b/mali-metal/src/encoder.c
 @@ -354,7 +354,7 @@ mm_device_new(struct mm_gpu *gpu)
@@ -4146,7 +4204,15 @@ index 5b494b7..3a56256 100644
        mm_set_error("mali-metal: GPU 0x%llx is not a Bifrost v6 GPU Mesa knows", (unsigned long long)gpu->gpu_id);
        free(dev);
        return NULL;
-@@ -638,7 +638,7 @@ mm_image_layout(struct pan_image *image, struct pan_image_plane *plane, enum pip
+@@ -565,6 +565,7 @@ mm_device_destroy(struct mm_device *dev)
+ {
+    if (!dev)
+       return;
++   mm_shader_cache_close(&dev->cache); /* its thread makes functions: before what they need goes */
+    mm_pool_finish(&dev->state);
+    mm_pool_finish(&dev->code);
+    if (dev->locks)
+@@ -638,7 +639,7 @@ mm_image_layout(struct pan_image *image, struct pan_image_plane *plane, enum pip
         (samples != 1 && !(samples == 4 && dim == MALI_TEXTURE_DIMENSION_2D && levels == 1 && layers == 1 &&
                            depth == 1 && !row_pitch && !compressed)) ||
         (cube && (width != height || row_pitch)) || layers == 0 || layers > 2048 ||
@@ -4155,7 +4221,7 @@ index 5b494b7..3a56256 100644
         (dim == MALI_TEXTURE_DIMENSION_1D && height != 1) || depth == 0 || (!three_d && depth != 1) ||
         (three_d && (row_pitch || width > 2048 || height > 2048 || depth > 2048)) ||
         (compressed && dim != MALI_TEXTURE_DIMENSION_2D) ||
-@@ -746,7 +746,19 @@ mm_image_emit(struct mm_image *img)
+@@ -746,7 +747,19 @@ mm_image_emit(struct mm_image *img)
     if (!payload.cpu)
        return false;
     memset(payload.cpu, 0, size);
@@ -4176,7 +4242,7 @@ index 5b494b7..3a56256 100644
     mm_write_barrier(); /* P8: the descriptors out to the GPU before another thread's pass reads them */
     img->payload = payload.gpu;
     img->payload_cpu = payload.cpu;
-@@ -870,6 +882,15 @@ mm_image_new_array(struct mm_device *dev, uint64_t mtl_format, uint32_t width, u
+@@ -870,6 +883,15 @@ mm_image_new_array(struct mm_device *dev, uint64_t mtl_format, uint32_t width, u
     return mm_image_create(dev, mtl_format, MALI_TEXTURE_DIMENSION_2D, width, height, 1, levels, gpu_base, 0, layers, 1);
  }
  
@@ -4192,7 +4258,7 @@ index 5b494b7..3a56256 100644
  struct mm_image *
  mm_image_new_msaa(struct mm_device *dev, uint64_t mtl_format, uint32_t width, uint32_t height, unsigned samples,
                    uint64_t gpu_base)
-@@ -916,16 +937,23 @@ mm_image_layer_offset(const struct mm_image *img)
+@@ -916,16 +938,23 @@ mm_image_layer_offset(const struct mm_image *img)
               : (uint64_t)img->view.first_layer_or_z_slice * img->plane.layout.array_stride_B;
  }
  
@@ -4221,7 +4287,7 @@ index 5b494b7..3a56256 100644
        return NULL;
     }
     struct mm_image *img = malloc(sizeof(*img));
-@@ -1169,6 +1197,14 @@ mm_image_swizzle(struct mm_image *img, uint32_t metal)
+@@ -1169,6 +1198,14 @@ mm_image_swizzle(struct mm_image *img, uint32_t metal)
  
  struct mm_image *
  mm_image_new_view(const struct mm_image *of, uint64_t mtl_format, unsigned first_level, unsigned last_level)
@@ -4236,7 +4302,7 @@ index 5b494b7..3a56256 100644
  {
     const enum pipe_format format = mtl_format ? mm_image_format(mtl_format) : of->view.format;
     if (format == PIPE_FORMAT_NONE)
-@@ -1184,6 +1220,13 @@ mm_image_new_view(const struct mm_image *of, uint64_t mtl_format, unsigned first
+@@ -1184,6 +1221,13 @@ mm_image_new_view(const struct mm_image *of, uint64_t mtl_format, unsigned first
                     util_format_short_name(format), levels, util_format_short_name(of->view.format));
        return NULL;
     }
@@ -4250,7 +4316,7 @@ index 5b494b7..3a56256 100644
     struct mm_image *img = malloc(sizeof(*img));
     if (!img) {
        mm_set_error("mali-metal: out of memory");
-@@ -1192,6 +1235,11 @@ mm_image_new_view(const struct mm_image *of, uint64_t mtl_format, unsigned first
+@@ -1192,6 +1236,11 @@ mm_image_new_view(const struct mm_image *of, uint64_t mtl_format, unsigned first
     *img = *of;
     img->image.planes[0] = &img->plane;
     img->view.planes[0].image = &img->image;
@@ -4262,7 +4328,7 @@ index 5b494b7..3a56256 100644
     img->view.format = format;
     img->view.astc.hdr = util_format_is_astc_hdr(format);
     img->view.first_level = of->view.first_level + first_level;
-@@ -1333,14 +1381,19 @@ mm_varying_index(unsigned present, enum pan_special_varying v)
+@@ -1333,14 +1382,19 @@ mm_varying_index(unsigned present, enum pan_special_varying v)
  static mali_pixel_format
  mm_special_format(enum pan_special_varying v)
  {
@@ -4286,7 +4352,7 @@ index 5b494b7..3a56256 100644
     default:
        UNREACHABLE("special varying");
     }
-@@ -1364,7 +1417,11 @@ mm_emit_varying(struct mali_attribute_packed *out, gl_varying_slot loc, enum pip
+@@ -1364,7 +1418,11 @@ mm_emit_varying(struct mali_attribute_packed *out, gl_varying_slot loc, enum pip
           cfg.offset = 0;
        } else if (format == PIPE_FORMAT_NONE) {
           cfg.buffer_index = 0;
@@ -4298,7 +4364,7 @@ index 5b494b7..3a56256 100644
           cfg.offset = 0;
        } else {
           cfg.buffer_index = mm_varying_index(present, PAN_VARY_GENERAL);
-@@ -1635,10 +1692,10 @@ mm_zs_resolve(const struct mm_draw_zs *zs, bool has_z, bool has_s, struct mm_zs_
+@@ -1635,10 +1693,10 @@ mm_zs_resolve(const struct mm_draw_zs *zs, bool has_z, bool has_s, struct mm_zs_
  }
  
  /* The fragment RENDERER_STATE of pipeline P. zs NULL: the pipeline's own, packed once (a pass with no depth or
@@ -4311,7 +4377,7 @@ index 5b494b7..3a56256 100644
            struct mali_renderer_state_packed *out)
  {
     const struct pan_shader_info *fs = &p->fs.info;
-@@ -1660,7 +1717,8 @@ mm_fs_rsd(const struct mm_pipeline *p, const struct mm_draw_zs *zs, bool has_z,
+@@ -1660,7 +1718,8 @@ mm_fs_rsd(const struct mm_pipeline *p, const struct mm_draw_zs *zs, bool has_z,
     /* alpha-to-coverage drops samples by the fragment's alpha: what is under it may show (pan_allow_forward_pixel_to_kill) */
     fpk &= !p->alpha_to_coverage;
     const struct pan_earlyzs_state earlyzs = pan_earlyzs_get(pan_earlyzs_analyze(fs, PAN_ARCH),
@@ -4321,7 +4387,7 @@ index 5b494b7..3a56256 100644
                                                              PAN_EARLYZS_ZS_TILEBUF_NOT_READ);
     struct mali_renderer_state_packed rsd;
     pan_pack(&rsd, RENDERER_STATE, cfg) {
-@@ -1668,7 +1726,7 @@ mm_fs_rsd(const struct mm_pipeline *p, const struct mm_draw_zs *zs, bool has_z,
+@@ -1668,7 +1727,7 @@ mm_fs_rsd(const struct mm_pipeline *p, const struct mm_draw_zs *zs, bool has_z,
        cfg.properties.zs_update_operation = earlyzs.update;
        cfg.properties.allow_forward_pixel_to_kill = fpk;
        /* early ZS check for FPK is the driver's on v6 (panvk_draw_prepare_fs_rsd) */
@@ -4330,7 +4396,7 @@ index 5b494b7..3a56256 100644
        cfg.multisample_misc.sample_mask = 0xFFFF;
        /* MM_MSAA: coverage a sample (Gallium's and PanVK's multisample_enable); the function runs once a pixel */
        cfg.multisample_misc.multisample_enable = p->sample_count > 1;
-@@ -1700,12 +1758,12 @@ mm_fs_rsd(const struct mm_pipeline *p, const struct mm_draw_zs *zs, bool has_z,
+@@ -1700,12 +1759,12 @@ mm_fs_rsd(const struct mm_pipeline *p, const struct mm_draw_zs *zs, bool has_z,
           cfg.stencil_back.mask = 0xFF;
        }
        if (r.bias) {
@@ -4347,7 +4413,7 @@ index 5b494b7..3a56256 100644
           cfg.depth_factor = zs->slope_scale;
           cfg.depth_bias_clamp = zs->bias_clamp;
        }
-@@ -1723,7 +1781,7 @@ mm_pack_fs_state(struct mm_pipeline *p)
+@@ -1723,7 +1782,7 @@ mm_pack_fs_state(struct mm_pipeline *p)
     if (!t.cpu)
        return false;
     struct mali_renderer_state_packed rsd;
@@ -4356,7 +4422,7 @@ index 5b494b7..3a56256 100644
     memcpy(t.cpu, &rsd, sizeof(rsd));
  
     /* panfrost_emit_blend(), fixed function, one record per target; a target the function does not write (or a
-@@ -1774,6 +1832,13 @@ mm_pack_fs_state(struct mm_pipeline *p)
+@@ -1774,6 +1833,13 @@ mm_pack_fs_state(struct mm_pipeline *p)
           cfg.internal.fixed_function.alpha_zero_nop = !b->opaque && b->alpha_zero_nop;
           cfg.internal.fixed_function.alpha_one_store = !b->opaque && b->alpha_one_store;
           cfg.internal.fixed_function.conversion.memory_format = GENX(pan_dithered_format_from_pipe_format)(format, false);
@@ -4370,7 +4436,7 @@ index 5b494b7..3a56256 100644
           cfg.internal.fixed_function.rt = rt;
           cfg.internal.fixed_function.conversion.register_format =
              writes ? pan_blend_type_from_nir(fs->bifrost.blend[rt].type) : MALI_REGISTER_FILE_FORMAT_F32;
-@@ -1910,6 +1975,9 @@ mm_pipeline_new(struct mm_device *dev, const struct mm_pipeline_desc *desc)
+@@ -1910,6 +1976,9 @@ mm_pipeline_new(struct mm_device *dev, const struct mm_pipeline_desc *desc)
     p->attribute_count = desc->attribute_count;
     p->attribute_buffer_count = attribute_buffer_count;
     memcpy(p->buffer_stride, desc->buffer_stride, sizeof(p->buffer_stride));
@@ -4380,7 +4446,7 @@ index 5b494b7..3a56256 100644
     memcpy(p->attrs, desc->attributes, sizeof(p->attrs));
  
     struct pan_ptr vs_rsd = pan_pool_alloc_desc(&dev->state.base, RENDERER_STATE);
-@@ -1952,16 +2020,26 @@ mm_pipeline_new(struct mm_device *dev, const struct mm_pipeline_desc *desc)
+@@ -1952,16 +2021,26 @@ mm_pipeline_new(struct mm_device *dev, const struct mm_pipeline_desc *desc)
     return p;
  
  fail:
@@ -4408,7 +4474,7 @@ index 5b494b7..3a56256 100644
  uint32_t
  mm_pipeline_vs_size(const struct mm_pipeline *p)
  {
-@@ -2009,6 +2087,24 @@ mm_pass_uses(const struct mm_pass *pass, const struct mm_range **ranges, bool *a
+@@ -2009,6 +2088,24 @@ mm_pass_uses(const struct mm_pass *pass, const struct mm_range **ranges, bool *a
     return pass->uses.nr;
  }
  
@@ -4433,7 +4499,7 @@ index 5b494b7..3a56256 100644
  /* MM_MSAA: a colour attachment of a pass of four samples. The multisampled image is the tile buffer's alone (a
   * memoryless image: Metal's usual multisampled target, and what this slice has); what leaves the pass is the average
   * of each pixel's samples, written by the hardware into the resolve image -- a format the fixed-function unit can
-@@ -2095,11 +2191,15 @@ mm_pass_begin(struct mm_device *dev, const struct mm_pass_desc *desc)
+@@ -2095,11 +2192,15 @@ mm_pass_begin(struct mm_device *dev, const struct mm_pass_desc *desc)
                     mm_switch_msaa() ? "MM_MSAA: 4" : "MM_MSAA=1 turns 4 on");
        return NULL;
     }
@@ -4454,7 +4520,7 @@ index 5b494b7..3a56256 100644
     }
     unsigned rt_count = 0;
     for (unsigned rt = 0; rt < MM_MAX_COLORS; rt++) {
-@@ -2222,6 +2322,8 @@ mm_pass_begin(struct mm_device *dev, const struct mm_pass_desc *desc)
+@@ -2222,6 +2323,8 @@ mm_pass_begin(struct mm_device *dev, const struct mm_pass_desc *desc)
            * touch. */
           pass->load.rts[rt] = pan_fb_load_iview(&c->image->view);
           pass->load_images[rt] = c->image;
@@ -4463,7 +4529,7 @@ index 5b494b7..3a56256 100644
        }
        /* a memoryless target, or a don't-care store: nothing is written back (the tile buffer only) */
        if (c->store == MM_STORE_STORE)
-@@ -2285,6 +2387,7 @@ mm_pass_begin(struct mm_device *dev, const struct mm_pass_desc *desc)
+@@ -2285,6 +2388,7 @@ mm_pass_begin(struct mm_device *dev, const struct mm_pass_desc *desc)
           continue;
        pass->target_base[rt] = c->image->plane.base;
        pass->target_level[rt] = c->image->view.first_level;
@@ -4471,7 +4537,7 @@ index 5b494b7..3a56256 100644
        pass->target_format[rt] = (uint32_t)c->image->view.format;
        pass->target_load[rt] = (uint8_t)c->load;
        pass->target_store[rt] = (uint8_t)c->store;
-@@ -2570,9 +2673,12 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
+@@ -2570,9 +2674,12 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
     struct pan_ptr vertex = pan_pool_alloc_desc(pool, COMPUTE_JOB);
     struct pan_ptr tiler = pan_pool_alloc_desc(pool, TILER_JOB);
     struct pan_ptr viewport = pan_pool_alloc_desc(pool, VIEWPORT);
@@ -4486,7 +4552,7 @@ index 5b494b7..3a56256 100644
     struct pan_ptr attrs = pan_pool_alloc_desc_array(pool, MAX2(nr_attrs, 1), ATTRIBUTE);
     const unsigned nr_vary_bufs = util_bitcount(p->present);
     struct pan_ptr vary_bufs = pan_pool_alloc_desc_array(pool, nr_vary_bufs + 1, ATTRIBUTE_BUFFER);
-@@ -2586,26 +2692,57 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
+@@ -2586,26 +2693,57 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
     for (unsigned b = 0; b < p->attribute_buffer_count; b++) {
        const uint64_t addr = d->vertex_buffers[b];
        misalign[b] = addr & 63;
@@ -4552,7 +4618,7 @@ index 5b494b7..3a56256 100644
           }
        } else {
           pan_pack(&ar[i], ATTRIBUTE, cfg)
-@@ -2915,7 +3052,7 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
+@@ -2915,7 +3053,7 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
      * depth/stencil state (PanVK makes one a draw whose state changed; so here: the last one again for the same
      * pipeline and state) */
     uint64_t fs_rsd = p->fs_rsd;
@@ -4561,7 +4627,7 @@ index 5b494b7..3a56256 100644
        if (pass->zs_last_rsd && pass->zs_last_pipeline == p && !memcmp(&pass->zs_last, &d->zs, sizeof(d->zs))) {
           fs_rsd = pass->zs_last_rsd;
        } else {
-@@ -2924,8 +3061,7 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
+@@ -2924,8 +3062,7 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
           if (!t.cpu)
              return false;
           struct mali_renderer_state_packed rsd;
@@ -4571,7 +4637,7 @@ index 5b494b7..3a56256 100644
           memcpy(t.cpu, &rsd, sizeof(rsd));
           memcpy((char *)t.cpu + pan_size(RENDERER_STATE), (const char *)p->fs_rsd_cpu + pan_size(RENDERER_STATE),
                  p->rt_count * pan_size(BLEND));
-@@ -2962,6 +3098,11 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
+@@ -2962,6 +3099,11 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
        cfg.textures = textures[1];
        cfg.samplers = samplers[1];
        cfg.push_uniforms = push[1];
@@ -4583,7 +4649,7 @@ index 5b494b7..3a56256 100644
     }
  
     const unsigned vertex_index =
-@@ -2984,7 +3125,8 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
+@@ -2984,7 +3126,8 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
        pass->notes[pass->nr_notes++] = (struct mm_draw_note){
           .vertex_job = vertex.gpu, .tiler_job = tiler.gpu, .pipeline = p, .first = first, .range = range,
           .instances = instances, .padded = padded, .count = d->vertex_count, .index_size = d->index_size,
@@ -4593,7 +4659,7 @@ index 5b494b7..3a56256 100644
     pass->jobs += mm_sw.no_tiler ? 1 : 2;
     /* What the draw reads (its textures, vertex buffers and buffers bound by address) and what its shaders may write
      * (a buffer, where a stage writes global memory), for the caller's cache maintenance of imported memory. The
-@@ -3011,9 +3153,14 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
+@@ -3011,9 +3154,14 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
              if (p->attrs[a].format && p->attrs[a].buffer == b)
                 end = MAX2(end, p->attrs[a].offset +
                                    util_format_get_blocksize(mm_vertex_pipe_format(p->attrs[a].format)));
@@ -4611,7 +4677,7 @@ index 5b494b7..3a56256 100644
        }
        if (lo < hi)
           mm_uses_add(&pass->uses, d->vertex_buffers[b] + lo, hi - lo, false, MM_USE_VERTEX, b);
-@@ -3075,12 +3222,28 @@ mm_pass_scratch(struct mm_pass *pass)
+@@ -3075,12 +3223,28 @@ mm_pass_scratch(struct mm_pass *pass)
     }
     pass->tls_info.tls.size = pass->max_tls;
     pass->tls_info.tls.ptr = pass->scratch = scratch.gpu;
@@ -4640,7 +4706,7 @@ index 5b494b7..3a56256 100644
  bool
  mm_pass_end(struct mm_pass *pass, uint64_t *vtc_jc, uint64_t *frag_jc)
  {
-@@ -3125,11 +3288,8 @@ mm_pass_end(struct mm_pass *pass, uint64_t *vtc_jc, uint64_t *frag_jc)
+@@ -3125,11 +3289,8 @@ mm_pass_end(struct mm_pass *pass, uint64_t *vtc_jc, uint64_t *frag_jc)
     }
  
     /* The framebuffer descriptor and its render target, by Mesa's own emitter (as panvk_vX_cmd_buffer.c). */
@@ -4653,7 +4719,7 @@ index 5b494b7..3a56256 100644
     const unsigned fbd_size = rts_offset + pass->layout.rt_count * pan_size(RENDER_TARGET);
     pass->fbd = pan_pool_alloc_aligned(&pass->pool.base, fbd_size, pan_alignment(FRAMEBUFFER));
     pass->frag_job = pan_pool_alloc_desc(&pass->pool.base, FRAGMENT_JOB);
-@@ -3187,7 +3347,7 @@ mm_kernel_new(struct mm_device *dev, const struct mm_air_function *fn)
+@@ -3187,7 +3348,7 @@ mm_kernel_new(struct mm_device *dev, const struct mm_air_function *fn)
        return NULL;
     }
     if (!mm_compile_air_kernel(dev, fn, k)) {
@@ -4662,7 +4728,7 @@ index 5b494b7..3a56256 100644
        return NULL;
     }
     return k;
-@@ -3196,9 +3356,17 @@ mm_kernel_new(struct mm_device *dev, const struct mm_air_function *fn)
+@@ -3196,9 +3357,17 @@ mm_kernel_new(struct mm_device *dev, const struct mm_air_function *fn)
  void
  mm_kernel_destroy(struct mm_kernel *k)
  {
@@ -4680,7 +4746,7 @@ index 5b494b7..3a56256 100644
  void
  mm_kernel_get_props(const struct mm_kernel *k, struct mm_kernel_props *out)
  {
-@@ -3207,7 +3375,8 @@ mm_kernel_get_props(const struct mm_kernel *k, struct mm_kernel_props *out)
+@@ -3207,7 +3376,8 @@ mm_kernel_get_props(const struct mm_kernel *k, struct mm_kernel_props *out)
        constant &= ~BITFIELD_BIT(k->cs.const_ubo);
     *out = (struct mm_kernel_props){
        .static_threadgroup_bytes = k->static_wls,
@@ -4690,7 +4756,7 @@ index 5b494b7..3a56256 100644
        .threadgroup_arg_base = k->tg_arg_base,
        .device_buffers = k->device_buffers,
        .constant_buffers = constant,
-@@ -3246,6 +3415,10 @@ mm_wls_props(const struct mm_gpu *gpu)
+@@ -3246,6 +3416,10 @@ mm_wls_props(const struct mm_gpu *gpu)
        .max_tasks_per_core = MAX2(gpu->max_tasks_per_core, 1),
     };
     p.max_threads_per_wg = gpu->max_threads_per_wg ? gpu->max_threads_per_wg : p.max_threads_per_core;
@@ -4701,7 +4767,7 @@ index 5b494b7..3a56256 100644
     return p;
  }
  
-@@ -3269,8 +3442,8 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
+@@ -3269,8 +3443,8 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
                     MM_DISPATCH_MAX_THREADS);
        return false;
     }
@@ -4712,7 +4778,7 @@ index 5b494b7..3a56256 100644
     /* INVOCATION packs the six counts minus one into 32 bits, each in ceil(log2) of them (pan_pack_work_groups_compute) */
     unsigned bits = 0;
     for (unsigned i = 0; i < 3; i++)
-@@ -3286,7 +3459,19 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
+@@ -3286,7 +3460,19 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
                     info->texture_count, info->sampler_count, d->texture_count, d->sampler_count);
        return false;
     }
@@ -4733,7 +4799,7 @@ index 5b494b7..3a56256 100644
     if (wls > MM_DISPATCH_MAX_WLS) {
        mm_set_error("mali-metal: %u bytes of threadgroup memory (at most %u)", wls, MM_DISPATCH_MAX_WLS);
        return false;
-@@ -3301,6 +3486,8 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
+@@ -3301,6 +3487,8 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
     uint32_t *tw = table.cpu;
     memcpy(tw + MM_KT_GROUP_SIZE / 4, l, 12);
     memcpy(tw + MM_KT_GROUPS / 4, g, 12);
@@ -4742,7 +4808,7 @@ index 5b494b7..3a56256 100644
     u_foreach_bit(i, k->device_buffers) {
        const struct mm_buffer_binding *b = &d->buffers[i];
        uint64_t addr = b->gpu;
-@@ -3362,15 +3549,16 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
+@@ -3362,15 +3550,16 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
      * texture n, its buffer record 2n the level's memory and 2n+1 that record's continuation with the level's size
      * and row stride; one empty record ends the buffers. */
     uint64_t attributes = 0, attribute_buffers = 0;
@@ -4763,7 +4829,7 @@ index 5b494b7..3a56256 100644
        if (!a.cpu || !ab.cpu)
           return false;
        struct mali_attribute_packed *attr = a.cpu;
-@@ -3378,16 +3566,25 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
+@@ -3378,16 +3567,25 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
        memset(attr, 0, n * pan_size(ATTRIBUTE));
        memset(bufs, 0, (2 * n + 1) * pan_size(ATTRIBUTE_BUFFER));
        for (unsigned i = 0; i < n; i++) {
@@ -4792,7 +4858,7 @@ index 5b494b7..3a56256 100644
                           img ? "is memoryless" : "the dispatch does not bind");
              return false;
           }
-@@ -3395,18 +3592,15 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
+@@ -3395,18 +3593,15 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
           const bool srgb = util_format_is_srgb(img->view.format) && mm_image_mutation != 3;
           const enum pipe_format format = srgb ? util_format_linear(img->view.format) : img->view.format;
           if (srgb)
@@ -4815,7 +4881,7 @@ index 5b494b7..3a56256 100644
              return false;
           }
           pan_pack(&attr[i], ATTRIBUTE, cfg) {
-@@ -3414,19 +3608,44 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
+@@ -3414,19 +3609,44 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
              cfg.offset_enable = false;
              cfg.format = hw;
           }
@@ -4863,7 +4929,7 @@ index 5b494b7..3a56256 100644
           }
        }
        attributes = mm_image_mutation == 2 ? 0 : a.gpu;
-@@ -3556,7 +3775,7 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
+@@ -3556,7 +3776,7 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
     /* What it reads and may write, for the cache maintenance of imported memory. */
     for (unsigned i = 0; i < info->texture_count; i++)
        mm_pass_use_image(pass, d->textures[i], false, MM_USE_TEXTURE, i);
@@ -4872,7 +4938,7 @@ index 5b494b7..3a56256 100644
        mm_pass_use_image(pass, d->textures[i], true, MM_USE_TEXTURE, i);
     for (unsigned i = 0; i < MM_MAX_BUFFERS; i++) {
        if (d->buffers[i].size && d->buffers[i].gpu)
-@@ -3596,6 +3815,44 @@ mm_pass_heap_used(const struct mm_pass *pass)
+@@ -3596,6 +3816,44 @@ mm_pass_heap_used(const struct mm_pass *pass)
     return bottom - h->gpu;
  }
  
@@ -4917,7 +4983,7 @@ index 5b494b7..3a56256 100644
  /* GPU_DONE: the pass's jobs completed cleanly (or never ran), so its buffers may serve the next passes. */
  void
  mm_pass_destroy_done(struct mm_pass *pass, bool gpu_done)
-@@ -3610,6 +3867,7 @@ mm_pass_destroy_done(struct mm_pass *pass, bool gpu_done)
+@@ -3610,6 +3868,7 @@ mm_pass_destroy_done(struct mm_pass *pass, bool gpu_done)
        mm_device_heap_drop(pass->dev, used);
     free(pass->expect);
     free(pass->notes);
@@ -4925,7 +4991,7 @@ index 5b494b7..3a56256 100644
     free(pass->uses.ranges);
     free(pass);
  }
-@@ -3626,6 +3884,81 @@ mm_pass_cpu(const struct mm_pass *pass, uint64_t gpu, uint64_t size)
+@@ -3626,6 +3885,81 @@ mm_pass_cpu(const struct mm_pass *pass, uint64_t gpu, uint64_t size)
     return NULL;
  }
  
@@ -5007,7 +5073,7 @@ index 5b494b7..3a56256 100644
  bool
  mm_pass_chain_faulted(const struct mm_pass *pass, uint64_t first_job)
  {
-@@ -3775,7 +4108,7 @@ mm_pass_rt_report(const struct mm_pass *pass, unsigned rt, struct mm_rt_report *
+@@ -3775,7 +4109,7 @@ mm_pass_rt_report(const struct mm_pass *pass, unsigned rt, struct mm_rt_report *
  {
     if (!pass->fbd.cpu || rt >= pass->layout.rt_count)
        return false;
@@ -5016,7 +5082,7 @@ index 5b494b7..3a56256 100644
     pan_unpack((const struct mali_rgb_render_target_packed *)(rts + rt * pan_size(RENDER_TARGET)), RGB_RENDER_TARGET,
                r);
     *out = (struct mm_rt_report){
-@@ -3992,7 +4325,7 @@ mm_pass_same_targets(const struct mm_pass *pass, const struct mm_pass *next)
+@@ -3992,7 +4326,7 @@ mm_pass_same_targets(const struct mm_pass *pass, const struct mm_pass *next)
        return false;
     for (unsigned rt = 0; rt < pass->layout.rt_count; rt++)
        if (pass->target_base[rt] != next->target_base[rt] || pass->target_level[rt] != next->target_level[rt] ||
@@ -5025,7 +5091,7 @@ index 5b494b7..3a56256 100644
           return false;
     return true;
  }
-@@ -4016,7 +4349,7 @@ mm_pass_why_not_continue(const struct mm_pass *pass, const struct mm_pass *next)
+@@ -4016,7 +4350,7 @@ mm_pass_why_not_continue(const struct mm_pass *pass, const struct mm_pass *next)
        if (next->target_base[rt] && next->target_load[rt] == MM_LOAD_CLEAR)
           return (next->target_memoryless & BITFIELD_BIT(rt)) ? "memoryless cleared" : "clear";
     }
@@ -5034,7 +5100,7 @@ index 5b494b7..3a56256 100644
        return "uses";
     return NULL;
  }
-@@ -4314,6 +4647,6 @@ mm_pass_hang_report(const struct mm_pass *pass, const char *what, uint64_t vtc_j
+@@ -4314,6 +4648,6 @@ mm_pass_hang_report(const struct mm_pass *pass, const char *what, uint64_t vtc_j
            "0x%llx; frame shader 0x%llx", (unsigned long long)h->gpu, (unsigned long long)(h->gpu + h->size),
            (unsigned long long)(h->size >> 10), (unsigned long long)bottom, (unsigned long long)top,
            (unsigned long long)plist, (unsigned long long)pass->frame_shader_code);
@@ -5486,20 +5552,21 @@ index 4c96497..983bbac 100644
           "mutation: dithered clear must differ from undithered pan_fb clear");
  }
 diff --git a/mali-metal/tests/main.c b/mali-metal/tests/main.c
-index 75625c9..623054e 100644
+index 75625c9..f191eff 100644
 --- a/mali-metal/tests/main.c
 +++ b/mali-metal/tests/main.c
-@@ -54,6 +54,8 @@ main(int argc, char **argv)
+@@ -54,6 +54,9 @@ main(int argc, char **argv)
     mm_test_ra_livelist();
     mm_test_position();
     mm_test_clip();
 +   mm_test_args();
 +   mm_test_small();
++   mm_test_recall();
     if (mm_test_failures) {
        fprintf(stderr, "mali-metal: %u of %u checks FAILED\n", mm_test_failures, mm_test_checks);
        return 1;
 diff --git a/mali-metal/tests/mm_test.h b/mali-metal/tests/mm_test.h
-index 8968c64..70eae0f 100644
+index 8968c64..e08f95b 100644
 --- a/mali-metal/tests/mm_test.h
 +++ b/mali-metal/tests/mm_test.h
 @@ -30,6 +30,7 @@ void mm_test_dump(const char *what, const char *text);
@@ -5510,12 +5577,13 @@ index 8968c64..70eae0f 100644
  void mm_test_frame(const char *loader, struct mm_fake_gpu *(*memory)(struct NmbDevice *));
  
  void mm_test_encoder(void);
-@@ -65,6 +66,8 @@ void mm_test_cube(void); /* MTLTextureTypeCube: six faces as array layers, sampl
+@@ -65,6 +66,9 @@ void mm_test_cube(void); /* MTLTextureTypeCube: six faces as array layers, sampl
  void mm_test_loop_blocks(void); /* the Bifrost compiler's loop-block search (mesa26-bifrost-loop-blocks) */
  void mm_test_ra_livelist(void); /* the Bifrost register allocator's interference pass (mesa26-bifrost-ra-livelist) */
  void mm_test_position(void); /* [[position]] at the pixel's centre (mm_air_lower_position) */
 +void mm_test_args(void);     /* argument buffers: textures, samplers and addresses out of memory */
-+void mm_test_small(void);    /* small operations, bound globals, chosen textures, cube reads, threadgroup arguments */
++void mm_test_small(void);
++void mm_test_recall(void);   /* the binaries and functions of a program's last start */
  void mm_test_clip(void);     /* [[clip_distance]] vertex varyings and fragment discard */
  void mm_test_array(void); /* MTLTextureType2DArray: layers of Mesa's image, a slice a pass target */
  void mm_test_d32s8(void); /* Depth32Float_Stencil8 as a Depth32Float and a Stencil8 image (called by mm_test_depth_abi) */
@@ -7026,10 +7094,53 @@ index 4931029..059e2ed 100644
     test_unfinished_jobs();
     test_hang_report();
 diff --git a/mali-metal/tests/test_encoder.c b/mali-metal/tests/test_encoder.c
-index afde80e..004991e 100644
+index afde80e..75f664b 100644
 --- a/mali-metal/tests/test_encoder.c
 +++ b/mali-metal/tests/test_encoder.c
-@@ -1752,6 +1752,15 @@ scratch_pass(struct fixture *x, struct mm_pipeline *a, struct mm_pipeline *b, st
+@@ -26,6 +26,7 @@
+ #include "lib/pan_encoder.h"
+ #include "lib/pan_earlyzs.h"
+ #include "lib/pan_blend.h"
++#include "mesa/air_translate.h"
+ 
+ #define W 256
+ #define H 128
+@@ -1071,6 +1072,34 @@ test_function_constants(void)
+    struct mm_pipeline *pipe2 = fs2 ? mm_pipeline_new(x.dev, &pdesc) : NULL;
+    CHECK(pipe2, "pick = 2: %s", mm_last_error());
+    mm_pipeline_destroy(pipe2);
++   /* the library hands the same function out for the same values, one of another library's reading of the same bytes
++    * has the same key, whichever of its pipelines is asked first, and both outlive their libraries */
++   struct mm_air_function *again = mm_air_function_specialize(fl, "mm_fc_fs", fc, 2);
++   struct mm_air_library *fl2 = mm_air_library_new(mm_fc_fs_bc, mm_fc_fs_bc_size, true);
++   struct mm_air_function *other = fl2 ? mm_air_function_specialize(fl2, "mm_fc_fs", fc, 2) : NULL;
++   CHECK(again == fs2 && again != fs && other && other != fs2, "one function for equal values");
++   mm_air_library_destroy(fl2);
++   if (fs2 && other) {
++      blake3_hash keys[6];
++      const struct mm_air_function *const of[6] = {fs, fs2, other, fs2, other, fs};
++      for (unsigned i = 0; i < 6; i++) {
++         struct mesa_blake3 b;
++         _mesa_blake3_init(&b);
++         _mesa_blake3_update(&b, i < 3 ? "one" : "two", 3);
++         mm_air_hash(&b, of[i]);
++         _mesa_blake3_final(&b, keys[i]);
++      }
++      CHECK(!memcmp(keys[1], keys[2], sizeof(blake3_hash)) && !memcmp(keys[3], keys[4], sizeof(blake3_hash)) &&
++            memcmp(keys[0], keys[1], sizeof(blake3_hash)) && memcmp(keys[1], keys[3], sizeof(blake3_hash)) &&
++            memcmp(keys[0], keys[5], sizeof(blake3_hash)) && memcmp(keys[3], keys[5], sizeof(blake3_hash)),
++            "a key is of what comes before the function, the function and its values");
++   }
++   pdesc.fs_air = other;
++   struct mm_pipeline *pipe3 = other ? mm_pipeline_new(x.dev, &pdesc) : NULL;
++   CHECK(pipe3, "a function whose library is gone: %s", mm_last_error());
++   mm_pipeline_destroy(pipe3);
++   mm_air_function_destroy(other);
++   mm_air_function_destroy(again);
+    mm_air_function_destroy(fs2);
+    mm_pass_destroy(pass);
+    mm_pipeline_destroy(pipe);
+@@ -1752,6 +1781,15 @@ scratch_pass(struct fixture *x, struct mm_pipeline *a, struct mm_pipeline *b, st
           PROBLEM(c, "the pass's shaders spill %u bytes a thread, and the pass has no scratch", spill);
        else
           at(c, scratch, size, "scratch for every thread");
@@ -7045,7 +7156,7 @@ index afde80e..004991e 100644
     }
     struct mali_local_storage_packed want;
     GENX(pan_emit_tls)(&tls, &want);
-@@ -1948,6 +1957,13 @@ test_scratch(void)
+@@ -1948,6 +1986,13 @@ test_scratch(void)
     c.problems = 0;
     CHECK(scratch_pass(&x, spills, plain, &c, false) == 80 && c.problems == 0,
           "a pass whose first draw spills: %u problems", c.problems);
@@ -8340,6 +8451,217 @@ index b71dfba..6c58960 100644
     /* MTL2_NATIVE_FAILED_EXIT=0: said once, and the wait goes on */
     qt_run("watchdog-stays", 0, "0.3", 60, true, &r);
     CHECK(r.status == 0 && strstr(r.out, "scheduled handlers") && strstr(r.out, "stays and waits on"),
+diff --git a/mali-metal/tests/test_recall.c b/mali-metal/tests/test_recall.c
+new file mode 100644
+index 0000000..74d8ee2
+--- /dev/null
++++ b/mali-metal/tests/test_recall.c
+@@ -0,0 +1,205 @@
++/* SPDX-License-Identifier: MIT */
++/* What a program's pipelines were made of last time (native-metal/src/mesa/recall.h): a second start finds the binaries
++ * without the cache's files and the functions made before they are asked for, and no damage to the file is more than a
++ * slower start. */
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++#include "mm_private.h"
++#include "mm_test.h"
++#include "mm_tri_air.h"
++#include "mesa/air_function.h"
++#include "mesa/recall.h"
++
++static void
++sh(const char *format, const char *dir)
++{
++   char cmd[256];
++   snprintf(cmd, sizeof(cmd), format, dir);
++   CHECK(system(cmd) == 0, "%s", cmd);
++}
++
++struct start {
++   struct mm_recall_stats opened, ready, end; /* once the file is read; once the libraries are there; at the end */
++   unsigned ahead, compiled;                  /* functions at hand before any was asked for; binaries that had to be made */
++   bool ok;
++};
++
++/* One start of the program: two functions of mm_fc_fs, their pipelines' three binaries. */
++static struct start
++one_start(const char *dir)
++{
++   struct start s = {0};
++   struct mm_fake_gpu *fg = mm_fake_gpu_new();
++   struct mm_device *dev = mm_device_new(&fg->gpu);
++   mm_device_set_cache(dev, dir);
++   struct mm_recall *r = mm_device_recall(dev);
++   struct mm_air_library *vl = mm_air_library_new(mm_tri_vs_bc, mm_tri_vs_bc_size, true);
++   struct mm_air_library *fl = mm_air_library_new(mm_fc_fs_bc, mm_fc_fs_bc_size, true);
++   CHECK(r && vl && fl, "recall: a device and two libraries: %s", mm_last_error());
++   if (!r || !vl || !fl)
++      return s;
++   mm_recall_settle(r, &s.opened);
++   mm_air_library_recall(vl, r);
++   mm_air_library_recall(fl, r);
++   mm_recall_settle(r, &s.ready);
++   s.ahead = mm_air_library_specialized(fl);
++
++   struct mm_air_function *vs = mm_air_function_new(vl, "mm_tri_vs");
++   struct pan_varying_layout layout;
++   struct mm_shader vsh, fsh;
++   const enum pipe_format rts[MM_MAX_COLORS] = {PIPE_FORMAT_B8G8R8A8_UNORM};
++   const unsigned before = dev->air_compiles;
++   s.ok = vs && mm_compile_air(dev, vs, NULL, NULL, &layout, NULL, &vsh);
++   for (int32_t pick = 1; pick <= 2; pick++) {
++      struct mm_function_constant fc[2] = {{.index = 0, .type = 53 /* MTLDataTypeBool */}, {.name = "pick", .type = 29}};
++      memcpy(fc[1].bytes, &pick, 4);
++      struct mm_air_function *fs = mm_air_function_specialize(fl, "mm_fc_fs", fc, 2);
++      s.ok = s.ok && fs && mm_compile_air(dev, fs, vs, &layout, NULL, rts, &fsh);
++      mm_air_function_destroy(fs);
++   }
++   CHECK(s.ok, "recall: the pipelines' shaders: %s", mm_last_error());
++   s.compiled = dev->air_compiles - before;
++   mm_recall_settle(r, &s.end);
++   mm_air_function_destroy(vs);
++   mm_air_library_destroy(vl);
++   mm_air_library_destroy(fl);
++   mm_device_destroy(dev);
++   mm_fake_gpu_destroy(fg);
++   return s;
++}
++
++static char *
++slurp(const char *path, size_t *size)
++{
++   FILE *f = fopen(path, "rb");
++   char *data = NULL;
++   *size = 0;
++   if (f && fseek(f, 0, SEEK_END) == 0) {
++      *size = (size_t)ftell(f);
++      rewind(f);
++      data = malloc(*size ? *size : 1);
++      if (!data || fread(data, 1, *size, f) != *size)
++         *size = 0;
++   }
++   if (f)
++      fclose(f);
++   return data;
++}
++
++static void
++spill(const char *path, const char *data, size_t size)
++{
++   FILE *f = fopen(path, "wb");
++   CHECK(f && fwrite(data, 1, size, f) == size, "%s written", path);
++   if (f)
++      fclose(f);
++}
++
++void
++mm_test_recall(void)
++{
++   extern char *program_invocation_short_name;
++   char dir[] = "/tmp/mm-recall-XXXXXX", path[128];
++   CHECK(mkdtemp(dir), "a cache directory");
++   snprintf(path, sizeof(path), "%s/mali-metal/again-%s", dir, program_invocation_short_name);
++
++   /* a program that is not listed has none */
++   setenv("MM_RECALL", "backboardd,mali_metal_tes,SpringBoard", 1);
++   const struct mm_recall_format other = {99, 8, 4};
++   CHECK(!mm_recall_open(dir, &other), "recall: a program that is not listed keeps nothing");
++   char list[128];
++   snprintf(list, sizeof(list), "backboardd,%s", program_invocation_short_name);
++   setenv("MM_RECALL", list, 1);
++
++   struct start s = one_start(dir);
++   CHECK(!s.opened.shaders && !s.opened.functions && !s.ahead && s.compiled == 3 && s.end.added == 5 && !s.end.hits,
++         "recall: the first start compiles 3 (%u) and writes 5 records (%u)", s.compiled, s.end.added);
++
++   /* the second has the binaries without the cache's files, the functions before they are asked for, nothing to add */
++   sh("rm %s/mali-metal/*.bin", dir);
++   s = one_start(dir);
++   CHECK(s.opened.shaders == 3 && s.opened.functions == 2 && s.ready.made == 2 && s.ahead == 2 && !s.compiled &&
++            s.end.hits == 3 && !s.end.added,
++         "recall: the second start: %u binaries and %u functions read, %u made ahead (%u at hand), %u compiled, %u given "
++         "from memory, %u added", s.opened.shaders, s.opened.functions, s.ready.made, s.ahead, s.compiled, s.end.hits,
++         s.end.added);
++
++   /* damage in the middle: what is before it stays, the rest is made and written again */
++   size_t size = 0;
++   char *whole = slurp(path, &size);
++   CHECK(size > 1000, "recall: the file has %zu bytes", size);
++   if (size > 1000) {
++      char *bad = malloc(size);
++      memcpy(bad, whole, size);
++      bad[size / 2] ^= 0x10;
++      spill(path, bad, size);
++      s = one_start(dir);
++      const unsigned left = s.opened.shaders + s.opened.functions;
++      CHECK(left > 0 && left < 5 && s.end.added == 5 - left, "recall: a changed byte: %u records left, %u written again",
++            left, s.end.added);
++      sh("rm -f %s/mali-metal/*.bin", dir);
++      s = one_start(dir);
++      CHECK(s.opened.shaders == 3 && s.opened.functions == 2 && !s.compiled, "recall: whole again: %u and %u",
++            s.opened.shaders, s.opened.functions);
++      free(bad);
++
++      /* cut short anywhere (the power went): never more than what is whole, never a crash */
++      struct mm_recall_format own;
++      memcpy(&own, whole + 8, sizeof(own)); /* past the magic */
++      char sub[64];
++      snprintf(sub, sizeof(sub), "%s/mali-metal", dir);
++      unsigned last = 0;
++      bool rising = true;
++      for (size_t n = 0; n <= size; n += n + 61 > size && n < size ? size - n : 61) {
++         spill(path, whole, n);
++         struct mm_recall *r = mm_recall_open(sub, &own);
++         struct mm_recall_stats st = {0};
++         if (r)
++            mm_recall_settle(r, &st);
++         mm_recall_close(r);
++         rising = rising && r && st.shaders + st.functions >= last;
++         last = st.shaders + st.functions;
++      }
++      CHECK(rising && last == 5, "recall: cut anywhere: what is whole is read, at last %u of 5", last);
++
++      /* another driver's records are not taken, and give way to its own; a binary made again replaces the old one */
++      struct mm_recall *r = mm_recall_open(sub, &other);
++      struct mm_recall_stats st = {0};
++      const blake3_hash key = {7, 1, 2, 3, 4, 5, 6, 7, 8};
++      uint8_t info[8] = "infoinf", layout[4] = "lay";
++      if (r) {
++         mm_recall_settle(r, &st);
++         CHECK(!st.shaders && !st.functions, "recall: another driver's file is not read");
++         mm_recall_add_shader(r, key, info, layout, "first", 5, true);
++         mm_recall_settle(r, NULL);
++         mm_recall_close(r);
++      }
++      for (unsigned i = 0; i < 3 && (r = mm_recall_open(sub, &other)); i++) {
++         struct util_dynarray code;
++         util_dynarray_init(&code, NULL);
++         mm_recall_settle(r, &st);
++         memset(info, 0, sizeof(info));
++         const bool had = mm_recall_shader(r, key, info, layout, &code);
++         CHECK(st.shaders == 1 && had && code.size == (i ? 6 : 5) && !memcmp(code.data, i ? "second" : "first", code.size) &&
++                  !memcmp(info, "infoinf", 8),
++               "recall: start %u: the %s binary", i, i ? "second" : "first");
++         util_dynarray_clear(&code);
++         if (!i) {
++            mm_recall_add_shader(r, key, info, layout, "first", 5, false); /* no news */
++            mm_recall_add_shader(r, key, info, layout, "second", 6, true);
++            CHECK(!mm_recall_shader(r, key, info, layout, &code), "recall: a replaced binary is not given any more");
++            mm_recall_settle(r, &st);
++            CHECK(st.added == 1, "recall: one record written (%u)", st.added);
++         }
++         util_dynarray_fini(&code);
++         mm_recall_close(r);
++      }
++   }
++   free(whole);
++   unsetenv("MM_RECALL");
++   sh("rm -rf %s", dir);
++}
 diff --git a/mali-metal/tests/test_small.c b/mali-metal/tests/test_small.c
 new file mode 100644
 index 0000000..c695ae2
@@ -8668,7 +8990,7 @@ index 6925246..cbca071 100644
     CHECK(sw_alpha_one(dev), "swizzle: the alpha check passes as built");
     mm_swizzle_mutation = 1;
 diff --git a/mali-metal/tests/test_visible.c b/mali-metal/tests/test_visible.c
-index eeee93b..b811748 100644
+index eeee93b..68a1803 100644
 --- a/mali-metal/tests/test_visible.c
 +++ b/mali-metal/tests/test_visible.c
 @@ -276,11 +276,11 @@ test_visible_driver(void)
@@ -8687,6 +9009,43 @@ index eeee93b..b811748 100644
     struct mm_image *ml = mm_image_new(dev, 70, 8, 8, 0, 0);
     struct mm_sampler *smp = mm_sampler_new(dev, 1, 1, 0, 0);
     CHECK(out && in && outf && srgb && srgb_twin && ml && smp, "images and a sampler: %s", mm_last_error());
+@@ -527,7 +527,7 @@ test_visible_sizes(void)
+  * fragmentLinkedFunctions hold it compiles with its body inlined; without it, with a fragment function in its place,
+  * or with the switch off, the pipeline is refused by name. */
+ static void
+-test_visible_linked(void)
++test_visible_linked_of(const char *name, const void *bitcode, size_t size)
+ {
+    vf_switch(true);
+    NmbDevice *dev = mmd_device_open("fake", NULL);
+@@ -535,10 +535,10 @@ test_visible_linked(void)
+    if (!dev)
+       return;
+    NmbLibrary *vl = mmd_library_new(dev, mm_tint_vs_bc, mm_tint_vs_bc_size, true);
+-   NmbLibrary *fl = mmd_library_new(dev, mm_linked_fs_bc, mm_linked_fs_bc_size, true);
++   NmbLibrary *fl = mmd_library_new(dev, bitcode, size, true);
+    NmbLibrary *xl = mmd_library_new(dev, mm_visible_fn_bc, mm_visible_fn_bc_size, true);
+    NmbFunction *vs = vl ? mmd_function_new(vl, "mm_tint_vs") : NULL;
+-   NmbFunction *fs = fl ? mmd_function_new(fl, "mm_linked_fs") : NULL;
++   NmbFunction *fs = fl ? mmd_function_new(fl, name) : NULL;
+    NmbFunction *vf = xl ? mmd_function_new(xl, "mm_visible_fn") : NULL;
+    CHECK(vs && fs && vf, "linked: the functions: %s", mmd_last_error());
+    if (vs && fs && vf) {
+@@ -590,6 +590,14 @@ test_visible_linked(void)
+    mmd_device_release(dev);
+ }
+ 
++/* The call in the entry point itself, and in a helper that is handed the function (mm_linkptr_fs). */
++static void
++test_visible_linked(void)
++{
++   test_visible_linked_of("mm_linked_fs", mm_linked_fs_bc, mm_linked_fs_bc_size);
++   test_visible_linked_of("mm_linkptr_fs", mm_linkptr_fs_bc, mm_linkptr_fs_bc_size);
++}
++
+ /* A tile shader (an imageblock argument): the function is held -- cameracaptured asks for VCPRender at launch and
+  * makes nothing of it unless the camera runs -- and the pipeline is refused by name. */
+ static void
 diff --git a/mali-metal/tools/mesa-host.sh b/mali-metal/tools/mesa-host.sh
 index 0a4d4d3..bcee1df 100755
 --- a/mali-metal/tools/mesa-host.sh
@@ -8709,6 +9068,20 @@ index 0a4d4d3..bcee1df 100755
          args = shlex.split(e["command"])
          break
  else:
+diff --git a/native-metal/include/mm_device.h b/native-metal/include/mm_device.h
+index 1b8086d..f42e181 100644
+--- a/native-metal/include/mm_device.h
++++ b/native-metal/include/mm_device.h
+@@ -57,6 +57,9 @@ void mm_device_destroy(struct mm_device *);
+ struct mm_gpu *mm_device_gpu(struct mm_device *);
+ /* Where compiled shaders are kept: DIR/<the driver's name> (nmb_device_open's cache directory); NULL or "": nowhere. */
+ void mm_device_set_cache(struct mm_device *, const char *dir);
++/* What this program's pipelines were made of last time (native-metal/src/mesa/recall.h), or NULL */
++struct mm_recall;
++struct mm_recall *mm_device_recall(struct mm_device *);
+ /* What the shader cache did since the device opened (the tests). */
+ void mm_device_shader_stats(const struct mm_device *, unsigned *compiles, unsigned *hits, unsigned *stores);
+ struct mm_bo_cache_stats {
 diff --git a/native-metal/include/mm_gpu.h b/native-metal/include/mm_gpu.h
 index 74ed912..823f458 100644
 --- a/native-metal/include/mm_gpu.h
@@ -8985,7 +9358,7 @@ index 89068e0..6ad17ed 100644
  
  #define MM_DISPATCH_MAX_THREADS MM_THREADS_PER_GROUP /* Metal's maxTotalThreadsPerThreadgroup here */
 diff --git a/native-metal/include/mm_shader.h b/native-metal/include/mm_shader.h
-index 82497fb..0bbeb9f 100644
+index 82497fb..db84ee2 100644
 --- a/native-metal/include/mm_shader.h
 +++ b/native-metal/include/mm_shader.h
 @@ -20,7 +20,8 @@ bool mm_cache_only_missed(void);
@@ -8998,7 +9371,18 @@ index 82497fb..0bbeb9f 100644
  
  /* Metal shaders (src/air.c): the functions of a library, a metallib (MTLB, or a universal file with an AIR slice) or
   * one bare AIR module, through the AIR front end (tools/mesa/air) and Mesa's Bifrost compiler. */
-@@ -40,6 +41,9 @@ struct mm_function_constant {
+@@ -28,6 +29,10 @@ struct mm_air_library;
+ struct mm_air_function;
+ struct mm_air_library *mm_air_library_new(const void *bytes, size_t size, bool bare_air);
+ void mm_air_library_destroy(struct mm_air_library *);
++/* The functions specialised from it are told to a recall (mm_device_recall, which outlives it; NULL: none), and those
++ * of last time made ahead in the background. */
++struct mm_recall;
++void mm_air_library_recall(struct mm_air_library *, struct mm_recall *);
+ unsigned mm_air_library_count(const struct mm_air_library *);
+ const char *mm_air_library_name(const struct mm_air_library *, unsigned index);
+ struct mm_air_function *mm_air_function_new(const struct mm_air_library *, const char *name);
+@@ -40,6 +45,9 @@ struct mm_function_constant {
     uint32_t type;
     uint8_t bytes[32];
  };
@@ -10063,10 +10447,33 @@ index c7b47d7..95fc5ca 100644
  };
  
 diff --git a/native-metal/src/mesa/air_function.c b/native-metal/src/mesa/air_function.c
-index b9468df..381e357 100644
+index b9468df..cb7fd43 100644
 --- a/native-metal/src/mesa/air_function.c
 +++ b/native-metal/src/mesa/air_function.c
-@@ -69,7 +69,8 @@ mm_air_function_samplers(const struct mm_air_function *fn, uint32_t *api, uint32
+@@ -4,12 +4,22 @@
+ #include <string.h>
+ 
+ #include "mesa/air_function.h"
++#include "mesa/recall.h"
+ #include "mm_log.h"
+ #include "mm_pass.h"
+ 
+ #include "nir.h"
+ #include "util/half_float.h"
+ #include "util/ralloc.h"
++#include "util/u_atomic.h"
++
++struct mm_air_made {
++   simple_mtx_t lock;
++   struct mm_air_base **bases; /* by the function's place in the library */
++   struct mm_air_function *specialized[MM_SPECIALIZED];
++   uint64_t tag[MM_SPECIALIZED]; /* the first bytes of each one's hash, to pass over the others without reading them */
++   uint64_t used[MM_SPECIALIZED], clock;
++};
+ 
+ unsigned
+ mm_air_function_bindings(const struct mm_air_function *fn, struct mm_air_binding *out, unsigned max)
+@@ -69,7 +79,8 @@ mm_air_function_samplers(const struct mm_air_function *fn, uint32_t *api, uint32
           continue;
        }
        const struct air_sampler_state *a = &r->sampler;
@@ -10076,7 +10483,7 @@ index b9468df..381e357 100644
                  a->mip_filter <= AIR_SAMPLER_MIP_LINEAR && a->compare_func < ARRAY_SIZE(compare) &&
                  a->border_color <= 2;
        for (unsigned c = 0; c < 3; c++)
-@@ -82,7 +83,8 @@ mm_air_function_samplers(const struct mm_air_function *fn, uint32_t *api, uint32
+@@ -82,7 +93,8 @@ mm_air_function_samplers(const struct mm_air_function *fn, uint32_t *api, uint32
        }
        *own |= 1u << r->index;
        states[r->index] = (struct mm_own_sampler){
@@ -10086,7 +10493,15 @@ index b9468df..381e357 100644
           .address = {address[a->address[0]], address[a->address[1]], address[a->address[2]]},
           .compare = compare[a->compare_func], .max_anisotropy = a->max_anisotropy ? a->max_anisotropy : 1,
           .border_color = a->border_color, .lod_min = _mesa_half_to_float(a->lod_min),
-@@ -107,7 +109,8 @@ mm_air_library_new(const void *bytes, size_t size, bool bare_air)
+@@ -102,12 +114,16 @@ mm_air_library_new(const void *bytes, size_t size, bool bare_air)
+    void *ctx = ralloc_context(NULL);
+    struct mm_air_library *l = rzalloc(ctx, struct mm_air_library);
+    l->ctx = ctx;
++   l->refs = 1;
+    void *copy = ralloc_memdup(ctx, bytes, size);
++   l->made = rzalloc(ctx, struct mm_air_made);
++   simple_mtx_init(&l->made->lock, mtx_plain);
+    if (bare_air) {
        /* One module: its entry point is its name. */
        struct air_shader_info info;
        const char *err = NULL;
@@ -10096,27 +10511,294 @@ index b9468df..381e357 100644
        if (!air_to_nir(ctx, copy, size, NULL, &opts, mm_air_nir_options(MESA_SHADER_FRAGMENT), &info, &err)) {
           /* MM_VISIBLE: a module of one visible function is a library of that function (mm_air_function_new) */
           const char *serr = NULL;
-@@ -184,7 +187,8 @@ mm_air_function_new(const struct mm_air_library *l, const char *name)
-    f->size = l->size[i];
-    f->entry = ralloc_strdup(ctx, l->names[i]);
+@@ -148,11 +164,26 @@ mm_air_library_new(const void *bytes, size_t size, bool bare_air)
+    return l;
+ }
+ 
++static void
++mm_air_base_release(struct mm_air_base *b)
++{
++   if (!b || p_atomic_dec_return(&b->refs))
++      return;
++   simple_mtx_destroy(&b->lock);
++   ralloc_free(b->ctx);
++}
++
+ void
+ mm_air_library_destroy(struct mm_air_library *l)
+ {
+-   if (l)
+-      ralloc_free(l->ctx);
++   if (!l || p_atomic_dec_return(&l->refs))
++      return;
++   for (unsigned i = 0; i < MM_SPECIALIZED; i++)
++      mm_air_function_destroy(l->made->specialized[i]);
++   for (unsigned i = 0; l->made->bases && i < l->count; i++)
++      mm_air_base_release(l->made->bases[i]);
++   simple_mtx_destroy(&l->made->lock);
++   ralloc_free(l->ctx);
+ }
+ 
+ unsigned
+@@ -167,50 +198,160 @@ mm_air_library_name(const struct mm_air_library *l, unsigned i)
+    return i < l->count ? l->names[i] : NULL;
+ }
+ 
+-struct mm_air_function *
+-mm_air_function_new(const struct mm_air_library *l, const char *name)
++/* How the interface of a function is read. */
++static const struct air_to_nir_options mm_interface_options = {
++   .interface_only = true, .interface_inline_samplers = true, .argument_buffer_memory = true,
++};
++
++static struct mm_air_base *
++mm_air_base_new(const char *name, const void *bitcode, size_t size)
+ {
+-   unsigned i = 0;
+-   while (i < l->count && (!name || strcmp(l->names[i], name)))
+-      i++;
+-   if (i == l->count) {
+-      mm_set_error(MM_DRIVER ": no function \"%s\" in the library", name ? name : "(null)");
+-      return NULL;
+-   }
+    void *ctx = ralloc_context(NULL);
+-   struct mm_air_function *f = rzalloc(ctx, struct mm_air_function);
+-   f->ctx = ctx;
+-   f->bitcode = ralloc_memdup(ctx, l->bitcode[i], l->size[i]); /* a function outlives its library */
+-   f->size = l->size[i];
+-   f->entry = ralloc_strdup(ctx, l->names[i]);
++   struct mm_air_base *b = rzalloc(ctx, struct mm_air_base);
++   b->ctx = ctx;
++   b->refs = 1;
++   b->bitcode = ralloc_memdup(ctx, bitcode, size); /* a function outlives its library */
++   b->size = size;
++   b->entry = ralloc_strdup(ctx, name);
++   b->id = air_bitcode_identify(ctx, b->bitcode, size);
     const char *err = NULL;
 -   struct air_to_nir_options opts = {.interface_only = true, .interface_inline_samplers = true};
-+   struct air_to_nir_options opts = {.interface_only = true, .interface_inline_samplers = true,
-+                                     .argument_buffer_memory = true};
++   struct air_to_nir_options opts = mm_interface_options;
++   opts.id = b->id;
     nir_shader *iface =
-       air_to_nir(ctx, f->bitcode, f->size, f->entry, &opts, mm_air_nir_options(MESA_SHADER_FRAGMENT), &f->info, &err);
-    if (!iface) {
-@@ -237,7 +241,8 @@ mm_air_function_specialize(const struct mm_air_library *l, const char *name, con
+-      air_to_nir(ctx, f->bitcode, f->size, f->entry, &opts, mm_air_nir_options(MESA_SHADER_FRAGMENT), &f->info, &err);
+-   if (!iface) {
++      air_to_nir(ctx, b->bitcode, b->size, b->entry, &opts, mm_air_nir_options(MESA_SHADER_FRAGMENT), &b->info, &err);
++   if (iface) {
++      b->stage = b->info.stage;
++      b->reads_position =
++         b->stage == MESA_SHADER_FRAGMENT && BITSET_TEST(iface->info.system_values_read, SYSTEM_VALUE_FRAG_COORD);
++      /* Function constants: the module's own list, each at zero until nmb_function_new_specialized (M2) gives values. */
++      b->num_constants = air_module_function_constants(ctx, b->bitcode, b->size, &b->constants);
++      ralloc_free(iface);
++   } else {
+       /* MM_VISIBLE: a visible function ([[visible]], [[stitchable]]: no stage, no interface) is one to hold, as
+        * Metal's MTLFunctionTypeVisible is: what a library hands out and a stitched library names. No pipeline is
+        * made of one (each refuses by the stage); a stitched kernel is a module of its own, which holds their code. */
+       const char *serr = NULL;
+-      if (mm_switch_visible() && air_module_stage(ctx, f->bitcode, f->size, NULL, &serr) == MESA_SHADER_NONE) {
+-         memset(&f->info, 0, sizeof(f->info));
+-         f->info.stage = MESA_SHADER_NONE;
+-         f->stage = MESA_SHADER_NONE;
+-         f->visible = true;
+-         return f;
++      if (!mm_switch_visible() || air_module_stage(ctx, b->bitcode, b->size, NULL, &serr) != MESA_SHADER_NONE) {
++         mm_set_error(MM_DRIVER ": not supported: function %s: %s", b->entry, err ? err : "unreadable");
++         ralloc_free(ctx);
++         return NULL;
+       }
+-      mm_set_error(MM_DRIVER ": not supported: function %s: %s", f->entry, err ? err : "unreadable");
+-      ralloc_free(ctx);
++      memset(&b->info, 0, sizeof(b->info));
++      b->info.stage = MESA_SHADER_NONE;
++      b->stage = MESA_SHADER_NONE;
++      b->visible = true;
++   }
++   simple_mtx_init(&b->lock, mtx_plain);
++   return b;
++}
++
++/* The library's one of that name, made now if it is the first time; NULL with the error set. The caller's to release. */
++static struct mm_air_base *
++mm_air_library_base(const struct mm_air_library *l, const char *name)
++{
++   unsigned i = 0;
++   while (i < l->count && (!name || strcmp(l->names[i], name)))
++      i++;
++   if (i == l->count) {
++      mm_set_error(MM_DRIVER ": no function \"%s\" in the library", name ? name : "(null)");
+       return NULL;
     }
+-   f->stage = f->info.stage;
+-   f->reads_position =
+-      f->stage == MESA_SHADER_FRAGMENT && BITSET_TEST(iface->info.system_values_read, SYSTEM_VALUE_FRAG_COORD);
+-   /* Function constants: the module's own list, each at zero until nmb_function_new_specialized (M2) gives values. */
+-   f->num_constants = air_module_function_constants(ctx, f->bitcode, f->size, &f->constants);
++   struct mm_air_made *made = l->made;
++   simple_mtx_lock(&made->lock);
++   if (!made->bases)
++      made->bases = rzalloc_array(l->ctx, struct mm_air_base *, l->count);
++   struct mm_air_base *b = made->bases[i];
++   if (b)
++      p_atomic_inc(&b->refs);
++   simple_mtx_unlock(&made->lock);
++   if (b)
++      return b;
++
++   /* outside the lock: the other functions of the library are not to wait for this one to be read */
++   b = mm_air_base_new(l->names[i], l->bitcode[i], l->size[i]);
++   if (!b)
++      return NULL;
++   simple_mtx_lock(&made->lock);
++   struct mm_air_base *other = made->bases[i];
++   p_atomic_inc(other ? &other->refs : &b->refs);
++   if (!other)
++      made->bases[i] = b;
++   simple_mtx_unlock(&made->lock);
++   if (!other)
++      return b;
++   mm_air_base_release(b); /* two threads at once: the first one's */
++   return other;
++}
++
++struct mm_air_library *
++mm_air_library_ref(struct mm_air_library *l)
++{
++   p_atomic_inc(&l->refs);
++   return l;
++}
++
++void
++mm_air_library_recall(struct mm_air_library *l, struct mm_recall *r)
++{
++   l->recall = r;
++   mm_recall_library(r, l);
++}
++
++bool
++mm_air_library_has(const struct mm_air_library *l, const char *name, const blake3_hash bitcode)
++{
++   unsigned i = 0;
++   while (i < l->count && strcmp(l->names[i], name) != 0)
++      i++;
++   struct mm_air_base *b = i < l->count ? mm_air_library_base(l, name) : NULL;
++   if (!b)
++      return false;
++   blake3_hash key;
++   air_bitcode_id_key(b->id, key);
++   mm_air_base_release(b);
++   return !memcmp(key, bitcode, sizeof(key));
++}
++
++unsigned
++mm_air_library_specialized(const struct mm_air_library *l)
++{
++   unsigned n = 0;
++   simple_mtx_lock(&l->made->lock);
++   for (unsigned i = 0; i < MM_SPECIALIZED; i++)
++      n += l->made->specialized[i] != NULL;
++   simple_mtx_unlock(&l->made->lock);
++   return n;
++}
++
++/* A function of B, whose reference it takes. */
++static struct mm_air_function *
++mm_air_function_of(struct mm_air_base *b)
++{
++   void *ctx = ralloc_context(NULL);
++   struct mm_air_function *f = rzalloc(ctx, struct mm_air_function);
++   f->ctx = ctx;
++   f->refs = 1;
++   f->base = b;
++   f->bitcode = b->bitcode;
++   f->size = b->size;
++   f->entry = b->entry;
++   f->id = b->id;
++   f->stage = b->stage;
++   f->info = b->info;
++   f->visible = b->visible;
++   f->reads_position = b->reads_position;
++   f->constants = b->constants;
++   f->num_constants = b->num_constants;
+    return f;
+ }
+ 
++struct mm_air_function *
++mm_air_function_new(const struct mm_air_library *l, const char *name)
++{
++   struct mm_air_base *b = mm_air_library_base(l, name);
++   return b ? mm_air_function_of(b) : NULL;
++}
++
+ struct mm_air_function *
+ mm_air_function_specialize(const struct mm_air_library *l, const char *name, const struct mm_function_constant *values,
+                            unsigned count)
+@@ -229,29 +370,73 @@ mm_air_function_specialize(const struct mm_air_library *l, const char *name, con
+    f->specialized = true;
+    /* air_function_constants_hash checks what Metal checks: every required constant set, each value's type */
+    const char *err = NULL;
+-   if (!air_function_constants_hash(f->ctx, f->bitcode, f->size, f->entry, f->fc_values, count, f->fc_hash, &err)) {
++   if (!air_function_constants_hash(f->ctx, f->id, f->bitcode, f->size, f->entry, f->fc_values, count, f->fc_hash,
++                                    &err)) {
+       mm_set_error(MM_DRIVER ": not supported: function %s with %u constant values: %s", f->entry, count,
+                    err ? err : "refused");
+       mm_air_function_destroy(f);
+       return NULL;
+    }
++   if (f->visible)
++      return f; /* no interface to read, and mm_air_function_set_call_name may give each its own name */
++
++   /* The hash is of the bitcode, the function and the values: an equal one is the same function. */
++   struct mm_air_made *made = l->made;
++   uint64_t tag;
++   memcpy(&tag, f->fc_hash, sizeof(tag));
++   simple_mtx_lock(&made->lock);
++   for (unsigned i = 0; i < MM_SPECIALIZED; i++) {
++      struct mm_air_function *had = made->tag[i] == tag ? made->specialized[i] : NULL;
++      if (!had || memcmp(had->fc_hash, f->fc_hash, sizeof(f->fc_hash)))
++         continue;
++      p_atomic_inc(&had->refs);
++      made->used[i] = ++made->clock;
++      simple_mtx_unlock(&made->lock);
++      mm_air_function_destroy(f);
++      return had;
++   }
++   simple_mtx_unlock(&made->lock);
++
     /* The interface is the one these values give: a varying, a target or a resource under a predicate is there or
      * not by them (mm_air_function_new's is read with every constant at zero), and a pipeline links by it. */
 -   struct air_to_nir_options opts = {.interface_only = true, .interface_inline_samplers = true};
-+   struct air_to_nir_options opts = {.interface_only = true, .interface_inline_samplers = true,
-+                                     .argument_buffer_memory = true};
++   struct air_to_nir_options opts = mm_interface_options;
++   opts.id = f->id;
     struct air_shader_info info;
-    if (!f->visible && !air_to_nir_specialized(f->ctx, f->bitcode, f->size, f->entry, &opts,
-                                               mm_air_nir_options(MESA_SHADER_FRAGMENT), &info, f->fc_values, count,
-@@ -252,6 +257,13 @@ mm_air_function_specialize(const struct mm_air_library *l, const char *name, con
+-   if (!f->visible && !air_to_nir_specialized(f->ctx, f->bitcode, f->size, f->entry, &opts,
+-                                              mm_air_nir_options(MESA_SHADER_FRAGMENT), &info, f->fc_values, count,
+-                                              &err)) {
++   nir_shader *iface = air_to_nir_specialized(f->ctx, f->bitcode, f->size, f->entry, &opts,
++                                              mm_air_nir_options(MESA_SHADER_FRAGMENT), &info, f->fc_values, count, &err);
++   if (!iface) {
+       mm_set_error(MM_DRIVER ": not supported: function %s with %u constant values: %s", f->entry, count,
+                    err ? err : "refused");
+       mm_air_function_destroy(f);
+       return NULL;
+    }
+-   if (!f->visible)
+-      f->info = info;
++   ralloc_free(iface); /* what is asked of it is in the info, which is not the shader's */
++   f->info = info;
++
++   simple_mtx_lock(&made->lock);
++   unsigned at = 0;
++   for (unsigned i = 1; i < MM_SPECIALIZED; i++) {
++      if (made->used[i] < made->used[at])
++         at = i;
++   }
++   struct mm_air_function *out = made->specialized[at];
++   p_atomic_inc(&f->refs);
++   made->specialized[at] = f;
++   made->tag[at] = tag;
++   made->used[at] = ++made->clock;
++   simple_mtx_unlock(&made->lock);
++   mm_air_function_destroy(out);
++   mm_recall_add_function(l->recall, f);
     return f;
  }
  
@@ -10130,11 +10812,83 @@ index b9468df..381e357 100644
  unsigned
  mm_air_function_constant_count(const struct mm_air_function *f)
  {
+@@ -261,8 +446,10 @@ mm_air_function_constant_count(const struct mm_air_function *f)
+ void
+ mm_air_function_destroy(struct mm_air_function *f)
+ {
+-   if (f)
+-      ralloc_free(f->ctx);
++   if (!f || p_atomic_dec_return(&f->refs))
++      return;
++   mm_air_base_release(f->base);
++   ralloc_free(f->ctx);
+ }
+ 
+ const char *
 diff --git a/native-metal/src/mesa/air_function.h b/native-metal/src/mesa/air_function.h
-index 6d076a0..089e4e9 100644
+index 6d076a0..9ec1fe4 100644
 --- a/native-metal/src/mesa/air_function.h
 +++ b/native-metal/src/mesa/air_function.h
-@@ -20,6 +20,7 @@ struct mm_air_function {
+@@ -6,20 +6,66 @@
+ #include "mm_shader.h"
+ 
+ #include "nir_air.h"
++#include "util/mesa-blake3.h"
++#include "util/simple_mtx.h"
++
++/* What a function of a library is whatever its constants are given: its bitcode with the hashes of it, its interface
++ * with every constant at zero, its constants. Made at the first function by its name and kept with the library, shared
++ * by the functions made of it, which outlive the library. CoreAnimation asks for the same few functions again and
++ * again with other values (727 times fixed_frag_lph_cph's 117 KB in half an hour of use), and this is what does not
++ * change between two of them. */
++struct mm_air_base {
++   int refs;
++   void *ctx;
++   const void *bitcode;
++   size_t size;
++   const char *entry;
++   const struct air_bitcode_id *id;
++   mesa_shader_stage stage;
++   bool visible, reads_position;
++   struct air_shader_info info;
++   struct air_constant_value *constants;
++   unsigned num_constants;
++   /* mm_air_hash: the state after the bitcode, for the hash that was at the key of `at` before it (one: the device,
++    * the stage and the build are the same for every pipeline made of it) */
++   simple_mtx_t lock;
++   bool hashed;
++   blake3_hash at;
++   struct mesa_blake3 after;
++};
++
++/* The functions a library has specialised last (MM_SPECIALIZED), to be handed out again: a pipeline that is looked for
++ * in an archive first and then made, or in more than one set of formats, asks for the same one each time. */
++#define MM_SPECIALIZED 1024
++
++struct mm_recall;
+ 
+ struct mm_air_library {
++   int refs;
+    void *ctx;
+    unsigned count;
+    const char **names;
+    const void **bitcode;
+    size_t *size;
++   struct mm_air_made *made; /* what changes under the library's lock */
++   struct mm_recall *recall; /* told of each function specialised (recall.h), or NULL; the device's, which outlives it */
+ };
+ 
++struct mm_air_library *mm_air_library_ref(struct mm_air_library *);
++/* Whether it has a function of this name whose bitcode has this hash (air_bitcode_id_key) */
++bool mm_air_library_has(const struct mm_air_library *, const char *name, const blake3_hash bitcode);
++/* How many specialised functions it has at hand (the tests) */
++unsigned mm_air_library_specialized(const struct mm_air_library *);
++
+ struct mm_air_function {
++   int refs;
++   struct mm_air_base *base; /* what bitcode, entry, id and constants are of */
++   const struct air_bitcode_id *id;
+    void *ctx;
     const void *bitcode;
     size_t size;
     const char *entry;
@@ -10143,10 +10897,38 @@ index 6d076a0..089e4e9 100644
     struct air_shader_info info; /* the interface: stage, varyings, attributes, resources */
     struct air_constant_value *constants;
 diff --git a/native-metal/src/mesa/air_translate.c b/native-metal/src/mesa/air_translate.c
-index 25b5d9c..0e8e2d7 100644
+index 25b5d9c..96d6726 100644
 --- a/native-metal/src/mesa/air_translate.c
 +++ b/native-metal/src/mesa/air_translate.c
-@@ -34,6 +34,10 @@ mm_air_hash_linked(struct mesa_blake3 *b, const struct mm_air_function *const *l
+@@ -15,8 +15,25 @@
+ void
+ mm_air_hash(struct mesa_blake3 *b, const struct mm_air_function *fn)
+ {
+-   _mesa_blake3_update(b, fn->entry, strlen(fn->entry) + 1);
+-   _mesa_blake3_update(b, fn->bitcode, fn->size);
++   /* The bitcode is hashed once for all the pipelines of its function: what a pipeline's key has before it (the device,
++    * the stage, the build) is the same for each, and if it is not it is hashed as ever. */
++   struct mm_air_base *base = fn->base;
++   blake3_hash at;
++   _mesa_blake3_final(b, at);
++   simple_mtx_lock(&base->lock);
++   const bool had = base->hashed && !memcmp(base->at, at, sizeof(at));
++   if (had)
++      *b = base->after;
++   simple_mtx_unlock(&base->lock);
++   if (!had) {
++      _mesa_blake3_update(b, fn->entry, strlen(fn->entry) + 1);
++      _mesa_blake3_update(b, fn->bitcode, fn->size);
++      simple_mtx_lock(&base->lock);
++      memcpy(base->at, at, sizeof(at));
++      base->after = *b;
++      base->hashed = true;
++      simple_mtx_unlock(&base->lock);
++   }
+    if (fn->specialized) {
+       _mesa_blake3_update(b, "specialized", 11);
+       _mesa_blake3_update(b, fn->fc_hash, sizeof(fn->fc_hash));
+@@ -34,6 +51,10 @@ mm_air_hash_linked(struct mesa_blake3 *b, const struct mm_air_function *const *l
     for (unsigned i = 0; i < count; i++) {
        _mesa_blake3_update(b, "linked", 6);
        _mesa_blake3_update(b, linked[i]->entry, strlen(linked[i]->entry) + 1);
@@ -10157,12 +10939,12 @@ index 25b5d9c..0e8e2d7 100644
        _mesa_blake3_update(b, linked[i]->bitcode, linked[i]->size);
     }
  }
-@@ -55,10 +59,12 @@ mm_air_translate(void *ctx, const struct mm_air_function *fn, const struct mm_ai
+@@ -55,10 +76,12 @@ mm_air_translate(void *ctx, const struct mm_air_function *fn, const struct mm_ai
     /* fold_through_scratch: a compiler turns scratch back into values anyway; doing it inside the function-constant
      * folding lets a flag that went through a stack struct fold its branches before the dead ones are optimised
      * (QuartzCore's fixed_frag: about 1.9 s a pipeline to about 1.1 s on an x86 host, with Bifrost's compiler) */
 -   struct air_to_nir_options opts = {.fold_through_scratch = true};
-+   struct air_to_nir_options opts = {.fold_through_scratch = true, .argument_buffer_memory = true};
++   struct air_to_nir_options opts = {.id = fn->id, .fold_through_scratch = true, .argument_buffer_memory = true};
     struct air_stitch_function *lf = count ? rzalloc_array(ctx, struct air_stitch_function, count) : NULL;
     for (unsigned i = 0; i < count; i++)
 -      lf[i] = (struct air_stitch_function){.name = linked[i]->entry, .bitcode = linked[i]->bitcode, .size = linked[i]->size};
@@ -10172,11 +10954,794 @@ index 25b5d9c..0e8e2d7 100644
     opts.linked_functions = lf;
     opts.num_linked_functions = count;
     const nir_shader_compiler_options *compiler = mm_air_nir_options(fn->stage);
+diff --git a/native-metal/src/mesa/recall.c b/native-metal/src/mesa/recall.c
+new file mode 100644
+index 0000000..5a13e7c
+--- /dev/null
++++ b/native-metal/src/mesa/recall.c
+@@ -0,0 +1,631 @@
++/* SPDX-License-Identifier: MIT */
++/* recall.h: a program's binaries and functions of last time. */
++#include <errno.h>
++#include <fcntl.h>
++#include <pthread.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <time.h>
++#include <unistd.h>
++
++#include "mesa/air_function.h"
++#include "mesa/recall.h"
++#include "mm_log.h"
++
++/* The file: this, then records, each with its length and the first eight bytes of the hash of its contents. The first
++ * that is not whole ends it, and what is added later is written over it. */
++#define MM_RECALL_MAGIC "mmagain1"
++#define MM_RECALL_MAX_BYTES (24u << 20) /* a file that has grown past this is begun anew */
++struct mm_recall_header {
++   char magic[8];
++   struct mm_recall_format format;
++   uint32_t reserved;
++};
++enum { MM_RECALL_SHADER = 1, MM_RECALL_FUNCTION = 2 };
++struct mm_recall_record {
++   uint32_t kind, size; /* of the contents, which follow */
++   uint8_t sum[8];
++};
++/* A function's contents: this, its name, and for each value a mm_recall_value and its name. */
++struct mm_recall_function {
++   blake3_hash base, values; /* the bitcode's, and air_function_constants_hash's */
++   uint32_t name_size, count;
++};
++struct mm_recall_value {
++   uint32_t index, type, name_size; /* UINT32_MAX: no name */
++   uint8_t bytes[32];
++};
++
++struct mm_recall_added {
++   struct mm_recall_added *next;
++   blake3_hash key;
++   bool always;
++   struct mm_recall_record record;
++   uint8_t contents[];
++};
++
++struct mm_recall {
++   struct mm_recall *next;
++   int refs; /* under all_lock */
++   char path[600];
++   struct mm_recall_format format;
++   pthread_t thread;
++
++   pthread_mutex_t lock;
++   pthread_cond_t wake, settled;
++   bool quit, busy;
++   /* read once by the thread; the table's places are set before `ready` and only taken out after */
++   bool ready;
++   uint8_t *file;
++   size_t file_size;
++   const uint8_t **table; /* of contents of shaders, by key; a power of two of places */
++   uint32_t *table_code;  /* their code's size; 0: replaced since */
++   unsigned table_size;
++   struct mm_recall_added *added, **added_end;
++   struct mm_air_library **libraries;
++   unsigned num_libraries;
++   struct mm_recall_stats stats;
++
++   /* the thread's own */
++   const uint8_t **functions;
++   uint8_t (*seen)[BLAKE3_OUT_LEN]; /* the keys in the file, an open table */
++   unsigned num_seen, seen_size;
++   size_t end;
++};
++
++/* This thread is the one that makes the functions of last time: they are no news. */
++static _Thread_local bool making;
++
++static pthread_mutex_t all_lock = PTHREAD_MUTEX_INITIALIZER;
++static struct mm_recall *all;
++
++static uint64_t
++mm_key_word(const void *key)
++{
++   uint64_t w;
++   memcpy(&w, key, sizeof(w));
++   return w;
++}
++
++static void
++mm_recall_sum(const void *contents, size_t size, uint8_t out[8])
++{
++   blake3_hash h;
++   _mesa_blake3_compute(contents, size, h);
++   memcpy(out, h, 8);
++}
++
++/* Whether KEY is new to the file; then it is not any more. */
++static bool
++mm_recall_first(struct mm_recall *r, const void *key)
++{
++   if (2 * (r->num_seen + 1) > r->seen_size) {
++      const unsigned size = r->seen_size ? 2 * r->seen_size : 1024;
++      uint8_t(*seen)[BLAKE3_OUT_LEN] = calloc(size, sizeof(*seen));
++      if (!seen)
++         return false;
++      for (unsigned i = 0; i < r->seen_size; i++) {
++         if (!mm_key_word(r->seen[i]))
++            continue;
++         unsigned at = (unsigned)mm_key_word(r->seen[i]) & (size - 1);
++         while (mm_key_word(seen[at]))
++            at = (at + 1) & (size - 1);
++         memcpy(seen[at], r->seen[i], sizeof(*seen));
++      }
++      free(r->seen);
++      r->seen = seen;
++      r->seen_size = size;
++   }
++   unsigned at = (unsigned)mm_key_word(key) & (r->seen_size - 1);
++   for (; mm_key_word(r->seen[at]); at = (at + 1) & (r->seen_size - 1)) {
++      if (!memcmp(r->seen[at], key, sizeof(*r->seen)))
++         return false;
++   }
++   memcpy(r->seen[at], key, sizeof(*r->seen));
++   r->num_seen++;
++   return true;
++}
++
++static size_t
++mm_recall_shader_fixed(const struct mm_recall *r)
++{
++   return sizeof(blake3_hash) + r->format.info_size + r->format.layout_size;
++}
++
++/* The next record at *AT, or NULL at the end of what is whole. */
++static const struct mm_recall_record *
++mm_recall_next(const struct mm_recall *r, size_t *at, struct mm_recall_record *rec, const uint8_t **contents)
++{
++   if (r->file_size - *at < sizeof(*rec))
++      return NULL;
++   memcpy(rec, r->file + *at, sizeof(*rec));
++   if (rec->size > r->file_size - *at - sizeof(*rec))
++      return NULL;
++   *contents = r->file + *at + sizeof(*rec);
++   uint8_t sum[8];
++   mm_recall_sum(*contents, rec->size, sum);
++   if (memcmp(sum, rec->sum, sizeof(sum)) != 0)
++      return NULL;
++   if (rec->kind == MM_RECALL_SHADER ? rec->size <= mm_recall_shader_fixed(r)
++                                     : rec->kind != MM_RECALL_FUNCTION || rec->size < sizeof(struct mm_recall_function))
++      return NULL;
++   *at += sizeof(*rec) + rec->size;
++   return rec;
++}
++
++static void
++mm_recall_read(struct mm_recall *r)
++{
++   const int fd = open(r->path, O_RDONLY);
++   struct stat st;
++   uint8_t *file = NULL;
++   size_t size = 0;
++   if (fd >= 0 && fstat(fd, &st) == 0 && st.st_size > (off_t)sizeof(struct mm_recall_header) &&
++       st.st_size <= MM_RECALL_MAX_BYTES && (file = malloc((size_t)st.st_size))) {
++      while (size < (size_t)st.st_size) {
++         const ssize_t n = read(fd, file + size, (size_t)st.st_size - size);
++         if (n < 0 && errno == EINTR)
++            continue;
++         if (n <= 0)
++            break;
++         size += (size_t)n;
++      }
++   }
++   if (fd >= 0)
++      close(fd);
++   struct mm_recall_header h;
++   if (size < sizeof(h) || (memcpy(&h, file, sizeof(h)), memcmp(h.magic, MM_RECALL_MAGIC, sizeof(h.magic))) ||
++       memcmp(&h.format, &r->format, sizeof(h.format)) != 0) {
++      free(file);
++      return; /* none, or another driver's: written anew, from its first byte */
++   }
++   r->file = file;
++   r->file_size = size;
++
++   unsigned shaders = 0, functions = 0;
++   struct mm_recall_record rec;
++   const uint8_t *contents;
++   size_t at = sizeof(h);
++   while (mm_recall_next(r, &at, &rec, &contents)) {
++      shaders += rec.kind == MM_RECALL_SHADER;
++      functions += rec.kind == MM_RECALL_FUNCTION;
++   }
++   r->end = at;
++   unsigned places = 64;
++   while (places < 2 * shaders)
++      places *= 2;
++   r->table = calloc(places, sizeof(*r->table));
++   r->table_code = calloc(places, sizeof(*r->table_code));
++   r->functions = calloc(functions ? functions : 1, sizeof(*r->functions));
++   if (!r->table || !r->table_code || !r->functions)
++      return; /* `places` stays 0: nothing is found */
++   r->table_size = places;
++   at = sizeof(h);
++   while (at < r->end && mm_recall_next(r, &at, &rec, &contents)) {
++      if (rec.kind == MM_RECALL_FUNCTION) {
++         mm_recall_first(r, contents + offsetof(struct mm_recall_function, values));
++         r->functions[r->stats.functions++] = contents;
++         continue;
++      }
++      mm_recall_first(r, contents);
++      unsigned p = (unsigned)mm_key_word(contents) & (places - 1);
++      while (r->table[p] && memcmp(r->table[p], contents, sizeof(blake3_hash)) != 0)
++         p = (p + 1) & (places - 1);
++      r->stats.shaders += !r->table[p];
++      r->table[p] = contents; /* the last of a key is the one that counts */
++      r->table_code[p] = rec.size - (uint32_t)mm_recall_shader_fixed(r);
++   }
++}
++
++/* The function of a record, asked of L when it is one of its own: L then has it at hand (mm_air_function_specialize). */
++static bool
++mm_recall_make(const uint8_t *contents, size_t size, struct mm_air_library *l)
++{
++   struct mm_recall_function f;
++   memcpy(&f, contents, sizeof(f));
++   const uint8_t *p = contents + sizeof(f), *end = contents + size;
++   if (f.count > 256 || f.name_size >= 256 || (size_t)(end - p) < f.name_size)
++      return false;
++   char name[256];
++   memcpy(name, p, f.name_size);
++   name[f.name_size] = 0;
++   p += f.name_size;
++   if (!mm_air_library_has(l, name, f.base))
++      return false;
++   struct mm_function_constant *v = calloc(f.count ? f.count : 1, sizeof(*v));
++   char *names = malloc(size + f.count), *n = names;
++   bool ok = v && names;
++   for (unsigned i = 0; ok && i < f.count; i++) {
++      struct mm_recall_value c;
++      ok = (size_t)(end - p) >= sizeof(c);
++      if (!ok)
++         break;
++      memcpy(&c, p, sizeof(c));
++      p += sizeof(c);
++      v[i].index = c.index;
++      v[i].type = c.type;
++      memcpy(v[i].bytes, c.bytes, sizeof(c.bytes));
++      if (c.name_size == UINT32_MAX)
++         continue;
++      ok = (size_t)(end - p) >= c.name_size;
++      if (!ok)
++         break;
++      memcpy(n, p, c.name_size);
++      n[c.name_size] = 0;
++      v[i].name = n;
++      n += c.name_size + 1;
++      p += c.name_size;
++   }
++   struct mm_air_function *made = ok ? mm_air_function_specialize(l, name, v, f.count) : NULL;
++   mm_air_function_destroy(made);
++   free(v);
++   free(names);
++   return made != NULL;
++}
++
++static uint32_t
++mm_recall_contents_size(const uint8_t *contents)
++{
++   struct mm_recall_record rec;
++   memcpy(&rec, contents - sizeof(rec), sizeof(rec));
++   return rec.size;
++}
++
++/* What was asked for the first time, at the end of the file: with one write, so that a reader (the next start) finds
++ * whole records and at most one that is not. */
++static unsigned
++mm_recall_write(struct mm_recall *r, struct mm_recall_added *list)
++{
++   struct util_dynarray out;
++   util_dynarray_init(&out, NULL);
++   if (r->end <= sizeof(struct mm_recall_header) || r->end > MM_RECALL_MAX_BYTES) {
++      struct mm_recall_header h = {.format = r->format};
++      memcpy(h.magic, MM_RECALL_MAGIC, sizeof(h.magic));
++      util_dynarray_append_array(&out, uint8_t, &h, sizeof(h));
++      r->end = 0;
++   }
++   unsigned n = 0;
++   for (struct mm_recall_added *a = list, *next; a; a = next) {
++      next = a->next;
++      if ((mm_recall_first(r, a->key) || a->always) && r->end + out.size < MM_RECALL_MAX_BYTES) {
++         util_dynarray_append_array(&out, uint8_t, &a->record, sizeof(a->record));
++         util_dynarray_append_array(&out, uint8_t, a->contents, a->record.size);
++         n++;
++      }
++      free(a);
++   }
++   const int fd = n ? open(r->path, O_WRONLY | O_CREAT, 0644) : -1;
++   if (fd >= 0) {
++      if (ftruncate(fd, (off_t)r->end) == 0 && pwrite(fd, out.data, out.size, (off_t)r->end) == (ssize_t)out.size)
++         r->end += out.size;
++      close(fd);
++   }
++   util_dynarray_fini(&out);
++   return n;
++}
++
++static void *
++mm_recall_thread(void *arg)
++{
++   struct mm_recall *r = arg;
++   struct timespec t0, t1;
++   making = true;
++   clock_gettime(CLOCK_MONOTONIC, &t0);
++   mm_recall_read(r);
++   clock_gettime(CLOCK_MONOTONIC, &t1);
++   mm_log(MM_DRIVER ": recall: %u binaries and %u functions of last time, %u KiB in %.1f ms", r->stats.shaders,
++          r->stats.functions, (unsigned)(r->file_size >> 10),
++          (double)(t1.tv_sec - t0.tv_sec) * 1e3 + (double)(t1.tv_nsec - t0.tv_nsec) / 1e6);
++   pthread_mutex_lock(&r->lock);
++   r->ready = true;
++   for (;;) {
++      if (r->num_libraries) {
++         struct mm_air_library *l = r->libraries[--r->num_libraries];
++         pthread_mutex_unlock(&r->lock);
++         unsigned made = 0;
++         clock_gettime(CLOCK_MONOTONIC, &t0);
++         for (unsigned i = 0; i < r->stats.functions && !__atomic_load_n(&r->quit, __ATOMIC_RELAXED); i++)
++            made += mm_recall_make(r->functions[i], mm_recall_contents_size(r->functions[i]), l);
++         clock_gettime(CLOCK_MONOTONIC, &t1);
++         if (made)
++            mm_log(MM_DRIVER ": recall: %u functions made ahead in %.0f ms", made,
++                   (double)(t1.tv_sec - t0.tv_sec) * 1e3 + (double)(t1.tv_nsec - t0.tv_nsec) / 1e6);
++         mm_air_library_destroy(l);
++         pthread_mutex_lock(&r->lock);
++         r->stats.made += made;
++         continue;
++      }
++      if (r->added) {
++         struct mm_recall_added *list = r->added;
++         r->added = NULL;
++         r->added_end = &r->added;
++         pthread_mutex_unlock(&r->lock);
++         const unsigned n = mm_recall_write(r, list);
++         pthread_mutex_lock(&r->lock);
++         r->stats.added += n;
++         continue;
++      }
++      if (r->quit)
++         break;
++      r->busy = false;
++      pthread_cond_broadcast(&r->settled);
++      pthread_cond_wait(&r->wake, &r->lock);
++      if (!r->quit && r->busy && !r->num_libraries) {
++         /* a pipeline seldom comes alone: a moment for the others, and one write */
++         struct timespec until;
++         clock_gettime(CLOCK_REALTIME, &until);
++         until.tv_nsec += 300 * 1000000l;
++         until.tv_sec += until.tv_nsec / 1000000000l;
++         until.tv_nsec %= 1000000000l;
++         while (!r->quit && !r->num_libraries && pthread_cond_timedwait(&r->wake, &r->lock, &until) == 0)
++            ;
++      }
++      r->busy = true;
++   }
++   r->busy = false;
++   pthread_cond_broadcast(&r->settled);
++   pthread_mutex_unlock(&r->lock);
++   return NULL;
++}
++
++static bool
++mm_recall_wanted(const char *program)
++{
++   const char *list = getenv("MM_RECALL");
++   if (!list)
++      list = "backboardd,SpringBoard";
++   const size_t n = strlen(program);
++   for (const char *p = list; *p; p += strcspn(p, ","), p += *p == ',') {
++      const size_t m = strcspn(p, ",");
++      if ((m == 1 && *p == '*') || (m == n && !memcmp(p, program, n)))
++         return true;
++   }
++   return false;
++}
++
++struct mm_recall *
++mm_recall_open(const char *dir, const struct mm_recall_format *format)
++{
++#ifdef __APPLE__
++   const char *program = getprogname();
++#else
++   extern char *program_invocation_short_name;
++   const char *program = program_invocation_short_name;
++#endif
++   char path[sizeof(((struct mm_recall *)0)->path)];
++   if (!dir || !*dir || !program || !mm_recall_wanted(program) ||
++       snprintf(path, sizeof(path), "%s/again-%s", dir, program) >= (int)sizeof(path))
++      return NULL;
++   pthread_mutex_lock(&all_lock);
++   struct mm_recall *r = all;
++   while (r && strcmp(r->path, path) != 0)
++      r = r->next;
++   if (r) {
++      r->refs++;
++      pthread_mutex_unlock(&all_lock);
++      return r;
++   }
++   r = calloc(1, sizeof(*r));
++   if (r) {
++      memcpy(r->path, path, sizeof(path));
++      r->format = *format;
++      r->refs = 1;
++      r->busy = true;
++      r->added_end = &r->added;
++      pthread_mutex_init(&r->lock, NULL);
++      pthread_cond_init(&r->wake, NULL);
++      pthread_cond_init(&r->settled, NULL);
++      pthread_attr_t attr;
++      pthread_attr_init(&attr);
++#ifdef __APPLE__
++      pthread_attr_set_qos_class_np(&attr, QOS_CLASS_UTILITY, 0);
++      pthread_attr_setstacksize(&attr, 2u << 20); /* it reads shaders, which other threads do on Metal's stacks */
++#endif
++      if (pthread_create(&r->thread, &attr, mm_recall_thread, r) != 0) {
++         free(r);
++         r = NULL;
++      }
++      pthread_attr_destroy(&attr);
++   }
++   if (r) {
++      r->next = all;
++      all = r;
++   }
++   pthread_mutex_unlock(&all_lock);
++   return r;
++}
++
++struct mm_recall *
++mm_recall_ref(struct mm_recall *r)
++{
++   if (!r)
++      return NULL;
++   pthread_mutex_lock(&all_lock);
++   r->refs++;
++   pthread_mutex_unlock(&all_lock);
++   return r;
++}
++
++void
++mm_recall_close(struct mm_recall *r)
++{
++   if (!r)
++      return;
++   pthread_mutex_lock(&all_lock);
++   const bool last = --r->refs == 0;
++   if (last) {
++      struct mm_recall **at = &all;
++      while (*at != r)
++         at = &(*at)->next;
++      *at = r->next;
++   }
++   pthread_mutex_unlock(&all_lock);
++   if (!last)
++      return;
++   pthread_mutex_lock(&r->lock);
++   __atomic_store_n(&r->quit, true, __ATOMIC_RELAXED);
++   pthread_cond_broadcast(&r->wake);
++   pthread_mutex_unlock(&r->lock);
++   pthread_join(r->thread, NULL);
++   pthread_mutex_destroy(&r->lock);
++   pthread_cond_destroy(&r->wake);
++   pthread_cond_destroy(&r->settled);
++   free(r->file);
++   free(r->table);
++   free(r->table_code);
++   free(r->functions);
++   free(r->seen);
++   free(r->libraries);
++   free(r);
++}
++
++/* Where KEY is in the table, or -1. With the lock. */
++static int
++mm_recall_find(const struct mm_recall *r, const blake3_hash key)
++{
++   if (!r->ready || !r->table_size)
++      return -1;
++   unsigned p = (unsigned)mm_key_word(key) & (r->table_size - 1);
++   for (; r->table[p]; p = (p + 1) & (r->table_size - 1)) {
++      if (!memcmp(r->table[p], key, sizeof(blake3_hash)))
++         return r->table_code[p] ? (int)p : -1;
++   }
++   return -1;
++}
++
++bool
++mm_recall_shader(struct mm_recall *r, const blake3_hash key, void *info, void *layout, struct util_dynarray *code)
++{
++   if (!r)
++      return false;
++   pthread_mutex_lock(&r->lock);
++   const int p = mm_recall_find(r, key);
++   const uint8_t *at = p >= 0 ? r->table[p] + sizeof(blake3_hash) : NULL;
++   const uint32_t size = p >= 0 ? r->table_code[p] : 0;
++   r->stats.hits += p >= 0;
++   pthread_mutex_unlock(&r->lock);
++   if (!at)
++      return false;
++   /* the file's copy does not move and is not written to */
++   memcpy(info, at, r->format.info_size);
++   memcpy(layout, at + r->format.info_size, r->format.layout_size);
++   util_dynarray_append_array(code, uint8_t, at + r->format.info_size + r->format.layout_size, size);
++   return true;
++}
++
++static struct mm_recall_added *
++mm_recall_added_new(uint32_t kind, const void *key, size_t size)
++{
++   struct mm_recall_added *a = size < MM_RECALL_MAX_BYTES ? malloc(sizeof(*a) + size) : NULL;
++   if (!a)
++      return NULL;
++   memset(a, 0, sizeof(*a));
++   memcpy(a->key, key, sizeof(a->key));
++   a->record.kind = kind;
++   a->record.size = (uint32_t)size;
++   return a;
++}
++
++static void
++mm_recall_add(struct mm_recall *r, struct mm_recall_added *a)
++{
++   mm_recall_sum(a->contents, a->record.size, a->record.sum);
++   pthread_mutex_lock(&r->lock);
++   *r->added_end = a;
++   r->added_end = &a->next;
++   r->busy = true;
++   pthread_cond_broadcast(&r->wake);
++   pthread_mutex_unlock(&r->lock);
++}
++
++void
++mm_recall_add_shader(struct mm_recall *r, const blake3_hash key, const void *info, const void *layout,
++                     const void *code, uint32_t code_size, bool compiled)
++{
++   if (!r || !code_size)
++      return;
++   struct mm_recall_added *a = mm_recall_added_new(MM_RECALL_SHADER, key, mm_recall_shader_fixed(r) + code_size);
++   if (!a)
++      return;
++   uint8_t *p = a->contents;
++   memcpy(p, key, sizeof(blake3_hash));
++   p += sizeof(blake3_hash);
++   memcpy(p, info, r->format.info_size);
++   p += r->format.info_size;
++   memcpy(p, layout, r->format.layout_size);
++   p += r->format.layout_size;
++   memcpy(p, code, code_size);
++   a->always = compiled;
++   if (compiled) {
++      pthread_mutex_lock(&r->lock);
++      const int at = mm_recall_find(r, key);
++      if (at >= 0)
++         r->table_code[at] = 0;
++      pthread_mutex_unlock(&r->lock);
++   }
++   mm_recall_add(r, a);
++}
++
++void
++mm_recall_add_function(struct mm_recall *r, const struct mm_air_function *f)
++{
++   if (!r || making || !f->specialized)
++      return;
++   struct mm_recall_function h = {.name_size = (uint32_t)strlen(f->entry), .count = f->num_fc_values};
++   size_t size = sizeof(h) + h.name_size;
++   for (unsigned i = 0; i < f->num_fc_values; i++)
++      size += sizeof(struct mm_recall_value) + (f->fc_values[i].name ? strlen(f->fc_values[i].name) : 0);
++   struct mm_recall_added *a = mm_recall_added_new(MM_RECALL_FUNCTION, f->fc_hash, size);
++   if (!a)
++      return;
++   air_bitcode_id_key(f->id, h.base);
++   memcpy(h.values, f->fc_hash, sizeof(h.values));
++   uint8_t *p = a->contents;
++   memcpy(p, &h, sizeof(h));
++   p += sizeof(h);
++   memcpy(p, f->entry, h.name_size);
++   p += h.name_size;
++   for (unsigned i = 0; i < f->num_fc_values; i++) {
++      const struct air_function_constant_value *v = &f->fc_values[i];
++      struct mm_recall_value c = {.index = v->index, .type = v->type,
++                                  .name_size = v->name ? (uint32_t)strlen(v->name) : UINT32_MAX};
++      memcpy(c.bytes, v->bytes, sizeof(c.bytes));
++      memcpy(p, &c, sizeof(c));
++      p += sizeof(c);
++      if (v->name) {
++         memcpy(p, v->name, c.name_size);
++         p += c.name_size;
++      }
++   }
++   mm_recall_add(r, a);
++}
++
++void
++mm_recall_library(struct mm_recall *r, struct mm_air_library *l)
++{
++   if (!r || !l)
++      return;
++   pthread_mutex_lock(&r->lock);
++   struct mm_air_library **more =
++      r->ready && !r->stats.functions ? NULL : realloc(r->libraries, (r->num_libraries + 1) * sizeof(*more));
++   if (more) {
++      r->libraries = more;
++      r->libraries[r->num_libraries++] = mm_air_library_ref(l);
++      r->busy = true;
++      pthread_cond_broadcast(&r->wake);
++   }
++   pthread_mutex_unlock(&r->lock);
++}
++
++void
++mm_recall_settle(struct mm_recall *r, struct mm_recall_stats *out)
++{
++   pthread_mutex_lock(&r->lock);
++   while (r->busy || !r->ready)
++      pthread_cond_wait(&r->settled, &r->lock);
++   if (out)
++      *out = r->stats;
++   pthread_mutex_unlock(&r->lock);
++}
+diff --git a/native-metal/src/mesa/recall.h b/native-metal/src/mesa/recall.h
+new file mode 100644
+index 0000000..b3f82c9
+--- /dev/null
++++ b/native-metal/src/mesa/recall.h
+@@ -0,0 +1,52 @@
++/* SPDX-License-Identifier: MIT */
++/* What a program's pipelines were made of the last time it ran, in memory before it asks again.
++ *
++ * CoreAnimation makes a pipeline the first time a layer needs it, on the thread that draws: its functions specialised
++ * (a millisecond or two each on this phone's processors) and its two binaries read from the shader cache's files, cold
++ * after a start. An animation that begins with ten effects stands still for them. So a program that is listed
++ * (MM_RECALL, by default the window server and SpringBoard) has a file of its own beside the cache: the binaries its
++ * pipelines took and the functions they were made of, in the order they were first asked for. At the next start a thread
++ * of low priority reads it in one go and makes the functions as soon as their library is there; what is asked for the
++ * first time now is added at the end. The file is only ever a copy: without it, or with a damaged one, everything is
++ * found where it was. */
++#ifndef NM_RECALL_H
++#define NM_RECALL_H
++
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++
++#include "util/mesa-blake3.h"
++#include "util/u_dynarray.h"
++
++struct mm_recall;
++struct mm_air_library;
++struct mm_air_function;
++
++struct mm_recall_format {
++   uint32_t version, info_size, layout_size; /* the shader cache's: a file of others is begun anew */
++};
++
++/* The program's file in DIR, or NULL (it is not listed). One for all of a process's devices: each open is closed. */
++struct mm_recall *mm_recall_open(const char *dir, const struct mm_recall_format *);
++struct mm_recall *mm_recall_ref(struct mm_recall *);
++void mm_recall_close(struct mm_recall *);
++
++/* The binary of KEY, when it was read already. As mm_shader_cache_load. */
++bool mm_recall_shader(struct mm_recall *, const blake3_hash key, void *info, void *layout, struct util_dynarray *code);
++/* A binary taken from the cache's files, or (COMPILED) made now, which one of the same key in memory gives way to. */
++void mm_recall_add_shader(struct mm_recall *, const blake3_hash key, const void *info, const void *layout,
++                          const void *code, uint32_t code_size, bool compiled);
++/* A library that was opened: its functions of last time are specialised in the background. It is kept until then. */
++void mm_recall_library(struct mm_recall *, struct mm_air_library *);
++/* A function specialised for the first time. */
++void mm_recall_add_function(struct mm_recall *, const struct mm_air_function *);
++
++/* The tests': waits until everything asked for so far is read, made and written. */
++struct mm_recall_stats {
++   unsigned shaders, functions;    /* of the file */
++   unsigned made, hits, added;     /* functions made ahead, binaries given from memory, records written now */
++};
++void mm_recall_settle(struct mm_recall *, struct mm_recall_stats *);
++
++#endif /* NM_RECALL_H */
+diff --git a/native-metal/src/mesa/shader_cache.c b/native-metal/src/mesa/shader_cache.c
+index 1f73339..4f3420b 100644
+--- a/native-metal/src/mesa/shader_cache.c
++++ b/native-metal/src/mesa/shader_cache.c
+@@ -9,6 +9,7 @@
+ #include <sys/stat.h>
+ #include <unistd.h>
+ 
++#include "mesa/recall.h"
+ #include "mesa/shader_cache.h"
+ #include "mm_log.h"
+ #include "mm_shader.h"
+@@ -34,6 +35,16 @@ mm_shader_cache_open(struct mm_shader_cache *c, const char *dir)
+    if (mkdir(path, 0755) != 0 && errno != EEXIST)
+       return;
+    memcpy(c->dir, path, sizeof(path));
++   const struct mm_recall_format format = {c->version, c->info_size, c->layout_size};
++   mm_recall_close(c->recall);
++   c->recall = mm_recall_open(c->dir, &format);
++}
++
++void
++mm_shader_cache_close(struct mm_shader_cache *c)
++{
++   mm_recall_close(c->recall);
++   c->recall = NULL;
+ }
+ 
+ static void
+@@ -50,6 +61,10 @@ mm_shader_cache_load(struct mm_shader_cache *c, const blake3_hash key, void *inf
+ {
+    if (!c->dir[0])
+       return false;
++   if (mm_recall_shader(c->recall, key, info, layout, code)) {
++      c->hits++;
++      return true;
++   }
+    char path[600];
+    mm_cache_path(c, key, path, sizeof(path));
+    FILE *f = fopen(path, "rb");
+@@ -76,6 +91,7 @@ mm_shader_cache_load(struct mm_shader_cache *c, const blake3_hash key, void *inf
+    if (ok) {
+       util_dynarray_append_array(code, uint8_t, code_bytes, h.code_size);
+       c->hits++;
++      mm_recall_add_shader(c->recall, key, info, layout, code_bytes, h.code_size, false);
+    } else {
+       memset(info, 0, c->info_size);
+       memset(layout, 0, c->layout_size);
+@@ -120,6 +136,7 @@ mm_shader_cache_store(struct mm_shader_cache *c, const blake3_hash key, const vo
+       c->stores++;
+    else
+       unlink(tmp);
++   mm_recall_add_shader(c->recall, key, info, layout, code->data, code->size, true);
+ }
+ 
+ /* MTLPipelineOptionFailOnBinaryArchiveMiss with archives listed (src/pipeline): this thread's creation may use what the
+diff --git a/native-metal/src/mesa/shader_cache.h b/native-metal/src/mesa/shader_cache.h
+index a41465d..d32d5b9 100644
+--- a/native-metal/src/mesa/shader_cache.h
++++ b/native-metal/src/mesa/shader_cache.h
+@@ -15,10 +15,12 @@ struct mm_shader_cache {
+    const char *driver;
+    uint32_t version, info_size, layout_size;
+    unsigned hits, stores;
++   struct mm_recall *recall; /* what this program asked for last time, already read (recall.h), or NULL */
+ };
+ 
+ /* In DIR, the frontend's own directory (nmb_device_open), or NULL */
+ void mm_shader_cache_open(struct mm_shader_cache *, const char *dir);
++void mm_shader_cache_close(struct mm_shader_cache *);
+ bool mm_shader_cache_load(struct mm_shader_cache *, const blake3_hash key, void *info, void *layout,
+                           struct util_dynarray *code);
+ void mm_shader_cache_store(struct mm_shader_cache *, const blake3_hash key, const void *info, const void *layout,
 diff --git a/native-metal/src/pipeline/library.c b/native-metal/src/pipeline/library.c
-index 737c24b..ff2c0e2 100644
+index 737c24b..2dc0938 100644
 --- a/native-metal/src/pipeline/library.c
 +++ b/native-metal/src/pipeline/library.c
-@@ -99,7 +99,8 @@ mmd_function_new(NmbLibrary *l, const char *name)
+@@ -1,5 +1,6 @@
+ /* SPDX-License-Identifier: MIT */
+ /* Libraries and their functions. */
++#include "device/device.h"
+ #include "pipeline/pipeline.h"
+ 
+ /* A library made from these bytes is the built-in one (shaders written with nir_builder, src/shaders.c); any other
+@@ -31,6 +32,7 @@ mmd_library_new(NmbDevice *d, const void *bytes, size_t length, bool air)
+          return NULL;
+       }
+       mm_set_call(NULL);
++      mm_air_library_recall(l->air, mm_device_recall(d->dev));
+    }
+    return l;
+ }
+@@ -99,7 +101,8 @@ mmd_function_new(NmbLibrary *l, const char *name)
  }
  
  /* newFunctionWithName:constantValues:error: and newFunctionWithDescriptor:error: (its constant values; a specialized
@@ -10186,7 +11751,7 @@ index 737c24b..ff2c0e2 100644
  NmbFunction *
  mmd_function_new_specialized(NmbLibrary *l, const char *name, const struct NmbConstant *constants, uint32_t count)
  {
-@@ -150,12 +151,14 @@ NmbFunction *
+@@ -150,12 +153,14 @@ NmbFunction *
  mmd_function_new_with_descriptor(NmbLibrary *l, const char *name, const char *specialized_name, uint64_t options,
                                   const struct NmbConstant *constants, uint32_t count, bool has_constants)
  {
@@ -10332,10 +11897,10 @@ index 88d6fdb..4abd67c 100644
     pthread_cond_destroy(&cb->done);
 diff --git a/native-metal/src/queue/cost.c b/native-metal/src/queue/cost.c
 new file mode 100644
-index 0000000..8c7e796
+index 0000000..dea6240
 --- /dev/null
 +++ b/native-metal/src/queue/cost.c
-@@ -0,0 +1,171 @@
+@@ -0,0 +1,206 @@
 +/* SPDX-License-Identifier: MIT */
 +/* Which functions the GPU's time goes to, for the log: the passes past 2 ms, by the time the kernel measured for each of
 + * them (ops->took), shared out among their functions by the pixels covered and the compiler's cycles for one. An
@@ -10425,11 +11990,46 @@ index 0000000..8c7e796
 +   }
 +}
 +
++/* MM_FRAMES=N: every command buffer of N passes or more, pass by pass: its targets, which earlier passes' targets it
++ * reads, and its functions with the area they cover. For finding out what a frame of a program is made of. */
++static void
++mo_cost_frame(NmbCommandBuffer *cb)
++{
++   static int least = -1;
++   if (least < 0) {
++      const char *v = getenv("MM_FRAMES");
++      least = v ? atoi(v) : 0;
++   }
++   if (least <= 0 || cb->nr_passes < (unsigned)least)
++      return;
++   static unsigned frame;
++   const unsigned f = __atomic_add_fetch(&frame, 1, __ATOMIC_RELAXED);
++   for (unsigned i = 0; i < cb->nr_passes; i++) {
++      char line[1100], targets[256];
++      struct mm_pass_cost costs[MO_COST_PASS];
++      struct mm_pass_size size;
++      size_t at = 0;
++      const unsigned n = mm_pass_costs(cb->passes[i].pass, costs, MO_COST_PASS, &size);
++      const double whole = (double)size.width * size.height;
++      mm_pass_describe_targets(cb->passes[i].pass, targets, sizeof(targets));
++      line[0] = 0;
++      for (unsigned k = 0; k < i && at < sizeof(line); k++)
++         if (mm_pass_uses_conflict(cb->passes[k].pass, cb->passes[i].pass))
++            at += (size_t)snprintf(line + at, sizeof(line) - at, "%s%u", at ? " " : " after ", k);
++      for (unsigned k = 0; k < n && at < sizeof(line); k++)
++         at += (size_t)snprintf(line + at, sizeof(line) - at, "%s%s%s %ux %.2f (%.1f)", k ? ", " : "; ", costs[k].function,
++                                costs[k].blended ? "+" : "", costs[k].draws, whole > 0 ? costs[k].area / whole : 0,
++                                (double)costs[k].cycles);
++      mm_log(MM_DRIVER ": frame %u pass %u/%u: %s%s", f, i, cb->nr_passes, targets, line);
++   }
++}
++
 +/* A finished command buffer, on the completion thread, its passes' memory still there */
 +void
 +mo_cost_record(NmbDevice *d, NmbCommandBuffer *cb)
 +{
 +   struct mm_gpu *gpu = d->gpu;
++   mo_cost_frame(cb);
 +   if (!gpu->ops->took || gpu->simulated || !cb->nr_passes)
 +      return;
 +   if (mo_cost.on < 0) {
@@ -12220,7 +13820,7 @@ index 585492a..20544f6 100644
        return air_error(c, "intrinsic: an atomic on a pointer that is not a buffer");
     }
 diff --git a/tools/mesa/air/air_fc.c b/tools/mesa/air/air_fc.c
-index febe9bf..c4f9fb8 100644
+index febe9bf..6e01643 100644
 --- a/tools/mesa/air/air_fc.c
 +++ b/tools/mesa/air/air_fc.c
 @@ -352,7 +352,7 @@ air_module_function_constants(void *mem_ctx, const void *bitcode, size_t size,
@@ -12241,15 +13841,118 @@ index febe9bf..c4f9fb8 100644
     if (!m) {
        if (error)
           *error = ralloc_asprintf(mem_ctx, "reader: %s", err ? err : "unreadable");
-@@ -482,7 +482,7 @@ air_function_constants_hash(void *mem_ctx, const void *bitcode, size_t size,
+@@ -464,8 +464,35 @@ resolve_entry_name(const struct air_module *m, const char *entry_point, char *er
+    return name;
+ }
+ 
++void
++air_constants_hash_begin(struct mesa_blake3 *b, const void *bitcode, size_t size)
++{
++   uint64_t bc_len = size;
++   _mesa_blake3_init(b);
++   _mesa_blake3_update(b, "air-fc-v1", 9);
++   _mesa_blake3_update(b, &bc_len, sizeof(bc_len));
++   _mesa_blake3_update(b, bitcode, size);
++}
++
++struct air_bitcode_id *
++air_bitcode_identify(void *mem_ctx, const void *bitcode, size_t size)
++{
++   struct air_bitcode_id *id = bitcode && size ? ralloc(mem_ctx, struct air_bitcode_id) : NULL;
++   if (!id)
++      return NULL;
++   _mesa_blake3_compute(bitcode, size, id->key);
++   air_constants_hash_begin(&id->constants, bitcode, size);
++   return id;
++}
++
++void
++air_bitcode_id_key(const struct air_bitcode_id *id, uint8_t out[32])
++{
++   memcpy(out, id->key, sizeof(id->key));
++}
++
+ bool
+-air_function_constants_hash(void *mem_ctx, const void *bitcode, size_t size,
++air_function_constants_hash(void *mem_ctx, const struct air_bitcode_id *id, const void *bitcode, size_t size,
+                             const char *entry_point,
+                             const struct air_function_constant_value *values,
+                             unsigned count,
+@@ -482,7 +509,7 @@ air_function_constants_hash(void *mem_ctx, const void *bitcode, size_t size,
  
     void *ctx = ralloc_context(mem_ctx);
     const char *read_err = NULL;
 -   struct air_module *m = air_module_read(ctx, bitcode, size, &read_err);
-+   struct air_module *m = air_module_borrow(ctx, bitcode, size, &read_err);
++   struct air_module *m = air_module_borrow_known(ctx, bitcode, size, id, &read_err);
     if (!m) {
        if (error)
           *error = ralloc_asprintf(mem_ctx, "reader: %s", read_err ? read_err : "unreadable");
+@@ -517,11 +544,10 @@ air_function_constants_hash(void *mem_ctx, const void *bitcode, size_t size,
+       qsort(decls, num, sizeof(*decls), cmp_fc_by_index);
+ 
+    struct mesa_blake3 b;
+-   _mesa_blake3_init(&b);
+-   _mesa_blake3_update(&b, "air-fc-v1", 9);
+-   uint64_t bc_len = size;
+-   _mesa_blake3_update(&b, &bc_len, sizeof(bc_len));
+-   _mesa_blake3_update(&b, bitcode, size);
++   if (id)
++      b = id->constants;
++   else
++      air_constants_hash_begin(&b, bitcode, size);
+    _mesa_blake3_update(&b, resolved_entry, strlen(resolved_entry) + 1);
+    _mesa_blake3_update(&b, &num, sizeof(num));
+    for (unsigned i = 0; i < num; i++) {
+diff --git a/tools/mesa/air/air_fc_test.c b/tools/mesa/air/air_fc_test.c
+index 993d88f..dc572f7 100644
+--- a/tools/mesa/air/air_fc_test.c
++++ b/tools/mesa/air/air_fc_test.c
+@@ -124,7 +124,7 @@ main(int argc, char **argv)
+    assert(err != NULL && strstr(err, "fc_float") != NULL);
+ 
+    uint8_t h_fail[32];
+-   assert(!air_function_constants_hash(ctx, bc, size, NULL, partial, 1, h_fail, &err));
++   assert(!air_function_constants_hash(ctx, NULL, bc, size, NULL, partial, 1, h_fail, &err));
+    assert(err != NULL && strstr(err, "fc_float") != NULL);
+ 
+    /* 3. Type mismatch fails with a clear message. */
+@@ -206,7 +206,7 @@ main(int argc, char **argv)
+    compile_bifrost(nir_idx, &bin_idx);
+ 
+    uint8_t h_idx[32];
+-   assert(air_function_constants_hash(ctx, bc, size, NULL, by_index, ARRAY_SIZE(by_index), h_idx, &err));
++   assert(air_function_constants_hash(ctx, NULL, bc, size, NULL, by_index, ARRAY_SIZE(by_index), h_idx, &err));
+ 
+    /* 6. Same values supplied by NAME (with intentionally mismatched index=999,
+     *    reversed order, and an extra unused constant) -> identical hash & identical binary! */
+@@ -234,10 +234,17 @@ main(int argc, char **argv)
+    };
+ 
+    uint8_t h_name[32];
+-   assert(air_function_constants_hash(ctx, bc, size, "fc_specialize_fs",
++   assert(air_function_constants_hash(ctx, NULL, bc, size, "fc_specialize_fs",
+                                       by_name, ARRAY_SIZE(by_name), h_name, &err));
+    assert(memcmp(h_idx, h_name, 32) == 0);
+ 
++   /* the bitcode's identity in hand: the same hash, which pipelines on disk are found by */
++   const struct air_bitcode_id *id = air_bitcode_identify(ctx, bc, size);
++   uint8_t h_id[32];
++   assert(id && air_function_constants_hash(ctx, id, bc, size, "fc_specialize_fs", by_name, ARRAY_SIZE(by_name), h_id,
++                                            &err));
++   assert(memcmp(h_idx, h_id, 32) == 0);
++
+    nir_shader *nir_name = air_to_nir_specialized(ctx, bc, size, "fc_specialize_fs", NULL, nir_opts,
+                                                  &sinfo, by_name, ARRAY_SIZE(by_name), &err);
+    assert(nir_name != NULL && err == NULL);
+@@ -259,7 +266,7 @@ main(int argc, char **argv)
+    diff_vals[9] = make_val(9, NULL, 6, fv4_2, sizeof(fv4_2));
+ 
+    uint8_t h_diff[32];
+-   assert(air_function_constants_hash(ctx, bc, size, NULL, diff_vals, ARRAY_SIZE(diff_vals), h_diff, &err));
++   assert(air_function_constants_hash(ctx, NULL, bc, size, NULL, diff_vals, ARRAY_SIZE(diff_vals), h_diff, &err));
+    assert(memcmp(h_idx, h_diff, 32) != 0);
+ 
+    nir_shader *nir_diff = air_to_nir_specialized(ctx, bc, size, NULL, NULL, nir_opts,
 diff --git a/tools/mesa/air/air_intrinsics.c b/tools/mesa/air/air_intrinsics.c
 index 6a41927..379bc48 100644
 --- a/tools/mesa/air/air_intrinsics.c
@@ -12882,7 +14585,7 @@ index 3308c54..9e675ec 100644
 +   return t->alloc_size_memo - 1;
 +}
 diff --git a/tools/mesa/air/air_module.c b/tools/mesa/air/air_module.c
-index 28645be..e3a5f72 100644
+index 28645be..a92b0ac 100644
 --- a/tools/mesa/air/air_module.c
 +++ b/tools/mesa/air/air_module.c
 @@ -18,7 +18,9 @@
@@ -12895,7 +14598,7 @@ index 28645be..e3a5f72 100644
  
  /* block ids */
  enum {
-@@ -2039,6 +2041,117 @@ out:
+@@ -2039,6 +2041,124 @@ out:
     return m;
  }
  
@@ -12969,14 +14672,21 @@ index 28645be..e3a5f72 100644
 +struct air_module *
 +air_module_borrow(void *mem_ctx, const void *data, size_t size, const char **error)
 +{
++   return air_module_borrow_known(mem_ctx, data, size, NULL, error);
++}
++
++struct air_module *
++air_module_borrow_known(void *mem_ctx, const void *data, size_t size, const struct air_bitcode_id *id,
++                        const char **error)
++{
 +   if (!data || !size || size > AIR_POOL_BYTES)
 +      return air_module_read(mem_ctx, data, size, error);
 +
 +   uint8_t key[BLAKE3_OUT_LEN];
-+   struct mesa_blake3 b;
-+   _mesa_blake3_init(&b);
-+   _mesa_blake3_update(&b, data, size);
-+   _mesa_blake3_final(&b, key);
++   if (id)
++      memcpy(key, id->key, sizeof(key));
++   else
++      _mesa_blake3_compute(data, size, key);
 +
 +   struct air_pooled *p = NULL;
 +   simple_mtx_lock(&pool_lock);
@@ -13013,7 +14723,7 @@ index 28645be..e3a5f72 100644
  const struct air_function *
  air_module_find_function(const struct air_module *m, const char *name)
  {
-@@ -2053,6 +2166,15 @@ air_md_string(const struct air_md *md)
+@@ -2053,6 +2173,15 @@ air_md_string(const struct air_md *md)
  {
     if (!md || md->kind != AIR_MD_STRING)
        return NULL;
@@ -13032,10 +14742,19 @@ index 28645be..e3a5f72 100644
 +   return md->str;
  }
 diff --git a/tools/mesa/air/air_module.h b/tools/mesa/air/air_module.h
-index 7ea7c95..4abb46c 100644
+index 7ea7c95..773e17c 100644
 --- a/tools/mesa/air/air_module.h
 +++ b/tools/mesa/air/air_module.h
-@@ -59,6 +59,9 @@ struct air_type {
+@@ -24,6 +24,8 @@
+ #include <stdint.h>
+ #include <stdio.h>
+ 
++#include "util/mesa-blake3.h"
++
+ #ifdef __cplusplus
+ extern "C" {
+ #endif
+@@ -59,6 +61,9 @@ struct air_type {
     bool opaque;                   /* STRUCT without a body */
     bool vararg;                   /* FUNCTION */
     const char *name;              /* named STRUCT */
@@ -13045,7 +14764,7 @@ index 7ea7c95..4abb46c 100644
  };
  
  enum air_value_kind {
-@@ -251,6 +254,7 @@ struct air_md {
+@@ -251,6 +256,7 @@ struct air_md {
     unsigned code;            /* OTHER: the record code */
     const char *str;          /* STRING (not NUL-safe: see len) */
     unsigned len;
@@ -13053,7 +14772,7 @@ index 7ea7c95..4abb46c 100644
     struct air_value *value;  /* VALUE */
     unsigned num_ops;
     struct air_md **ops;      /* NODE; NULL operands are null */
-@@ -307,6 +311,14 @@ struct air_module {
+@@ -307,6 +313,23 @@ struct air_module {
  struct air_module *air_module_read(void *mem_ctx, const void *data, size_t size,
                                     const char **error);
  
@@ -13064,15 +14783,24 @@ index 7ea7c95..4abb46c 100644
 + * one specialised pipeline. For callers that only read the module; the bytes are copied, so DATA may go. */
 +struct air_module *air_module_borrow(void *mem_ctx, const void *data, size_t size,
 +                                     const char **error);
++/* The same with the bytes' identity (air_bitcode_identify) when the caller has it, or NULL. */
++struct air_bitcode_id {
++   uint8_t key[BLAKE3_OUT_LEN];  /* of the bytes */
++   struct mesa_blake3 constants; /* air_function_constants_hash's, as far as the bytes and no further */
++};
++struct air_module *air_module_borrow_known(void *mem_ctx, const void *data, size_t size,
++                                           const struct air_bitcode_id *id, const char **error);
++/* What air_function_constants_hash begins with. */
++void air_constants_hash_begin(struct mesa_blake3 *b, const void *bitcode, size_t size);
 +
  void air_module_print(const struct air_module *m, FILE *fp);
  
  /* helpers for the translator */
 diff --git a/tools/mesa/air/air_private.h b/tools/mesa/air/air_private.h
-index 6c228ab..7b373f9 100644
+index 6c228ab..bfd5106 100644
 --- a/tools/mesa/air/air_private.h
 +++ b/tools/mesa/air/air_private.h
-@@ -55,14 +55,32 @@ enum air_ptr_class {
+@@ -55,14 +55,37 @@ enum air_ptr_class {
      * on (air_to_nir.c, slot_at_zero).
      */
     AIR_PTR_SLOT,
@@ -13082,6 +14810,10 @@ index 6c228ab..7b373f9 100644
 +    * member leads to. .base is the address, 64 bits; .offset the bytes past it.
 +    */
 +   AIR_PTR_GLOBAL,
++
++   /* A FUNCTION handed to another one as a value: .fn, and nothing but a call can be made of it. RenderBox's
++    * primitive_custom_fragment_depth passes the declaration of its linked custom_fn to the helper that calls it. */
++   AIR_PTR_FUNCTION,
  };
  
 +#define AIR_MAX_RUN 64 /* elements of an array of pointers that an index may choose among */
@@ -13102,10 +14834,11 @@ index 6c228ab..7b373f9 100644
 +   bool readonly;                    /* AIR_PTR_GLOBAL: of `constant` memory */
 +   unsigned argmem;                  /* memory that holds argument buffer argmem - 1 of air_ctx.argbufs, from byte
 +                                      * zero on; for a texture or a sampler, the set its handle is in, at .offset */
++   const struct air_function *fn;    /* AIR_PTR_FUNCTION */
  };
  
  enum air_val_kind {
-@@ -121,6 +139,13 @@ struct air_argbuf_member {
+@@ -121,6 +144,13 @@ struct air_argbuf_member {
     bool read, write;
     const char *name, *type_name;
     const struct air_md *node;   /* the member's own air.indirect_argument descriptor */
@@ -13119,7 +14852,7 @@ index 6c228ab..7b373f9 100644
  };
  
  struct air_argbuf {
-@@ -130,6 +155,7 @@ struct air_argbuf {
+@@ -130,6 +160,7 @@ struct air_argbuf {
     const char *name, *type_name;
     unsigned num_members;
     struct air_argbuf_member *members;
@@ -13127,7 +14860,7 @@ index 6c228ab..7b373f9 100644
  };
  
  struct air_fc_resolved {
-@@ -141,6 +167,10 @@ struct air_fc_resolved {
+@@ -141,6 +172,10 @@ struct air_fc_resolved {
     uint8_t bytes[32];
  };
  
@@ -13138,7 +14871,7 @@ index 6c228ab..7b373f9 100644
  struct air_ctx {
     void *mem_ctx;
     const struct air_module *m;
-@@ -215,6 +245,7 @@ struct air_ctx {
+@@ -215,6 +250,7 @@ struct air_ctx {
      */
     struct air_val **ret_ptrs;
     unsigned ret_ptrs_set;
@@ -13146,7 +14879,7 @@ index 6c228ab..7b373f9 100644
  
     /* What each module global resolves to, decided once (plan_globals) and
      * turned into a value in whichever function needs it (materialise_globals).
-@@ -248,8 +279,24 @@ struct air_ctx {
+@@ -248,8 +284,24 @@ struct air_ctx {
        bool known;
        uint64_t bits;
        unsigned bit_size;
@@ -13171,7 +14904,7 @@ index 6c228ab..7b373f9 100644
     /* The modules of the linked functions (air_to_nir_options.linked_functions) that a call has reached, read once
      * each: a second call of one meets the same air_function, so translate_callee's cache applies. */
     struct air_linked_module {
-@@ -257,6 +304,8 @@ struct air_ctx {
+@@ -257,6 +309,8 @@ struct air_ctx {
        struct air_module *m;
        const struct air_function *f;
        struct air_global_plan *plan;
@@ -13180,7 +14913,7 @@ index 6c228ab..7b373f9 100644
     } *linked;
     unsigned num_linked;
     /* A call of a visible function the pipeline did not link (RenderBox's custom_blend.MTL_VISIBLE_FN_REF with
-@@ -275,6 +324,10 @@ struct air_ctx {
+@@ -275,6 +329,10 @@ struct air_ctx {
        struct air_val *val;
        const struct air_type *type;      /* what a whole load of it yields */
        const struct air_value *init;     /* a read-only global's initialiser, or NULL */
@@ -13191,7 +14924,7 @@ index 6c228ab..7b373f9 100644
     } *slots;
     unsigned num_slots;
  
-@@ -285,6 +338,9 @@ struct air_ctx {
+@@ -285,6 +343,9 @@ struct air_ctx {
      */
     int null_texture_index;
  
@@ -13201,7 +14934,7 @@ index 6c228ab..7b373f9 100644
     /* what the entry point's parameters are */
     unsigned num_params;
     struct air_val **params;
-@@ -355,9 +411,12 @@ int air_null_texture_slot(struct air_ctx *c);
+@@ -355,9 +416,12 @@ int air_null_texture_slot(struct air_ctx *c);
  nir_def *air_load_ptr(struct air_ctx *c, struct air_ptr ptr, const struct air_type *type,
                        unsigned align);
  bool air_store_ptr(struct air_ctx *c, struct air_ptr ptr, nir_def *value, unsigned align);
@@ -13215,7 +14948,7 @@ index 6c228ab..7b373f9 100644
  /* air_fc.c: function constant resolution, lookup, and folding */
  bool air_fc_resolve(struct air_ctx *c);
 diff --git a/tools/mesa/air/air_to_nir.c b/tools/mesa/air/air_to_nir.c
-index e8c2182..16ea570 100644
+index e8c2182..7323acc 100644
 --- a/tools/mesa/air/air_to_nir.c
 +++ b/tools/mesa/air/air_to_nir.c
 @@ -254,6 +254,10 @@ slot_base(struct air_ctx *c, const struct air_val *v, unsigned *index)
@@ -13568,11 +15301,28 @@ index e8c2182..16ea570 100644
  {
 -   if (a->class != b->class || a->binding != b->binding || a->is_image != b->is_image)
 +   if (a->class != b->class || a->binding != b->binding || a->is_image != b->is_image ||
-+       a->base != b->base || a->argmem != b->argmem)
++       a->base != b->base || a->argmem != b->argmem || a->fn != b->fn)
        return false;
     if (a->offset == b->offset)
        return true;
-@@ -821,6 +1143,16 @@ air_constant_val(struct air_ctx *c, const struct air_constant *k)
+@@ -659,9 +981,15 @@ air_get(struct air_ctx *c, const struct air_value *v)
+          air_set(c, v, val);
+       return val;
+    }
++   if (v->kind == AIR_VALUE_FUNCTION) {
++      struct air_ptr p = { .class = AIR_PTR_FUNCTION, .fn = (const struct air_function *)v };
++      struct air_val *val = air_val_ptr(c, p);
++      if (val)
++         air_set(c, v, val);
++      return val;
++   }
+    air_error(c, "instruction: a %s value used before it is defined%s%s",
+              v->kind == AIR_VALUE_GLOBAL ? "global" :
+-             v->kind == AIR_VALUE_FUNCTION ? "function" :
+              v->kind == AIR_VALUE_ARGUMENT ? "argument" :
+              v->kind == AIR_VALUE_INSTRUCTION ? "computed" : "metadata",
+              v->name ? " " : "", v->name ? v->name : "");
+@@ -821,6 +1149,16 @@ air_constant_val(struct air_ctx *c, const struct air_constant *k)
        if (k->expr_op == AIR_OP_CAST && k->expr_sub == AIR_CAST_BITCAST &&
            k->base.type->kind == AIR_TYPE_POINTER)
           return air_get(c, k->operands[0]);
@@ -13589,7 +15339,7 @@ index e8c2182..16ea570 100644
        /* ... and a constant getelementptr, which the GL-on-Metal vertex shaders
         * use to name the first element of a module array
         * (`getelementptr inbounds ([2 x <4 x float>], ptr @g, i64 0, i64 0)`).
-@@ -871,7 +1203,8 @@ air_constant_val(struct air_ctx *c, const struct air_constant *k)
+@@ -871,7 +1209,8 @@ air_constant_val(struct air_ctx *c, const struct air_constant *k)
              p = air_ptr_add(c, p, nir_imm_int(&c->b, off));
           return air_val_ptr(c, p);
        }
@@ -13599,7 +15349,7 @@ index e8c2182..16ea570 100644
     }
     return air_error(c, "instruction: constant kind %u", k->ckind), NULL;
  }
-@@ -926,6 +1259,75 @@ ptr_offset(struct air_ctx *c, struct air_ptr ptr)
+@@ -926,6 +1265,75 @@ ptr_offset(struct air_ctx *c, struct air_ptr ptr)
     return ptr.offset ? ptr.offset : nir_imm_int(&c->b, 0);
  }
  
@@ -13675,7 +15425,7 @@ index e8c2182..16ea570 100644
  nir_def *
  air_load_ptr(struct air_ctx *c, struct air_ptr ptr, const struct air_type *type, unsigned align)
  {
-@@ -941,6 +1343,10 @@ air_load_ptr(struct air_ctx *c, struct air_ptr ptr, const struct air_type *type,
+@@ -941,6 +1349,10 @@ air_load_ptr(struct air_ctx *c, struct air_ptr ptr, const struct air_type *type,
     if (as_bool)
        bits = 8;
  
@@ -13686,7 +15436,7 @@ index e8c2182..16ea570 100644
     nir_def *off = ptr_offset(c, ptr);
     nir_def *res;
     switch (ptr.class) {
-@@ -952,11 +1358,17 @@ air_load_ptr(struct air_ctx *c, struct air_ptr ptr, const struct air_type *type,
+@@ -952,11 +1364,17 @@ air_load_ptr(struct air_ctx *c, struct air_ptr ptr, const struct air_type *type,
        res = nir_load_ssbo(&c->b, comps, bits, nir_imm_int(&c->b, ptr.binding), off,
                            .align_mul = align, .align_offset = 0);
        break;
@@ -13705,7 +15455,7 @@ index e8c2182..16ea570 100644
        break;
     case AIR_PTR_CONSTANT_DATA:
        res = nir_load_constant(&c->b, comps, bits, off, .base = 0, .range = c->nir->constant_data_size,
-@@ -1031,17 +1443,28 @@ air_store_ptr(struct air_ctx *c, struct air_ptr ptr, nir_def *value, unsigned al
+@@ -1031,17 +1449,28 @@ air_store_ptr(struct air_ctx *c, struct air_ptr ptr, nir_def *value, unsigned al
     if (!align)
        align = MAX2(value->bit_size / 8, 1);
  
@@ -13734,7 +15484,7 @@ index e8c2182..16ea570 100644
        nir_store_scratch(&c->b, value, off, .align_mul = align,
                          .write_mask = BITFIELD_MASK(comps));
        return true;
-@@ -1166,7 +1589,7 @@ air_module_stage(void *mem_ctx, const void *bitcode, size_t size, const char **c
+@@ -1166,7 +1595,7 @@ air_module_stage(void *mem_ctx, const void *bitcode, size_t size, const char **c
                   const char **error)
  {
     void *ctx = ralloc_context(mem_ctx);
@@ -13743,7 +15493,7 @@ index e8c2182..16ea570 100644
     if (!m) {
        ralloc_free(ctx);
        return -1;
-@@ -1203,7 +1626,7 @@ air_module_entry_point(void *mem_ctx, const void *bitcode, size_t size)
+@@ -1203,7 +1632,7 @@ air_module_entry_point(void *mem_ctx, const void *bitcode, size_t size)
  {
     void *ctx = ralloc_context(NULL);
     const char *err = NULL, *name = NULL;
@@ -13752,7 +15502,7 @@ index e8c2182..16ea570 100644
     const struct air_md *entry = NULL;
     if (m && module_stage(m, &entry) != -2 && entry->num_ops && entry->ops[0] &&
         entry->ops[0]->kind == AIR_MD_VALUE && entry->ops[0]->value->kind == AIR_VALUE_FUNCTION) {
-@@ -1226,6 +1649,7 @@ enum air_sysval {
+@@ -1226,6 +1655,7 @@ enum air_sysval {
     AIR_SV_THREADS_PER_GRID, AIR_SV_SIMD_LANE, AIR_SV_SIMD_INDEX, AIR_SV_SIMD_WIDTH,
     AIR_SV_SIMDS_PER_TG, AIR_SV_QUAD_LANE, AIR_SV_QUAD_INDEX, AIR_SV_QUAD_WIDTH,
     AIR_SV_QUADS_PER_TG, AIR_SV_AMPLIFICATION_ID, AIR_SV_AMPLIFICATION_COUNT,
@@ -13760,7 +15510,7 @@ index e8c2182..16ea570 100644
  };
  
  static const struct { const char *key; enum air_sysval sv; } sysvals[] = {
-@@ -1241,6 +1665,7 @@ static const struct { const char *key; enum air_sysval sv; } sysvals[] = {
+@@ -1241,6 +1671,7 @@ static const struct { const char *key; enum air_sysval sv; } sysvals[] = {
     { "air.thread_position_in_threadgroup", AIR_SV_THREAD_POS_TG },
     { "air.threadgroup_position_in_grid", AIR_SV_TG_POS_GRID },
     { "air.threads_per_threadgroup", AIR_SV_THREADS_PER_TG },
@@ -13768,7 +15518,7 @@ index e8c2182..16ea570 100644
     { "air.threadgroups_per_grid", AIR_SV_TGS_PER_GRID },
     { "air.thread_index_in_threadgroup", AIR_SV_THREAD_INDEX_TG },
     { "air.threads_per_grid", AIR_SV_THREADS_PER_GRID },
-@@ -1267,6 +1692,10 @@ static const struct { const char *key; enum air_sysval sv; } sysvals[] = {
+@@ -1267,6 +1698,10 @@ static const struct { const char *key; enum air_sysval sv; } sysvals[] = {
      * NativeMetal (BSD-2-Clause-Patent, 89b22a0). */
     { "air.amplification_id", AIR_SV_AMPLIFICATION_ID },
     { "air.amplification_count", AIR_SV_AMPLIFICATION_COUNT },
@@ -13779,7 +15529,7 @@ index e8c2182..16ea570 100644
  };
  
  static nir_def *
-@@ -1326,6 +1755,10 @@ load_sysval(struct air_ctx *c, enum air_sysval sv)
+@@ -1326,6 +1761,10 @@ load_sysval(struct air_ctx *c, enum air_sysval sv)
        if (c->nir->info.stage == MESA_SHADER_COMPUTE)
           return NULL;
        return nir_imm_int(&c->b, sv == AIR_SV_AMPLIFICATION_COUNT);
@@ -13790,7 +15540,7 @@ index e8c2182..16ea570 100644
     }
     return NULL;
  }
-@@ -1904,6 +2337,326 @@ argbuf_members(struct air_ctx *c, const struct air_md *sti, const struct air_typ
+@@ -1904,6 +2343,326 @@ argbuf_members(struct air_ctx *c, const struct air_md *sti, const struct air_typ
     return true;
  }
  
@@ -14117,7 +15867,7 @@ index e8c2182..16ea570 100644
  /* Metal's argument buffer: `air.indirect_buffer`, one struct of descriptors
   * bound at one buffer index, which is how a Vulkan descriptor set reaches
   * Metal through SPIRV-Cross and how an MSL `[[id(n)]]` struct reaches it from
-@@ -2468,6 +3221,49 @@ fc_condition(struct air_ctx *c, const struct air_md *node, const struct air_md *
+@@ -2468,6 +3227,49 @@ fc_condition(struct air_ctx *c, const struct air_md *node, const struct air_md *
     return val.e[0] & 1;
  }
  
@@ -14167,7 +15917,7 @@ index e8c2182..16ea570 100644
  static bool
  translate_input(struct air_ctx *c, const struct air_md *node, unsigned *next_varying)
  {
-@@ -2526,14 +3322,19 @@ translate_input(struct air_ctx *c, const struct air_md *node, unsigned *next_var
+@@ -2526,14 +3328,19 @@ translate_input(struct air_ctx *c, const struct air_md *node, unsigned *next_var
            * after everything whose size is known here: the module's static
            * threadgroup arrays, which plan_globals lays out from offset 0. Its
            * base is set once they are (below plan_globals). At base 0 it would
@@ -14194,7 +15944,7 @@ index e8c2182..16ea570 100644
           break;
        default:
           return air_error(c, "interface: a buffer in address space %u", (unsigned)as);
-@@ -2544,7 +3345,8 @@ translate_input(struct air_ctx *c, const struct air_md *node, unsigned *next_var
+@@ -2544,7 +3351,8 @@ translate_input(struct air_ctx *c, const struct air_md *node, unsigned *next_var
     }
  
     if (md_key(node, "air.indirect_buffer") >= 0)
@@ -14204,7 +15954,7 @@ index e8c2182..16ea570 100644
  
     if (md_key(node, "air.texture") >= 0) {
        uint64_t index = 0;
-@@ -2552,6 +3354,10 @@ translate_input(struct air_ctx *c, const struct air_md *node, unsigned *next_var
+@@ -2552,6 +3360,10 @@ translate_input(struct air_ctx *c, const struct air_md *node, unsigned *next_var
        bool sample = md_key(node, "air.sample") >= 0;
        bool read = md_key(node, "air.read") >= 0;
        bool write = md_key(node, "air.write") >= 0 || md_key(node, "air.read_write") >= 0;
@@ -14215,7 +15965,7 @@ index e8c2182..16ea570 100644
        /* A texture the shader writes is an image to Gallium, with its own
         * binding space; one it only samples or reads is a sampler view.
         */
-@@ -2570,6 +3376,9 @@ translate_input(struct air_ctx *c, const struct air_md *node, unsigned *next_var
+@@ -2570,6 +3382,9 @@ translate_input(struct air_ctx *c, const struct air_md *node, unsigned *next_var
        uint64_t index = 0;
        md_key_int(node, "air.location_index", &index);
        struct air_ptr p = { .class = AIR_PTR_SAMPLER, .binding = index };
@@ -14225,7 +15975,7 @@ index e8c2182..16ea570 100644
        add_resource(c, AIR_RESOURCE_SAMPLER, index, 0, true, false, param, node);
        c->params[param] = air_val_ptr(c, p);
        return true;
-@@ -3110,10 +3919,12 @@ gep_into(struct air_ctx *c, struct air_val *base, const struct air_inst *in,
+@@ -3110,10 +3925,12 @@ gep_into(struct air_ctx *c, struct air_val *base, const struct air_inst *in,
        uint32_t off = (uint32_t)first_const * (uint32_t)stride;
        if (off)
           p = air_ptr_add(c, p, nir_imm_int(&c->b, off));
@@ -14238,7 +15988,7 @@ index e8c2182..16ea570 100644
        p = air_ptr_add(c, p, nir_imul_imm(&c->b, nir_u2u32(&c->b, first), stride));
     }
  
-@@ -3131,6 +3942,7 @@ gep_into(struct air_ctx *c, struct air_val *base, const struct air_inst *in,
+@@ -3131,6 +3948,7 @@ gep_into(struct air_ctx *c, struct air_val *base, const struct air_inst *in,
           uint64_t off = air_struct_member_offset(c->m, t, n);
           if (off)
              p = air_ptr_add(c, p, nir_imm_int(&c->b, off));
@@ -14246,7 +15996,7 @@ index e8c2182..16ea570 100644
           t = t->members[n];
        } else if (t->kind == AIR_TYPE_ARRAY || t->kind == AIR_TYPE_VECTOR) {
           uint64_t es = t->kind == AIR_TYPE_ARRAY ? air_type_alloc_size(c->m, t->elem)
-@@ -3150,7 +3962,16 @@ gep_into(struct air_ctx *c, struct air_val *base, const struct air_inst *in,
+@@ -3150,7 +3968,16 @@ gep_into(struct air_ctx *c, struct air_val *base, const struct air_inst *in,
              uint32_t off = (uint32_t)ci * (uint32_t)es;
              if (off)
                 p = air_ptr_add(c, p, nir_imm_int(&c->b, off));
@@ -14263,7 +16013,7 @@ index e8c2182..16ea570 100644
              p = air_ptr_add(c, p, nir_imul_imm(&c->b, nir_u2u32(&c->b, idx), es));
           }
           t = t->elem;
-@@ -3176,9 +3997,37 @@ translate_gep(struct air_ctx *c, const struct air_inst *in)
+@@ -3176,9 +4003,37 @@ translate_gep(struct air_ctx *c, const struct air_inst *in)
     return true;
  }
  
@@ -14301,7 +16051,7 @@ index e8c2182..16ea570 100644
     nir_def *x = air_get_ssa(c, in->operands[0]);
     nir_def *y = air_get_ssa(c, in->operands[1]);
     if (!x || !y)
-@@ -3230,6 +4079,10 @@ translate_cast(struct air_ctx *c, const struct air_inst *in)
+@@ -3230,6 +4085,10 @@ translate_cast(struct air_ctx *c, const struct air_inst *in)
  
     if (in->sub == AIR_CAST_BITCAST && dt->kind == AIR_TYPE_POINTER) {
        struct air_val *v = air_get(c, in->operands[0]);
@@ -14312,7 +16062,7 @@ index e8c2182..16ea570 100644
        if (!v || v->kind != AIR_VAL_PTR)
           return air_error(c, "instruction: a bitcast of something that is not a pointer");
        struct air_ptr p = v->ptr;
-@@ -3238,6 +4091,48 @@ translate_cast(struct air_ctx *c, const struct air_inst *in)
+@@ -3238,6 +4097,48 @@ translate_cast(struct air_ctx *c, const struct air_inst *in)
        return true;
     }
  
@@ -14361,7 +16111,7 @@ index e8c2182..16ea570 100644
     nir_def *x = air_get_ssa(c, in->operands[0]);
     if (!x)
        return false;
-@@ -3368,6 +4263,26 @@ translate_cast(struct air_ctx *c, const struct air_inst *in)
+@@ -3368,6 +4269,26 @@ translate_cast(struct air_ctx *c, const struct air_inst *in)
  static bool
  translate_cmp(struct air_ctx *c, const struct air_inst *in)
  {
@@ -14388,7 +16138,7 @@ index e8c2182..16ea570 100644
     nir_def *x = air_get_ssa(c, in->operands[0]);
     nir_def *y = air_get_ssa(c, in->operands[1]);
     if (!x || !y)
-@@ -3578,6 +4493,24 @@ store_value(struct air_ctx *c, const struct air_value *ptr_op, struct air_val *p
+@@ -3578,6 +4499,24 @@ store_value(struct air_ctx *c, const struct air_value *ptr_op, struct air_val *p
  {
     unsigned sslot;
     uint64_t soff;
@@ -14413,7 +16163,7 @@ index e8c2182..16ea570 100644
     if (slot_base(c, p, &sslot) &&
         stype == c->slots[sslot].type) {
        if (c->slots[sslot].init)
-@@ -3611,6 +4544,7 @@ store_value(struct air_ctx *c, const struct air_value *ptr_op, struct air_val *p
+@@ -3611,6 +4550,7 @@ store_value(struct air_ctx *c, const struct air_value *ptr_op, struct air_val *p
        return air_error(c, "instruction: a store at an offset computed at run time "
                            "into a local that holds a pointer, so which member it "
                            "names is not decidable here");
@@ -14421,7 +16171,23 @@ index e8c2182..16ea570 100644
     if (val_is_pointerish(sv))
        return air_error(c, "instruction: a store of a pointer into memory, which this "
                            "frontend has no address to write");
-@@ -3741,6 +4675,20 @@ translate_instruction(struct air_ctx *c, const struct air_inst *in)
+@@ -3666,6 +4606,15 @@ vector_nir_can_hold(struct air_ctx *c, const struct air_inst *in)
+    return true;
+ }
+ 
++static bool
++function_is_of(const struct air_module *m, const struct air_function *f)
++{
++   for (unsigned i = 0; i < m->num_functions; i++)
++      if (m->functions[i] == f)
++         return true;
++   return false;
++}
++
+ static bool
+ translate_instruction(struct air_ctx *c, const struct air_inst *in)
+ {
+@@ -3741,6 +4690,20 @@ translate_instruction(struct air_ctx *c, const struct air_inst *in)
              return false;
           if (pc->num_components != 1)
              return air_error(c, "instruction: a vector select between pointers");
@@ -14442,7 +16208,7 @@ index e8c2182..16ea570 100644
           /* Two places in ONE piece of memory (RenderBox's path_*_vertex: a binary search over a buffer of cubic
            * segments, `select %lower, %mid` on the same buffer): one pointer whose offset is chosen, not a choice of
            * pointers -- so a phi that steps it round the loop carries it as an offset (resolve_pointer_phi), and a
-@@ -3965,6 +4913,14 @@ translate_instruction(struct air_ctx *c, const struct air_inst *in)
+@@ -3965,6 +4928,14 @@ translate_instruction(struct air_ctx *c, const struct air_inst *in)
              .binding = new_slot(c, in->aux_type, NULL),
              .pointee = in->aux_type,
           };
@@ -14457,7 +16223,7 @@ index e8c2182..16ea570 100644
           air_set(c, &in->base, air_val_ptr(c, sp));
           return true;
        }
-@@ -3998,6 +4954,40 @@ translate_instruction(struct air_ctx *c, const struct air_inst *in)
+@@ -3998,6 +4969,40 @@ translate_instruction(struct air_ctx *c, const struct air_inst *in)
        if (!p)
           return false;
        unsigned slot;
@@ -14498,7 +16264,7 @@ index e8c2182..16ea570 100644
        if (slot_base(c, p, &slot)) {
           struct air_val *v = slot_at_zero(c->slots[slot].val, in->base.type);
           if (!v)
-@@ -4016,7 +5006,7 @@ translate_instruction(struct air_ctx *c, const struct air_inst *in)
+@@ -4016,7 +5021,7 @@ translate_instruction(struct air_ctx *c, const struct air_inst *in)
        if (slot_at_const(c, p, &slot, &soff)) {
           struct air_val **cell = slot_cell(c, slot, soff, in->base.type);
           if (cell && *cell) {
@@ -14507,7 +16273,7 @@ index e8c2182..16ea570 100644
              return true;
           }
           if (cell)
-@@ -4027,6 +5017,17 @@ translate_instruction(struct air_ctx *c, const struct air_inst *in)
+@@ -4027,6 +5032,17 @@ translate_instruction(struct air_ctx *c, const struct air_inst *in)
           return air_error(c, "instruction: a load at an offset into a local that holds "
                               "a pointer which does not name one of its members, so "
                               "there is no value there to give");
@@ -14525,7 +16291,7 @@ index e8c2182..16ea570 100644
        if (p->kind == AIR_VAL_PTR_SELECT) {
           nir_def *res = load_through_choice(c, p, in->base.type, in->align);
           if (!res)
-@@ -4047,6 +5048,14 @@ translate_instruction(struct air_ctx *c, const struct air_inst *in)
+@@ -4047,6 +5063,14 @@ translate_instruction(struct air_ctx *c, const struct air_inst *in)
           air_set(c, &in->base, res);
           return true;
        }
@@ -14540,7 +16306,27 @@ index e8c2182..16ea570 100644
        nir_def *res = air_load_ptr(c, p->ptr, in->base.type, in->align);
        if (!res)
           return false;
-@@ -5032,6 +6041,9 @@ translate_callee(struct air_ctx *c, const struct air_function *f,
+@@ -4071,8 +5095,17 @@ translate_instruction(struct air_ctx *c, const struct air_inst *in)
+    }
+    case AIR_OP_CALL: {
+       const struct air_value *callee = in->operands[0];
+-      if (callee->kind != AIR_VALUE_FUNCTION || !callee->name)
+-         return air_error(c, "instruction: a call through a pointer");
++      if (callee->kind != AIR_VALUE_FUNCTION) {
++         /* through a pointer: one function's, when the callers it was handed down from say which */
++         const struct air_val *to = air_get(c, callee);
++         if (!to)
++            return false;
++         if (to->kind != AIR_VAL_PTR || to->ptr.class != AIR_PTR_FUNCTION || !function_is_of(c->m, to->ptr.fn))
++            return air_error(c, "instruction: a call through a pointer");
++         callee = &to->ptr.fn->base;
++      }
++      if (!callee->name)
++         return air_error(c, "instruction: a call of a function without a name");
+       return air_translate_call(c, in, callee->name);
+    }
+    case AIR_OP_RET:
+@@ -5032,6 +6065,9 @@ translate_callee(struct air_ctx *c, const struct air_function *f,
                 .pointee = argv[i]->ptr.pointee ? argv[i]->ptr.pointee : st,
              };
              c->slots[sp.binding].val = inner;
@@ -14550,7 +16336,7 @@ index e8c2182..16ea570 100644
              air_set(c, &f->args[i], air_val_ptr(c, sp));
              continue;
           }
-@@ -5116,7 +6128,8 @@ linked_function(struct air_ctx *c, const char *name, const struct air_linked_mod
+@@ -5116,7 +6152,8 @@ linked_function(struct air_ctx *c, const char *name, const struct air_linked_mod
     const struct air_stitch_function *src = NULL;
     for (unsigned i = 0; i < num; i++) {
        const struct air_stitch_function *k = &c->options->linked_functions[i];
@@ -14560,7 +16346,7 @@ index e8c2182..16ea570 100644
           src = k;
           break;
        }
-@@ -5130,7 +6143,7 @@ linked_function(struct air_ctx *c, const char *name, const struct air_linked_mod
+@@ -5130,7 +6167,7 @@ linked_function(struct air_ctx *c, const char *name, const struct air_linked_mod
        return true;
     }
  
@@ -14569,7 +16355,7 @@ index e8c2182..16ea570 100644
     const char *why = NULL;
     lm.m = air_module_read(c->mem_ctx, src->bitcode, src->size, &why);
     if (!lm.m)
-@@ -5140,28 +6153,61 @@ linked_function(struct air_ctx *c, const char *name, const struct air_linked_mod
+@@ -5140,28 +6177,61 @@ linked_function(struct air_ctx *c, const char *name, const struct air_linked_mod
     if (!lm.f || !lm.f->base.name || strcmp(lm.f->base.name, src->name))
        return air_error(c, "intrinsic: the linked function %s is not the air.visible function of its module",
                         src->name);
@@ -14643,7 +16429,7 @@ index e8c2182..16ea570 100644
     if (c->error[0])
        return false;
  
-@@ -5171,6 +6217,23 @@ linked_function(struct air_ctx *c, const char *name, const struct air_linked_mod
+@@ -5171,6 +6241,23 @@ linked_function(struct air_ctx *c, const char *name, const struct air_linked_mod
     return true;
  }
  
@@ -14667,7 +16453,7 @@ index e8c2182..16ea570 100644
  /* A call of a function this module defines. The callee is translated as a
   * nir_function (above) and the call becomes a nir_call, which
   * nir_inline_functions folds in after the whole shader is translated.
-@@ -5235,18 +6298,49 @@ air_call_in_module(struct air_ctx *c, const struct air_inst *in, const char *nam
+@@ -5235,18 +6322,49 @@ air_call_in_module(struct air_ctx *c, const struct air_inst *in, const char *nam
           return false;
     }
  
@@ -14717,7 +16503,7 @@ index e8c2182..16ea570 100644
     if (!fn)
        return false;   /* translate_callee has said why */
  
-@@ -6034,11 +7128,16 @@ resolve_pointer_phi(struct air_ctx *c, const struct air_inst *in, const bool *li
+@@ -6034,11 +7152,16 @@ resolve_pointer_phi(struct air_ctx *c, const struct air_inst *in, const bool *li
        if (undef_operand(in->operands[k]))
           continue;
        struct hash_entry *e = _mesa_hash_table_search(c->values, in->operands[k]);
@@ -14736,7 +16522,7 @@ index e8c2182..16ea570 100644
        if (!v || v->kind != AIR_VAL_PTR)
           return air_error(c, "instruction: a phi of pointers one of whose operands is "
                               "%s", v && v->kind == AIR_VAL_PTR_SELECT
-@@ -6046,6 +7145,10 @@ resolve_pointer_phi(struct air_ctx *c, const struct air_inst *in, const bool *li
+@@ -6046,8 +7169,12 @@ resolve_pointer_phi(struct air_ctx *c, const struct air_inst *in, const bool *li
                                        : "not a resolved pointer");
        if (!first)
           first = v;
@@ -14745,9 +16531,12 @@ index e8c2182..16ea570 100644
 +      else if (first->ptr.class == AIR_PTR_NONE && v->ptr.class == AIR_PTR_GLOBAL)
 +         first = v, carried = true;
        else if (first->ptr.class != v->ptr.class || first->ptr.binding != v->ptr.binding ||
-                first->ptr.is_image != v->ptr.is_image)
+-               first->ptr.is_image != v->ptr.is_image)
++               first->ptr.is_image != v->ptr.is_image || first->ptr.fn != v->ptr.fn)
           return air_error(c, "instruction: a phi between pointers that name different "
-@@ -6057,8 +7160,12 @@ resolve_pointer_phi(struct air_ctx *c, const struct air_inst *in, const bool *li
+                              "places, which would have to be chosen at run time");
+       else if (!same_ptr(&first->ptr, &v->ptr))
+@@ -6057,8 +7184,12 @@ resolve_pointer_phi(struct air_ctx *c, const struct air_inst *in, const bool *li
        return air_error(c, "instruction: a phi of pointers whose operand comes in over "
                            "a loop edge, so which resource it is depends on the "
                            "iteration");   /* every live operand over a back edge: nothing to name the resource by */
@@ -14762,7 +16551,7 @@ index e8c2182..16ea570 100644
     if (!carried) {
        air_set(c, &in->base, first);
        return true;
-@@ -6068,6 +7175,17 @@ resolve_pointer_phi(struct air_ctx *c, const struct air_inst *in, const bool *li
+@@ -6068,6 +7199,17 @@ resolve_pointer_phi(struct air_ctx *c, const struct air_inst *in, const bool *li
      * while translating, which a value known only at run time cannot be
      */
     const enum air_ptr_class cl = first->ptr.class;
@@ -14780,7 +16569,7 @@ index e8c2182..16ea570 100644
     if (first->ptr.is_image || (cl != AIR_PTR_UBO && cl != AIR_PTR_SSBO && cl != AIR_PTR_SHARED &&
                                 cl != AIR_PTR_SCRATCH && cl != AIR_PTR_CONSTANT_DATA))
        return air_error(c, "instruction: a phi of a pointer that is not into memory (class %u) "
-@@ -6336,6 +7454,8 @@ translate_body(struct air_ctx *c)
+@@ -6336,6 +7478,8 @@ translate_body(struct air_ctx *c)
                 taken_succ[bi] = (int)to->index;
                 nir_goto(&c->b, nir_block_of(c, to));
              } else {
@@ -14789,7 +16578,7 @@ index e8c2182..16ea570 100644
                 live[term->targets[0]->index] = true;
                 live[term->targets[1]->index] = true;
                 nir_goto_if(&c->b, nir_block_of(c, term->targets[0]), cond,
-@@ -6400,6 +7520,8 @@ translate_body(struct air_ctx *c)
+@@ -6400,6 +7544,8 @@ translate_body(struct air_ctx *c)
              nir_goto(&c->b, nir_block_of(c, (struct air_block *)to));
              break;
           }
@@ -14798,7 +16587,7 @@ index e8c2182..16ea570 100644
           for (unsigned k = 0; k < term->num_targets; k++)
              live[term->targets[k]->index] = true;
           nir_block *deflt = nir_block_of(c, term->targets[0]);
-@@ -6491,6 +7613,14 @@ translate_body(struct air_ctx *c)
+@@ -6491,6 +7637,14 @@ translate_body(struct air_ctx *c)
                 struct hash_entry *pe = _mesa_hash_table_search(c->values, &in->base);
                 struct hash_entry *oe = _mesa_hash_table_search(c->values, in->operands[k]);
                 const struct air_val *pv = pe ? pe->data : NULL, *ov = oe ? oe->data : NULL;
@@ -14813,7 +16602,7 @@ index e8c2182..16ea570 100644
                 if (!pv || !ov || ov->kind != AIR_VAL_PTR || ov->ptr.class != pv->ptr.class ||
                     ov->ptr.binding != pv->ptr.binding || ov->ptr.is_image != pv->ptr.is_image)
                    return air_error(c, "instruction: a phi of pointers whose operand over "
-@@ -6542,6 +7672,61 @@ function_constant_index(struct air_ctx *c, const struct air_global *g)
+@@ -6542,6 +7696,61 @@ function_constant_index(struct air_ctx *c, const struct air_global *g)
     return -1;
  }
  
@@ -14875,7 +16664,7 @@ index e8c2182..16ea570 100644
  /* Decide what every global is: once per shader, because this appends inline
   * samplers to info->resources and lays out the shared and scratch memory. It
   * records rather than builds -- making the value needs a builder, and which
-@@ -6767,6 +7952,9 @@ plan_global_folding(struct air_ctx *c)
+@@ -6767,6 +7976,9 @@ plan_global_folding(struct air_ctx *c)
        const struct air_global *g = c->m->globals[i];
        if (pl->skip || pl->class != AIR_PTR_SCRATCH)
           continue;
@@ -14885,7 +16674,7 @@ index e8c2182..16ea570 100644
  
        const struct air_type *t = g->value_type;
        if (!t || t->kind != AIR_TYPE_INT ||
-@@ -6884,6 +8072,8 @@ write_constant(struct air_ctx *c, const struct air_type *t, const struct air_val
+@@ -6884,6 +8096,8 @@ write_constant(struct air_ctx *c, const struct air_type *t, const struct air_val
     }
  }
  
@@ -14894,7 +16683,7 @@ index e8c2182..16ea570 100644
  /* A sampler the shader declares itself (a `__air_sampler_state` global): a resource past the API's samplers, and,
   * with PL, the global's plan. */
  static bool
-@@ -6895,15 +8085,6 @@ plan_inline_sampler(struct air_ctx *c, const struct air_global *g, const char *n
+@@ -6895,15 +8109,6 @@ plan_inline_sampler(struct air_ctx *c, const struct air_global *g, const char *n
      * goes after the API's samplers, and the runtime creates the sampler
      * from the state word (docs/air.md section 7.7).
      */
@@ -14910,7 +16699,7 @@ index e8c2182..16ea570 100644
     uint64_t word = 0;
     if (g->init && !air_const_uint(g->init, &word)) {
        /* newer AIR (macOS 26's CoreAnimation, home_affordance_base) gives the state as an aggregate: its
-@@ -6921,7 +8102,34 @@ plan_inline_sampler(struct air_ctx *c, const struct air_global *g, const char *n
+@@ -6921,7 +8126,34 @@ plan_inline_sampler(struct air_ctx *c, const struct air_global *g, const char *n
           return false;
        }
     }
@@ -14945,7 +16734,7 @@ index e8c2182..16ea570 100644
     info->resources = reralloc(c->mem_ctx, info->resources, struct air_resource,
                                info->num_resources + 1);
     info->resources[info->num_resources++] = (struct air_resource) {
-@@ -6938,9 +8146,60 @@ plan_inline_sampler(struct air_ctx *c, const struct air_global *g, const char *n
+@@ -6938,9 +8170,60 @@ plan_inline_sampler(struct air_ctx *c, const struct air_global *g, const char *n
     return true;
  }
  
@@ -15006,7 +16795,7 @@ index e8c2182..16ea570 100644
     c->global_plan = rzalloc_array(c->mem_ctx, struct air_global_plan,
                                    MAX2(c->m->num_globals, 1));
     for (unsigned i = 0; i < c->m->num_globals; i++) {
-@@ -6958,6 +8217,14 @@ plan_globals(struct air_ctx *c)
+@@ -6958,6 +8241,14 @@ plan_globals(struct air_ctx *c)
  
        if (g->externally_initialized) {
           int idx = function_constant_index(c, g);
@@ -15021,7 +16810,7 @@ index e8c2182..16ea570 100644
           if (idx < 0) {
              air_error(c, "interface: an externally initialized variable that is not a "
                           "function constant");
-@@ -7039,9 +8306,18 @@ plan_globals(struct air_ctx *c)
+@@ -7039,9 +8330,18 @@ plan_globals(struct air_ctx *c)
           pl->offset = c->scratch_size;
           pl->has_offset = true;
           c->scratch_size += air_type_alloc_size(c->m, g->value_type);
@@ -15040,7 +16829,7 @@ index e8c2182..16ea570 100644
     /* after the loop, because it reads the class every global ended up with */
     plan_global_folding(c);
  }
-@@ -7085,6 +8361,18 @@ materialise_globals(struct air_ctx *c)
+@@ -7085,6 +8385,18 @@ materialise_globals(struct air_ctx *c)
        const struct air_global_plan *pl = &c->global_plan[i];
        if (pl->skip || pl->class != AIR_PTR_SLOT)
           continue;
@@ -15059,7 +16848,7 @@ index e8c2182..16ea570 100644
        if (pl->binding >= c->num_slots || !c->slots[pl->binding].init)
           continue;
        struct air_val *v = air_get(c, c->slots[pl->binding].init);
-@@ -7275,6 +8563,9 @@ keep_info(void *mem_ctx, struct air_shader_info *info)
+@@ -7275,6 +8587,9 @@ keep_info(void *mem_ctx, struct air_shader_info *info)
        for (unsigned i = 0; i < info->num_notes; i++)
           info->notes[i] = ralloc_strdup(mem_ctx, info->notes[i]);
     }
@@ -15069,16 +16858,16 @@ index e8c2182..16ea570 100644
     info->entry_point = ralloc_strdup(mem_ctx, info->entry_point);
     if (info->constant_data && info->constant_data_size) {
        info->constant_data =
-@@ -7305,7 +8596,7 @@ air_to_nir(void *mem_ctx, const void *bitcode, size_t size, const char *entry_po
+@@ -7305,7 +8620,7 @@ air_to_nir(void *mem_ctx, const void *bitcode, size_t size, const char *entry_po
     c.info->constant_data_ubo = -1;
  
     const char *read_error = NULL;
 -   c.m = air_module_read(ctx, bitcode, size, &read_error);
-+   c.m = air_module_borrow(ctx, bitcode, size, &read_error);
++   c.m = air_module_borrow_known(ctx, bitcode, size, options ? options->id : NULL, &read_error);
     if (!c.m) {
        if (error)
           *error = ralloc_asprintf(mem_ctx, "reader: %s", read_error);
-@@ -7431,12 +8722,19 @@ air_to_nir(void *mem_ctx, const void *bitcode, size_t size, const char *entry_po
+@@ -7431,12 +8746,19 @@ air_to_nir(void *mem_ctx, const void *bitcode, size_t size, const char *entry_po
     for (unsigned i = 0; i < (in_node ? in_node->num_ops : 0) && !c.error[0]; i++)
        translate_input(&c, in_node->ops[i], &next_in_varying);
  
@@ -15099,7 +16888,7 @@ index e8c2182..16ea570 100644
        allocate_argbuf_indices(&c);
     if (!c.error[0] && options && options->interface_only) {
        /* a shader's own samplers are module globals, which only the body's plan reads: asked for, they are added
-@@ -7446,6 +8744,8 @@ air_to_nir(void *mem_ctx, const void *bitcode, size_t size, const char *entry_po
+@@ -7446,6 +8768,8 @@ air_to_nir(void *mem_ctx, const void *bitcode, size_t size, const char *entry_po
           if (!strncmp(name, "__air_sampler_state", 19))
              plan_inline_sampler(&c, c.m->globals[i], name, NULL);
        }
@@ -15108,7 +16897,7 @@ index e8c2182..16ea570 100644
        goto interface_read;
     }
  
-@@ -7459,7 +8759,7 @@ air_to_nir(void *mem_ctx, const void *bitcode, size_t size, const char *entry_po
+@@ -7459,7 +8783,7 @@ air_to_nir(void *mem_ctx, const void *bitcode, size_t size, const char *entry_po
  
     if (!c.error[0])
        plan_globals(&c);
@@ -15117,7 +16906,7 @@ index e8c2182..16ea570 100644
        /* the threadgroup argument past the static arrays, 16-aligned as Metal
         * aligns threadgroup memory; the value is shared with every use of the
         * parameter (air_set keeps the pointer), so setting it here moves them all
-@@ -7467,13 +8767,16 @@ air_to_nir(void *mem_ctx, const void *bitcode, size_t size, const char *entry_po
+@@ -7467,13 +8791,16 @@ air_to_nir(void *mem_ctx, const void *bitcode, size_t size, const char *entry_po
        c.shared_size = ALIGN_POT(c.shared_size, 16);
        c.info->has_threadgroup_arg = true;
        c.info->threadgroup_arg_base = c.shared_size;
@@ -15136,7 +16925,7 @@ index e8c2182..16ea570 100644
  
     if (!c.error[0]) {
        if (stitch) {
-@@ -7489,6 +8792,8 @@ air_to_nir(void *mem_ctx, const void *bitcode, size_t size, const char *entry_po
+@@ -7489,6 +8816,8 @@ air_to_nir(void *mem_ctx, const void *bitcode, size_t size, const char *entry_po
        else
           translate_body(&c);
     }
@@ -15146,7 +16935,7 @@ index e8c2182..16ea570 100644
  interface_read:
     if (c.error[0]) {
 diff --git a/tools/mesa/air/nir_air.h b/tools/mesa/air/nir_air.h
-index 0e8ccae..a4b46fb 100644
+index 0e8ccae..662f25e 100644
 --- a/tools/mesa/air/nir_air.h
 +++ b/tools/mesa/air/nir_air.h
 @@ -331,6 +331,8 @@ struct air_vertex_attribute {
@@ -15200,7 +16989,27 @@ index 0e8ccae..a4b46fb 100644
  };
  
  /* A graph written as text, and the functions it names, for the tools that have
-@@ -621,6 +644,18 @@ struct air_to_nir_options {
+@@ -542,7 +565,19 @@ struct air_function_constant_info {
+    bool required;
+ };
+ 
++/* What identifies a module's bytes, for a caller that comes back with the same ones: every entry of this front end asks
++ * the pool of modules already read (air_module_borrow) by the blake3 of the whole bitcode, and QuartzCore's
++ * fixed_frag_lph_cph is 117 KB, so one specialised function hashed it five times. It holds hashes only: the bytes stay
++ * the caller's, and they must be the ones it was made of. Freed with MEM_CTX; read only, for any number of threads. */
++struct air_bitcode_id;
++struct air_bitcode_id *air_bitcode_identify(void *mem_ctx, const void *bitcode, size_t size);
++/* The hash of the bytes, for a caller that names them somewhere else (a file). */
++void air_bitcode_id_key(const struct air_bitcode_id *id, uint8_t out[32]);
++
+ struct air_to_nir_options {
++   /* The bitcode's, when the caller has it: it is not hashed again. */
++   const struct air_bitcode_id *id;
++
+    const struct air_constant_value *constants;
+    unsigned num_constants;
+ 
+@@ -621,6 +656,18 @@ struct air_to_nir_options {
      * -- module globals, which an interface read otherwise skips. A driver that makes them with the pipeline needs
      * them when the body comes from its shader cache (mali-metal). */
     bool interface_inline_samplers;
@@ -15219,3 +17028,13 @@ index 0e8ccae..a4b46fb 100644
  };
  
  /* Translates one AIR module (one function of a .metallib). entry_point may
+@@ -672,7 +719,8 @@ nir_shader *air_to_nir_specialized(void *mem_ctx, const void *bitcode, size_t si
+ /* Stable 32-byte BLAKE3 content hash of (bitcode, function, values) for
+  * pipeline cache keys. Fails with *error on invalid bitcode, missing required
+  * constants, or type mismatch. */
+-bool air_function_constants_hash(void *mem_ctx, const void *bitcode, size_t size,
++bool air_function_constants_hash(void *mem_ctx, const struct air_bitcode_id *id /* may be NULL */,
++                                 const void *bitcode, size_t size,
+                                  const char *entry_point,
+                                  const struct air_function_constant_value *values,
+                                  unsigned count,
