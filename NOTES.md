@@ -6376,6 +6376,8 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
     Hottest so far on the phone: GPU 49.3 C, processors 46 C (fifth start). Tried on the host with made-up temperatures; not on the phone.
   - **Kernel 0237: the GPU's own counters** ("SWEET PERF", three lines every 10 s; sweetmaliperf=0: off), as Linux's panfrost_perfcnt.c, names from Mesa's G52.xml: whether the big passes wait for the memory (bus stalls, bytes in 100 cycles) or for the
     programs (arithmetic, textures). It decides the next lever: compressed targets (AFBC, on iOS 16 -6 % of GPU time) or lighter programs. Never run on a GPU yet; it switches itself off when no answer comes.
+  - **Kernel 0238: where the interface's processor time goes** ("SWEET PROF"; sweetprof_us=0: off): the fork's own sampler (osfmk/arm64/sweet_prof.c), a sample every 2 ms on each busy processor; for the 10-second windows in which backboardd and
+    SpringBoard used 8 % of a core or more, their places in the code. The shared cache's slide is in the line; the driver's address is in mtl2.log.
   - Host test: 21715 checks (new: test_recall.c, mm_linkptr_fs). lightsMeshFragment (Pride's wallpaper) and the wallpapers' 1D textures, refused in the phone's hour, translate since the third package.
 - 26/12 20:05 (UTC+1): **THE STUTTER: WHAT THE FIFTH START'S LOG SAYS, KERNEL 0235, AND THE THIRD PACKAGE**
   - Observed in that hour (kernel's and driver's 10-second lines, 210 s of GPU work in all): 67 % of the GPU's time is passes the size of the whole screen (62615 of them, 2.25 ms each, 3.8 a frame), 9.5 % the scaling to the panel's 720 pixels (1.2 ms a
