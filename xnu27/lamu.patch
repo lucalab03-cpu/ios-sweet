@@ -3524,10 +3524,10 @@ index 0000000..70de108
 +}
 diff --git a/bsd/dev/lamu_top.c b/bsd/dev/lamu_top.c
 new file mode 100644
-index 0000000..57cc135
+index 0000000..73c93fe
 --- /dev/null
 +++ b/bsd/dev/lamu_top.c
-@@ -0,0 +1,275 @@
+@@ -0,0 +1,277 @@
 +/*
 + * LAMU (Motorola Moto G05): who uses the processors. After st_top() of bsd/dev/starlte_smp.c (Scion Project), which is the S9's alone.
 + *
@@ -3550,6 +3550,7 @@ index 0000000..57cc135
 +#include <pexpert/pexpert.h>
 +#include <sys/hakios.xnu.h>
 +#include <arm64/sweet_prof.h>
++#include <arm64/hakios_extra_ram.h>
 +#include <kern/sweet_diag.h>
 +#include <kern/host_statistics.h>
 +#include <arm/machine_routines.h>
@@ -3791,6 +3792,7 @@ index 0000000..57cc135
 +	thread_t thread;
 +	uint32_t on = 1;
 +
++	hakios_extra_ram_canary_start();        /* 0239: arm_vm_init.c; IOKitBSDInit.cpp begins it on the S9 only */
 +	PE_parse_boot_argn("sweettop", &on, sizeof(on));
 +	if (on != 0) {
 +		uint32_t us = 2000;
