@@ -1,7 +1,7 @@
 """phone.py PAYLOAD KERNEL OUT map|nomap ARGS...: a payload that starts iOS 27 on the Moto G05: KERNEL with ARGS and the device tree of PAYLOAD (an earlier one),
 its canvas at sweetfb_w x sweetfb_h. map: with the room for the runs of iOS's volume (`iosfile put` fills it); nomap: none, for a start without a system.
 With connsys_step= among ARGS it gets the "wlan" node, without which launchd does not start iOS's Wi-Fi program (com.apple.wifid: _LimitLoadToDeviceTree;
-scion-kernel, docs/ios27/WIFI.md); the kernel writes the radio's address there."""
+scion-kernel, docs/ios27/WIFI.md); the kernel writes the radio's address there. The RAM below the kernel's window goes in too (extraram.py)."""
 import os
 import struct
 import subprocess
@@ -10,7 +10,9 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
+sys.path.insert(0, HERE)
 import adt
+import extraram
 import repayload
 
 
@@ -38,6 +40,7 @@ def main():
         node.props = [('name', 0, b'wlan\0'), ('device_type', 0, b'wlan\0'), ('compatible', 0, b'wlan,mt6631\0'),
                       ('local-mac-address', 0, next(v for k, _, v in kid(root, 'chosen').props if k == 'mac-address-wifi0'))]
         io.children.append(node)
+    extraram.add(root, extraram.LAMU_RAM, extraram.LAMU_WATCH)
     with tempfile.NamedTemporaryFile() as tree:
         tree.write(adt.serialize(root))
         tree.flush()
