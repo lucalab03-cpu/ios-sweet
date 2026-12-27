@@ -3524,10 +3524,10 @@ index 0000000..70de108
 +}
 diff --git a/bsd/dev/lamu_top.c b/bsd/dev/lamu_top.c
 new file mode 100644
-index 0000000..73c93fe
+index 0000000..b67ba44
 --- /dev/null
 +++ b/bsd/dev/lamu_top.c
-@@ -0,0 +1,277 @@
+@@ -0,0 +1,276 @@
 +/*
 + * LAMU (Motorola Moto G05): who uses the processors. After st_top() of bsd/dev/starlte_smp.c (Scion Project), which is the S9's alone.
 + *
@@ -3696,13 +3696,14 @@ index 0000000..73c93fe
 +}
 +
 +/*
-+ * 0239: RAM the kernel leaves alone (/chosen "sweet-ram-watch", pairs of 64-bit base and size) and could have: eight words in every 4 MB hold their own
-+ * address, read again every 10 s, past the caches (it is not in the kernel's tables: ml_phys_*() goes through an uncached window). One that changed says
-+ * that a device Android left running still writes there. Boot-arg sweetramwatch=0: off.
++ * 0239: RAM the kernel leaves alone (/chosen "sweet-ram-watch", pairs of 64-bit base and size) and could have: eight words in every 4 MB are read at the
++ * start and again every 10 s, past the caches (it is not in the kernel's tables: ml_phys_*() goes through an uncached window). One that changed says that a
++ * device Android left running still writes there. Only read: such a device may also still read there (tables, lists of commands), and a word changed under
++ * it would do harm. Boot-arg sweetramwatch=0: off.
 + */
 +#define WATCH_STEP      (4ull << 20)
 +#define WATCH_WORDS     8
-+#define WATCH_WORD(pa)  ((pa) ^ 0xC0FFEE005CA1AB1Eull)
++#define WATCH_PLACES    512
 +
 +static void
 +top_watch(void)
@@ -3710,6 +3711,7 @@ index 0000000..73c93fe
 +	static const uint64_t *ranges;
 +	static unsigned nranges, round, all;
 +	static int state;                       /* 0: not begun, 1: watching, 2: nothing to watch */
++	static uint64_t held[WATCH_PLACES][WATCH_WORDS];
 +	unsigned changed = 0, places = 0;
 +
 +	if (state == 2) {
@@ -3731,24 +3733,21 @@ index 0000000..73c93fe
 +	for (unsigned i = 0; i < nranges; i++) {
 +		const uint64_t end = ranges[2 * i] + ranges[2 * i + 1];
 +
-+		for (uint64_t at = ranges[2 * i]; at + PAGE_SIZE <= end; at += WATCH_STEP) {
++		for (uint64_t at = ranges[2 * i]; at + PAGE_SIZE <= end && places < WATCH_PLACES; at += WATCH_STEP, places++) {
 +			bool bad = false;
 +
-+			places++;
 +			for (unsigned w = 0; w < WATCH_WORDS; w++) {
 +				/* spread over the 4 KB, and not the same words from one place to the next */
 +				const uint64_t pa = at + (((at / WATCH_STEP) * 40 + w * 520) & 4088);
-+				const uint64_t is = state == 1 ? ml_phys_read_double_64(pa) : WATCH_WORD(pa);
++				const uint64_t is = ml_phys_read_double_64(pa);
 +
-+				if (is != WATCH_WORD(pa)) {
++				if (state == 1 && is != held[places][w]) {
 +					if (!bad && all + changed < 32) {
-+						printf("SWEET RAM: 0x%llx, which nobody uses, holds 0x%llx now\n", pa, is);
++						printf("SWEET RAM: 0x%llx, which nobody uses, held 0x%llx and holds 0x%llx now\n", pa, held[places][w], is);
 +					}
 +					bad = true;
 +				}
-+				if (state != 1 || is != WATCH_WORD(pa)) {
-+					ml_phys_write_double_64(pa, WATCH_WORD(pa));
-+				}
++				held[places][w] = is;
 +			}
 +			changed += bad;
 +		}
