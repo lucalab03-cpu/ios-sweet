@@ -1,5 +1,5 @@
 diff --git a/mali-metal/Makefile b/mali-metal/Makefile
-index 326c352..38e8c46 100644
+index 326c352..be21189 100644
 --- a/mali-metal/Makefile
 +++ b/mali-metal/Makefile
 @@ -22,7 +22,7 @@ MESA_LIBS   = $(shell cat $(MESA_OUT)/mali-metal.libs 2>/dev/null)
@@ -19,7 +19,7 @@ index 326c352..38e8c46 100644
 +SRC   = src/encoder.c src/frame.c src/shaders.c src/air.c src/states.c src/gpu.c src/pass_report.c src/fake_gpu.c src/drm_gpu.c src/panel.c tables/src/mmt_raster.c \
          tables/src/mmt_blend.c tables/src/mmt_format.c tables/src/mmt_sampler.c tables/src/mmt_depth.c tables/src/mmt_pass.c
 -TESTS = tests/main.c tests/decode.c tests/test_encoder.c tests/test_objects.c tests/test_queue.c tests/test_drm.c tests/test_replay.c tests/test_guard.c tests/test_m3.c tests/test_compute.c tests/test_visible.c tests/test_n5.c tests/test_n71.c tests/test_n8.c tests/test_n9.c tests/test_n10.c tests/test_n11.c tests/test_n11_xr.c tests/test_p5.c tests/test_pmerge.c tests/test_g1_conv.c tests/test_lazy.c tests/test_depth.c tests/test_depth_abi.c tests/test_msaa.c tests/test_msaa_abi.c tests/test_cube.c tests/test_swizzle.c tests/test_d32s8.c tests/test_array.c tests/test_afbc.c tests/test_loop_blocks.c tests/test_ra_livelist.c tests/test_position.c tests/test_clip.c
-+TESTS = tests/main.c tests/decode.c tests/test_encoder.c tests/test_objects.c tests/test_queue.c tests/test_drm.c tests/test_replay.c tests/test_guard.c tests/test_m3.c tests/test_compute.c tests/test_visible.c tests/test_n5.c tests/test_n71.c tests/test_n8.c tests/test_n9.c tests/test_n10.c tests/test_n11.c tests/test_n11_xr.c tests/test_p5.c tests/test_pmerge.c tests/test_g1_conv.c tests/test_lazy.c tests/test_depth.c tests/test_depth_abi.c tests/test_msaa.c tests/test_msaa_abi.c tests/test_cube.c tests/test_swizzle.c tests/test_d32s8.c tests/test_array.c tests/test_afbc.c tests/test_loop_blocks.c tests/test_ra_livelist.c tests/test_position.c tests/test_clip.c tests/test_args.c tests/test_small.c tests/test_recall.c tests/test_bounds.c
++TESTS = tests/main.c tests/decode.c tests/test_encoder.c tests/test_objects.c tests/test_queue.c tests/test_drm.c tests/test_replay.c tests/test_guard.c tests/test_m3.c tests/test_compute.c tests/test_visible.c tests/test_n5.c tests/test_n71.c tests/test_n8.c tests/test_n9.c tests/test_n10.c tests/test_n11.c tests/test_n11_xr.c tests/test_p5.c tests/test_pmerge.c tests/test_g1_conv.c tests/test_lazy.c tests/test_depth.c tests/test_depth_abi.c tests/test_msaa.c tests/test_msaa_abi.c tests/test_cube.c tests/test_swizzle.c tests/test_d32s8.c tests/test_array.c tests/test_afbc.c tests/test_loop_blocks.c tests/test_ra_livelist.c tests/test_position.c tests/test_clip.c tests/test_args.c tests/test_small.c tests/test_recall.c tests/test_bounds.c tests/test_ahead.c
  GEN   = $(OUT)/gen
  SHARED_OBJS = $(patsubst $(SHARED)/src/%.c,$(OUT)/shared/%.o,$(SHARED_SRC))
  OBJS  = $(patsubst %.c,$(OUT)/%.o,$(SRC) $(TESTS)) $(SHARED_OBJS) $(OUT)/gen/stubs.o
@@ -62,10 +62,6 @@ index 326c352..38e8c46 100644
  		mm_tri_vs_llvm23_bc=shaders/llvm23/mm_tri_vs.bc mm_tri_fs_llvm23_bc=shaders/llvm23/mm_tri_fs.bc \
  		mm_tint_vs_llvm23_bc=shaders/llvm23/mm_tint_vs.bc mm_tint_fs_llvm23_bc=shaders/llvm23/mm_tint_fs.bc
  
-diff --git a/mali-metal/card27.img.input b/mali-metal/card27.img.input
-new file mode 100644
-index 0000000..8776c1c
-Binary files /dev/null and b/mali-metal/card27.img.input differ
 diff --git a/mali-metal/include/mali_metal.h b/mali-metal/include/mali_metal.h
 index 8871b68..565c80d 100644
 --- a/mali-metal/include/mali_metal.h
@@ -3343,7 +3339,7 @@ index 0000000..9dca9c4
 +!9 = !{i32 4, !"air.thread_index_in_threadgroup", !"air.arg_type_name", !"uint", !"air.arg_name", !"i"}
 +!10 = !{i32 5, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint3", !"air.arg_name", !"gid"}
 diff --git a/mali-metal/src/air.c b/mali-metal/src/air.c
-index 2b05e6c..b72cd8d 100644
+index 2b05e6c..dc72762 100644
 --- a/mali-metal/src/air.c
 +++ b/mali-metal/src/air.c
 @@ -26,6 +26,7 @@
@@ -3595,7 +3591,7 @@ index 2b05e6c..b72cd8d 100644
  bool
  mm_lower_srgb_images(nir_shader *nir, int table)
  {
-@@ -811,6 +978,37 @@ mm_lower_tex_queries(nir_shader *nir, const char *entry, int *table, uint32_t *t
+@@ -811,6 +978,80 @@ mm_lower_tex_queries(nir_shader *nir, const char *entry, int *table, uint32_t *t
     return true;
  }
  
@@ -3630,10 +3626,53 @@ index 2b05e6c..b72cd8d 100644
 +   info->sampler_count = n;
 +}
 +
++/*
++ * MM_PUSH: a function's constants in the FAU ("push uniforms") instead of loads from memory. Each load of a uniform buffer is a
++ * message a pixel waits for: CoreAnimation's glass_background_cr_lph had 47 of them against 18 cycles of arithmetic (Bifrost's own
++ * count, Mesa's shaderdb), and drew the home screen at 47 cycles a pixel, 17 ms of the Moto G05's Mali a frame (27 Dec). In the FAU
++ * a constant costs nothing.
++ *
++ * The draw then takes the words out of the buffer while it is encoded, so the buffer has to hold them by then, and no GPU work may
++ * write them. CoreAnimation fills its uniforms before each draw, on the CPU; so 1, the default, is its functions alone, known by the
++ * precision in their names (_lph). 2 is every function: only for trying.
++ */
++static bool
++mm_push_wanted(const struct mm_air_function *fn)
++{
++   return mm_sw.push >= 2 || (mm_sw.push && strstr(fn->entry, "_lph"));
++}
++
++/* a load of 8 or 16 bits at a constant offset, as the 32-bit words around it: the compiler pushes whole words only */
++static bool
++mm_widen_pushed(nir_builder *b, nir_intrinsic_instr *intr, void *data)
++{
++   const uint32_t pushable = *(const uint32_t *)data;
++   if (intr->intrinsic != nir_intrinsic_load_ubo || intr->def.bit_size >= 32 || !nir_src_is_const(intr->src[0]) ||
++       !nir_src_is_const(intr->src[1]) || nir_src_as_uint(intr->src[0]) >= 32 ||
++       !((pushable >> nir_src_as_uint(intr->src[0])) & 1))
++      return false;
++   const uint32_t at = nir_src_as_uint(intr->src[1]), first = at & ~3u;
++   const unsigned comps = intr->def.num_components, bytes = intr->def.bit_size / 8;
++   const unsigned words = (at - first + bytes * comps + 3) / 4;
++   if (words > 4 || at % bytes)
++      return false;
++   b->cursor = nir_before_instr(&intr->instr);
++   nir_def *w = nir_load_ubo(b, words, 32, intr->src[0].ssa, nir_imm_int(b, first), .align_mul = 4, .align_offset = 0,
++                             .range_base = first, .range = words * 4);
++   nir_def *part[NIR_MAX_VEC_COMPONENTS];
++   for (unsigned i = 0; i < comps; i++) {
++      const unsigned byte = at - first + bytes * i;
++      nir_def *word = nir_channel(b, w, byte / 4);
++      part[i] = nir_u2uN(b, byte % 4 ? nir_ushr_imm(b, word, 8 * (byte % 4)) : word, intr->def.bit_size);
++   }
++   nir_def_replace(&intr->def, nir_vec(b, part, comps));
++   return true;
++}
++
  bool
  mm_compile_air(struct mm_device *dev, const struct mm_air_function *fn, const struct mm_air_function *vs_fn,
                 const struct pan_varying_layout *vs_layout, struct pan_varying_layout *vs_layout_out,
-@@ -845,6 +1043,7 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
+@@ -845,6 +1086,7 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
     const uint32_t sizes[3] = {MM_CACHE_VERSION, sizeof(struct pan_shader_info), sizeof(struct pan_varying_layout)};
     _mesa_blake3_init(&b);
     _mesa_blake3_update(&b, "mali-metal air", 14);
@@ -3641,15 +3680,39 @@ index 2b05e6c..b72cd8d 100644
     _mesa_blake3_update(&b, sizes, sizeof(sizes));
     _mesa_blake3_update(&b, &gpu_id, sizeof(gpu_id));
     _mesa_blake3_update(&b, &stage, sizeof(stage));
-@@ -987,6 +1186,7 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
+@@ -852,6 +1094,9 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
+    if (stage == MESA_SHADER_VERTEX)
+       _mesa_blake3_update(&b, &noperspective, sizeof(noperspective));
+    mm_air_hash_linked(&b, linked, num_linked);
++   const bool push = mm_push_wanted(fn);
++   if (push)
++      _mesa_blake3_update(&b, "constants pushed", 16);
+    if (stage == MESA_SHADER_FRAGMENT) {
+       /* the targets' formats: a framebuffer fetch converts from them in the binary */
+       enum pipe_format formats[MM_MAX_COLORS] = {0};
+@@ -986,8 +1231,20 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
+       const bool with_ext = mm_ubo_mutation != 2 && mm_ubo_ext_wanted(fn, ubo_mask);
        if (with_ext)
           mm_nir_ubo_extents(nir, &ext);
++      if (push) {
++         /* the function's own constant buffers; not its constant data and not the driver's table */
++         inputs.fau.pushable_ubos = ubo_mask & BITFIELD_MASK(MM_MAX_BUFFERS);
++         if (const_ubo >= 0)
++            inputs.fau.pushable_ubos &= ~BITFIELD_BIT(const_ubo);
++         if (kl.table >= 0)
++            inputs.fau.pushable_ubos &= ~BITFIELD_BIT(kl.table);
++         NIR_PASS(_, nir, nir_shader_intrinsics_pass, mm_widen_pushed, nir_metadata_control_flow,
++                  &inputs.fau.pushable_ubos);
++      }
        pan_shader_compile(nir, &inputs, &binary, &out->info);
+-      out->info.ubo_mask = ubo_mask; /* the compiler's is every UBO when it pushes none: the encoder binds these */
 +      out->info.sampler_count = MAX2(out->info.sampler_count, mm_samplers_declared(&info));
-       out->info.ubo_mask = ubo_mask; /* the compiler's is every UBO when it pushes none: the encoder binds these */
++      /* the compiler's is every UBO when it pushes none, else those a load is left of: the encoder binds these */
++      out->info.ubo_mask = inputs.fau.pushable_ubos ? out->info.ubo_mask & ubo_mask : ubo_mask;
        if (binary.size == 0) {
           mm_set_error("mali-metal: the Bifrost compiler gave no code for %s", fn->entry);
-@@ -995,6 +1195,8 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
+          goto fail_ctx;
+@@ -995,6 +1252,8 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
        /* The binary's trailer, cached with it: the constant data, its size and its uniform buffer (-1: none). */
        const uint32_t csize = const_ubo >= 0 ? info.constant_data_size : 0;
        const int32_t cubo = csize ? const_ubo : -1;
@@ -3658,7 +3721,7 @@ index 2b05e6c..b72cd8d 100644
        /* P8: the device extents, past the code, before the UBO extents (where P7's build looks for those) */
        if (with_dev && kl.buffers)
           util_dynarray_append_array(&binary, uint8_t, &dext, sizeof(dext));
-@@ -1044,6 +1246,10 @@ compiled:
+@@ -1044,6 +1303,10 @@ compiled:
     struct mm_dev_ext dext;
     bool has_ubo, has_dev;
     uint32_t code_size = mm_entry_code(&binary, &ext, &has_ubo, &dext, &has_dev);
@@ -3669,7 +3732,7 @@ index 2b05e6c..b72cd8d 100644
     if (has_ubo) {
        /* P7: a constant buffer with no air.buffer_size is cut to what the loads reach (16 bytes at least) */
        if (mm_ubo_mutation != 2) {
-@@ -1066,7 +1272,7 @@ compiled:
+@@ -1066,7 +1329,7 @@ compiled:
        if (!cd.cpu)
           goto fail;
        memset(cd.cpu, 0, ALIGN_POT(csize, 16));
@@ -3678,7 +3741,7 @@ index 2b05e6c..b72cd8d 100644
        out->const_data = cd.gpu;
     }
     if (!(out->code = mm_code_upload(dev, binary.data, code_size)))
-@@ -1094,8 +1300,8 @@ fail:
+@@ -1094,8 +1357,8 @@ fail:
  
  /* ---- kernels (M3) ------------------------------------------------------------------------------------------ */
  
@@ -3689,7 +3752,7 @@ index 2b05e6c..b72cd8d 100644
  
  bool
  mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, struct mm_kernel *out)
-@@ -1114,6 +1320,7 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
+@@ -1114,6 +1377,7 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
     const mesa_shader_stage stage = MESA_SHADER_COMPUTE;
     _mesa_blake3_init(&b);
     _mesa_blake3_update(&b, "mali-metal air kernel", 21);
@@ -3697,7 +3760,7 @@ index 2b05e6c..b72cd8d 100644
     _mesa_blake3_update(&b, sizes, sizeof(sizes));
     _mesa_blake3_update(&b, &gpu_id, sizeof(gpu_id));
     _mesa_blake3_update(&b, &stage, sizeof(stage));
-@@ -1125,7 +1332,17 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
+@@ -1125,7 +1389,17 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
     struct pan_varying_layout layout;
     memset(&layout, 0, sizeof(layout));
  
@@ -3716,7 +3779,7 @@ index 2b05e6c..b72cd8d 100644
        if (mm_shader_cache_only_miss(fn->entry))
           goto fail;
        void *ctx = ralloc_context(NULL);
-@@ -1138,7 +1355,7 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
+@@ -1138,7 +1412,7 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
        nir->info.shared_size = info.threadgroup_bytes;
        air_lower_panfrost_nir(nir);
        const int const_ubo = air_lower_constant_data_to_ubo(nir, &info);
@@ -3725,7 +3788,7 @@ index 2b05e6c..b72cd8d 100644
           mm_set_error("mali-metal: not supported: function %s: texture writes and read-write textures (v6 has them "
                        "as attribute images, which the encoder does not bind; MM_VISIBLE=1 turns them on)", fn->entry);
           goto fail_ctx;
-@@ -1155,10 +1372,13 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
+@@ -1155,10 +1429,13 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
        uint32_t tex_sizes = 0;
        if (!mm_lower_tex_queries(nir, fn->entry, &kl.table, &tex_sizes))
           goto fail_ctx;
@@ -3740,7 +3803,7 @@ index 2b05e6c..b72cd8d 100644
        if (unsupported) {
           mm_set_error("mali-metal: not supported: function %s: %s", fn->entry, unsupported);
           goto fail_ctx;
-@@ -1172,23 +1392,26 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
+@@ -1172,23 +1449,26 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
           goto fail_ctx;
        }
        pan_shader_compile(nir, &inputs, &binary, &out->cs.info);
@@ -3772,7 +3835,7 @@ index 2b05e6c..b72cd8d 100644
        dev->air_compiles++;
        goto compiled;
     fail_ctx:
-@@ -1212,16 +1435,33 @@ compiled:;
+@@ -1212,16 +1492,33 @@ compiled:;
     uint32_t trailer[MM_KERNEL_TRAILER];
     memcpy(trailer, (const uint8_t *)binary.data + binary.size - tail, sizeof(trailer));
     if (csize > binary.size - tail || (csize && (cubo < 0 || cubo >= (int32_t)out->cs.info.ubo_count)) ||
@@ -3809,7 +3872,7 @@ index 2b05e6c..b72cd8d 100644
     out->cs.const_ubo = csize ? cubo : -1;
     out->cs.table_ubo = -1; /* the kernel's own (out->table_ubo) is filled at dispatch */
     out->cs.const_size = csize;
-@@ -1230,7 +1470,7 @@ compiled:;
+@@ -1230,7 +1527,7 @@ compiled:;
        if (!cd.cpu)
           goto fail;
        memset(cd.cpu, 0, ALIGN_POT(csize, 16));
@@ -4192,18 +4255,19 @@ index 04f7517..c242ad2 100644
     if (!drmIoctl(g->fd, DRM_IOCTL_PANFROST_GET_PARAM, &p))
        g->gpu.max_threads_per_wg = (uint32_t)p.value;
 diff --git a/mali-metal/src/encoder.c b/mali-metal/src/encoder.c
-index 5b494b7..777721e 100644
+index 5b494b7..8be1520 100644
 --- a/mali-metal/src/encoder.c
 +++ b/mali-metal/src/encoder.c
-@@ -276,6 +276,7 @@ mm_switches_init(void)
+@@ -276,6 +276,8 @@ mm_switches_init(void)
     mm_sw.skip_blend_shaders = mm_env_uint("MM_SKIP_BLEND_SHADERS", 0, 1);
     mm_sw.skip_textured = mm_env_uint("MM_SKIP_TEXTURED", 0, 1);
     mm_sw.no_tiler = mm_env_uint("MM_NO_TILER", 0, 1);
 +   mm_sw.frag_bounds = mm_env_uint("MM_FRAG_BOUNDS", 1, 1);
++   mm_sw.push = mm_env_uint("MM_PUSH", 1, 2);
     mm_sw.tiler_heap_bytes = mm_env_uint("MM_TILER_HEAP_MB", 16, 256) << 20;
     if (!mm_sw.tiler_heap_bytes)
        mm_sw.tiler_heap_bytes = MM_TILER_HEAP_BYTES;
-@@ -354,7 +355,7 @@ mm_device_new(struct mm_gpu *gpu)
+@@ -354,7 +356,7 @@ mm_device_new(struct mm_gpu *gpu)
     dev->gpu = gpu;
     mm_switches_read();
     dev->model = pan_get_model(gpu->gpu_id, 0);
@@ -4212,7 +4276,7 @@ index 5b494b7..777721e 100644
        mm_set_error("mali-metal: GPU 0x%llx is not a Bifrost v6 GPU Mesa knows", (unsigned long long)gpu->gpu_id);
        free(dev);
        return NULL;
-@@ -565,6 +566,7 @@ mm_device_destroy(struct mm_device *dev)
+@@ -565,6 +567,7 @@ mm_device_destroy(struct mm_device *dev)
  {
     if (!dev)
        return;
@@ -4220,7 +4284,7 @@ index 5b494b7..777721e 100644
     mm_pool_finish(&dev->state);
     mm_pool_finish(&dev->code);
     if (dev->locks)
-@@ -638,7 +640,7 @@ mm_image_layout(struct pan_image *image, struct pan_image_plane *plane, enum pip
+@@ -638,7 +641,7 @@ mm_image_layout(struct pan_image *image, struct pan_image_plane *plane, enum pip
         (samples != 1 && !(samples == 4 && dim == MALI_TEXTURE_DIMENSION_2D && levels == 1 && layers == 1 &&
                            depth == 1 && !row_pitch && !compressed)) ||
         (cube && (width != height || row_pitch)) || layers == 0 || layers > 2048 ||
@@ -4229,7 +4293,7 @@ index 5b494b7..777721e 100644
         (dim == MALI_TEXTURE_DIMENSION_1D && height != 1) || depth == 0 || (!three_d && depth != 1) ||
         (three_d && (row_pitch || width > 2048 || height > 2048 || depth > 2048)) ||
         (compressed && dim != MALI_TEXTURE_DIMENSION_2D) ||
-@@ -746,7 +748,19 @@ mm_image_emit(struct mm_image *img)
+@@ -746,7 +749,19 @@ mm_image_emit(struct mm_image *img)
     if (!payload.cpu)
        return false;
     memset(payload.cpu, 0, size);
@@ -4250,7 +4314,7 @@ index 5b494b7..777721e 100644
     mm_write_barrier(); /* P8: the descriptors out to the GPU before another thread's pass reads them */
     img->payload = payload.gpu;
     img->payload_cpu = payload.cpu;
-@@ -870,6 +884,15 @@ mm_image_new_array(struct mm_device *dev, uint64_t mtl_format, uint32_t width, u
+@@ -870,6 +885,15 @@ mm_image_new_array(struct mm_device *dev, uint64_t mtl_format, uint32_t width, u
     return mm_image_create(dev, mtl_format, MALI_TEXTURE_DIMENSION_2D, width, height, 1, levels, gpu_base, 0, layers, 1);
  }
  
@@ -4266,7 +4330,7 @@ index 5b494b7..777721e 100644
  struct mm_image *
  mm_image_new_msaa(struct mm_device *dev, uint64_t mtl_format, uint32_t width, uint32_t height, unsigned samples,
                    uint64_t gpu_base)
-@@ -916,16 +939,23 @@ mm_image_layer_offset(const struct mm_image *img)
+@@ -916,16 +940,23 @@ mm_image_layer_offset(const struct mm_image *img)
               : (uint64_t)img->view.first_layer_or_z_slice * img->plane.layout.array_stride_B;
  }
  
@@ -4295,7 +4359,7 @@ index 5b494b7..777721e 100644
        return NULL;
     }
     struct mm_image *img = malloc(sizeof(*img));
-@@ -1169,6 +1199,14 @@ mm_image_swizzle(struct mm_image *img, uint32_t metal)
+@@ -1169,6 +1200,14 @@ mm_image_swizzle(struct mm_image *img, uint32_t metal)
  
  struct mm_image *
  mm_image_new_view(const struct mm_image *of, uint64_t mtl_format, unsigned first_level, unsigned last_level)
@@ -4310,7 +4374,7 @@ index 5b494b7..777721e 100644
  {
     const enum pipe_format format = mtl_format ? mm_image_format(mtl_format) : of->view.format;
     if (format == PIPE_FORMAT_NONE)
-@@ -1184,6 +1222,13 @@ mm_image_new_view(const struct mm_image *of, uint64_t mtl_format, unsigned first
+@@ -1184,6 +1223,13 @@ mm_image_new_view(const struct mm_image *of, uint64_t mtl_format, unsigned first
                     util_format_short_name(format), levels, util_format_short_name(of->view.format));
        return NULL;
     }
@@ -4324,7 +4388,7 @@ index 5b494b7..777721e 100644
     struct mm_image *img = malloc(sizeof(*img));
     if (!img) {
        mm_set_error("mali-metal: out of memory");
-@@ -1192,6 +1237,11 @@ mm_image_new_view(const struct mm_image *of, uint64_t mtl_format, unsigned first
+@@ -1192,6 +1238,11 @@ mm_image_new_view(const struct mm_image *of, uint64_t mtl_format, unsigned first
     *img = *of;
     img->image.planes[0] = &img->plane;
     img->view.planes[0].image = &img->image;
@@ -4336,7 +4400,7 @@ index 5b494b7..777721e 100644
     img->view.format = format;
     img->view.astc.hdr = util_format_is_astc_hdr(format);
     img->view.first_level = of->view.first_level + first_level;
-@@ -1333,14 +1383,19 @@ mm_varying_index(unsigned present, enum pan_special_varying v)
+@@ -1333,14 +1384,19 @@ mm_varying_index(unsigned present, enum pan_special_varying v)
  static mali_pixel_format
  mm_special_format(enum pan_special_varying v)
  {
@@ -4360,7 +4424,7 @@ index 5b494b7..777721e 100644
     default:
        UNREACHABLE("special varying");
     }
-@@ -1364,7 +1419,11 @@ mm_emit_varying(struct mali_attribute_packed *out, gl_varying_slot loc, enum pip
+@@ -1364,7 +1420,11 @@ mm_emit_varying(struct mali_attribute_packed *out, gl_varying_slot loc, enum pip
           cfg.offset = 0;
        } else if (format == PIPE_FORMAT_NONE) {
           cfg.buffer_index = 0;
@@ -4372,7 +4436,7 @@ index 5b494b7..777721e 100644
           cfg.offset = 0;
        } else {
           cfg.buffer_index = mm_varying_index(present, PAN_VARY_GENERAL);
-@@ -1635,10 +1694,10 @@ mm_zs_resolve(const struct mm_draw_zs *zs, bool has_z, bool has_s, struct mm_zs_
+@@ -1635,10 +1695,10 @@ mm_zs_resolve(const struct mm_draw_zs *zs, bool has_z, bool has_s, struct mm_zs_
  }
  
  /* The fragment RENDERER_STATE of pipeline P. zs NULL: the pipeline's own, packed once (a pass with no depth or
@@ -4385,7 +4449,7 @@ index 5b494b7..777721e 100644
            struct mali_renderer_state_packed *out)
  {
     const struct pan_shader_info *fs = &p->fs.info;
-@@ -1660,7 +1719,8 @@ mm_fs_rsd(const struct mm_pipeline *p, const struct mm_draw_zs *zs, bool has_z,
+@@ -1660,7 +1720,8 @@ mm_fs_rsd(const struct mm_pipeline *p, const struct mm_draw_zs *zs, bool has_z,
     /* alpha-to-coverage drops samples by the fragment's alpha: what is under it may show (pan_allow_forward_pixel_to_kill) */
     fpk &= !p->alpha_to_coverage;
     const struct pan_earlyzs_state earlyzs = pan_earlyzs_get(pan_earlyzs_analyze(fs, PAN_ARCH),
@@ -4395,7 +4459,7 @@ index 5b494b7..777721e 100644
                                                              PAN_EARLYZS_ZS_TILEBUF_NOT_READ);
     struct mali_renderer_state_packed rsd;
     pan_pack(&rsd, RENDERER_STATE, cfg) {
-@@ -1668,7 +1728,7 @@ mm_fs_rsd(const struct mm_pipeline *p, const struct mm_draw_zs *zs, bool has_z,
+@@ -1668,7 +1729,7 @@ mm_fs_rsd(const struct mm_pipeline *p, const struct mm_draw_zs *zs, bool has_z,
        cfg.properties.zs_update_operation = earlyzs.update;
        cfg.properties.allow_forward_pixel_to_kill = fpk;
        /* early ZS check for FPK is the driver's on v6 (panvk_draw_prepare_fs_rsd) */
@@ -4404,7 +4468,7 @@ index 5b494b7..777721e 100644
        cfg.multisample_misc.sample_mask = 0xFFFF;
        /* MM_MSAA: coverage a sample (Gallium's and PanVK's multisample_enable); the function runs once a pixel */
        cfg.multisample_misc.multisample_enable = p->sample_count > 1;
-@@ -1700,12 +1760,12 @@ mm_fs_rsd(const struct mm_pipeline *p, const struct mm_draw_zs *zs, bool has_z,
+@@ -1700,12 +1761,12 @@ mm_fs_rsd(const struct mm_pipeline *p, const struct mm_draw_zs *zs, bool has_z,
           cfg.stencil_back.mask = 0xFF;
        }
        if (r.bias) {
@@ -4421,7 +4485,7 @@ index 5b494b7..777721e 100644
           cfg.depth_factor = zs->slope_scale;
           cfg.depth_bias_clamp = zs->bias_clamp;
        }
-@@ -1723,7 +1783,7 @@ mm_pack_fs_state(struct mm_pipeline *p)
+@@ -1723,7 +1784,7 @@ mm_pack_fs_state(struct mm_pipeline *p)
     if (!t.cpu)
        return false;
     struct mali_renderer_state_packed rsd;
@@ -4430,7 +4494,7 @@ index 5b494b7..777721e 100644
     memcpy(t.cpu, &rsd, sizeof(rsd));
  
     /* panfrost_emit_blend(), fixed function, one record per target; a target the function does not write (or a
-@@ -1774,6 +1834,13 @@ mm_pack_fs_state(struct mm_pipeline *p)
+@@ -1774,6 +1835,13 @@ mm_pack_fs_state(struct mm_pipeline *p)
           cfg.internal.fixed_function.alpha_zero_nop = !b->opaque && b->alpha_zero_nop;
           cfg.internal.fixed_function.alpha_one_store = !b->opaque && b->alpha_one_store;
           cfg.internal.fixed_function.conversion.memory_format = GENX(pan_dithered_format_from_pipe_format)(format, false);
@@ -4444,7 +4508,7 @@ index 5b494b7..777721e 100644
           cfg.internal.fixed_function.rt = rt;
           cfg.internal.fixed_function.conversion.register_format =
              writes ? pan_blend_type_from_nir(fs->bifrost.blend[rt].type) : MALI_REGISTER_FILE_FORMAT_F32;
-@@ -1910,6 +1977,9 @@ mm_pipeline_new(struct mm_device *dev, const struct mm_pipeline_desc *desc)
+@@ -1910,6 +1978,9 @@ mm_pipeline_new(struct mm_device *dev, const struct mm_pipeline_desc *desc)
     p->attribute_count = desc->attribute_count;
     p->attribute_buffer_count = attribute_buffer_count;
     memcpy(p->buffer_stride, desc->buffer_stride, sizeof(p->buffer_stride));
@@ -4454,7 +4518,7 @@ index 5b494b7..777721e 100644
     memcpy(p->attrs, desc->attributes, sizeof(p->attrs));
  
     struct pan_ptr vs_rsd = pan_pool_alloc_desc(&dev->state.base, RENDERER_STATE);
-@@ -1952,16 +2022,26 @@ mm_pipeline_new(struct mm_device *dev, const struct mm_pipeline_desc *desc)
+@@ -1952,16 +2023,26 @@ mm_pipeline_new(struct mm_device *dev, const struct mm_pipeline_desc *desc)
     return p;
  
  fail:
@@ -4482,7 +4546,7 @@ index 5b494b7..777721e 100644
  uint32_t
  mm_pipeline_vs_size(const struct mm_pipeline *p)
  {
-@@ -2009,6 +2089,24 @@ mm_pass_uses(const struct mm_pass *pass, const struct mm_range **ranges, bool *a
+@@ -2009,6 +2090,24 @@ mm_pass_uses(const struct mm_pass *pass, const struct mm_range **ranges, bool *a
     return pass->uses.nr;
  }
  
@@ -4507,7 +4571,7 @@ index 5b494b7..777721e 100644
  /* MM_MSAA: a colour attachment of a pass of four samples. The multisampled image is the tile buffer's alone (a
   * memoryless image: Metal's usual multisampled target, and what this slice has); what leaves the pass is the average
   * of each pixel's samples, written by the hardware into the resolve image -- a format the fixed-function unit can
-@@ -2095,11 +2193,15 @@ mm_pass_begin(struct mm_device *dev, const struct mm_pass_desc *desc)
+@@ -2095,11 +2194,15 @@ mm_pass_begin(struct mm_device *dev, const struct mm_pass_desc *desc)
                     mm_switch_msaa() ? "MM_MSAA: 4" : "MM_MSAA=1 turns 4 on");
        return NULL;
     }
@@ -4528,7 +4592,7 @@ index 5b494b7..777721e 100644
     }
     unsigned rt_count = 0;
     for (unsigned rt = 0; rt < MM_MAX_COLORS; rt++) {
-@@ -2222,6 +2324,8 @@ mm_pass_begin(struct mm_device *dev, const struct mm_pass_desc *desc)
+@@ -2222,6 +2325,8 @@ mm_pass_begin(struct mm_device *dev, const struct mm_pass_desc *desc)
            * touch. */
           pass->load.rts[rt] = pan_fb_load_iview(&c->image->view);
           pass->load_images[rt] = c->image;
@@ -4537,7 +4601,7 @@ index 5b494b7..777721e 100644
        }
        /* a memoryless target, or a don't-care store: nothing is written back (the tile buffer only) */
        if (c->store == MM_STORE_STORE)
-@@ -2285,6 +2389,7 @@ mm_pass_begin(struct mm_device *dev, const struct mm_pass_desc *desc)
+@@ -2285,6 +2390,7 @@ mm_pass_begin(struct mm_device *dev, const struct mm_pass_desc *desc)
           continue;
        pass->target_base[rt] = c->image->plane.base;
        pass->target_level[rt] = c->image->view.first_level;
@@ -4545,7 +4609,7 @@ index 5b494b7..777721e 100644
        pass->target_format[rt] = (uint32_t)c->image->view.format;
        pass->target_load[rt] = (uint8_t)c->load;
        pass->target_store[rt] = (uint8_t)c->store;
-@@ -2570,9 +2675,12 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
+@@ -2570,9 +2676,12 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
     struct pan_ptr vertex = pan_pool_alloc_desc(pool, COMPUTE_JOB);
     struct pan_ptr tiler = pan_pool_alloc_desc(pool, TILER_JOB);
     struct pan_ptr viewport = pan_pool_alloc_desc(pool, VIEWPORT);
@@ -4560,7 +4624,7 @@ index 5b494b7..777721e 100644
     struct pan_ptr attrs = pan_pool_alloc_desc_array(pool, MAX2(nr_attrs, 1), ATTRIBUTE);
     const unsigned nr_vary_bufs = util_bitcount(p->present);
     struct pan_ptr vary_bufs = pan_pool_alloc_desc_array(pool, nr_vary_bufs + 1, ATTRIBUTE_BUFFER);
-@@ -2586,26 +2694,57 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
+@@ -2586,26 +2695,57 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
     for (unsigned b = 0; b < p->attribute_buffer_count; b++) {
        const uint64_t addr = d->vertex_buffers[b];
        misalign[b] = addr & 63;
@@ -4626,7 +4690,34 @@ index 5b494b7..777721e 100644
           }
        } else {
           pan_pack(&ar[i], ATTRIBUTE, cfg)
-@@ -2685,6 +2824,15 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
+@@ -2669,6 +2809,26 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
+       }
+       pan_fau_foreach_imm(&info->fau, i)
+          w[i] = info->fau.words[i].constant;
++      /* the constants the function keeps in its registers' place (mm_push_wanted): the words as they are now, as a
++       * constant buffer off 16 bytes is copied now (mm_ubo_copy); past what is bound: 0 */
++      pan_fau_foreach_reloc(&info->fau, i) {
++         const struct pan_ubo_relocation r = info->fau.words[i].relocation;
++         const struct mm_buffer_binding *b =
++            (r.ubo < MM_MAX_BUFFERS && (!d->buffer_mask_valid || ((d->buffer_mask[stage] >> r.ubo) & 1)))
++               ? &d->buffers[stage][r.ubo]
++               : NULL;
++         if (!b || !b->size) {
++            mm_set_error("mali-metal: the %s function reads constant buffer %u, which the draw does not bind",
++                         stage ? "fragment" : "vertex", r.ubo);
++            return false;
++         }
++         if (!b->cpu) {
++            mm_set_error("mali-metal: not supported: constant buffer %u is not mapped, and its words are pushed", r.ubo);
++            return false;
++         }
++         if ((uint64_t)r.offset + 4 <= b->size)
++            memcpy(&w[i], (const uint8_t *)b->cpu + r.offset, 4);
++      }
+       push[stage] = t.gpu;
+    }
+ 
+@@ -2685,6 +2845,15 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
     }
     if (minx >= maxx || miny >= maxy)
        return true; /* the scissor culls everything: Metal draws nothing */
@@ -4642,7 +4733,17 @@ index 5b494b7..777721e 100644
     pan_cast_and_pack(viewport.cpu, VIEWPORT, cfg) {
        cfg.scissor_minimum_x = minx;
        cfg.scissor_minimum_y = miny;
-@@ -2915,7 +3063,7 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
+@@ -2733,7 +2902,8 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
+    }
+ 
+    /* Constant buffers: each stage's uniform buffer table by Metal buffer index (panfrost_emit_const_buf, without its
+-    * sysval UBO: ours are pushed). The compiler pushes none of them (no pushable_ubos), so every load reads the table.
++    * sysval UBO: ours are pushed). What the compiler pushed (mm_push_wanted) is above; every other load reads the table,
++    * and ubo_mask holds only the buffers such loads read.
+     * Bytes the GPU cannot read in place (setBytes:, or an offset off 16 bytes) are copied into the pass. */
+    uint64_t ubos[2] = {0};
+    /* P6: what the GPU reads in place of each constant buffer (mm_pass_use below); a copied one it does not read */
+@@ -2915,7 +3085,7 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
      * depth/stencil state (PanVK makes one a draw whose state changed; so here: the last one again for the same
      * pipeline and state) */
     uint64_t fs_rsd = p->fs_rsd;
@@ -4651,7 +4752,7 @@ index 5b494b7..777721e 100644
        if (pass->zs_last_rsd && pass->zs_last_pipeline == p && !memcmp(&pass->zs_last, &d->zs, sizeof(d->zs))) {
           fs_rsd = pass->zs_last_rsd;
        } else {
-@@ -2924,8 +3072,7 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
+@@ -2924,8 +3094,7 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
           if (!t.cpu)
              return false;
           struct mali_renderer_state_packed rsd;
@@ -4661,7 +4762,7 @@ index 5b494b7..777721e 100644
           memcpy(t.cpu, &rsd, sizeof(rsd));
           memcpy((char *)t.cpu + pan_size(RENDERER_STATE), (const char *)p->fs_rsd_cpu + pan_size(RENDERER_STATE),
                  p->rt_count * pan_size(BLEND));
-@@ -2962,6 +3109,11 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
+@@ -2962,6 +3131,11 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
        cfg.textures = textures[1];
        cfg.samplers = samplers[1];
        cfg.push_uniforms = push[1];
@@ -4673,7 +4774,7 @@ index 5b494b7..777721e 100644
     }
  
     const unsigned vertex_index =
-@@ -2984,7 +3136,8 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
+@@ -2984,7 +3158,8 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
        pass->notes[pass->nr_notes++] = (struct mm_draw_note){
           .vertex_job = vertex.gpu, .tiler_job = tiler.gpu, .pipeline = p, .first = first, .range = range,
           .instances = instances, .padded = padded, .count = d->vertex_count, .index_size = d->index_size,
@@ -4683,7 +4784,7 @@ index 5b494b7..777721e 100644
     pass->jobs += mm_sw.no_tiler ? 1 : 2;
     /* What the draw reads (its textures, vertex buffers and buffers bound by address) and what its shaders may write
      * (a buffer, where a stage writes global memory), for the caller's cache maintenance of imported memory. The
-@@ -3011,9 +3164,14 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
+@@ -3011,9 +3186,14 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
              if (p->attrs[a].format && p->attrs[a].buffer == b)
                 end = MAX2(end, p->attrs[a].offset +
                                    util_format_get_blocksize(mm_vertex_pipe_format(p->attrs[a].format)));
@@ -4701,7 +4802,7 @@ index 5b494b7..777721e 100644
        }
        if (lo < hi)
           mm_uses_add(&pass->uses, d->vertex_buffers[b] + lo, hi - lo, false, MM_USE_VERTEX, b);
-@@ -3075,12 +3233,51 @@ mm_pass_scratch(struct mm_pass *pass)
+@@ -3075,12 +3255,51 @@ mm_pass_scratch(struct mm_pass *pass)
     }
     pass->tls_info.tls.size = pass->max_tls;
     pass->tls_info.tls.ptr = pass->scratch = scratch.gpu;
@@ -4753,7 +4854,7 @@ index 5b494b7..777721e 100644
  bool
  mm_pass_end(struct mm_pass *pass, uint64_t *vtc_jc, uint64_t *frag_jc)
  {
-@@ -3125,11 +3322,8 @@ mm_pass_end(struct mm_pass *pass, uint64_t *vtc_jc, uint64_t *frag_jc)
+@@ -3125,11 +3344,8 @@ mm_pass_end(struct mm_pass *pass, uint64_t *vtc_jc, uint64_t *frag_jc)
     }
  
     /* The framebuffer descriptor and its render target, by Mesa's own emitter (as panvk_vX_cmd_buffer.c). */
@@ -4766,7 +4867,7 @@ index 5b494b7..777721e 100644
     const unsigned fbd_size = rts_offset + pass->layout.rt_count * pan_size(RENDER_TARGET);
     pass->fbd = pan_pool_alloc_aligned(&pass->pool.base, fbd_size, pan_alignment(FRAMEBUFFER));
     pass->frag_job = pan_pool_alloc_desc(&pass->pool.base, FRAGMENT_JOB);
-@@ -3159,11 +3353,12 @@ mm_pass_end(struct mm_pass *pass, uint64_t *vtc_jc, uint64_t *frag_jc)
+@@ -3159,11 +3375,12 @@ mm_pass_end(struct mm_pass *pass, uint64_t *vtc_jc, uint64_t *frag_jc)
     const uint64_t tagged_fbd = pass->fbd.gpu | GENX(pan_emit_fb_desc)(&info, &descs);
  
     /* panvk_cmd_prepare_fragment_job(). */
@@ -4783,7 +4884,7 @@ index 5b494b7..777721e 100644
        payload.framebuffer = tagged_fbd;
     }
     struct pan_jc frag = {0};
-@@ -3187,7 +3382,7 @@ mm_kernel_new(struct mm_device *dev, const struct mm_air_function *fn)
+@@ -3187,7 +3404,7 @@ mm_kernel_new(struct mm_device *dev, const struct mm_air_function *fn)
        return NULL;
     }
     if (!mm_compile_air_kernel(dev, fn, k)) {
@@ -4792,7 +4893,7 @@ index 5b494b7..777721e 100644
        return NULL;
     }
     return k;
-@@ -3196,9 +3391,17 @@ mm_kernel_new(struct mm_device *dev, const struct mm_air_function *fn)
+@@ -3196,9 +3413,17 @@ mm_kernel_new(struct mm_device *dev, const struct mm_air_function *fn)
  void
  mm_kernel_destroy(struct mm_kernel *k)
  {
@@ -4810,7 +4911,7 @@ index 5b494b7..777721e 100644
  void
  mm_kernel_get_props(const struct mm_kernel *k, struct mm_kernel_props *out)
  {
-@@ -3207,7 +3410,8 @@ mm_kernel_get_props(const struct mm_kernel *k, struct mm_kernel_props *out)
+@@ -3207,7 +3432,8 @@ mm_kernel_get_props(const struct mm_kernel *k, struct mm_kernel_props *out)
        constant &= ~BITFIELD_BIT(k->cs.const_ubo);
     *out = (struct mm_kernel_props){
        .static_threadgroup_bytes = k->static_wls,
@@ -4820,7 +4921,7 @@ index 5b494b7..777721e 100644
        .threadgroup_arg_base = k->tg_arg_base,
        .device_buffers = k->device_buffers,
        .constant_buffers = constant,
-@@ -3246,6 +3450,10 @@ mm_wls_props(const struct mm_gpu *gpu)
+@@ -3246,6 +3472,10 @@ mm_wls_props(const struct mm_gpu *gpu)
        .max_tasks_per_core = MAX2(gpu->max_tasks_per_core, 1),
     };
     p.max_threads_per_wg = gpu->max_threads_per_wg ? gpu->max_threads_per_wg : p.max_threads_per_core;
@@ -4831,7 +4932,7 @@ index 5b494b7..777721e 100644
     return p;
  }
  
-@@ -3269,8 +3477,8 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
+@@ -3269,8 +3499,8 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
                     MM_DISPATCH_MAX_THREADS);
        return false;
     }
@@ -4842,7 +4943,7 @@ index 5b494b7..777721e 100644
     /* INVOCATION packs the six counts minus one into 32 bits, each in ceil(log2) of them (pan_pack_work_groups_compute) */
     unsigned bits = 0;
     for (unsigned i = 0; i < 3; i++)
-@@ -3286,7 +3494,19 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
+@@ -3286,7 +3516,19 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
                     info->texture_count, info->sampler_count, d->texture_count, d->sampler_count);
        return false;
     }
@@ -4863,7 +4964,7 @@ index 5b494b7..777721e 100644
     if (wls > MM_DISPATCH_MAX_WLS) {
        mm_set_error("mali-metal: %u bytes of threadgroup memory (at most %u)", wls, MM_DISPATCH_MAX_WLS);
        return false;
-@@ -3301,6 +3521,8 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
+@@ -3301,6 +3543,8 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
     uint32_t *tw = table.cpu;
     memcpy(tw + MM_KT_GROUP_SIZE / 4, l, 12);
     memcpy(tw + MM_KT_GROUPS / 4, g, 12);
@@ -4872,7 +4973,7 @@ index 5b494b7..777721e 100644
     u_foreach_bit(i, k->device_buffers) {
        const struct mm_buffer_binding *b = &d->buffers[i];
        uint64_t addr = b->gpu;
-@@ -3362,15 +3584,16 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
+@@ -3362,15 +3606,16 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
      * texture n, its buffer record 2n the level's memory and 2n+1 that record's continuation with the level's size
      * and row stride; one empty record ends the buffers. */
     uint64_t attributes = 0, attribute_buffers = 0;
@@ -4893,7 +4994,7 @@ index 5b494b7..777721e 100644
        if (!a.cpu || !ab.cpu)
           return false;
        struct mali_attribute_packed *attr = a.cpu;
-@@ -3378,16 +3601,25 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
+@@ -3378,16 +3623,25 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
        memset(attr, 0, n * pan_size(ATTRIBUTE));
        memset(bufs, 0, (2 * n + 1) * pan_size(ATTRIBUTE_BUFFER));
        for (unsigned i = 0; i < n; i++) {
@@ -4922,7 +5023,7 @@ index 5b494b7..777721e 100644
                           img ? "is memoryless" : "the dispatch does not bind");
              return false;
           }
-@@ -3395,18 +3627,15 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
+@@ -3395,18 +3649,15 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
           const bool srgb = util_format_is_srgb(img->view.format) && mm_image_mutation != 3;
           const enum pipe_format format = srgb ? util_format_linear(img->view.format) : img->view.format;
           if (srgb)
@@ -4945,7 +5046,7 @@ index 5b494b7..777721e 100644
              return false;
           }
           pan_pack(&attr[i], ATTRIBUTE, cfg) {
-@@ -3414,19 +3643,44 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
+@@ -3414,19 +3665,44 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
              cfg.offset_enable = false;
              cfg.format = hw;
           }
@@ -4993,7 +5094,7 @@ index 5b494b7..777721e 100644
           }
        }
        attributes = mm_image_mutation == 2 ? 0 : a.gpu;
-@@ -3556,7 +3810,7 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
+@@ -3556,7 +3832,7 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
     /* What it reads and may write, for the cache maintenance of imported memory. */
     for (unsigned i = 0; i < info->texture_count; i++)
        mm_pass_use_image(pass, d->textures[i], false, MM_USE_TEXTURE, i);
@@ -5002,7 +5103,7 @@ index 5b494b7..777721e 100644
        mm_pass_use_image(pass, d->textures[i], true, MM_USE_TEXTURE, i);
     for (unsigned i = 0; i < MM_MAX_BUFFERS; i++) {
        if (d->buffers[i].size && d->buffers[i].gpu)
-@@ -3596,6 +3850,44 @@ mm_pass_heap_used(const struct mm_pass *pass)
+@@ -3596,6 +3872,44 @@ mm_pass_heap_used(const struct mm_pass *pass)
     return bottom - h->gpu;
  }
  
@@ -5047,7 +5148,7 @@ index 5b494b7..777721e 100644
  /* GPU_DONE: the pass's jobs completed cleanly (or never ran), so its buffers may serve the next passes. */
  void
  mm_pass_destroy_done(struct mm_pass *pass, bool gpu_done)
-@@ -3610,6 +3902,7 @@ mm_pass_destroy_done(struct mm_pass *pass, bool gpu_done)
+@@ -3610,6 +3924,7 @@ mm_pass_destroy_done(struct mm_pass *pass, bool gpu_done)
        mm_device_heap_drop(pass->dev, used);
     free(pass->expect);
     free(pass->notes);
@@ -5055,7 +5156,7 @@ index 5b494b7..777721e 100644
     free(pass->uses.ranges);
     free(pass);
  }
-@@ -3626,6 +3919,81 @@ mm_pass_cpu(const struct mm_pass *pass, uint64_t gpu, uint64_t size)
+@@ -3626,6 +3941,81 @@ mm_pass_cpu(const struct mm_pass *pass, uint64_t gpu, uint64_t size)
     return NULL;
  }
  
@@ -5137,7 +5238,7 @@ index 5b494b7..777721e 100644
  bool
  mm_pass_chain_faulted(const struct mm_pass *pass, uint64_t first_job)
  {
-@@ -3775,7 +4143,7 @@ mm_pass_rt_report(const struct mm_pass *pass, unsigned rt, struct mm_rt_report *
+@@ -3775,7 +4165,7 @@ mm_pass_rt_report(const struct mm_pass *pass, unsigned rt, struct mm_rt_report *
  {
     if (!pass->fbd.cpu || rt >= pass->layout.rt_count)
        return false;
@@ -5146,7 +5247,7 @@ index 5b494b7..777721e 100644
     pan_unpack((const struct mali_rgb_render_target_packed *)(rts + rt * pan_size(RENDER_TARGET)), RGB_RENDER_TARGET,
                r);
     *out = (struct mm_rt_report){
-@@ -3992,7 +4360,7 @@ mm_pass_same_targets(const struct mm_pass *pass, const struct mm_pass *next)
+@@ -3992,7 +4382,7 @@ mm_pass_same_targets(const struct mm_pass *pass, const struct mm_pass *next)
        return false;
     for (unsigned rt = 0; rt < pass->layout.rt_count; rt++)
        if (pass->target_base[rt] != next->target_base[rt] || pass->target_level[rt] != next->target_level[rt] ||
@@ -5155,7 +5256,7 @@ index 5b494b7..777721e 100644
           return false;
     return true;
  }
-@@ -4016,7 +4384,7 @@ mm_pass_why_not_continue(const struct mm_pass *pass, const struct mm_pass *next)
+@@ -4016,7 +4406,7 @@ mm_pass_why_not_continue(const struct mm_pass *pass, const struct mm_pass *next)
        if (next->target_base[rt] && next->target_load[rt] == MM_LOAD_CLEAR)
           return (next->target_memoryless & BITFIELD_BIT(rt)) ? "memoryless cleared" : "clear";
     }
@@ -5164,7 +5265,7 @@ index 5b494b7..777721e 100644
        return "uses";
     return NULL;
  }
-@@ -4026,6 +4394,9 @@ mm_pass_describe_targets(const struct mm_pass *pass, char *out, size_t size)
+@@ -4026,6 +4416,9 @@ mm_pass_describe_targets(const struct mm_pass *pass, char *out, size_t size)
  {
     size_t n = (size_t)snprintf(out, size, "%ux%u, %u draws:", pass->layout.width_px, pass->layout.height_px,
                                 pass->compute ? pass->dispatches : pass->draws);
@@ -5174,7 +5275,7 @@ index 5b494b7..777721e 100644
     for (unsigned rt = 0; rt < pass->layout.rt_count && n < size; rt++)
        n += (size_t)snprintf(out + n, size - n, " rt%u %s0x%llx/l%u/f%u load %u store %u", rt,
                              (pass->target_memoryless & BITFIELD_BIT(rt)) ? "memoryless " : "",
-@@ -4314,6 +4685,6 @@ mm_pass_hang_report(const struct mm_pass *pass, const char *what, uint64_t vtc_j
+@@ -4314,6 +4707,6 @@ mm_pass_hang_report(const struct mm_pass *pass, const char *what, uint64_t vtc_j
            "0x%llx; frame shader 0x%llx", (unsigned long long)h->gpu, (unsigned long long)(h->gpu + h->size),
            (unsigned long long)(h->size >> 10), (unsigned long long)bottom, (unsigned long long)top,
            (unsigned long long)plist, (unsigned long long)pass->frame_shader_code);
@@ -5209,7 +5310,7 @@ index e71c5d9..2e3213b 100644
        pass->zs_frame_shader_code = fs->code;
     else
 diff --git a/mali-metal/src/mm_private.h b/mali-metal/src/mm_private.h
-index 23d3bb4..36a3d6d 100644
+index 23d3bb4..89bb3b5 100644
 --- a/mali-metal/src/mm_private.h
 +++ b/mali-metal/src/mm_private.h
 @@ -22,7 +22,7 @@
@@ -5243,16 +5344,17 @@ index 23d3bb4..36a3d6d 100644
     unsigned sample_count; /* MM_MSAA: 1 or 4 */
     bool alpha_to_coverage; /* render target 0's alpha masks the samples covered (Metal's alphaToCoverageEnabled) */
     /* MM_DEPTH: the depth and the stencil attachment's formats (NONE: none) the pipeline draws with */
-@@ -195,7 +197,7 @@ struct mm_sampler {
+@@ -195,7 +197,8 @@ struct mm_sampler {
  struct mm_switches {
     char skip_pipelines[256]; /* MM_SKIP_PIPELINES: draws whose functions' names contain one of these (comma list) */
     uint32_t draw_limit, pass_limit; /* MM_DRAW_LIMIT (a pass's first N draws), MM_PASS_LIMIT (a command buffer's) */
 -   unsigned skip_instanced, skip_indexed, skip_blend_shaders, skip_textured, no_tiler;
++   unsigned push; /* MM_PUSH: whose constants are pushed (mm_push_wanted, src/air.c): 0 nobody's, 1 CoreAnimation's, 2 all */
 +   unsigned skip_instanced, skip_indexed, skip_blend_shaders, skip_textured, no_tiler, frag_bounds;
     uint64_t tiler_heap_bytes;
     unsigned hang_reports; /* MM_HANG_REPORTS: how many unfinished passes a process reports (1) */
     unsigned lazy_heap;    /* MM_LAZY_HEAP=1: the tiler heap and the sample positions at the first render pass */
-@@ -220,10 +222,13 @@ struct mm_pass {
+@@ -220,10 +223,13 @@ struct mm_pass {
     bool holds_heap; /* counted in the device's heap_users until the pass is destroyed */
     uint32_t draws;
     uint32_t skipped; /* draws an experiment left out (mm_sw) */
@@ -5266,7 +5368,7 @@ index 23d3bb4..36a3d6d 100644
     uint32_t jobs;
     bool ended;
     bool compute;        /* mm_compute_begin: dispatches, no targets */
-@@ -245,6 +250,12 @@ struct mm_pass {
+@@ -245,6 +251,12 @@ struct mm_pass {
     struct mm_draw_zs zs_last;
     uint64_t zs_last_rsd;
     uint32_t zs_states;
@@ -5279,7 +5381,7 @@ index 23d3bb4..36a3d6d 100644
     struct mm_job_expect *expect;                     /* P3: every job's header as the encoder left it (mm_pass_record_jobs) */
     unsigned nr_expect;
     /* N1d, --verbose: the first draws' position buffers (filled with 0xee before the GPU writes them), for the dump */
-@@ -257,13 +268,15 @@ struct mm_pass {
+@@ -257,13 +269,15 @@ struct mm_pass {
        uint64_t vertex_job, tiler_job;
        const struct mm_pipeline *pipeline;
        uint32_t first, range, instances, padded, count, index_size, primitive, textures;
@@ -5296,7 +5398,7 @@ index 23d3bb4..36a3d6d 100644
     uint8_t target_load[PAN_MAX_RTS], target_store[PAN_MAX_RTS];
     uint32_t target_memoryless; /* bit rt: attachment rt is memoryless (the tile buffer only) */
     struct pan_fb_load load0;
-@@ -286,6 +299,9 @@ struct mm_pass {
+@@ -286,6 +300,9 @@ struct mm_pass {
  /* then a word: bit n, texture n is an sRGB texture a kernel writes or reads as an attribute image, bound as its linear
   * twin; the kernel encodes what it writes to it and decodes what it reads (mm_lower_srgb_images) */
  #define MM_KT_SRGB (MM_KT_TEXTURES + 16 * MM_MAX_TEXTURES)
@@ -5306,7 +5408,7 @@ index 23d3bb4..36a3d6d 100644
  #define MM_KT_BYTES (MM_KT_SRGB + 16)
  struct mm_kernel {
     struct mm_device *dev;
-@@ -295,8 +311,10 @@ struct mm_kernel {
+@@ -295,8 +312,10 @@ struct mm_kernel {
     uint32_t device_buffers;  /* bit n: Metal buffer n is read or written as `device` memory */
     uint32_t texture_sizes;   /* bit n: texture n's size or level count is queried (MM_KT_TEXTURES) */
     uint32_t static_wls;      /* bytes of the kernel's own threadgroup arrays */
@@ -5318,7 +5420,7 @@ index 23d3bb4..36a3d6d 100644
  };
  struct nir_shader;
  struct pan_varying_layout;
-@@ -307,7 +325,18 @@ bool mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *
+@@ -307,7 +326,18 @@ bool mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *
   * of the driver table's word MM_KT_SRGB is set; TABLE the table's uniform buffer. True when it changed the shader. */
  struct nir_shader;
  bool mm_lower_srgb_images(struct nir_shader *nir, int table);
@@ -5641,10 +5743,10 @@ index 4c96497..983bbac 100644
           "mutation: dithered clear must differ from undithered pan_fb clear");
  }
 diff --git a/mali-metal/tests/main.c b/mali-metal/tests/main.c
-index 75625c9..eb58d02 100644
+index 75625c9..a59d5cb 100644
 --- a/mali-metal/tests/main.c
 +++ b/mali-metal/tests/main.c
-@@ -54,6 +54,10 @@ main(int argc, char **argv)
+@@ -54,6 +54,11 @@ main(int argc, char **argv)
     mm_test_ra_livelist();
     mm_test_position();
     mm_test_clip();
@@ -5652,11 +5754,12 @@ index 75625c9..eb58d02 100644
 +   mm_test_small();
 +   mm_test_recall();
 +   mm_test_bounds();
++   mm_test_ahead();
     if (mm_test_failures) {
        fprintf(stderr, "mali-metal: %u of %u checks FAILED\n", mm_test_failures, mm_test_checks);
        return 1;
 diff --git a/mali-metal/tests/mm_test.h b/mali-metal/tests/mm_test.h
-index 8968c64..3b7c7fc 100644
+index 8968c64..2354832 100644
 --- a/mali-metal/tests/mm_test.h
 +++ b/mali-metal/tests/mm_test.h
 @@ -30,6 +30,7 @@ void mm_test_dump(const char *what, const char *text);
@@ -5667,7 +5770,7 @@ index 8968c64..3b7c7fc 100644
  void mm_test_frame(const char *loader, struct mm_fake_gpu *(*memory)(struct NmbDevice *));
  
  void mm_test_encoder(void);
-@@ -65,6 +66,10 @@ void mm_test_cube(void); /* MTLTextureTypeCube: six faces as array layers, sampl
+@@ -65,6 +66,11 @@ void mm_test_cube(void); /* MTLTextureTypeCube: six faces as array layers, sampl
  void mm_test_loop_blocks(void); /* the Bifrost compiler's loop-block search (mesa26-bifrost-loop-blocks) */
  void mm_test_ra_livelist(void); /* the Bifrost register allocator's interference pass (mesa26-bifrost-ra-livelist) */
  void mm_test_position(void); /* [[position]] at the pixel's centre (mm_air_lower_position) */
@@ -5675,9 +5778,133 @@ index 8968c64..3b7c7fc 100644
 +void mm_test_small(void);
 +void mm_test_recall(void);   /* the binaries and functions of a program's last start */
 +void mm_test_bounds(void);   /* the tiles a fragment job goes over */
++void mm_test_ahead(void);    /* the passes that go before the commit */
  void mm_test_clip(void);     /* [[clip_distance]] vertex varyings and fragment discard */
  void mm_test_array(void); /* MTLTextureType2DArray: layers of Mesa's image, a slice a pass target */
  void mm_test_d32s8(void); /* Depth32Float_Stencil8 as a Depth32Float and a Stencil8 image (called by mm_test_depth_abi) */
+diff --git a/mali-metal/tests/test_ahead.c b/mali-metal/tests/test_ahead.c
+new file mode 100644
+index 0000000..01cc3c6
+--- /dev/null
++++ b/mali-metal/tests/test_ahead.c
+@@ -0,0 +1,117 @@
++/* SPDX-License-Identifier: MIT */
++/*
++ * MM_AHEAD (native-metal/src/queue/ahead.c): the passes of a command buffer still being encoded go to the GPU. The checks, on the fake GPU:
++ *   - before the commit some passes were submitted, never the last one; after it all of them, each once, in order;
++ *   - off (MM_AHEAD=0): nothing before the commit;
++ *   - an event signalled after passes that went ahead: the rest runs, the event is set, nothing is submitted twice;
++ *   - dropped without a commit: what went ahead is all that was submitted, and the queue goes on with the next one.
++ */
++#include <stdlib.h>
++#include <string.h>
++#include <time.h>
++
++#include "mm_private.h"
++#include "mm_test.h"
++#include "mmd_abi.h"
++
++extern int mm_ahead;
++
++/* one pass: clears T, its colour telling which one it is */
++static bool
++ta_pass(NmbCommandBuffer *cb, NmbTexture *t, unsigned which)
++{
++   struct NmbRenderPassDescriptor *rp = calloc(1, sizeof(*rp));
++   rp->width = 64;
++   rp->height = 64;
++   rp->colors[0] = (struct NmbPassAttachment){.texture = t, .load = 2 /* clear */, .store = 1};
++   rp->colors[0].clear[0] = (which + 1) / 256.0;
++   NmbEncoder *e = mmd_render_encoder_new(cb, rp);
++   free(rp);
++   return e && mmd_encoder_end(e);
++}
++
++/* until the fake GPU had N submissions, or a second passed */
++static unsigned
++ta_wait(struct mm_fake_gpu *f, unsigned n)
++{
++   for (unsigned i = 0; i < 1000 && __atomic_load_n(&f->nr_submits, __ATOMIC_ACQUIRE) < n; i++)
++      nanosleep(&(struct timespec){0, 1000000}, NULL);
++   return __atomic_load_n(&f->nr_submits, __ATOMIC_ACQUIRE);
++}
++
++/* the red the submission's fragment job clears with, in 1/256 */
++static unsigned
++ta_which(struct mm_fake_gpu *f, unsigned submit)
++{
++   const void *job = mm_fake_gpu_cpu(f, f->submits[submit % MM_FAKE_MAX_SUBMITS].frag_jc, pan_size(FRAGMENT_JOB));
++   if (!job)
++      return 0;
++   pan_section_unpack(job, FRAGMENT_JOB, PAYLOAD, p);
++   const uint8_t *fbd = mm_fake_gpu_cpu(f, p.framebuffer & ~0x3full, pan_size(FRAMEBUFFER) + pan_size(RENDER_TARGET));
++   if (!fbd)
++      return 0;
++   pan_cast_and_unpack(fbd + pan_size(FRAMEBUFFER), RGB_RENDER_TARGET, rt);
++   return rt.clear.color_0;
++}
++
++void
++mm_test_ahead(void)
++{
++   const int was = mm_ahead;
++   NmbDevice *dev = mmd_device_open("fake", NULL);
++   NmbQueue *q = dev ? mmd_queue_new(dev) : NULL;
++   const struct NmbTextureDescriptor td = {.type = 2, .format = 70, .width = 64, .height = 64, .levels = 1, .samples = 1, .usage = 4};
++   NmbTexture *t = dev ? mmd_texture_new(dev, &td) : NULL;
++   NmbEvent *ev = dev ? mmd_event_new(dev, true) : NULL;
++   struct mm_fake_gpu *f = dev ? mm_objects_fake_gpu(dev) : NULL;
++   CHECK(q && t && ev && f, "ahead: the objects: %s", mmd_last_error());
++   enum { PLAIN, OFF, EVENT, DROPPED, AGAIN, CASES };
++   static const char *const names[CASES] = {"a frame", "off", "an event in the middle", "dropped", "the one after"};
++   for (unsigned k = 0; q && t && ev && f && k < CASES; k++) {
++      enum { PASSES = 40 };
++      mm_ahead = k == OFF ? 0 : 2;
++      const unsigned before = f->nr_submits;
++      NmbCommandBuffer *cb = mmd_command_buffer_new(q);
++      bool ok = cb != NULL;
++      for (unsigned i = 0; ok && i < PASSES; i++) {
++         if (k == EVENT && i == 17) {
++            ta_wait(f, before + 10);
++            ok = mmd_command_buffer_signal_event(cb, ev, 7);
++         }
++         ok = ok && ta_pass(cb, t, i);
++      }
++      CHECK(ok, "ahead (%s): the passes: %s", names[k], mmd_last_error());
++      const unsigned want = k == OFF ? 0 : k == EVENT ? 16 : PASSES - 6;
++      const unsigned early = ta_wait(f, before + (want ? want : 1000000)) - before;
++      if (k == OFF)
++         CHECK(!early, "ahead (off): %u passes before the commit", early);
++      else
++         CHECK(early >= want - 6 && early < PASSES, "ahead (%s): %u passes of %u before the commit, about %u expected", names[k], early,
++               PASSES, want);
++      if (k == DROPPED) {
++         mmd_command_buffer_release(cb);
++         const unsigned after = f->nr_submits - before;
++         nanosleep(&(struct timespec){0, 20000000}, NULL);
++         CHECK(after < PASSES && f->nr_submits - before == after, "ahead (dropped): nothing more after the release (%u, then %u)", after,
++               f->nr_submits - before);
++         continue;
++      }
++      CHECK(mmd_command_buffer_commit(cb) && mmd_command_buffer_wait(cb, 5000) == 0 && mmd_command_buffer_status(cb) == 4,
++            "ahead (%s): it completes: %s", names[k], mmd_last_error());
++      unsigned wrong = 0;
++      for (unsigned i = 1; i < PASSES; i++)
++         wrong += ta_which(f, before + i) <= ta_which(f, before + i - 1);
++      CHECK(f->nr_submits - before == PASSES && !wrong, "ahead (%s): %u submissions for %u passes, %u out of order", names[k],
++            f->nr_submits - before, PASSES, wrong);
++      if (k == EVENT)
++         CHECK(mmd_shared_event_value(ev) == 7, "ahead (an event in the middle): the event is at %llu", (unsigned long long)mmd_shared_event_value(ev));
++      mmd_command_buffer_release(cb);
++      printf("mali-metal: ahead (%s): %u passes of %u at the GPU before the commit\n", names[k], early, PASSES);
++   }
++   mm_ahead = was;
++   if (ev)
++      mmd_event_release(ev);
++   mmd_texture_release(t);
++   mmd_queue_release(q);
++   mmd_device_release(dev);
++}
 diff --git a/mali-metal/tests/test_args.c b/mali-metal/tests/test_args.c
 new file mode 100644
 index 0000000..42ff6ac
@@ -8647,6 +8874,90 @@ index af70034..0efb80d 100644
              "a pass into level 5 of 5 refused: %s", mmd_last_error());
        free(lp);
        /* the texture released first: the view still reads it (under ASan, a use after free would show here) */
+diff --git a/mali-metal/tests/test_p5.c b/mali-metal/tests/test_p5.c
+index fee2fb0..15463d0 100644
+--- a/mali-metal/tests/test_p5.c
++++ b/mali-metal/tests/test_p5.c
+@@ -417,6 +417,70 @@ p5_report(const char *what, const struct p5_frame *fr, bool watched)
+  * pointer argument (bytes 8-15 and 32-47), both blocks bound off 16 bytes in the megabyte ring. Every draw must copy
+  * exactly what the two loads reach (16 + 48 bytes, from each binding's offset), nothing unbounded, and write at most
+  * 2 KiB of pass memory; the twin (mm_ubo_mutation 2: the loads' extents not used) copies 64 KiB a binding again. */
++/* The words the fragment function of draw N of a pass finds in the FAU, out of the draw's own descriptor */
++static const uint32_t *
++p5_pushed(struct mm_fake_gpu *f, unsigned from, unsigned n, unsigned words)
++{
++   for (unsigned s = from; f && s < f->nr_submits; s++)
++      for (uint64_t jc = f->submits[s % MM_FAKE_MAX_SUBMITS].vtc_jc; jc;) {
++         const void *job = mm_fake_gpu_cpu(f, jc, pan_size(COMPUTE_JOB));
++         if (!job)
++            return NULL;
++         pan_section_unpack(job, COMPUTE_JOB, HEADER, h);
++         if (h.type == MALI_JOB_TYPE_TILER && !n--) {
++            const void *t = mm_fake_gpu_cpu(f, jc, pan_size(TILER_JOB));
++            if (!t)
++               return NULL;
++            pan_section_unpack(t, TILER_JOB, DRAW, d);
++            return d.push_uniforms ? mm_fake_gpu_cpu(f, d.push_uniforms, words * 4) : NULL;
++         }
++         jc = h.next;
++      }
++   return NULL;
++}
++
++/* MM_PUSH: the same two functions with their constants pushed. No load is left, so nothing is copied and nothing read by the GPU
++ * out of the uniform ring; and each draw's four words of tint, bytes 32-47 of its own block, stand in its own FAU. */
++static void
++p7_pushed_uniforms(struct p5_ctx *c, NmbFunction *vs, NmbFunction *fs)
++{
++   const unsigned kept = mm_sw.push;
++   NmbRenderPipeline *keep = c->rp;
++   mm_sw.push = 2;
++   c->rp = p5_pipeline(c->dev, vs, fs);
++   CHECK(c->rp, "MM_PUSH: the pipeline: %s", mmd_last_error());
++   const struct mm_pipeline *p = c->rp ? mm_objects_pipeline(c->rp) : NULL;
++   struct mm_fake_gpu *f = mm_objects_fake_gpu(c->dev);
++   if (p && f) {
++      struct p5_frame fr;
++      const unsigned subs = f->nr_submits;
++      p5_flick_pass(c, false, &fr);
++      p5_report("MM_PUSH", &fr, false);
++      CHECK(fr.draws == P5_DRAWS && fr.decoded, "MM_PUSH: %u of %u draws, decoded clean", fr.draws, P5_DRAWS);
++      CHECK(!fr.st.ubo_copies && !fr.st.ubo_unbounded && !p->fs.info.ubo_mask && !p->vs.info.ubo_mask,
++            "MM_PUSH: no constant is left to load (copies %llu, buffers left %#x and %#x)",
++            (unsigned long long)fr.st.ubo_copies, p->vs.info.ubo_mask, p->fs.info.ubo_mask);
++      unsigned tint = 0, wrong = 0, seen = 0;
++      const uint8_t *ring = mmd_buffer_contents(c->uniforms);
++      for (unsigned i = 0; i < fr.draws; i++) {
++         const uint32_t *w = p5_pushed(f, subs, i, ALIGN_POT(p->fs.info.fau.count, 2));
++         seen += w != NULL;
++         pan_fau_foreach_reloc(&p->fs.info.fau, j) {
++            const struct pan_ubo_relocation r = p->fs.info.fau.words[j].relocation;
++            tint |= r.ubo == 0 && r.offset >= 32 && r.offset < 48 ? 1u << ((r.offset - 32) / 4) : 0x100;
++            wrong += w && memcmp(&w[j], ring + 1164 + 56ull * i + 8 + r.offset, 4) != 0;
++         }
++      }
++      CHECK(tint == 0xf && seen == fr.draws && !wrong,
++            "MM_PUSH: every draw's FAU holds its own tint (words %#x, %u draws of %u looked at, %u words wrong)", tint, seen,
++            fr.draws, wrong);
++   }
++   if (c->rp)
++      mmd_render_pipeline_release(c->rp);
++   c->rp = keep;
++   mm_sw.push = kept;
++}
++
+ static void
+ p7_pointer_uniforms(struct p5_ctx *c)
+ {
+@@ -457,6 +521,8 @@ p7_pointer_uniforms(struct p5_ctx *c)
+    }
+    mm_ubo_mutation = 0;
+    c->rp = keep;
++   if (vs && fs)
++      p7_pushed_uniforms(c, vs, fs);
+    mmd_function_release(vs);
+    mmd_function_release(fs);
+    mmd_library_release(vl);
 diff --git a/mali-metal/tests/test_queue.c b/mali-metal/tests/test_queue.c
 index b71dfba..6c58960 100644
 --- a/mali-metal/tests/test_queue.c
@@ -10089,7 +10400,7 @@ index 0000000..198351a
 +   }
 +}
 diff --git a/native-metal/src/encode/bind.c b/native-metal/src/encode/bind.c
-index 70f4186..97c2d34 100644
+index 70f4186..0731037 100644
 --- a/native-metal/src/encode/bind.c
 +++ b/native-metal/src/encode/bind.c
 @@ -5,6 +5,8 @@
@@ -10128,7 +10439,27 @@ index 70f4186..97c2d34 100644
     memset(e->viewport, 0, sizeof(e->viewport));
     memset(e->scissor, 0, sizeof(e->scissor));
     e->cull_mode = e->winding = e->fill_mode = 0;
-@@ -153,8 +161,12 @@ mmd_encoder_end(NmbEncoder *e)
+@@ -137,24 +145,23 @@ mmd_encoder_end(NmbEncoder *e)
+       mo_conv_before(cb, &rec);
+       cb->open = e;
+    }
+-   if (cb->nr_passes == cb->cap_passes) {
+-      unsigned cap = cb->cap_passes ? cb->cap_passes * 2 : 4;
+-      struct mmd_pass *n = realloc(cb->passes, cap * sizeof(*n));
+-      if (!n) {
+-         mmd_encoder_discard(e);
+-         MMD_REFUSE(MM_DRIVER ": out of memory");
+-         return false;
+-      }
+-      cb->passes = n;
+-      cb->cap_passes = cap;
++   if (cb->nr_passes == cb->cap_passes && !mo_passes_grow(cb)) {
++      mmd_encoder_discard(e);
++      MMD_REFUSE(MM_DRIVER ": out of memory");
++      return false;
+    }
+    cb->passes[cb->nr_passes++] = rec;
+    e->xr = NULL; /* the pass's now */
     e->nr_xr = 0;
     e->pass = NULL;
     cb->open = NULL;
@@ -10136,13 +10467,14 @@ index 70f4186..97c2d34 100644
 +   e->resolve_after = NULL;
     mo_encoder_return(cb, e);
 -   return true;
++   mo_ahead_publish(cb);
 +   const bool resolved = !after || mo_resolve_after(cb, after);
 +   free(after);
 +   return resolved;
  }
  
  /* The binding table of a stage (0 compute, 1 vertex, 2 fragment) in this encoder: a render encoder's vertex and
-@@ -269,9 +281,9 @@ mmd_encoder_set_texture(NmbEncoder *e, uint32_t stage, NmbTexture *t, uint32_t i
+@@ -269,9 +276,9 @@ mmd_encoder_set_texture(NmbEncoder *e, uint32_t stage, NmbTexture *t, uint32_t i
                   index, stage, MM_MAX_TEXTURES - 1);
        return false;
     }
@@ -10155,7 +10487,7 @@ index 70f4186..97c2d34 100644
        MMD_REFUSE(MM_DRIVER ": not supported: texture %u is a multisampled texture of format %llu, which has no memory "
                   "to sample or write (MM_MSAA: its samples live in the tile buffer)", index,
                   (unsigned long long)t->desc.format);
-@@ -282,7 +294,7 @@ mmd_encoder_set_texture(NmbEncoder *e, uint32_t stage, NmbTexture *t, uint32_t i
+@@ -282,7 +289,7 @@ mmd_encoder_set_texture(NmbEncoder *e, uint32_t stage, NmbTexture *t, uint32_t i
        return false;
     if (t) {
        mo_texture_fresh_all(t);
@@ -10359,6 +10691,19 @@ index 51826e5..3fe22a4 100644
 +void mo_arguments_use(NmbEncoder *e, unsigned s, const struct mm_arguments *a);
 +
  #endif /* NM_ENCODE_H */
+diff --git a/native-metal/src/encode/merge.c b/native-metal/src/encode/merge.c
+index e7c5296..6d843c3 100644
+--- a/native-metal/src/encode/merge.c
++++ b/native-metal/src/encode/merge.c
+@@ -49,7 +49,7 @@ void
+ mo_pass_merge_try(NmbCommandBuffer *cb, NmbEncoder *e, int mode, uint64_t px)
+ {
+    int k = -1;
+-   for (unsigned back = 1; back <= MO_MERGE_WINDOW && back <= cb->nr_passes; back++)
++   for (unsigned back = 1; back <= MO_MERGE_WINDOW && back <= cb->nr_passes - cb->ahead_end; back++)
+       if (mm_pass_same_targets(cb->passes[cb->nr_passes - back].pass, e->pass)) {
+          k = (int)(cb->nr_passes - back);
+          break;
 diff --git a/native-metal/src/encode/render.c b/native-metal/src/encode/render.c
 index 8f5ce5f..0edd96a 100644
 --- a/native-metal/src/encode/render.c
@@ -12165,12 +12510,173 @@ index 9ff8c6f..70d3ab8 100644
        rp->stages[s].d3 = mo_textures_3d(stage_fn[s]);
        rp->stages[s].cube = mo_textures_cube(stage_fn[s]);
        if (!mo_samplers_make(d, "render_pipeline_new", stage_fn[s], &rp->stages[s].samplers))
+diff --git a/native-metal/src/queue/ahead.c b/native-metal/src/queue/ahead.c
+new file mode 100644
+index 0000000..893d09f
+--- /dev/null
++++ b/native-metal/src/queue/ahead.c
+@@ -0,0 +1,142 @@
++/* SPDX-License-Identifier: MIT */
++/*
++ * MM_AHEAD: the window server's passes go to the GPU while its frame is still being encoded.
++ *
++ * Until the commit nothing of a frame reaches the GPU, so a frame costs the time to encode it plus the time to draw it, one after the other, though they
++ * run on different processors. A frame that opens the Control Centre has 20 to 40 passes. The idea and its numbers are danstronics' (the Galaxy S9+ port,
++ * 25 December, patches/0003-userspace-s9plus.patch, "drv62", on the same mali-metal): frames too late while the Control Centre opens 33 -> 10 %.
++ *
++ * The encoding thread publishes the ended passes of its open command buffer, all but the last (a later step may still add to that one), a handful at a
++ * time; the queue's submit thread, with nothing committed left to do, submits them. The commit then finds the rest. Metal's order holds: a queue has one such
++ * command buffer at a time, and it begins only when every committed one is submitted.
++ *
++ * Not for a command buffer with an event, a blit by the CPU or a texture the CPU stores after its pass: from that point on it waits for the commit, as before
++ * (what was published stays submitted; the synced run goes on behind it). A command buffer dropped without a commit waits for what the GPU has of it.
++ */
++#include "held/held.h"
++#include "queue/queue.h"
++
++int mm_ahead = -1; /* 0: off; 1: backboardd's; 2: every program's (tests) */
++
++enum { MO_AHEAD_FIRST = 4, MO_AHEAD_MORE = 6 }; /* passes ready before the first go, and before each more */
++
++static bool
++mo_ahead_on(void)
++{
++   int m = __atomic_load_n(&mm_ahead, __ATOMIC_RELAXED);
++   if (m < 0) {
++      const char *v = getenv("MM_AHEAD");
++      m = v && v[0] >= '0' && v[0] <= '2' ? v[0] - '0' : 1;
++#ifdef __APPLE__
++      if (m == 1 && strcmp(getprogname(), "backboardd"))
++         m = 0;
++#else
++      if (m == 1)
++         m = 0;
++#endif
++      __atomic_store_n(&mm_ahead, m, __ATOMIC_RELAXED);
++      if (m)
++         mm_log(MM_DRIVER ": passes go to the GPU while the frame is still encoded (MM_AHEAD=%d)", m);
++   }
++   return m != 0;
++}
++
++/* Room for one more pass. While the submit thread may be reading the list, the old one stays until the command buffer goes. */
++bool
++mo_passes_grow(NmbCommandBuffer *cb)
++{
++   const unsigned cap = cb->cap_passes ? cb->cap_passes * 2 : mo_ahead_on() ? 32 : 4;
++   struct mmd_pass *n = NULL;
++   if (!cb->ahead_end) {
++      n = realloc(cb->passes, cap * sizeof(*n));
++   } else if (cb->nr_old_passes < MO_OLD_PASSES && (n = malloc(cap * sizeof(*n)))) {
++      /* the submit thread writes each published pass's seqno: not while it is copied */
++      NmbQueue *q = cb->queue;
++      pthread_mutex_lock(&q->lock);
++      while (q->ahead_busy)
++         pthread_cond_wait(&q->idle_cond, &q->lock);
++      memcpy(n, cb->passes, cb->nr_passes * sizeof(*n));
++      cb->old_passes[cb->nr_old_passes++] = cb->passes;
++      cb->passes = n;
++      pthread_mutex_unlock(&q->lock);
++   }
++   if (!n)
++      return false;
++   cb->passes = n;
++   cb->cap_passes = cap;
++   return true;
++}
++
++/* The encoding thread, a pass just recorded */
++void
++mo_ahead_publish(NmbCommandBuffer *cb)
++{
++   if (cb->ahead_off || cb->committed || !mo_ahead_on())
++      return;
++   if (cb->nr_event_ops || cb->nr_blits || mo_pass_has_xr_write(&cb->passes[cb->nr_passes - 1]) || mm_verbose || mm_queue_mutation) {
++      cb->ahead_off = true;
++      return;
++   }
++   const unsigned end = cb->nr_passes - 1;
++   if (end < cb->ahead_end + (cb->ahead_end ? MO_AHEAD_MORE : MO_AHEAD_FIRST))
++      return;
++   if (end > mm_switch_pass_limit()) {
++      cb->ahead_off = true;
++      return;
++   }
++   NmbQueue *q = cb->queue;
++   mm_pass_barrier(); /* (what this thread wrote for them is out before the submit thread has them) */
++   pthread_mutex_lock(&q->lock);
++   if ((q->ahead && q->ahead != cb) || !mo_queue_start_threads(q)) {
++      cb->ahead_off = true;
++   } else {
++      q->ahead = cb;
++      cb->ahead_end = end;
++      pthread_cond_signal(&q->sub_cond);
++   }
++   pthread_mutex_unlock(&q->lock);
++}
++
++/* The submit thread, with the queue's lock and nothing committed waiting: whether there are published passes to submit */
++bool
++mo_ahead_ready(const NmbQueue *q)
++{
++   return q->ahead && !q->ahead->submit_failed && q->ahead->ahead_end > q->ahead->submitted_passes &&
++          q->in_complete < MO_MAX_INFLIGHT_CBS;
++}
++
++/* ... and submits them, the lock let go meanwhile */
++void
++mo_ahead_run(NmbQueue *q)
++{
++   NmbCommandBuffer *cb = q->ahead;
++   struct mm_gpu *gpu = q->device->gpu;
++   const unsigned first = cb->submitted_passes, end = cb->ahead_end;
++   q->ahead_busy = true;
++   pthread_mutex_unlock(&q->lock);
++   mo_state(q, MO_ROLE_SUBMIT, MO_SUBMITTING, 0);
++   if (!first)
++      cb->gpu_start = mo_now();
++   mo_sync_segment(cb, gpu, first, end, false);
++   mo_submit_range(cb, gpu, first, end);
++   mo_state(q, MO_ROLE_SUBMIT, MO_IDLE, 0);
++   pthread_mutex_lock(&q->lock);
++   cb->ahead_runs++;
++   q->ahead_busy = false;
++   pthread_cond_broadcast(&q->idle_cond);
++}
++
++/* A command buffer that goes without a commit: nothing more of it is submitted, and the GPU is done with what was */
++void
++mo_ahead_drop(NmbCommandBuffer *cb)
++{
++   NmbQueue *q = cb->queue;
++   pthread_mutex_lock(&q->lock);
++   if (q->ahead == cb)
++      q->ahead = NULL;
++   while (q->ahead_busy)
++      pthread_cond_wait(&q->idle_cond, &q->lock);
++   pthread_mutex_unlock(&q->lock);
++   if (cb->has_gpu_wait)
++      (void)q->device->gpu->ops->wait(q->device->gpu->impl, cb->last_seqno, UINT64_MAX);
++}
 diff --git a/native-metal/src/queue/command_buffer.c b/native-metal/src/queue/command_buffer.c
-index 88d6fdb..4abd67c 100644
+index 88d6fdb..738a910 100644
 --- a/native-metal/src/queue/command_buffer.c
 +++ b/native-metal/src/queue/command_buffer.c
-@@ -38,6 +38,7 @@ mo_cb_destroy(NmbCommandBuffer *cb)
+@@ -28,6 +28,8 @@ mo_cb_destroy(NmbCommandBuffer *cb)
+ {
+    if (cb->open)
+       mmd_encoder_discard(cb->open);
++   if (!cb->committed && cb->ahead_end)
++      mo_ahead_drop(cb);
+    /* a command buffer that completed (status 4: every job done, none faulted or timed out) or was never committed gives
+     * its passes' buffers to the device's cache; one that errored gives them back to the kernel */
+    const bool gpu_done = cb->status == 4 || cb->status < 2;
+@@ -36,8 +38,11 @@ mo_cb_destroy(NmbCommandBuffer *cb)
+       mo_xr_uses_release(cb->passes[i].xr, cb->passes[i].nr_xr);
+    }
     free(cb->passes);
++   for (unsigned i = 0; i < cb->nr_old_passes; i++)
++      free(cb->old_passes[i]);
     free(cb->blits);
     free(cb->conv);
 +   mmd_texture_release(cb->shown);
@@ -12644,10 +13150,27 @@ index 0000000..43908e1
 +   mm_set_error("%s", "");
 +}
 diff --git a/native-metal/src/queue/queue.h b/native-metal/src/queue/queue.h
-index b883058..6643d1b 100644
+index b883058..e3a962d 100644
 --- a/native-metal/src/queue/queue.h
 +++ b/native-metal/src/queue/queue.h
-@@ -68,6 +68,7 @@ struct mmd_event_op {
+@@ -13,6 +13,7 @@ struct mo_conv_cbt;
+  * command buffer's passes to the kernel back-to-back without waits between them and fires its scheduled handlers as soon
+  * as the last pass is queued, while a persistent complete thread waits once per GPU run off the render/submit path. */
+ #define MO_MAX_INFLIGHT_CBS 8
++#define MO_OLD_PASSES 12
+ struct NmbQueue {
+    NmbDevice *device;
+    unsigned refs;
+@@ -31,6 +32,8 @@ struct NmbQueue {
+     * one). With the queue's lock. mo_wait_own reads them to see a wait that could only end by its own thread. */
+    NmbCommandBuffer *blocked[3]; /* what it waits for */
+    bool blocked_completed[3];    /* ... to be completed (else scheduled) */
++   NmbCommandBuffer *ahead;      /* the open command buffer whose passes go ahead of its commit (ahead.c) ... */
++   bool ahead_busy;              /* ... the submit thread is in it */
+    bool flow_wait, flow_synced;  /* the submit thread's wait, for a synced command buffer (in_complete 0) */
+    /* The watchdog's view (atomics): each thread's state (enum mo_state), its command buffer and since when; any change
+     * of state is progress (CLOCK_MONOTONIC ns). */
+@@ -68,6 +71,7 @@ struct mmd_event_op {
  struct mmd_pass {
     struct mm_pass *pass;
     uint64_t vtc_jc, frag_jc;
@@ -12655,7 +13178,19 @@ index b883058..6643d1b 100644
     struct mmd_xr_use *xr;
     unsigned nr_xr;
  };
-@@ -111,6 +112,8 @@ struct NmbCommandBuffer {
+@@ -77,6 +81,11 @@ struct NmbCommandBuffer {
+    NmbCommandBuffer *qnext;
+    struct mmd_pass *passes;
+    unsigned nr_passes, cap_passes;
++   /* MM_AHEAD: passes [0, ahead_end) are the submit thread's before the commit (written with the queue's lock); the lists the
++    * growing one left behind; how often it submitted ahead */
++   unsigned ahead_end, ahead_runs, nr_old_passes;
++   bool ahead_off;
++   struct mmd_pass *old_passes[MO_OLD_PASSES];
+    void (*on_completed[4])(void *);
+    void *on_completed_ctx[4];
+    unsigned nr_on_completed;
+@@ -111,6 +120,8 @@ struct NmbCommandBuffer {
      * in this command buffer), a store owed at the commit */
     struct mo_conv_cbt *conv;
     unsigned nr_conv;
@@ -12664,7 +13199,27 @@ index b883058..6643d1b 100644
  };
  
  /* A queue's two threads (mo_submit_thread, mo_complete_thread) run the command buffers' handlers: the scheduled ones on
-@@ -160,6 +163,8 @@ bool mo_cb_needs_sync_steps(const NmbCommandBuffer *cb);
+@@ -150,6 +161,19 @@ void mo_cb_destroy(NmbCommandBuffer *cb);
+ 
+ void mo_sync_segment(NmbCommandBuffer *cb, struct mm_gpu *gpu, unsigned first, unsigned end, bool after);
+ 
++/* -- ahead.c -- */
++
++bool mo_passes_grow(NmbCommandBuffer *cb);
++void mo_ahead_publish(NmbCommandBuffer *cb);
++bool mo_ahead_ready(const NmbQueue *q);
++void mo_ahead_run(NmbQueue *q);
++void mo_ahead_drop(NmbCommandBuffer *cb);
++
++/* -- threads.c -- */
++
++bool mo_queue_start_threads(NmbQueue *q);
++void mo_submit_range(NmbCommandBuffer *cb, struct mm_gpu *gpu, unsigned first, unsigned end);
++
+ /* -- submit.c -- */
+ 
+ void mo_scheduled(NmbCommandBuffer *cb);
+@@ -160,6 +184,8 @@ bool mo_cb_needs_sync_steps(const NmbCommandBuffer *cb);
  bool mo_cb_signals_only(const NmbCommandBuffer *cb);
  bool mo_pass_checks_on(void);
  bool mo_submit_pass(NmbCommandBuffer *cb, struct mm_gpu *gpu, unsigned i, uint64_t *seqno);
@@ -12673,7 +13228,7 @@ index b883058..6643d1b 100644
  uint64_t mo_retire_passes(NmbCommandBuffer *cb, struct mm_gpu *gpu, bool fake, unsigned first, unsigned end,
                            uint64_t last_seqno, bool has_seqno, uint64_t status, bool *hang_logged);
  
-@@ -171,6 +176,12 @@ void mo_frame_record(NmbDevice *d, NmbCommandBuffer *cb);
+@@ -171,6 +197,12 @@ void mo_frame_record(NmbDevice *d, NmbCommandBuffer *cb);
  
  void mo_wait_watched(NmbCommandBuffer *cb, int what);
  
@@ -12763,7 +13318,7 @@ index 4a10b18..24c0741 100644
  mo_sync_segment_run(NmbCommandBuffer *cb, struct mm_gpu *gpu, unsigned first, unsigned end, bool after)
  {
 diff --git a/native-metal/src/queue/threads.c b/native-metal/src/queue/threads.c
-index 6b1e4c5..18164eb 100644
+index 6b1e4c5..f340fe6 100644
 --- a/native-metal/src/queue/threads.c
 +++ b/native-metal/src/queue/threads.c
 @@ -89,6 +89,8 @@ mo_complete_thread(void *arg)
@@ -12775,7 +13330,21 @@ index 6b1e4c5..18164eb 100644
        mo_finish_cb(cb, status);
        if (flow_after)
           mo_flow_release(q);
-@@ -137,13 +139,14 @@ mo_run_synced_cb(NmbCommandBuffer *cb)
+@@ -110,8 +112,11 @@ mo_run_synced_cb(NmbCommandBuffer *cb)
+    uint64_t status = 4;
+    bool hang_logged = false;
+ 
+-   cb->gpu_start = mo_now();
+-   unsigned i = 0;
++   unsigned i = cb->submitted_passes;
++   if (i || cb->submit_failed) /* MM_AHEAD: begun before the commit, then an event or a CPU step came */
++      status = mo_retire_passes(cb, gpu, fake, 0, i, cb->last_seqno, cb->has_gpu_wait, cb->submit_failed ? 5 : 4, &hang_logged);
++   else
++      cb->gpu_start = mo_now();
+    while (i < cb->nr_passes && status == 4) {
+       if (mo_waits_at(cb, i))
+          mo_scheduled(cb);
+@@ -137,13 +142,14 @@ mo_run_synced_cb(NmbCommandBuffer *cb)
        bool has_seqno = false;
        while (i < seg_end) {
           uint64_t seqno = 0;
@@ -12792,30 +13361,86 @@ index 6b1e4c5..18164eb 100644
        }
        if (status == 4 && i == cb->nr_passes)
           mo_scheduled(cb);
-@@ -213,17 +216,17 @@ mo_submit_thread(void *arg)
+@@ -159,6 +165,25 @@ mo_run_synced_cb(NmbCommandBuffer *cb)
+    cb->ran_synced = true;
+ }
+ 
++/* Passes [first, end), synced already, into the kernel's queue without waits between them */
++void
++mo_submit_range(NmbCommandBuffer *cb, struct mm_gpu *gpu, unsigned first, unsigned end)
++{
++   for (unsigned i = first; i < end;) {
++      uint64_t seqno = 0;
++      const unsigned went = mo_submit_passes(cb, gpu, i, end, &seqno);
++      if (!went) {
++         cb->submit_failed = true;
++         break;
++      }
++      i += went;
++      cb->last_seqno = seqno;
++      cb->has_gpu_wait = true;
++      cb->submitted_passes = i;
++      mo_state(cb->queue, MO_ROLE_SUBMIT, MO_SUBMITTING, cb->ticket);
++   }
++}
++
+ static void *
+ mo_submit_thread(void *arg)
+ {
+@@ -168,8 +193,12 @@ mo_submit_thread(void *arg)
+    mo_tls_role = MO_ROLE_SUBMIT;
+    for (;;) {
+       pthread_mutex_lock(&q->lock);
+-      while (!q->sub_head && !q->stopping)
+-         pthread_cond_wait(&q->sub_cond, &q->lock);
++      while (!q->sub_head && !q->stopping) {
++         if (mo_ahead_ready(q))
++            mo_ahead_run(q);
++         else
++            pthread_cond_wait(&q->sub_cond, &q->lock);
++      }
+       NmbCommandBuffer *cb = q->sub_head;
+       if (!cb && q->stopping) {
+          pthread_mutex_unlock(&q->lock);
+@@ -179,6 +208,8 @@ mo_submit_thread(void *arg)
+       if (!q->sub_head)
+          q->sub_tail = NULL;
+       cb->qnext = NULL;
++      if (q->ahead == cb)
++         q->ahead = NULL; /* the rest of it below */
+       cb->signals_after = mo_cb_signals_only(cb);
+       const bool synced = !cb->signals_after && mo_cb_needs_sync_steps(cb);
+       const double flow_t0 = mo_now();
+@@ -209,22 +240,13 @@ mo_submit_thread(void *arg)
+          mo_cpu.synced_run_us += (uint64_t)((mo_now() - run_t0) * 1e6);
+          pthread_mutex_unlock(&mo_cpu.lock);
+       } else {
+-         cb->gpu_start = mo_now();
           const uint32_t limit = mm_switch_pass_limit();
-          const unsigned sync_end = cb->nr_passes < limit ? cb->nr_passes : limit;
-          mo_sync_segment(cb, gpu, 0, sync_end, false);
+-         const unsigned sync_end = cb->nr_passes < limit ? cb->nr_passes : limit;
+-         mo_sync_segment(cb, gpu, 0, sync_end, false);
 -         for (unsigned i = 0; i < cb->nr_passes; i++) {
 -            if (i >= limit)
 -               continue;
-+         for (unsigned i = 0; i < sync_end;) {
-             uint64_t seqno = 0;
+-            uint64_t seqno = 0;
 -            if (!mo_submit_pass(cb, gpu, i, &seqno)) {
-+            const unsigned went = mo_submit_passes(cb, gpu, i, sync_end, &seqno);
-+            if (!went) {
-                cb->submit_failed = true;
-                break;
-             }
-+            i += went;
-             cb->last_seqno = seqno;
-             cb->has_gpu_wait = true;
+-               cb->submit_failed = true;
+-               break;
+-            }
+-            cb->last_seqno = seqno;
+-            cb->has_gpu_wait = true;
 -            cb->submitted_passes = i + 1;
-+            cb->submitted_passes = i;
-             mo_state(q, MO_ROLE_SUBMIT, MO_SUBMITTING, cb->ticket);
+-            mo_state(q, MO_ROLE_SUBMIT, MO_SUBMITTING, cb->ticket);
++         const unsigned sync_end = cb->nr_passes < limit ? cb->nr_passes : limit, first = cb->submitted_passes;
++         if (!first)
++            cb->gpu_start = mo_now();
++         if (first < sync_end && !cb->submit_failed) {
++            mo_sync_segment(cb, gpu, first, sync_end, false);
++            mo_submit_range(cb, gpu, first, sync_end);
           }
           mo_scheduled(cb);
-@@ -246,6 +249,24 @@ mo_submit_thread(void *arg)
+       }
+@@ -246,8 +268,26 @@ mo_submit_thread(void *arg)
     return NULL;
  }
  
@@ -12838,9 +13463,12 @@ index 6b1e4c5..18164eb 100644
 +}
 +
  /* With the queue's lock */
- static bool
+-static bool
++bool
  mo_queue_start_threads(NmbQueue *q)
-@@ -255,13 +276,13 @@ mo_queue_start_threads(NmbQueue *q)
+ {
+    if (q->threads_started)
+@@ -255,13 +295,13 @@ mo_queue_start_threads(NmbQueue *q)
     if (q->threads_failed)
        return false;
     q->threads_alive = 1;
@@ -12856,7 +13484,7 @@ index 6b1e4c5..18164eb 100644
        q->threads_alive = 1;
        q->stopping = true;
        pthread_cond_broadcast(&q->sub_cond);
-@@ -285,6 +306,8 @@ mmd_command_buffer_commit(NmbCommandBuffer *cb)
+@@ -285,6 +325,8 @@ mmd_command_buffer_commit(NmbCommandBuffer *cb)
     }
     if (cb->nr_conv && !mo_conv_commit(cb)) /* G1: the stores its passes owe, passes at its end */
        return false;
@@ -13921,8 +14549,49 @@ index 0000000..5538e18
 +    NIR_PASS(_, nir, nir_opt_dce);
 + 
 +    info->tls_size = nir->scratch_size;
+diff --git a/tools/ios27/mesa-ios/mesa26-bifrost-push-reserved.patch b/tools/ios27/mesa-ios/mesa26-bifrost-push-reserved.patch
+new file mode 100644
+index 0000000..a03c442
+--- /dev/null
++++ b/tools/ios27/mesa-ios/mesa26-bifrost-push-reserved.patch
+@@ -0,0 +1,35 @@
++Bifrost: UBO words pushed into the FAU behind a driver's own reserved words.
++
++Mesa's Bifrost compiler either takes push constants at offsets the driver chose (Vulkan: fau.reserved) or picks UBO words to push by itself (Gallium:
++pushable_ubos, with the blend constants in UBO 1 as the first four words). mali-metal wants both: its first words are its own (the viewport and the draw's
++first vertex, or the blend constants for a blend shader), and the function's constant buffers follow (MM_PUSH). The picked words are laid out from
++fau->count on, behind the reserved ones, and only they are reordered; so all it takes is not to pick the Gallium driver's blend constants and not to refuse
++the mix.
++
++diff -ur a/src/panfrost/compiler/bifrost/bi_opt_push_ubo.c b/src/panfrost/compiler/bifrost/bi_opt_push_ubo.c
++--- a/src/panfrost/compiler/bifrost/bi_opt_push_ubo.c	2026-12-31 19:19:27.364075444 +0000
+++++ b/src/panfrost/compiler/bifrost/bi_opt_push_ubo.c	2026-12-31 19:19:27.349754083 +0000
++@@ -153,7 +153,8 @@
++    struct pan_fau_layout *fau = ctx->info.fau;
++ 
++    /* We first pick the blend constants, those cannot be reordered */
++-   if (ctx->stage == MESA_SHADER_FRAGMENT)
+++   /* (a driver with words of its own at the start of the FAU keeps the blend constants there itself: mali-metal) */
+++   if (ctx->stage == MESA_SHADER_FRAGMENT && fau->reserved == 0)
++       bi_pick_blend_constants(ctx, &analysis);
++ 
++    ctx->ubo_reloc.start = fau->count;
++diff -ur a/src/panfrost/compiler/bifrost/bifrost_compile.c b/src/panfrost/compiler/bifrost/bifrost_compile.c
++--- a/src/panfrost/compiler/bifrost/bifrost_compile.c	2026-12-31 19:19:27.364387058 +0000
+++++ b/src/panfrost/compiler/bifrost/bifrost_compile.c	2026-12-31 19:19:27.352494460 +0000
++@@ -997,7 +997,9 @@
++ static void
++ bi_emit_load_push_constant(bi_builder *b, nir_intrinsic_instr *instr)
++ {
++-   assert(!b->shader->inputs->fau.pushable_ubos && "can't mix push constant forms");
+++   /* (the driver's reserved words come first and are never reordered: they mix with pushed UBO words) */
+++   assert((!b->shader->inputs->fau.pushable_ubos ||
+++           b->shader->inputs->fau.reserved) && "can't mix push constant forms");
++ 
++    nir_src *offset = &instr->src[0];
++    assert(!nir_intrinsic_base(instr) && "base must be zero");
 diff --git a/tools/ios27/metal/mk-panvk27.sh b/tools/ios27/metal/mk-panvk27.sh
-index 3d642a4..c7a26cb 100755
+index 3d642a4..3cd2af0 100755
 --- a/tools/ios27/metal/mk-panvk27.sh
 +++ b/tools/ios27/metal/mk-panvk27.sh
 @@ -13,7 +13,7 @@ SB=${SB:-$(cd "$(dirname "$0")/../../.." && pwd)}
@@ -13930,7 +14599,7 @@ index 3d642a4..c7a26cb 100755
  PATCHES="mesa26-panvk-ios mesa26-panvk-null-vs mesa26-panvk-shader-size-cap mesa26-bifrost-ra-multispill mesa26-bifrost-v6-clper-read-invocation mesa26-panvk-host-images mesa26-panvk-spare-slabs
  	mesa26-panvk-tiler-heap-halves mesa26-panvk-batch-stats mesa26-panvk-cpu-desc-copy mesa26-panvk-cpu-minmax mesa26-panvk-cpu-direct
 -	mesa26-panvk-compile-budget mesa26-panvk-fp16-knob mesa26-panvk-cache-id mesa26-panvk-alloc-fail mesa26-bifrost-loop-blocks mesa26-bifrost-ra-livelist"
-+	mesa26-panvk-compile-budget mesa26-panvk-fp16-knob mesa26-panvk-cache-id mesa26-panvk-alloc-fail mesa26-bifrost-loop-blocks mesa26-bifrost-ra-livelist bifrost-atomics-and-swizzles bifrost-late-alu-width"
++	mesa26-panvk-compile-budget mesa26-panvk-fp16-knob mesa26-panvk-cache-id mesa26-panvk-alloc-fail mesa26-bifrost-loop-blocks mesa26-bifrost-ra-livelist bifrost-atomics-and-swizzles bifrost-late-alu-width mesa26-bifrost-push-reserved"
  # mesa26-bifrost-ra-livelist (17 December, on: a compile-time fix, the same binaries): the register allocator's interference
  # pass walked every node of the shader for every value an instruction writes, to find the live ones. QuartzCore's Liquid Glass
  # fragment shaders (Control Centre, the switcher) are ~40k nodes and ~40k writes: 1.6e9 steps, about 1.2 s of a 1.8 s compile on
