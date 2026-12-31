@@ -638,10 +638,18 @@ index d88f985..554a53e 100644
  - (MTLArrayType *)arrayType {return _nbk.type->kind==airreflect::Type::Array?(MTLArrayType *)NBKMakeType(*_nbk.type):nil;}
  - (MTLTextureReferenceType *)textureReferenceType {return _nbk.type->kind==airreflect::Type::Texture?(MTLTextureReferenceType *)NBKMakeType(*_nbk.type):nil;}
 diff --git a/tools/ios27/metal2/NativeBridgeMetalFrontend.mm b/tools/ios27/metal2/NativeBridgeMetalFrontend.mm
-index 91afcf5..3bc7918 100644
+index 91afcf5..33e2140 100644
 --- a/tools/ios27/metal2/NativeBridgeMetalFrontend.mm
 +++ b/tools/ios27/metal2/NativeBridgeMetalFrontend.mm
-@@ -37,8 +37,10 @@
+@@ -29,6 +29,7 @@
+ #include <dlfcn.h>
+ #include <execinfo.h>
+ #include <mach/mach.h>
++#include <mach-o/loader.h>
+ #include "bridge/NativeMetalObjects.h"
+ #include "NativeBridgeMetalFrontend.h"
+ // Per-process driver switch (docs/ios27/NATIVE-METAL.md, §7): every nmb_* below goes through the table nmd_device_open fills once,
+@@ -37,8 +38,10 @@
  #include "PassLog.h"
  #include "CompileQueue.h"
  #include "FunctionName.h"   // -[MTLLibrary functionNames]: names of any length
@@ -652,7 +660,7 @@ index 91afcf5..3bc7918 100644
  #include <sys/sysctl.h>
  
  extern "C" void sys_dcache_flush(void *start, size_t length);
-@@ -691,6 +693,7 @@ static NBTexture *textureOnBuffer(NBBuffer *buffer,MTLTextureDescriptor *d,NSUIn
+@@ -691,6 +694,7 @@ static NBTexture *textureOnBuffer(NBBuffer *buffer,MTLTextureDescriptor *d,NSUIn
  @interface NBLibrary : NBObject {
   @public
   uint8_t _libraryHash[CC_SHA256_DIGEST_LENGTH];
@@ -660,7 +668,7 @@ index 91afcf5..3bc7918 100644
  }
  @property(nonatomic) NmbLibrary *handle;
  - (void)computeLibraryHash:(const void *)bytes length:(size_t)length;
-@@ -739,8 +742,8 @@ static NBTexture *textureOnBuffer(NBBuffer *buffer,MTLTextureDescriptor *d,NSUIn
+@@ -739,8 +743,8 @@ static NBTexture *textureOnBuffer(NBBuffer *buffer,MTLTextureDescriptor *d,NSUIn
  - (NSUInteger)bitCodeFileSize {return 0;}
  - (NSData *)bitcodeData {return nil;}
  - (NSDictionary *)functionConstantsDictionary {return @{};}
@@ -671,7 +679,7 @@ index 91afcf5..3bc7918 100644
  - (NSInteger)patchControlPointCount {return 0;}
  - (MTLPatchType)patchType {return MTLPatchTypeNone;}
  @end
-@@ -788,6 +791,7 @@ static std::string quartzCoreCallers();
+@@ -788,6 +792,7 @@ static std::string quartzCoreCallers();
  - (void)computeLibraryHash:(const void *)bytes length:(size_t)length {
   if(bytes && length) {
    CC_SHA256(bytes,(CC_LONG)(length>0x40000000u?0x40000000u:length),_libraryHash);
@@ -679,7 +687,7 @@ index 91afcf5..3bc7918 100644
   } else {
    const uintptr_t tag=(uintptr_t)self;
    CC_SHA256(&tag,(CC_LONG)sizeof tag,_libraryHash);
-@@ -907,9 +911,16 @@ static std::string quartzCoreCallers();
+@@ -907,9 +912,16 @@ static std::string quartzCoreCallers();
   return names;
  }
  - (id<MTLFunction>)newFunctionWithName:(NSString *)name {
@@ -697,7 +705,7 @@ index 91afcf5..3bc7918 100644
   NBFunction *function=[NBFunction new];function.handle=handle;function.name=name;function.functionType=(MTLFunctionType)nmb_function_type(handle);
   [function computeBitCodeHashWithLibrary:_libraryHash originalName:name.UTF8String specializedName:nullptr constants:nullptr count:0];
   return (id<MTLFunction>)function;
-@@ -1060,6 +1071,7 @@ static void notified(void *context,uint64_t value) {callbackPoolRun(callbackPool
+@@ -1060,6 +1072,7 @@ static void notified(void *context,uint64_t value) {callbackPoolRun(callbackPool
  @end
  @interface NBCommandBuffer : NBObject {
  @public
@@ -705,7 +713,7 @@ index 91afcf5..3bc7918 100644
   EncodedWork encodedWork;   // the command buffer's single encoder thread, not global counter deltas
   uint64_t createdUs;
   uint32_t passLogID,passLogEncoders;   // PassLog.h: its window and number (0: not logged), encoders so far
-@@ -1142,6 +1154,14 @@ static void waitForResource(id resource) {
+@@ -1142,6 +1155,14 @@ static void waitForResource(id resource) {
   }
   gTimeResourceWait.add(began);
  }
@@ -720,7 +728,7 @@ index 91afcf5..3bc7918 100644
  @implementation NBEncoder
  - (void)dealloc {if(_handle)nmb_encoder_discard(_handle);if(_passLog){_passLog->head+=" (not ended)";passLogEnd(_passLog);}}
  - (bool)check:(bool)ok what:(const char *)what {
-@@ -1170,7 +1190,7 @@ static void waitForResource(id resource) {
+@@ -1170,7 +1191,7 @@ static void waitForResource(id resource) {
   if(_refused)return;
   if(buffer && ![(id)buffer isKindOfClass:[NBBuffer class]]){[_commandBuffer refuse:@"foreign buffer"];return;}
   if(buffer) {
@@ -729,7 +737,7 @@ index 91afcf5..3bc7918 100644
    if([(NBBuffer *)buffer surfaceOwner]){[_commandBuffer.surfaces addObject:buffer];[_commandBuffer.writtenSurfaces addObject:buffer];}
   }
   [self check:nmb_encoder_set_buffer(_handle,stage,buffer?[(NBBuffer *)buffer handle]:nullptr,offset,(uint32_t)index) what:"setBuffer"];
-@@ -1180,7 +1200,7 @@ static void waitForResource(id resource) {
+@@ -1180,7 +1201,7 @@ static void waitForResource(id resource) {
   if(_refused)return;
   if(_passLog && stage!=1)passLogTex(_passLog,(unsigned)index,texture);
   if(texture && ![(id)texture isKindOfClass:[NBTexture class]]){[_commandBuffer refuse:@"foreign texture"];return;}
@@ -738,7 +746,7 @@ index 91afcf5..3bc7918 100644
   sweetDrawNoteTexture(self,stage,index,texture);
   if(texture && [(NBTexture *)texture surface]) {
    NBTexture *t=(NBTexture *)texture;
-@@ -1192,7 +1212,7 @@ static void waitForResource(id resource) {
+@@ -1192,7 +1213,7 @@ static void waitForResource(id resource) {
     sweetYCbCrProbe(texture,t.surface,object_getClassName(self),stage,index,t.descriptor.format);sweetFetchSawYcc(t.descriptor.format);
    }
    if(stage==2 && sweetYCbCrFormat(t.descriptor.format))
@@ -747,7 +755,7 @@ index 91afcf5..3bc7918 100644
   }
   [self check:nmb_encoder_set_texture(_handle,stage,texture?[(NBTexture *)texture handleForUseIn:_commandBuffer.lazyTextures]:nullptr,(uint32_t)index) what:"setTexture"];
  }
-@@ -1200,7 +1220,7 @@ static void waitForResource(id resource) {
+@@ -1200,7 +1221,7 @@ static void waitForResource(id resource) {
   passLogEnter(_passLog);
   if(_refused)return;
   if(sampler && ![(id)sampler isKindOfClass:[NBSampler class]]){[_commandBuffer refuse:@"foreign sampler"];return;}
@@ -756,7 +764,7 @@ index 91afcf5..3bc7918 100644
   [self check:nmb_encoder_set_sampler(_handle,stage,sampler?[(NBSampler *)sampler handle]:nullptr,(uint32_t)index) what:"setSamplerState"];
  }
  - (void)bytes:(const void *)bytes length:(NSUInteger)length index:(NSUInteger)index stage:(uint32_t)stage {
-@@ -1211,13 +1231,13 @@ static void waitForResource(id resource) {
+@@ -1211,13 +1232,13 @@ static void waitForResource(id resource) {
  - (void)fence:(id<MTLFence>)fence stages:(uint64_t)stages update:(bool)update {
   if(_refused)return;
   if(![(id)fence isKindOfClass:[NBFence class]]){[_commandBuffer refuse:@"foreign fence"];return;}
@@ -772,7 +780,7 @@ index 91afcf5..3bc7918 100644
   if(([r isKindOfClass:[NBTexture class]] && [(NBTexture *)r surface]) ||
      ([r isKindOfClass:[NBBuffer class]] && [(NBBuffer *)r surfaceOwner])) {
    [_commandBuffer.surfaces addObject:r];
-@@ -1241,7 +1261,7 @@ static void waitForResource(id resource) {
+@@ -1241,7 +1262,7 @@ static void waitForResource(id resource) {
   passLogEnter(self.passLog);
   if(self.refused)return;
   if(![(id)state isKindOfClass:[NBComputePipeline class]]){[self.commandBuffer refuse:@"foreign compute pipeline"];return;}
@@ -781,7 +789,7 @@ index 91afcf5..3bc7918 100644
   passLogName(self.passLog,[(NBComputePipeline *)state passName].UTF8String);
   [self check:nmb_compute_set_pipeline(self.handle,[(NBComputePipeline *)state handle]) what:"setComputePipelineState"];
  }
-@@ -1283,9 +1303,9 @@ static void waitForResource(id resource) {
+@@ -1283,9 +1304,9 @@ static void waitForResource(id resource) {
  - (void)useResources:(const id<MTLResource> __unsafe_unretained [])r count:(NSUInteger)c usage:(MTLResourceUsage)u {
   for(NSUInteger i=0;i<c && r;i++)[self retainUsedResource:r[i] usage:u];
  }
@@ -793,7 +801,7 @@ index 91afcf5..3bc7918 100644
  }
  - (void)memoryBarrierWithScope:(MTLBarrierScope)s {(void)s;}
  - (void)memoryBarrierWithResources:(const id<MTLResource> __unsafe_unretained [])r count:(NSUInteger)c {(void)r;(void)c;}
-@@ -1304,7 +1324,7 @@ static void waitForResource(id resource) {
+@@ -1304,7 +1325,7 @@ static void waitForResource(id resource) {
   if(self.refused)return;
   if(![(id)state isKindOfClass:[NBRenderPipeline class]]){[self.commandBuffer refuse:@"foreign render pipeline"];return;}
   passLogName(self.passLog,[(NBRenderPipeline *)state passName].UTF8String);
@@ -802,7 +810,7 @@ index 91afcf5..3bc7918 100644
   NBRenderPipeline *pipeline=(NBRenderPipeline *)state;
   // A pipeline whose extended-range colors SWEET_MTL2_DEXR holds as RGBA16Float, drawn into a pass whose texture there kept
   // its format (iOS 27: the app switcher's reduced background, a BGR10_XR IOSurface): the pipeline as the descriptor asked for those
-@@ -1360,7 +1380,7 @@ static void waitForResource(id resource) {
+@@ -1360,7 +1381,7 @@ static void waitForResource(id resource) {
   passLogEnter(self.passLog);
   if(self.refused)return;
   if(state && ![(id)state isKindOfClass:[NBDepthStencil class]]){[self.commandBuffer refuse:@"foreign depth/stencil state"];return;}
@@ -811,7 +819,7 @@ index 91afcf5..3bc7918 100644
   [self check:nmb_render_set_depth_stencil(self.handle,state?[(NBDepthStencil *)state handle]:nullptr) what:"setDepthStencilState"];
  }
  - (void)setViewport:(MTLViewport)v {
-@@ -1439,7 +1459,7 @@ static void waitForResource(id resource) {
+@@ -1439,7 +1460,7 @@ static void waitForResource(id resource) {
   passLogEnter(self.passLog);
   if(self.refused)return;
   if(![(id)b isKindOfClass:[NBBuffer class]]){[self.commandBuffer refuse:@"foreign index buffer"];return;}
@@ -820,7 +828,7 @@ index 91afcf5..3bc7918 100644
   gDraws++;self.commandBuffer->encodedWork.draws++;
   passLogDraw(self.passLog,(uint64_t)n*i);
   [self check:nmb_render_draw_indexed(self.handle,t,(uint32_t)n,k,[(NBBuffer *)b handle],o,(uint32_t)i,(int32_t)v,(uint32_t)bi) what:"drawIndexedPrimitives"];
-@@ -1459,13 +1479,13 @@ static void waitForResource(id resource) {
+@@ -1459,13 +1480,13 @@ static void waitForResource(id resource) {
  - (void)useResources:(const id<MTLResource> __unsafe_unretained [])r count:(NSUInteger)c usage:(MTLResourceUsage)u stages:(MTLRenderStages)s {
   (void)s;for(NSUInteger i=0;i<c && r;i++)[self retainUsedResource:r[i] usage:u];
  }
@@ -838,7 +846,7 @@ index 91afcf5..3bc7918 100644
  }
  - (void)memoryBarrierWithScope:(MTLBarrierScope)s afterStages:(MTLRenderStages)after beforeStages:(MTLRenderStages)before {(void)s;(void)after;(void)before;}
  - (void)memoryBarrierWithResources:(const id<MTLResource> __unsafe_unretained [])r count:(NSUInteger)c afterStages:(MTLRenderStages)after beforeStages:(MTLRenderStages)before {(void)r;(void)c;(void)after;(void)before;}
-@@ -1484,7 +1504,7 @@ static void waitForResource(id resource) {
+@@ -1484,7 +1505,7 @@ static void waitForResource(id resource) {
   for(size_t i=0;i<count;i++)if(![objects[i] isKindOfClass:[NBBuffer class]]){[self.commandBuffer refuse:@"missing or foreign blit buffer"];return false;}
   for(size_t i=0;i<count;i++) {
    id o=objects[i];
@@ -847,7 +855,7 @@ index 91afcf5..3bc7918 100644
    if([(NBBuffer *)o surfaceOwner])[self.commandBuffer.surfaces addObject:o];
   }
   return true;
-@@ -1494,7 +1514,7 @@ static void waitForResource(id resource) {
+@@ -1494,7 +1515,7 @@ static void waitForResource(id resource) {
   for(size_t i=0;i<count;i++) {
    id o=objects[i];
    if(![o isKindOfClass:[NBTexture class]]){[self.commandBuffer refuse:@"missing or foreign blit texture"];return false;}
@@ -856,7 +864,7 @@ index 91afcf5..3bc7918 100644
    if([(NBTexture *)o surface])[self.commandBuffer.surfaces addObject:o];
    [self.commandBuffer noteTurned:(NBTexture *)o];
    passLogTex(self.passLog,99,(id<MTLTexture>)o);
-@@ -1614,69 +1634,7 @@ static void waitForResource(id resource) {
+@@ -1614,69 +1635,7 @@ static void waitForResource(id resource) {
  
  static void completed(void *context);
  static void scheduled(void *context);
@@ -927,7 +935,7 @@ index 91afcf5..3bc7918 100644
  // The command buffer whose handlers this thread is running (didSchedule's and finish's blocks). A handler that waits on
  // that command buffer does not wait for its handlers to end: they are its callers (P1, mali-metal's queue threads).
  static thread_local __unsafe_unretained NBCommandBuffer *tRunningHandlersOf;
-@@ -1862,7 +1820,7 @@ static thread_local __unsafe_unretained NBCommandBuffer *tRunningHandlersOf;
+@@ -1862,7 +1821,7 @@ static thread_local __unsafe_unretained NBCommandBuffer *tRunningHandlersOf;
   if(!self.failedLocally)flushSurfaces(_writtenSurfaces,true);
   // Actual GPU completion (or a local refusal that never submitted) is the
   // release point. A retained completed command must not pin every old frame.
@@ -936,7 +944,7 @@ index 91afcf5..3bc7918 100644
   @synchronized(gInFlight){[gInFlight removeObject:self];}
   NSArray *completedHandlers;
   @synchronized(self){
-@@ -1929,6 +1887,7 @@ static thread_local __unsafe_unretained NBCommandBuffer *tRunningHandlersOf;
+@@ -1929,6 +1888,7 @@ static thread_local __unsafe_unretained NBCommandBuffer *tRunningHandlersOf;
   gTimeWaitScheduled.add(began);
  }
  @end
@@ -944,7 +952,35 @@ index 91afcf5..3bc7918 100644
  static void scheduled(void *context) {callbackPoolRun(callbackPoolOn(),^{[(__bridge NBCommandBuffer *)context didSchedule];});}
  // The runtime's completion (its own thread, no autorelease pool: CallbackPool.h): the command buffer's reference taken at commit, given back
  static void completed(void *context) {callbackPoolRun(callbackPoolOn(),^{
-@@ -2511,6 +2470,8 @@ static bool pipelineArchives(NSArray *list,std::vector<NmbBinaryArchive *> &arch
+@@ -2013,12 +1973,23 @@ template <typename T> static T failWith(NSError **error,NSString *what,T value)
+ static std::string quartzCoreCallers() {
+  /* SweetMetal2 (iOS 16.7): only the return addresses into QuartzCore, as offsets from its header. UniXNU's version also read
+   * MetalContext fields and debug bytes at iPadOS 17.7.11 (21H461) offsets, which mean nothing here. */
+- void *frames[24];const int n=backtrace(frames,24);
++ /* QuartzCore's place is looked up once (31/12/2026): dladdr goes through every symbol of the image it finds, and the profile of the phone had
++  * it in 1.3 % of the interface's time, on the thread that waits for the pipeline: up to 24 of them for each of a new effect's three lines. */
++ static uintptr_t first=0,last=0;static dispatch_once_t once;
++ dispatch_once(&once,^{
++  Dl_info info{};const Class layer=objc_getClass("CALayer");const Method m=layer?class_getInstanceMethod(layer,sel_registerName("setNeedsDisplay")):nullptr;
++  if(!m || !dladdr((void *)method_getImplementation(m),&info) || !info.dli_fname || !strstr(info.dli_fname,"/QuartzCore"))return;
++  const struct mach_header_64 *h=(const struct mach_header_64 *)info.dli_fbase;const uint8_t *c=(const uint8_t *)(h+1);
++  for(uint32_t i=0;i<h->ncmds;i++,c+=((const struct load_command *)c)->cmdsize) {
++   const struct segment_command_64 *g=(const struct segment_command_64 *)c;
++   if(g->cmd==LC_SEGMENT_64 && !strncmp(g->segname,"__TEXT",sizeof g->segname)){last=(uintptr_t)h+g->vmsize;first=(uintptr_t)h;break;}
++  }
++ });
++ void *frames[24];const int n=first?backtrace(frames,24):0;
+  std::string out="qc";char item[32];unsigned kept=0;
+  for(int i=0;i<n && kept<8;i++) {
+-  Dl_info info{};
+-  if(!dladdr(frames[i],&info) || !info.dli_fname || !strstr(info.dli_fname,"/QuartzCore"))continue;
+-  snprintf(item,sizeof item," %lx",(unsigned long)((uintptr_t)frames[i]-(uintptr_t)info.dli_fbase));out+=item;++kept;
++  const uintptr_t at=(uintptr_t)frames[i];if(at<first || at>=last)continue;
++  snprintf(item,sizeof item," %lx",(unsigned long)(at-first));out+=item;++kept;
+  }
+  return out;
+ }
+@@ -2511,6 +2482,8 @@ static bool pipelineArchives(NSArray *list,std::vector<NmbBinaryArchive *> &arch
   return true;
  }
  
@@ -953,7 +989,7 @@ index 91afcf5..3bc7918 100644
  @interface NBDeviceMethods : NSObject
  @end
  // Bytes of one texel of the uncompressed formats Core Animation and RenderBox use (4 for the rest).
-@@ -2836,6 +2797,11 @@ static bool neverWritable(const void *pointer,size_t length) {
+@@ -2836,6 +2809,11 @@ static bool neverWritable(const void *pointer,size_t length) {
  }
  // The surface's pages are the texels: its mapping in this process is imported without a copy (pinned by the kernel, mapped into the GPU's
  // 4 KiB context by Turnip), so every process that imports the surface renders and samples the same memory.
@@ -965,7 +1001,7 @@ index 91afcf5..3bc7918 100644
  - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d iosurface:(IOSurfaceRef)surface plane:(NSUInteger)plane {
   return applySwizzle([self surfaceTextureWithDescriptor:d iosurface:surface plane:plane],descriptorSwizzle(d));
  }
-@@ -2972,6 +2938,7 @@ static bool neverWritable(const void *pointer,size_t length) {
+@@ -2972,6 +2950,7 @@ static bool neverWritable(const void *pointer,size_t length) {
   journalComputePipeline(fn,pipelineBegan,handle?nullptr:why.c_str());
   if(!handle){NBLOG_PIPELINE(@"native-metal: compute pipeline (%@) refused: %s",[fn name],why.c_str());return nbFailed(error,@"compute pipeline",why);}
   NBComputePipeline *state=[NBComputePipeline new];state.handle=handle;state.passName=[(NBFunction *)function name];gPipelines++;if(error)*error=nil;
@@ -973,7 +1009,7 @@ index 91afcf5..3bc7918 100644
   return (id<MTLComputePipelineState>)state;
  }
  - (id<MTLComputePipelineState>)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)d error:(NSError **)error {
-@@ -2999,6 +2966,7 @@ static bool neverWritable(const void *pointer,size_t length) {
+@@ -2999,6 +2978,7 @@ static bool neverWritable(const void *pointer,size_t length) {
   journalComputePipeline([(id)fn isKindOfClass:[NBFunction class]]?fn:nil,pipelineBegan,handle?nullptr:why.c_str());
   if(!handle){NBLOG_PIPELINE(@"native-metal: compute pipeline (%@) refused: %s",[fn name],why.c_str());return nbFailed(error,@"compute pipeline",why);}
   NBComputePipeline *state=[NBComputePipeline new];state.handle=handle;state.label=d.label;state.passName=d.computeFunction.name?:d.label;gPipelines++;
@@ -981,7 +1017,7 @@ index 91afcf5..3bc7918 100644
   if(error)*error=nil;return (id<MTLComputePipelineState>)state;
  }
  - (void)newComputePipelineStateWithFunction:(id<MTLFunction>)function completionHandler:(void (^)(id<MTLComputePipelineState>,NSError *))completionHandler {
-@@ -3089,7 +3057,8 @@ static bool neverWritable(const void *pointer,size_t length) {
+@@ -3089,7 +3069,8 @@ static bool neverWritable(const void *pointer,size_t length) {
  - (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)d options:(MTLPipelineOption)options
                                                          reflection:(MTLAutoreleasedRenderPipelineReflection *)reflection error:(NSError **)error {
   if(reflection)*reflection=nil;
@@ -991,7 +1027,7 @@ index 91afcf5..3bc7918 100644
  }
  - (id<MTLBinaryArchive>)newBinaryArchiveWithDescriptor:(MTLBinaryArchiveDescriptor *)d error:(NSError **)error {
   if(d.url && !d.url.isFileURL){if(error)*error=nbError(@"a file URL is required");return nil;}
-@@ -3243,6 +3212,45 @@ static void installAnswers(Class cls) {
+@@ -3243,6 +3224,45 @@ static void installAnswers(Class cls) {
   }
  }
  
@@ -1037,7 +1073,7 @@ index 91afcf5..3bc7918 100644
  extern "C" id native_bridge_metal_open(const char *loader,const char *cache,uint64_t registryID,void (*missing)(const char *,const char *)) {
   if(gDeviceObject)return gDeviceObject;
   gMissing=missing;gInFlight=[NSMutableSet set];
-@@ -3302,6 +3310,7 @@ extern "C" id native_bridge_metal_open(const char *loader,const char *cache,uint
+@@ -3302,6 +3322,7 @@ extern "C" id native_bridge_metal_open(const char *loader,const char *cache,uint
   adopt([NBEvent class],{"MTLEvent"});
   adopt([NBSharedEvent class],{"MTLSharedEvent"});
   adopt([NBFence class],{"MTLFence"});
@@ -1045,7 +1081,7 @@ index 91afcf5..3bc7918 100644
   adopt([NBBinaryArchive class],{"MTLBinaryArchive"});
   adopt([NBResidencySet class],{"MTLResidencySet","MTLResidencySetSPI"});
   adopt([NBResourceGroup class],{"MTLResourceGroupSPI"});
-@@ -3315,6 +3324,7 @@ extern "C" id native_bridge_metal_open(const char *loader,const char *cache,uint
+@@ -3315,6 +3336,7 @@ extern "C" id native_bridge_metal_open(const char *loader,const char *cache,uint
   sweetFetchShadowInstall();
   sweetDrawNoteInstall();
   gDeviceObject=[cls new];
