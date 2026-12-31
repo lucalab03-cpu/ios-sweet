@@ -16767,6 +16767,24 @@ index ddbfb41..4312bf7 100644
  #define SWEET_SBX_EXT_DEFAULT   1
  #else
  #define SWEET_SBX_EXT_DEFAULT   0
+diff --git a/bsd/netinet/in.c b/bsd/netinet/in.c
+index 1ad18b4..ed01f21 100644
+--- a/bsd/netinet/in.c
++++ b/bsd/netinet/in.c
+@@ -1141,7 +1141,12 @@ in_control(struct socket *so, u_long cmd, caddr_t __sized_by(IOCPARM_LEN(cmd)) d
+ 	if ((cmd == SIOCAIFADDR || cmd == SIOCDIFADDR) && ifp != NULL) {
+ 		static int sweet_in_logged;
+ 		if (sweet_in_logged++ < 100) {
+-			const uint8_t *a = (const uint8_t *)&((struct in_aliasreq *)(void *)data)->ifra_addr.sin_addr;
++			/*
++			 * 0241: SIOCDIFADDR's data is a struct ifreq (32 bytes), not a struct in_aliasreq (64): the cast to the latter was a
++			 * bounds-safety trap, a panic, as soon as IPConfiguration took an address away (the first Wi-Fi network joined).
++			 * The name and the address are at the same place in both.
++			 */
++			const uint8_t *a = (const uint8_t *)&((struct sockaddr_in *)(void *)&((struct ifreq *)(void *)data)->ifr_addr)->sin_addr;
+ 			char pname[20];
+ 			proc_name(proc_pid(p), pname, sizeof(pname));
+ 			printf("SWEET NET: %s %s %s %u.%u.%u.%u\n", pname, if_name(ifp),
 diff --git a/bsd/sweet_hfs/core/hfs_vnops.c b/bsd/sweet_hfs/core/hfs_vnops.c
 index 95e59bc..45bae5f 100644
 --- a/bsd/sweet_hfs/core/hfs_vnops.c

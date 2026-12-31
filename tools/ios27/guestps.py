@@ -88,7 +88,7 @@ def walk(ttep, va, top):
 # where the kernel's own image is: physical = virtual - gVirtBase + gPhysBase, both in the image; the payload's base is found by them
 def find_base():
     at = ksym['_gVirtBase']
-    for guess in range(0x80000000, 0xc0000000, 0x4000):         # the image's 0xfffffff006000000 or 0xfffffff007004000 is somewhere here
+    for guess in (*range(0x80000000, 0xc0000000, 0x4000), *range(0x140000000, 0x180000000, 0x4000)):   # (the phone's window: the upper 4 GB); the image's 0xfffffff006000000 or 0xfffffff007004000 is somewhere here
         d = phys(guess + (at - 0xfffffff007004000), 8)
         if d and struct.unpack('<Q', d)[0] & 0xffffffff00000000 == 0xfffffff000000000:
             v = struct.unpack('<Q', d)[0]
