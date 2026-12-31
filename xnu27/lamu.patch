@@ -3530,10 +3530,10 @@ index 0000000..70de108
 +}
 diff --git a/bsd/dev/lamu_top.c b/bsd/dev/lamu_top.c
 new file mode 100644
-index 0000000..8d2c82f
+index 0000000..1c85894
 --- /dev/null
 +++ b/bsd/dev/lamu_top.c
-@@ -0,0 +1,292 @@
+@@ -0,0 +1,294 @@
 +/*
 + * LAMU (Motorola Moto G05): who uses the processors. After st_top() of bsd/dev/starlte_smp.c (Scion Project), which is the S9's alone.
 + *
@@ -3790,6 +3790,8 @@ index 0000000..8d2c82f
 +	}
 +}
 +
++extern kern_return_t kernel_thread_start_priority(thread_continue_t, void *, integer_t, thread_t *);  /* MACH_KERNEL_PRIVATE in kern/thread.h */
++
 +/* 0240: the watchdog's food (pexpert/arm/pe_serial.c): nothing but a processor and a clock is needed for it */
 +static void
 +alive_thread(__unused void *parameter, __unused wait_result_t result)
@@ -3809,7 +3811,7 @@ index 0000000..8d2c82f
 +	thread_t thread;
 +	uint32_t on = 1;
 +
-+	if (kernel_thread_start_priority(alive_thread, NULL, MAXPRI_KERNEL - 1, &thread) == KERN_SUCCESS) {
++	if (kernel_thread_start_priority(alive_thread, NULL, 94, &thread) == KERN_SUCCESS) {
 +		thread_set_thread_name(thread, "sweet-alive");
 +		thread_deallocate(thread);
 +	}
@@ -3828,10 +3830,10 @@ index 0000000..8d2c82f
 +#endif /* ARM64_BOARD_CONFIG_LAMU */
 diff --git a/bsd/dev/lamu_vnet.c b/bsd/dev/lamu_vnet.c
 new file mode 100644
-index 0000000..229f8d9
+index 0000000..cdb4efd
 --- /dev/null
 +++ b/bsd/dev/lamu_vnet.c
-@@ -0,0 +1,374 @@
+@@ -0,0 +1,375 @@
 +/* SPDX-License-Identifier: MIT */
 +/*
 + * LAMU, for a computer only (tools/qemu-sweet.py): a made-up radio behind en0, so that what iOS does once a network is joined -- its
@@ -3856,6 +3858,7 @@ index 0000000..229f8d9
 +#include <sys/systm.h>
 +#include <sys/hakios.net.h>
 +#include <sys/hakios.sta.h>
++#include <sys/hakios.xnu.h>
 +#include <vm/vm_kern.h>
 +#include <vm/vm_kern_xnu.h>
 +
@@ -4208,10 +4211,10 @@ index 0000000..229f8d9
 +#endif /* ARM64_BOARD_CONFIG_LAMU */
 diff --git a/bsd/dev/lamu_wifi.c b/bsd/dev/lamu_wifi.c
 new file mode 100644
-index 0000000..06eae3c
+index 0000000..9bd1b39
 --- /dev/null
 +++ b/bsd/dev/lamu_wifi.c
-@@ -0,0 +1,2040 @@
+@@ -0,0 +1,2069 @@
 +/*
 + * LAMU (Moto G05, MediaTek MT6768 + MT6631): imported from github.com/oosexgang/xnu-kernel-mtk-helio, branch ios27, commit c408a46 (2026-11-19),
 + * kernel/overlay/bsd/dev/mtk_wifi.c, MIT licence (LICENSES/MIT.txt there: "Everything else is under the MIT licence unless a file's header says otherwise").
@@ -4271,6 +4274,12 @@ index 0000000..06eae3c
 +extern void ml_io_unmap(vm_offset_t addr, vm_size_t sz);
 +extern void hakios_host_keep_add(const char *format, ...) __printflike(1, 2);
 +extern void delay(int usec);
++extern void sweet_log_now(unsigned int wait_ms);        /* 0240, sweet_ufs.c: what has been said, on the card */
++/* 0240: what is tried for the first time, written on the card before it is: a start that ended there is not repeated (mtk_wifi_start) */
++extern void sweet_log_mark(uint32_t mark, unsigned int wait_ms);
++extern uint32_t sweet_log_marked(void);
++enum { WF_MARK_DATA = 1 /* the first frame through TX 0 */, WF_MARK_LINK = 2 /* the first half a minute of a network's traffic */ };
++static bool wf_careful;                         /* the last start ended at the first of them: the reference's way */
 +
 +#define VM_WIMG_IO              0x7
 +#define VM_WIMG_WCOMB           0x6
@@ -4440,6 +4449,7 @@ index 0000000..06eae3c
 +	const uint32_t size = wf_rd(DMASHDL + 0x1c), refill = wf_rd(DMASHDL + 0x10), group = wf_rd(DMASHDL + 0x20),
 +	    map = wf_rd(DMASHDL + 0xd0);
 +
++	on = !wf_careful;
 +	(void)PE_parse_boot_argn("connsys_shdl", &on, sizeof(on));
 +	if (on != 0) {
 +		wf_wr(DMASHDL + 0x1c, (size & ~0x0fff0fffu) | 0x00180001u);     /* PACKET_MAX_SIZE */
@@ -4839,8 +4849,6 @@ index 0000000..06eae3c
 +#define RX_PKT_TYPE_RX_DATA             2
 +#define RX_PKT_TYPE_SW_DEFINED          7
 +#define WF_BSS_MOST                     48
-+
-+extern void sweet_log_now(unsigned int wait_ms);        /* 0240, sweet_ufs.c: what has been said, on the card */
 +
 +static LCK_GRP_DECLARE(wf_lock_group, "hakios-mtkwifi");
 +static LCK_MTX_DECLARE(wf_lock, &wf_lock_group);
@@ -5367,6 +5375,8 @@ index 0000000..06eae3c
 +static const char *const wf_way_name[WF_WAYS] = { "as data, lowest rate", "as a command", "as data, any rate", "as data, by the MCU" };
 +static uint32_t wf_way;                         /* the way the next answer goes */
 +static bool wf_way_known;                       /* a message 3 came after it */
++static bool wf_tx0_good;                        /* a frame has gone out through TX 0 and the phone is still here */
++static uint32_t wf_linked_at;                   /* wf_ms() of the link, 0 once half a minute has gone by */
 +static uint8_t wf_pid;                          /* the last TX status asked for (NIC_TX_DESC_DRIVER_PID: 1 to 127) */
 +
 +static void
@@ -5642,7 +5652,15 @@ index 0000000..06eae3c
 +		    "message 1, answered" : what == LX_WPA_KEYS ? "message 3, answered; the keys go in" : what == LX_WPA_GROUP ?
 +		    "a new group key" : what == LX_WPA_NOTHING ? "not for us" : "REFUSED: ", what == LX_WPA_BAD && why != NULL ? why : "");
 +	}
-+	sweet_log_now(wf_net.keyed ? 0 : 30);           /* (the answer is the first frame ever through TX 0, or the last before the keys) */
++	if (what == LX_WPA_ANSWER && wf_way != WF_WAY_COMMAND && !wf_tx0_good) {
++		sweet_log_mark(WF_MARK_DATA, 50);
++	} else {
++		sweet_log_now(0);
++	}
++	if (what == LX_WPA_KEYS && wf_way != WF_WAY_COMMAND) {
++		wf_tx0_good = true;
++		sweet_log_mark(0, 0);
++	}
 +	if (what <= 0) {
 +		return;
 +	}
@@ -5977,10 +5995,13 @@ index 0000000..06eae3c
 +			hakios_host_keep_add("connsys: step 17 [%u ms]: WPA2's handshake did NOT come through (%u messages; %u Ethernet "
 +			    "frames, %u dropped, %u frames in all)", wf_ms(), wf_net.eapol_said, wf_rx_ethernets, wf_rx_dropped, wf_frames);
 +			wf_net.joined = false;
++			wf_tx0_good = true;
++			sweet_log_mark(0, 0);   /* (eight seconds: whatever TX 0 did, the phone is still here) */
 +			goto failed;
 +		}
 +	}
-+	sweet_log_now(100);
++	wf_linked_at = wf_ms() | 1;
++	sweet_log_mark(WF_MARK_LINK, 100);
 +	wf_net.linked = true;
 +	hakios_net_link_state(true);
 +	hakios_host_keep_add("connsys: step 17 [%u ms]: THE NETWORK IS JOINED%s, %u ms in all", wf_ms(), wf_net.secure ?
@@ -6170,6 +6191,11 @@ index 0000000..06eae3c
 +	}
 +	before = wf_frames;
 +	(void)wf_pump(0xff, 0xff, NULL, 0);     /* (no event is 0xff: all of them to the mailbox) */
++	if (wf_linked_at != 0 && wf_ms() - wf_linked_at >= 30000) {
++		wf_linked_at = 0;
++		wf_tx0_good = true;
++		sweet_log_mark(0, 0);
++	}
 +	{
 +		static uint32_t last;
 +
@@ -6211,6 +6237,12 @@ index 0000000..06eae3c
 +{
 +	bool scanned = false;
 +
++	wf_careful = sweet_log_marked() == WF_MARK_DATA;
++	if (sweet_log_marked() != 0) {
++		hakios_host_keep_add("connsys: the last start ended %s", wf_careful ? "at the first frame through TX 0: message 2 goes as a "
++		    "command first, the scheduler stays as the chip wakes" : "within half a minute of a network joined");
++	}
++	wf_way = wf_careful ? WF_WAY_COMMAND : WF_WAY_DATA;
 +	(void)PE_parse_boot_argn("connsys_eapol", &wf_way, sizeof(wf_way));
 +	wf_way %= WF_WAYS;
 +	if (last >= 12 && wf_step12() && last >= 13 && wf_step13() && last >= 14) {
@@ -14192,10 +14224,10 @@ index 0000000..7dad6cb
 +#endif /* ARM64_BOARD_CONFIG_SWEET */
 diff --git a/bsd/dev/sweet_ufs.c b/bsd/dev/sweet_ufs.c
 new file mode 100644
-index 0000000..e24a20c
+index 0000000..3176ec2
 --- /dev/null
 +++ b/bsd/dev/sweet_ufs.c
-@@ -0,0 +1,2040 @@
+@@ -0,0 +1,2077 @@
 +/*
 + * SWEET internal storage root device (MT6768 variant: eMMC on MSDC0).
 + *
@@ -16092,7 +16124,33 @@ index 0000000..e24a20c
 +	char magic[8];
 +	uint32_t version, size;
 +	uint64_t total, seq;
++	uint32_t mark;                  /* 0240: what was being tried for the first time when this was written */
 +};
++
++/*
++ * What the phone may die of, on the card before it is done: sweet_log_mark(N) before, sweet_log_mark(0) once it has gone well. The next
++ * start asks sweet_log_marked() what the last one was at when it ended, and can go another way without anybody's help.
++ */
++static uint32_t _Atomic sweet_log_mark_now;
++static uint32_t sweet_log_mark_was;
++
++void sweet_log_mark(uint32_t mark, unsigned int wait_ms);
++uint32_t sweet_log_marked(void);
++
++void
++sweet_log_mark(uint32_t mark, unsigned int wait_ms)
++{
++	if (os_atomic_xchg(&sweet_log_mark_now, mark, relaxed) != mark) {
++		printf("SWEET LOG: mark %u (0240)\n", mark);            /* (something new to write, so that it is written) */
++		sweet_log_now(wait_ms);
++	}
++}
++
++uint32_t
++sweet_log_marked(void)
++{
++	return sweet_log_mark_was;
++}
 +
 +static void
 +sweet_log_thread(__unused void *arg, __unused wait_result_t wr)
@@ -16102,6 +16160,16 @@ index 0000000..e24a20c
 +	void *bounce = (void *)(su.dma + DMA_BOUNCE);
 +	int guard = sweet_log_secs <= 10 ? (int)(120 / sweet_log_secs) : 0;     /* 0227: rounds the start is watched for */
 +
++	{
++		struct ufs_turn turn;
++
++		ufs_card_take(&turn, false, UFS_BLOCK, false);
++		if (ufs_read_blocks(base, 1) == 0 && memcmp(bounce, "SWEETLOG", 8) == 0) {
++			sweet_log_mark_was = ((const struct sweet_log_header *)bounce)->mark;
++		}
++		ufs_card_give(&turn);
++	}
++	printf("SWEET LOG: the last start ended with mark %u (0240)\n", sweet_log_mark_was);
 +	sweet_log_runs = true;
 +	printf("SWEET LOG: console log to the last %u KiB of the partition (block 0x%llx)\n",
 +	    SWEET_LOG_BLOCKS * UFS_BLOCK >> 10, base);
@@ -16143,6 +16211,7 @@ index 0000000..e24a20c
 +			struct sweet_log_header h = {
 +				.magic = { 'S', 'W', 'E', 'E', 'T', 'L', 'O', 'G' },
 +				.version = 1, .size = SWEET_LOG_SIZE, .total = total, .seq = ++seq,
++				.mark = os_atomic_load(&sweet_log_mark_now, relaxed),
 +			};
 +			ufs_card_take(&turn, false, UFS_BLOCK, true);
 +			bzero(bounce, UFS_BLOCK);

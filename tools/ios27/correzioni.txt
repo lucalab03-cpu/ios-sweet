@@ -12,3 +12,6 @@
 # CoreAnimation draws each layer with the pipeline made for it from the first frame, when our shader cache has it, instead of the generic one that costs hundreds of times
 # as much a pixel until the other comes from the background (27/12/2026; cache-words-lamu.txt has the whole story):
 /System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.01 408d4dc 34001408 d503201f 4125dd0 d0325780 14000019
+# RenderBox (SwiftUI's drawing: the lock screen's clock, icons, effects) no longer draws with its generic program, half a second of GPU for one picture of the clock, while the
+# right one is made: it has the right one made first (31/12/2026; cache-words-lamu.txt has the whole story):
+/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.13 3199270 1a9f1408 2a1f03e8

@@ -37,3 +37,8 @@
 # (27/12/2026; tools/ios27/coreanimation-names.c reads all known names back).
 0x18448d4dc 34001408 d503201f CoreAnimation: a layer's own pipeline from the first frame (1)
 0x184525dd0 d0325780 14000019 CoreAnimation: a layer's own pipeline from the first frame (2)
+# RenderBox does the same as CoreAnimation: RB::Device::render_pipeline_state() draws with "uber_fragment" (594 cycles a pixel here) while the pipeline made for the shape is
+# made on a queue. On the phone's sixth start (27/12) SpringBoard's picture of the lock screen's clock, 655x626 with 8 shapes, took 366 to 560 ms of GPU each time, 5.4 s in
+# all in the first half minute, and everything else waited for it. RB's own switch for it is use_uber_shader(): a debug value, 1 when nobody has set it; 0 = never, the right
+# pipeline is made at once (a few ms from our shader cache). The value without a setting is 0 now: csinc w8, w0, wzr, ne -> mov w8, wzr.
+0x1b3599270 1a9f1408 2a1f03e8 RenderBox: no generic program while the right one is made
