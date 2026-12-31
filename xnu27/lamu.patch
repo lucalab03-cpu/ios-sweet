@@ -50,6 +50,20 @@ index c875da2..2f77eb2 100644
  bsd/dev/mem.c				standard
  bsd/dev/munge.c 			optional config_requires_u32_munging
  bsd/dev/unix_startup.c			standard
+diff --git a/bsd/dev/arm/systemcalls.c b/bsd/dev/arm/systemcalls.c
+index 8f3c622..0af70e6 100644
+--- a/bsd/dev/arm/systemcalls.c
++++ b/bsd/dev/arm/systemcalls.c
+@@ -278,7 +278,8 @@ unix_syscall(
+ 		}
+ 		/* persona(494) calls are logged from every process: user sessions depend on them */
+ 		if (__improbable(sweet_trace_match(proc->p_comm, pid))) {
+-			bool failed = error != 0 && error != EJUSTRETURN && error != ERESTART;
++			bool failed = error != 0 && error != EJUSTRETURN && error != ERESTART &&
++			    !(error == ENOBUFS && code == SYS_sendto) /* the log's socket is full: routine */;
+ 			if (sweet_trace_left() > 0 || (failed && sweet_trace_err_left() > 0)) {
+ 				char path[160] = "";
+ 				user_addr_t pa = failed ? sweet_trace_path_arg(code, uthread->uu_arg) : 0;
 diff --git a/bsd/dev/lamu_battery.c b/bsd/dev/lamu_battery.c
 new file mode 100644
 index 0000000..77f9fb1
@@ -3530,10 +3544,10 @@ index 0000000..70de108
 +}
 diff --git a/bsd/dev/lamu_top.c b/bsd/dev/lamu_top.c
 new file mode 100644
-index 0000000..1c85894
+index 0000000..0dedaf1
 --- /dev/null
 +++ b/bsd/dev/lamu_top.c
-@@ -0,0 +1,294 @@
+@@ -0,0 +1,431 @@
 +/*
 + * LAMU (Motorola Moto G05): who uses the processors. After st_top() of bsd/dev/starlte_smp.c (Scion Project), which is the S9's alone.
 + *
@@ -3542,6 +3556,8 @@ index 0000000..1c85894
 + * (the throttle of low-priority I/O; "SWEET THROTTLE", 0231). Boot-arg sweettop=0: off. And, when backboardd and SpringBoard worked, where in the
 + * code ("SWEET PROF", 0238; osfmk/arm64/sweet_prof.c); boot-arg sweetprof_us=N: a sample every N us (2000), 0 off.
 + * "SWEET MEM" (0239): what the lack of memory cost meanwhile. "SWEET RAM" (0239): the RAM nobody uses yet, watched.
++ * "SWEET TOP: since the start" (0242): every program, once, when the rush of the start is over. "SWEET SYNC" (0242): what programs wrote in memory
++ * goes to the card.
 + */
 +#include <pexpert/arm64/board_config.h>
 +
@@ -3550,6 +3566,10 @@ index 0000000..1c85894
 +#include <sys/systm.h>
 +#include <sys/proc_internal.h>
 +#include <sys/bsdtask_info.h>
++#include <sys/mount.h>
++#include <sys/ubc.h>
++#include <sys/ubc_internal.h>
++#include <sys/vnode_internal.h>
 +#include <kern/clock.h>
 +#include <kern/thread.h>
 +#include <kern/sched_prim.h>
@@ -3569,10 +3589,12 @@ index 0000000..1c85894
 +#define TOP_PROCS       640
 +#define TOP_SHOWN       9
 +#define TOP_SECS        10
++#define TOP_ALL_AFTER   8               /* windows: the rush of the start is over */
 +
 +struct top_entry {
 +	int             pid;
 +	uint64_t        ticks;
++	uint64_t        resident;
 +	char            name[20];
 +};
 +static struct top_entry top_now[TOP_PROCS], top_last[TOP_PROCS];
@@ -3594,6 +3616,7 @@ index 0000000..1c85894
 +
 +	e->pid = proc_pid(p);
 +	e->ticks = info.pti_total_user + info.pti_total_system;
++	e->resident = info.pti_resident_size;
 +	strlcpy(e->name, proc_best_name(p), sizeof(e->name));
 +	return PROC_RETURNED;
 +}
@@ -3649,6 +3672,126 @@ index 0000000..1c85894
 +		    sweet_throttle_sleeps[1], sweet_throttle_us[1] / 1000, sweet_throttle_sleeps[2], sweet_throttle_us[2] / 1000,
 +		    sweet_throttle_sleeps[3], sweet_throttle_us[3] / 1000);
 +	}
++}
++
++/*
++ * 0242: all of them, by the time they took since the start, and their memory. The nine of each window were 200 of the 460 seconds of processor of the
++ * first minute (27/12): the rest is a tail of 300 programs, and which of them it is worth holding back is not to be guessed.
++ */
++static void
++top_everyone(void)
++{
++	char line[480];
++	int n = 0;
++
++	for (unsigned i = 0; i < top_n; i++) {
++		top_used[i] = top_now[i].ticks + 1;
++	}
++	printf("SWEET TOP: since the start, %u programs: name, tenths of a second of processor, MB (0242)\n", top_n);
++	for (unsigned k = 0; k < top_n; k++) {
++		unsigned best = TOP_PROCS;
++		uint64_t ns;
++
++		for (unsigned i = 0; i < top_n; i++) {
++			if (top_used[i] != 0 && (best == TOP_PROCS || top_used[i] > top_used[best])) {
++				best = i;
++			}
++		}
++		if (best == TOP_PROCS) {
++			break;
++		}
++		absolutetime_to_nanoseconds(top_used[best], &ns);
++		n += snprintf(line + n, sizeof(line) - (size_t)n, " %s %llu %llu,", top_now[best].name, ns / (100 * NSEC_PER_MSEC),
++		    top_now[best].resident >> 20);
++		top_used[best] = 0;
++		if (n > (int)sizeof(line) - 64 || k + 1 == top_n) {
++			printf("SWEET TOP all:%s\n", line);
++			n = 0;
++		}
++	}
++}
++
++/*
++ * 0242: files that programs write by mapping them (mmap, MAP_SHARED): what they change stays in memory until the page is needed or the file is closed for
++ * good. An iPhone is switched off in order and writes it all then; this phone goes back to Android by holding its power key, or falls. The index of the
++ * icons (iconservicesagent's store.index) was found broken and emptied at the start after ("Failed to add item to index. Index will be reset!"), and every
++ * icon was drawn again: up to 78 % of a processor for 40 s. So those files' pages go to the card every minute, as macOS's update does, and everything
++ * (sync too) as soon as the power key has been down for a second and a half: the phone's own reset comes many seconds later. Boot-arg sweetsync=N: every
++ * N seconds (60; 0: never).
++ */
++static struct {
++	unsigned files, mapped;
++} sync_seen;
++
++static int
++sync_one_file(struct vnode *vp, void *arg)
++{
++	sync_seen.files++;
++	if (vnode_isreg(vp) && !vnode_isswap(vp) && ubc_was_mapped_writable(vp)) {
++		const off_t size = ubc_getsize(vp);
++
++		if (size > 0) {
++			sync_seen.mapped++;
++			(void)ubc_msync(vp, 0, size, NULL, UBC_PUSHDIRTY | (*(bool *)arg ? UBC_SYNC : 0));
++		}
++	}
++	return VNODE_RETURNED;
++}
++
++static int
++sync_one_volume(mount_t mp, void *arg)
++{
++	if ((vfs_flags(mp) & (MNT_RDONLY | MNT_LOCAL)) == MNT_LOCAL) {
++		(void)vnode_iterate(mp, 0, sync_one_file, arg);
++	}
++	return VFS_RETURNED;
++}
++
++static int sync_wanted;                 /* a wait channel, and 1: the power key is held */
++
++static void
++sync_thread_lamu(__unused void *arg, __unused wait_result_t wr)
++{
++	extern int sync_internal(void);
++	uint32_t every = 60;
++	unsigned times = 0;
++
++	(void)PE_parse_boot_argn("sweetsync", &every, sizeof(every));
++	for (;;) {
++		bool held = false;
++
++		assert_wait_timeout((event_t)&sync_wanted, THREAD_UNINT, every ? every : 3600, NSEC_PER_SEC);
++		if (__atomic_load_n(&sync_wanted, __ATOMIC_ACQUIRE) != 0) {
++			clear_wait(current_thread(), THREAD_AWAKENED);
++		} else {
++			(void)thread_block(THREAD_CONTINUE_NULL);
++		}
++		held = __atomic_exchange_n(&sync_wanted, 0, __ATOMIC_ACQ_REL) != 0;
++		if (!held && every == 0) {
++			continue;
++		}
++		const uint64_t start = mach_absolute_time();
++		uint64_t ns;
++
++		sync_seen.files = sync_seen.mapped = 0;
++		vfs_iterate(LK_NOWAIT, sync_one_volume, &held);
++		if (held) {
++			(void)sync_internal();
++		}
++		absolutetime_to_nanoseconds(mach_absolute_time() - start, &ns);
++		if (held || times++ % 10 == 0) {
++			printf("SWEET SYNC: %s: %u files in use looked at, %u written by mapping sent to the card, %llu ms (0242)\n",
++			    held ? "the power key is held, everything" : "every minute", sync_seen.files, sync_seen.mapped, ns / NSEC_PER_MSEC);
++		}
++	}
++}
++
++void lamu_sync_now(void);
++void
++lamu_sync_now(void)
++{
++	__atomic_store_n(&sync_wanted, 1, __ATOMIC_RELEASE);
++	thread_wakeup((event_t)&sync_wanted);
 +}
 +
 +/* 0238: where backboardd and SpringBoard spent it, when it was 8 % of a core or more */
@@ -3770,6 +3913,7 @@ index 0000000..1c85894
 +top_thread(__unused void *arg, __unused wait_result_t wr)
 +{
 +	uint64_t last = 0;
++	unsigned windows = 0;
 +
 +	for (;;) {
 +		uint64_t now = mach_absolute_time(), window = 0;
@@ -3779,6 +3923,9 @@ index 0000000..1c85894
 +		if (last != 0) {
 +			absolutetime_to_nanoseconds(now - last, &window);
 +			top_say(window);
++			if (++windows == TOP_ALL_AFTER) {
++				top_everyone();
++			}
 +			top_memory();
 +			top_prof(window);
 +			top_watch();
@@ -3824,6 +3971,10 @@ index 0000000..1c85894
 +		sweet_prof_set(us);             /* 0238; 0: off */
 +	}
 +	if (on != 0 && kernel_thread_start(top_thread, NULL, &thread) == KERN_SUCCESS) {
++		thread_deallocate(thread);
++	}
++	if (kernel_thread_start(sync_thread_lamu, NULL, &thread) == KERN_SUCCESS) {
++		thread_set_thread_name(thread, "sweet-sync");
 +		thread_deallocate(thread);
 +	}
 +}
@@ -7466,10 +7617,10 @@ index 0000000..03c575c
 +#endif /* ARM64_BOARD_CONFIG_SWEET */
 diff --git a/bsd/dev/sweet_keys.c b/bsd/dev/sweet_keys.c
 new file mode 100644
-index 0000000..d5d27b9
+index 0000000..863faa8
 --- /dev/null
 +++ b/bsd/dev/sweet_keys.c
-@@ -0,0 +1,838 @@
+@@ -0,0 +1,850 @@
 +/*
 + * Moto G05 (MT6768 "lamu") hardware keys, polled; read-only access.
 + *
@@ -8215,6 +8366,9 @@ index 0000000..d5d27b9
 +	uint16_t last_mem[5] = {0xffff, 0xffff, 0xffff, 0xffff, 0xffff};
 +	unsigned errors = 0;
 +	uint32_t again_most = 8, again = 0;     /* 0213 */
++#if defined(ARM64_BOARD_CONFIG_LAMU)
++	unsigned power_rounds = 0;              /* 0242 */
++#endif
 +	(void)PE_parse_boot_argn("sweetbigagain", &again_most, sizeof(again_most));
 +	for (;;) {
 +#if defined(ARM64_BOARD_CONFIG_LAMU)
@@ -8252,6 +8406,15 @@ index 0000000..d5d27b9
 +				}
 +#endif
 +			}
++#if defined(ARM64_BOARD_CONFIG_LAMU)
++			/* 0242: whoever holds the key is on the way back to Android: what is only in memory goes to the card first */
++			power_rounds = now ? power_rounds + 1 : 0;
++			if (power_rounds == 75) {               /* of 20 ms */
++				extern void lamu_sync_now(void);
++
++				lamu_sync_now();
++			}
++#endif
 +			/* Volume down is the PMIC "home" key: TOPSTATUS bit 3 (measured), active low. */
 +			int dn = ((top >> ks.dn_bit) & 1u) == 0;
 +			if (dn != state[KEYS_VOLDN]) {
@@ -24037,6 +24200,20 @@ index dd8a692..2b08b5f 100644
  	    ARM_TTE_BLOCK_SH(SH_OUTER_MEMORY) |
  	    ARM_TTE_BLOCK_ATTRINDX(CACHE_ATTRINDX_WRITECOMB) |
  	    ARM_TTE_BLOCK_AF | ARM_TTE_BLOCK_PNX | ARM_TTE_BLOCK_NX;
+diff --git a/osfmk/arm64/bsd_arm64.c b/osfmk/arm64/bsd_arm64.c
+index ea3c83d..2d0cd7a 100644
+--- a/osfmk/arm64/bsd_arm64.c
++++ b/osfmk/arm64/bsd_arm64.c
+@@ -306,7 +306,8 @@ mach_syscall(struct arm_saved_state *state)
+ 		/* failing traps of the traced process are always logged (capped) */
+ 		static int err_left = 3000;
+ 		bool failed = retval != KERN_SUCCESS && call_number != 31 /* mach_msg_trap */ &&
+-		    call_number != 47 /* mach_msg2_trap: timeouts are routine */;
++		    call_number != 47 /* mach_msg2_trap: timeouts are routine */ &&
++		    !mach_trap_table[call_number].mach_trap_returns_port /* a port's name is no error */;
+ 		if (call_number == 31 || call_number == 47) {
+ 			/* but a send failure is not */
+ 			failed = (retval & 0xfff00000) == 0x10000000 && retval != 0x10004003;
 diff --git a/osfmk/arm64/lamu.c b/osfmk/arm64/lamu.c
 new file mode 100644
 index 0000000..02668a9
