@@ -80,6 +80,16 @@ news() {
 	./iosfile drop "$FILE" insieme.pkg || no "file nuovi NON copiati, NON avviato: mandami queste righe"
 }
 
+# The last words of iOS's kernel (0227): what it had said when the phone started again lies where Android keeps its own, until the next start. A file for each end.
+last_words() {
+	for f in /sys/fs/pstore/console-ramoops-0 /sys/fs/pstore/console-ramoops; do
+		[ -f "$f" ] && grep -aq 'SWEET ' "$f" 2>/dev/null || continue
+		s=$(cksum < "$f" | cut -d' ' -f1)
+		[ -f "ultime-$s.txt" ] || cat "$f" > "ultime-$s.txt"
+		return 0
+	done
+}
+
 case "$1" in
 scarica)
 	running && no "sta gia' scaricando: 'sh ios27.sh stato'"
@@ -120,6 +130,7 @@ metti)
 avvia)
 	P=${2:-payload-ios27.bin}
 	[ -f "$P" ] || no "manca $P"
+	last_words
 	words || no "correzioni NON messe, NON avviato: mandami queste righe"
 	news "$P"
 	if grep -aq ' connsys_step=' "$P"; then radio "$P"; fi
@@ -141,6 +152,11 @@ log)
 		/private/var/tmp /private/var/sweet /private/var/db/PanicReporter /Library/Logs /private/var/local/mtl2.log \
 		/private/var/local/m2v-cache/u501/pipelines.log /private/var/local/m2v-cache/u276/pipelines.log \
 		/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.lsd.iconscache/Library/Caches/com.apple.IconsCache || no "mandami queste righe"
+	# with it the last words (as they are now, too) and why the phone started again, in one file
+	last_words
+	getprop persist.sys.boot.reason.history > riavvii.txt
+	mv ios27-log.tar iosfile.tar
+	tar -cf ios27-log.tar iosfile.tar riavvii.txt $(ls -t ultime-*.txt 2>/dev/null | head -n 4) && rm -f iosfile.tar || mv iosfile.tar ios27-log.tar
 	ls -l ios27-log.tar
 	;;
 togli)

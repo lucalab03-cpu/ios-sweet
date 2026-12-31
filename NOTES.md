@@ -6585,3 +6585,20 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
   the linker's stubs written from the object's own undefined symbols. arm64, minos 16.0, chained fixups, ad-hoc signature,
   linked to CoreFoundation, libobjc and libSystem. sbar.yml runs on ubuntu-24.04 by default: run 51307545731 gives byte for byte
   the library built here (64e8b6d3...). Not booted yet.
+- 31/12 19:40 (UTC+1): **THE FOURTH PACKAGE ON THE PHONE (27/12 10:15 local): STARTS, BUT DIES ON ENTERING THE WI-FI PASSWORD; KERNEL 0240 AND RENDERBOX'S SLOW PROGRAM**
+  - Observed (Luca's words 27/12 10:17: "ho inserti ola password wifii crashato tutto"; log of that start, ~80 s long): package in, 5 GB given to iOS, 0 pages compressed, extra RAM canary 0 changed, watched RAM 0 changed, 0 GPU faults, 0 GPU
+    resets. The last save of the log was up to 5 s before the end and holds no "joining" line, so the end came within about 0-4 s of pressing Join. The start's watchdog (31 s) was still on. The cause is NOT known yet: a panic and a hang of the
+    bus leave the same nothing behind.
+  - First numbers of the GPU's counters (SWEET PERF): programs busy 89-99 %, arithmetic 6-23 %, textures 1-13 %, memory 14-24 %; the bus holds back 0-5 % of the reads, 2-17 % of the writes. So the cost is shading, not the memory.
+  - The stutter's next cause, in the same log: SpringBoard's RenderBox draws with `uber_fragment` (594 cycles a pixel) while the special pipeline is made in the background: the lock screen's clock (655x626, 5 passes, 8 draws) took
+    366-560 ms of GPU a time, 5.4 s in the first half minute, and everybody else waited. Cure: one word of the shared cache, `RB::use_uber_shader()` answers 0 (tools/ios27/correzioni.txt, cache-words-lamu.txt): RenderBox then makes the special
+    pipeline at once and waits for it. Tried in QEMU (r3, kernel k25): lock screen, home, Settings, Clock, poster extensions: 0 uber pipelines (before: 289-317 a journal), 22 special ones made, 344 ms together on the emulated processor, no end of
+    a program because of it. The picture itself cannot be seen there (made-up GPU).
+  - Checked for the join and found clean: no deadlock between sta_lock and wf_lock; the DMA scheduler's registers equal the vendor's (asicPcieDmaShdlInit, MotorolaMobilityLLC/vendor-mediatek-kernel_modules-connectivity-wlan-core-gen4m,
+    branch android-15-release-vvta35); the TXD/TXP layout equals halTxUpdateCutThroughDesc; WPA2's arithmetic passes its host test.
+  - KERNEL 0240 (commits 336570f, 9c9ac3e): (a) the log goes to the card at once around a join and every second for a minute after it; (b) a mark in the log's header is written before the two dangerous steps (1 = first frame through TX ring 0,
+    2 = first 30 s of a joined network); a start that finds mark 1 sends message 2 as a command first and leaves the scheduler as the chip woke; (c) `sweetbootwdt=2` (new default): the watchdog stays after the start, fed every 5 s by "sweet-alive";
+    a panic's text stays 31 s on the screen and then comes a warm reset, after which Android has the last words in ramoops; 1 = as before, 0 = none; (d) QEMU only: a made-up Wi-Fi over virtio-net (`lamu_vnet=1`, bsd/dev/lamu_vnet.c, network
+    "Prova", any password of 8 or more signs; tools/qemu-sweet.py `--net user,restrict=on`), to see password, join, DHCP and the first traffic of iOS's own network stack.
+  - ios27.sh keeps the last words of a dead start: `avvia` and `log` copy the console-ramoops that holds "SWEET " to ultime-*.txt; `log` packs them and Android's history of restarts into ios27-log.tar.
+  - Runs: 53014661720 (336570f) cancelled by mistake (a changed bsd/conf/files rebuilds all of bsd: 15 minutes are normal); 53016409694 (9c9ac3e) = k26.
