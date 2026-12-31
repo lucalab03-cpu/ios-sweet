@@ -21,3 +21,5 @@
 # The home screen keeps icons and widgets up when their page is out of sight (before, the widget page stayed empty for half a second at each visit), and the clock's icon
 # ticks once a second instead of moving sixty times (31/12/2026; from danstronics' Galaxy S9+ port; cache-words-lamu.txt has the whole story):
 /System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.17 4fd3444 eb09005f d2800002 4fd3448 54000340 b4000349 4fe50e4 b40000e0 d503201f 518f098 52000280 52800000 525aee4 9a890114 aa0803f4
+# Widgets are archived without a VoiceOver description of each of their views, which took their processes many seconds at every start (31/12/2026; from danstronics' S9+ port):
+/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.03 282cbac 3707f9c0 17ffffce

@@ -13819,10 +13819,75 @@ index 4a10b18..24c0741 100644
  mo_sync_segment_run(NmbCommandBuffer *cb, struct mm_gpu *gpu, unsigned first, unsigned end, bool after)
  {
 diff --git a/native-metal/src/queue/threads.c b/native-metal/src/queue/threads.c
-index 6b1e4c5..f340fe6 100644
+index 6b1e4c5..808dd36 100644
 --- a/native-metal/src/queue/threads.c
 +++ b/native-metal/src/queue/threads.c
-@@ -89,6 +89,8 @@ mo_complete_thread(void *arg)
+@@ -2,6 +2,56 @@
+ /* The two threads of a queue: one submits, one waits and calls the handlers. And commit, which feeds them. */
+ #include "held/held.h"
+ #include "queue/queue.h"
++#ifdef __APPLE__
++#include <sched.h>
++#include <stdlib.h>
++#include <string.h>
++#endif
++
++/* The queue's two threads carry every picture of whoever commits to it, and the window server's render thread waits for
++ * the submit thread at each one (waitUntilScheduled). A plain pthread_create() gives them the ordinary priority (31),
++ * below every thread of an app in front: with the processors busy the picture waits for a thread that nobody lets run
++ * (seen in QEMU: 30 s, until the watchdog ended backboardd). So: user-interactive, which is what they work for.
++ *
++ * But a daemon is not given that: iOS takes it down to user-initiated, 37, and backboardd is a daemon. On the G05 its submit
++ * thread, which every picture waits for, then counted as work and not as the interface and ran on the slow cores, two to
++ * ten times as long (0.25 ms on a Cortex-A75, up to 3.8 ms on an A55, and once 8.9 ms in the queue). There both get the
++ * compositor's own fixed priority, 54, as danstronics' S9+ port does from outside (tools/ios27/s9plus/gpupri.c, 24/12/2026).
++ * MM_PRIORITY=0: as before; another number: that one. */
++#define MO_COMPOSITOR 54
++
++#ifdef __APPLE__
++static int
++mo_window_server_priority(void)
++{
++   const char *name = getprogname(), *asked = getenv("MM_PRIORITY");
++   if (!name || strcmp(name, "backboardd") != 0)
++      return 0;
++   const int n = asked ? atoi(asked) : MO_COMPOSITOR;
++   return n > 0 && n <= 63 ? n : 0;
++}
++
++static bool
++mo_window_server(void)
++{
++   return mo_window_server_priority() != 0;
++}
++#endif
++
++/* On the thread itself, first of all */
++static void
++mo_thread_priority(const char *what)
++{
++#ifdef __APPLE__
++   struct sched_param to = {.sched_priority = mo_window_server_priority()};
++   if (to.sched_priority) {
++      const int err = pthread_setschedparam(pthread_self(), SCHED_RR, &to);
++      mm_log(MM_DRIVER ": the %s thread at priority %d%s", what, to.sched_priority, err ? ": refused" : "");
++   }
++#else
++   (void)what;
++#endif
++}
+ 
+ /* On the completion thread, in commit order: the status, the completed handlers, then (released before it finished)
+  * the command buffer's end. */
+@@ -50,6 +100,7 @@ mo_complete_thread(void *arg)
+    const bool fake = q->device->gpu->simulated;
+    mo_tls_queue = q;
+    mo_tls_role = MO_ROLE_COMPLETE;
++   mo_thread_priority("completion");
+    for (;;) {
+       pthread_mutex_lock(&q->lock);
+       while (!q->cmp_head && !q->stopping)
+@@ -89,6 +140,8 @@ mo_complete_thread(void *arg)
        const bool flow_after = mm_queue_mutation & MM_QM_FLOW_AFTER_HANDLERS;
        if (!flow_after)
           mo_flow_release(q);
@@ -13831,7 +13896,7 @@ index 6b1e4c5..f340fe6 100644
        mo_finish_cb(cb, status);
        if (flow_after)
           mo_flow_release(q);
-@@ -110,8 +112,11 @@ mo_run_synced_cb(NmbCommandBuffer *cb)
+@@ -110,8 +163,11 @@ mo_run_synced_cb(NmbCommandBuffer *cb)
     uint64_t status = 4;
     bool hang_logged = false;
  
@@ -13845,7 +13910,7 @@ index 6b1e4c5..f340fe6 100644
     while (i < cb->nr_passes && status == 4) {
        if (mo_waits_at(cb, i))
           mo_scheduled(cb);
-@@ -137,13 +142,14 @@ mo_run_synced_cb(NmbCommandBuffer *cb)
+@@ -137,13 +193,14 @@ mo_run_synced_cb(NmbCommandBuffer *cb)
        bool has_seqno = false;
        while (i < seg_end) {
           uint64_t seqno = 0;
@@ -13862,7 +13927,7 @@ index 6b1e4c5..f340fe6 100644
        }
        if (status == 4 && i == cb->nr_passes)
           mo_scheduled(cb);
-@@ -159,6 +165,25 @@ mo_run_synced_cb(NmbCommandBuffer *cb)
+@@ -159,6 +216,25 @@ mo_run_synced_cb(NmbCommandBuffer *cb)
     cb->ran_synced = true;
  }
  
@@ -13888,8 +13953,11 @@ index 6b1e4c5..f340fe6 100644
  static void *
  mo_submit_thread(void *arg)
  {
-@@ -168,8 +193,12 @@ mo_submit_thread(void *arg)
+@@ -166,10 +242,15 @@ mo_submit_thread(void *arg)
+    struct mm_gpu *gpu = q->device->gpu;
+    mo_tls_queue = q;
     mo_tls_role = MO_ROLE_SUBMIT;
++   mo_thread_priority("submit");
     for (;;) {
        pthread_mutex_lock(&q->lock);
 -      while (!q->sub_head && !q->stopping)
@@ -13903,7 +13971,7 @@ index 6b1e4c5..f340fe6 100644
        NmbCommandBuffer *cb = q->sub_head;
        if (!cb && q->stopping) {
           pthread_mutex_unlock(&q->lock);
-@@ -179,6 +208,8 @@ mo_submit_thread(void *arg)
+@@ -179,6 +260,8 @@ mo_submit_thread(void *arg)
        if (!q->sub_head)
           q->sub_tail = NULL;
        cb->qnext = NULL;
@@ -13912,7 +13980,7 @@ index 6b1e4c5..f340fe6 100644
        cb->signals_after = mo_cb_signals_only(cb);
        const bool synced = !cb->signals_after && mo_cb_needs_sync_steps(cb);
        const double flow_t0 = mo_now();
-@@ -209,22 +240,13 @@ mo_submit_thread(void *arg)
+@@ -209,22 +292,13 @@ mo_submit_thread(void *arg)
           mo_cpu.synced_run_us += (uint64_t)((mo_now() - run_t0) * 1e6);
           pthread_mutex_unlock(&mo_cpu.lock);
        } else {
@@ -13941,14 +14009,11 @@ index 6b1e4c5..f340fe6 100644
           }
           mo_scheduled(cb);
        }
-@@ -246,8 +268,26 @@ mo_submit_thread(void *arg)
+@@ -246,8 +320,24 @@ mo_submit_thread(void *arg)
     return NULL;
  }
  
-+/* The queue's two threads carry every picture of whoever commits to it, and the window server's render thread waits for
-+ * the submit thread at each one (waitUntilScheduled). A plain pthread_create() gives them the ordinary priority (31),
-+ * below every thread of an app in front: with the processors busy the picture waits for a thread that nobody lets run
-+ * (seen in QEMU: 30 s, until the watchdog ended backboardd). So: user-interactive, which is what they work for. */
++/* (with which priority: at the top) */
 +static int
 +mo_thread_start(pthread_t *thread, void *(*run)(void *), NmbQueue *q)
 +{
@@ -13956,7 +14021,8 @@ index 6b1e4c5..f340fe6 100644
 +   if (pthread_attr_init(&attr) != 0)
 +      return pthread_create(thread, NULL, run, q);
 +#ifdef __APPLE__
-+   pthread_attr_set_qos_class_np(&attr, QOS_CLASS_USER_INTERACTIVE, 0);
++   if (!mo_window_server())
++      pthread_attr_set_qos_class_np(&attr, QOS_CLASS_USER_INTERACTIVE, 0);
 +#endif
 +   const int err = pthread_create(thread, &attr, run, q);
 +   pthread_attr_destroy(&attr);
@@ -13969,7 +14035,7 @@ index 6b1e4c5..f340fe6 100644
  mo_queue_start_threads(NmbQueue *q)
  {
     if (q->threads_started)
-@@ -255,13 +295,13 @@ mo_queue_start_threads(NmbQueue *q)
+@@ -255,13 +345,13 @@ mo_queue_start_threads(NmbQueue *q)
     if (q->threads_failed)
        return false;
     q->threads_alive = 1;
@@ -13985,7 +14051,7 @@ index 6b1e4c5..f340fe6 100644
        q->threads_alive = 1;
        q->stopping = true;
        pthread_cond_broadcast(&q->sub_cond);
-@@ -285,6 +325,8 @@ mmd_command_buffer_commit(NmbCommandBuffer *cb)
+@@ -285,6 +375,8 @@ mmd_command_buffer_commit(NmbCommandBuffer *cb)
     }
     if (cb->nr_conv && !mo_conv_commit(cb)) /* G1: the stores its passes owe, passes at its end */
        return false;

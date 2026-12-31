@@ -3544,7 +3544,7 @@ index 0000000..70de108
 +}
 diff --git a/bsd/dev/lamu_top.c b/bsd/dev/lamu_top.c
 new file mode 100644
-index 0000000..0dedaf1
+index 0000000..50ec0d3
 --- /dev/null
 +++ b/bsd/dev/lamu_top.c
 @@ -0,0 +1,431 @@
@@ -3681,7 +3681,7 @@ index 0000000..0dedaf1
 +static void
 +top_everyone(void)
 +{
-+	char line[480];
++	char line[256];
 +	int n = 0;
 +
 +	for (unsigned i = 0; i < top_n; i++) {
@@ -3704,7 +3704,7 @@ index 0000000..0dedaf1
 +		n += snprintf(line + n, sizeof(line) - (size_t)n, " %s %llu %llu,", top_now[best].name, ns / (100 * NSEC_PER_MSEC),
 +		    top_now[best].resident >> 20);
 +		top_used[best] = 0;
-+		if (n > (int)sizeof(line) - 64 || k + 1 == top_n) {
++		if (n > 190 || k + 1 == top_n) {        /* (a line of the log ends at 255 signs) */
 +			printf("SWEET TOP all:%s\n", line);
 +			n = 0;
 +		}

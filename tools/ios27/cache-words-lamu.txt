@@ -55,3 +55,8 @@
 0x1c53d3448 54000340 b4000349 SpringBoardHome: -[SBIconView setContentVisibility:], always visible (2)
 0x1c565aee4 9a890114 aa0803f4 SpringBoardHome: a widget's container shows it live, not a picture of it and then the widget again
 0x1c558f098 52000280 52800000 SpringBoardHome: the clock's icon ticks
+# A widget that is archived for the home screen carries a description of each of its views for VoiceOver; working them out takes the widgets' processes many seconds of
+# processor in the rush of the start (danstronics' S9+ port, cache-patches.py "widget-axtext", 28/12/2026: Stocks 36 s of a core, killed for it and begun again; on this phone
+# StocksWidget and chronod are among the largest of the first minute). Each description is taken as empty: tbnz w0, #0 -> b, the same loop (DisplayListTransform.value). The price:
+# VoiceOver says nothing about what is inside a widget (31/12/2026):
+0x18ac2cbac 3707f9c0 17ffffce SwiftUI: a widget's archive without VoiceOver's descriptions
