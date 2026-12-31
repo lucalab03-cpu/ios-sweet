@@ -60,3 +60,14 @@
 # StocksWidget and chronod are among the largest of the first minute). Each description is taken as empty: tbnz w0, #0 -> b, the same loop (DisplayListTransform.value). The price:
 # VoiceOver says nothing about what is inside a widget (31/12/2026):
 0x18ac2cbac 3707f9c0 17ffffce SwiftUI: a widget's archive without VoiceOver's descriptions
+# libobjc keeps the classes that are not in the shared cache's own table (those of a program's own libraries and frameworks) in a table by name. Its hash of a name
+# (namedClassTableHash) is made with PACGA, an instruction of ARMv8.3 that neither the A55 nor the A75 has; Scion's a64e-rewrite2.py turns every PACGA Xd, Xn, Xm of the
+# cache into AND Xd, Xn, #0xffffffff00000000, which is right where the result is only compared with another one (a signature) and makes 0 of every name here. All
+# classes then sit in one row, and each search by name (NSClassFromString, every object decoded from another process, every touch) compares the name with all of them:
+# measured in QEMU, SpringBoard 306 names, backboardd 121 (1 or 2 are right); on the phone the comparing alone was 8 % of SpringBoard's processor time in the first 40 s.
+# The four steps become CRC32C (both cores have it) and the result is its lower half. No other PACGA of the cache is a hash (31/12/2026):
+0x18040e548 92607d08 9aca5d08 libobjc: a class name's hash, 8 bytes
+0x18040e56c 92607d08 1ac95908 libobjc: the same, 4 bytes
+0x18040e580 92607d08 1ac95908 libobjc: the same, 2 bytes
+0x18040e590 92607d08 1ac95908 libobjc: the same, 1 byte
+0x18040e594 d360fd00 aa0803e0 libobjc: the hash is the lower half

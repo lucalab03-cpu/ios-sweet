@@ -24658,6 +24658,43 @@ index 5d2eacd..fcfb241 100644
  #elif defined(STARLTE)
  #define BOARD_DEFAULT_BOOTARGS starlte_default_bootargs
  #endif
+diff --git a/osfmk/arm/commpage/commpage.c b/osfmk/arm/commpage/commpage.c
+index 4cae965..10cc76a 100644
+--- a/osfmk/arm/commpage/commpage.c
++++ b/osfmk/arm/commpage/commpage.c
+@@ -66,6 +66,7 @@
+ 
+ #if CONFIG_ATM
+ #include <atm/atm_internal.h>
++#include <pexpert/pexpert.h>
+ #endif
+ 
+ static int commpage_cpus( void );
+@@ -1004,10 +1005,23 @@ commpage_update_kdebug_state(void)
+ 	}
+ }
+ 
+-/* Ditto for atm_diagnostic_config */
++/*
++ * Ditto for atm_diagnostic_config
++ *
++ * The programs' os_log off (31/12/2026), whatever logd asks for: every program here formats and sends to logd each line it would
++ * log on an iPhone, 4 to 7 % of all the processors' time in samples of whole stacks (QEMU), 7.5 % of backboardd's while a finger
++ * moves; 1.9 % of it all is left with this. Only the commpage says so: the kernel's own log stays as it was. sweetoslog=1 gives
++ * the programs' lines back.
++ */
+ void
+ commpage_update_atm_diagnostic_config(uint32_t diagnostic_config)
+ {
++	uint32_t wanted = 0;
++
++	PE_parse_boot_argn("sweetoslog", &wanted, sizeof(wanted));
++	if (!wanted) {
++		diagnostic_config = ATM_TRACE_OFF;
++	}
+ 	if (commPagePtr) {
+ 		*((volatile uint32_t*)(_COMM_PAGE_ATM_DIAGNOSTIC_CONFIG + _COMM_PAGE_RW_OFFSET)) = diagnostic_config;
+ 	}
 diff --git a/osfmk/arm/lamu_bootargs.h b/osfmk/arm/lamu_bootargs.h
 new file mode 100644
 index 0000000..713387d

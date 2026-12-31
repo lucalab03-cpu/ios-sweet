@@ -164,10 +164,10 @@ index 0000000..5f58e51
 +#define DRM_IOCTL_SWEET_SUBMIT_MANY DRM_IOWR(0x4d, struct mm_sweet_submit_many)
 diff --git a/mali-metal/mmtest/bench.c b/mali-metal/mmtest/bench.c
 new file mode 100644
-index 0000000..cf7f1de
+index 0000000..b6e8b89
 --- /dev/null
 +++ b/mali-metal/mmtest/bench.c
-@@ -0,0 +1,303 @@
+@@ -0,0 +1,368 @@
 +/* SPDX-License-Identifier: MIT */
 +/*
 + * mmtest bench [ROUNDS]: what one full-screen pass costs this GPU, case by case. Arm gives the Mali-G52 two pixels and
@@ -215,6 +215,7 @@ index 0000000..cf7f1de
 +   uint8_t load, store;
 +   bool three, floats, shifted, surface;
 +   uint16_t box, passes; /* the scissor's side (0: the whole target), and encoders in the command buffer (0: one) */
++   uint16_t at;          /* where the scissor's box starts, right and down */
 +};
 +
 +static const struct bcase cases[] = {
@@ -295,7 +296,8 @@ index 0000000..cf7f1de
 +   NmbEncoder *e = mmd_render_encoder_new(cb, rp);
 +   free(rp);
 +   const double vp[6] = {0, 0, (double)w, (double)h, 0, 1};
-+   const uint64_t box[4] = {0, 0, c->box ? c->box : w, c->box ? c->box : h};
++   const uint64_t at = c->at < w && c->at < h ? c->at : 0, right = w - at, down = h - at;
++   const uint64_t box[4] = {at, at, c->box && c->box < right ? c->box : right, c->box && c->box < down ? c->box : down};
 +   bool ok = e && mmd_render_set_viewport(e, vp) && mmd_render_set_scissor(e, box);
 +   for (unsigned i = 0; ok && i < c->draws; i++)
 +      ok = mmd_render_set_pipeline(e, b->pipe[c->shader][c->blend][c->three][c->floats]) &&
@@ -373,6 +375,67 @@ index 0000000..cf7f1de
 +   return ok && !differ;
 +}
 +
++/*
++ * The same drawing in a private target and in one the processor reads, copied out and compared: whole tiles and pieces of
++ * them, over a clear and over what is loaded, sizes that end inside a tile. With MM_AFBC=1 the private one is packed, which
++ * no Bifrost v7 has shown to be right yet: this says so before CoreAnimation's own targets are.
++ */
++static bool
++bench_packed(struct bench *b)
++{
++   static const struct { uint16_t w, h; bool floats; } sizes[] = {{W, H}, {W, H, true}, {377, 101}, {377, 101, true}, {1125, 48}, {17, 33}, {16, 16}};
++   static const struct bcase copy = {"copy", TEXTURED, WHOLE, SMALL, NEAREST, 1, DONT_CARE, STORE};
++   NmbTexture *const was = b->source[SMALL];
++   bool all = true;
++   for (unsigned n = 0; n < sizeof(sizes) / sizeof(sizes[0]); n++) {
++      const uint32_t w = sizes[n].w, h = sizes[n].h;
++      const bool floats = sizes[n].floats;
++      const struct bcase draws[] = {
++         {"pattern in a box", TEXTURED, WHOLE, ROWS, NEAREST, 1, CLEAR, STORE, .floats = floats, .at = 5, .box = 300},
++         {"a blend over it", SOLID, OVER, .draws = 1, .load = LOAD, .store = STORE, .floats = floats, .at = 13, .box = 61},
++         {"textures blended", TEXTURED, OVER, ROWS, LINEAR, 2, LOAD, STORE, .floats = floats, .at = 9, .box = 170},
++      };
++      const uint64_t region[6] = {0, 0, 0, w, h, 1};
++      const uint64_t bytes = (uint64_t)w * h * 4;
++      uint32_t *got[2] = {malloc(bytes), malloc(bytes)};
++      NmbTexture *out = bench_texture(b, BGRA8, w, h, 1, 0);
++      bool ok = got[0] && got[1] && out;
++      for (unsigned way = 0; ok && way < 2; way++) {
++         NmbTexture *t = bench_texture(b, floats ? RGBA16F : BGRA8, w, h, 1, way ? 2 << 4 : 0);
++         NmbCommandBuffer *cb = mmd_command_buffer_new(b->q);
++         ok = t && cb;
++         for (unsigned i = 0; ok && i < sizeof(draws) / sizeof(draws[0]); i++)
++            /* another target between two: they would be joined into one pass */
++            ok = bench_pass(b, cb, &draws[i], t) && bench_pass(b, cb, &cases[2], b->target);
++         b->source[SMALL] = t;
++         ok = ok && bench_pass(b, cb, &copy, out) && mmd_command_buffer_commit(cb) && mmd_command_buffer_wait(cb, 4000) >= 0 &&
++              mmd_texture_get_bytes(out, got[way], w * 4, bytes, bytes, region, 0, 0);
++         b->source[SMALL] = was;
++         if (cb)
++            mmd_command_buffer_release(cb);
++         if (t)
++            mmd_texture_release(t);
++      }
++      unsigned differ = 0, first = 0, colours = 0;
++      for (uint32_t i = 0; ok && i < w * h; i++) {
++         if (got[0][i] != got[1][i] && !differ++)
++            first = i;
++         colours += i && got[0][i] != got[0][i - 1];
++      }
++      printf("mali-metal: bench: drawn in pieces, %4u x %4u %s: %s, %u pixels differ", w, h, floats ? "RGBA16Float" : "BGRA8",
++             ok ? "drawn" : mmd_last_error(), differ);
++      if (differ)
++         printf(" (first at %u, %u: %08x, not %08x)", first % w, first / w, got[1][first], got[0][first]);
++      printf(", %u changes of colour\n", colours);
++      all = all && ok && !differ;
++      if (out)
++         mmd_texture_release(out);
++      free(got[0]);
++      free(got[1]);
++   }
++   return all;
++}
++
 +int
 +mmtest_bench(NmbDevice *dev, NmbQueue *q, unsigned rounds, bool fake)
 +{
@@ -447,8 +510,10 @@ index 0000000..cf7f1de
 +         fflush(stdout);
 +      }
 +   }
-+   if (ok && !bench_same(&b) && !fake)
-+      b.failed = true;
++   if (ok) { /* in this order: the first leaves a picture of many colours in source[ROWS] */
++      const bool same = bench_same(&b), packed = bench_packed(&b);
++      b.failed |= !(same && packed) && !fake;
++   }
 +   for (unsigned i = 0; i < SHADERS * BLENDS * 4; i++)
 +      if (b.pipe[i / (BLENDS * 4)][i / 4 % BLENDS][i / 2 % 2][i % 2])
 +         mmd_render_pipeline_release(b.pipe[i / (BLENDS * 4)][i / 4 % BLENDS][i / 2 % 2][i % 2]);
@@ -472,7 +537,7 @@ index 0000000..cf7f1de
 +   return !ok || b.failed;
 +}
 diff --git a/mali-metal/mmtest/mmtest.c b/mali-metal/mmtest/mmtest.c
-index 782b048..7675369 100644
+index 782b048..3f27388 100644
 --- a/mali-metal/mmtest/mmtest.c
 +++ b/mali-metal/mmtest/mmtest.c
 @@ -70,6 +70,9 @@
@@ -600,7 +665,15 @@ index 782b048..7675369 100644
                     "       mmtest --reference triangle W H out.bgra\n"
                     "       mmtest [--backend panfrost|fake] [--target buffer|texture] stress W H PASSES [MAXDRAWS [IDLE_US\n"
                     "              [TRIM_EVERY [SEED]]]] (defaults 300 2000 8 1)\n"
-@@ -1064,6 +1153,12 @@ main(int argc, char **argv)
+@@ -992,6 +1081,7 @@ dims(const char *ws, const char *hs, uint32_t *w, uint32_t *h)
+ int
+ main(int argc, char **argv)
+ {
++   setvbuf(stdout, NULL, _IOLBF, 0); /* into a file too: a test that is ended has said how far it came */
+    const char *backend = "panfrost", *cache = NULL;
+    bool ref = false;
+    int i = 1;
+@@ -1064,6 +1154,12 @@ main(int argc, char **argv)
                        left > 6 ? (uint32_t)strtoul(argv[i + 6], NULL, 0) : 1, fake);
     } else if (strcmp(cmd, "depth") == 0 && left == 2 && dims(argv[i], argv[i + 1], &w, &h)) {
        rc = mmtest_depth(dev, q, w, h, fake); /* mmtest/depth.c: MM_DEPTH=1's phone test */

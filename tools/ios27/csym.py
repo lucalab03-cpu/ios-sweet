@@ -121,7 +121,7 @@ def image(va):
 
 def lookup(va):
     """(image, name, distance)"""
-    i = int(np.searchsorted(value, va, 'right')) - 1
+    i = int(np.searchsorted(value, np.uint64(va), 'right')) - 1     # (a plain int would turn the whole table into another type, every time)
     i = int(np.searchsorted(value, value[i], 'left'))
     return image(va), name(i), va - int(value[i])
 
