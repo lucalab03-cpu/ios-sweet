@@ -18504,10 +18504,10 @@ index dcade7f..8a4c472 100644
 +#endif /* !ARM64_BOARD_CONFIG_LAMU */
 diff --git a/iokit/Kernel/arm/SweetFramebufferLamu.h b/iokit/Kernel/arm/SweetFramebufferLamu.h
 new file mode 100644
-index 0000000..ac7e616
+index 0000000..1119957
 --- /dev/null
 +++ b/iokit/Kernel/arm/SweetFramebufferLamu.h
-@@ -0,0 +1,2963 @@
+@@ -0,0 +1,3112 @@
 +/*
 + * SweetFramebuffer.cpp for the Moto G05 (LAMU), included by it in place of its own body: ios-sweet's framebuffer of iOS 16
 + * (xnu 8796, patches 0135 to 0216: the presenter thread that waits for the GPU, the tear-free switch of the panel's three
@@ -18527,6 +18527,7 @@ index 0000000..ac7e616
 +
 +extern "C" int sweet_console_muted;     /* osfmk/console/serial_console.c */
 +#include "hakios.sweetfb_frameinfo.h"   /* scion-kernel drivers/display/sweetfb, profiles/ios-27.copy */
++#include "SweetFramebufferPace.h"       /* 0243: each picture at the refresh it was made for */
 +#include "hakios.sweetfb_rec.h"         /* each iOS build's swap record in 27.2's shape (scion-kernel drivers/display/sweetfb) */
 +/* bsd/dev/sweet_mali.c: the GPU job queue (patches 0135, 0140) */
 +extern "C" void sweet_mali_submitted(uint64_t out[2]);
@@ -19006,6 +19007,19 @@ index 0000000..ac7e616
 +	uint64_t      fSwapAt[SWEET_FB_HIST];                   /* when swap seq came, at seq % SWEET_FB_HIST */
 +	uint64_t      fSwapBy[SWEET_FB_HIST];                   /* 0224: the thread that made it */
 +	uint64_t      fStatEarly, fStatCad[4], fStatMissSwap, fStatMissGPU, fStatMissOther;
++	/* 0243: SweetFramebufferPace.h. The last swaps are kept, so that the one before the newest can still be shown in its turn */
++	struct PaceSwap {
++		uint64_t seq, gpu[2];
++		uint8_t  rec[SWEET_FB_REC_SIZE];
++	};
++#define SWEET_FB_PACE_SWAPS             4
++	PaceSwap     *fPaceSwap;        /* at seq % SWEET_FB_PACE_SWAPS (NULL: no pace) */
++	struct sweet_pacer fPacer;
++	uint64_t      fStatPaceWait, fStatPaced;
++	void          paceStart(void);
++	const PaceSwap *paceNext(void);
++	void          paceWait(uint64_t arrived, uint64_t drawn, bool seen);
++	void          paceSay(void);
 +	/* 0171: the vsync CoreAnimation is paced by, from the panel's own refresh */
 +	uint64_t      fPanelUs;         /* the panel's refresh as 0169 measured it (0: not known) */
 +	uint64_t      fVsyncPeriodAbs;  /* the period of the vsync notifications, in absolute time */
@@ -20308,6 +20322,102 @@ index 0000000..ac7e616
 +	((AppleCLCD *)arg)->presenterLoop();
 +}
 +
++/* 0243, at the presenter's start */
++void
++AppleCLCD::paceStart(void)
++{
++	int mode = 2;
++
++	PE_parse_boot_argn("sweetpace", &mode, sizeof(mode));
++	fPacer.mode = mode;
++	if (mode != 0) {
++		PaceSwap *kept = (PaceSwap *)IOMallocData(sizeof(PaceSwap) * SWEET_FB_PACE_SWAPS);
++
++		if (kept != NULL) {
++			bzero(kept, sizeof(PaceSwap) * SWEET_FB_PACE_SWAPS);
++			fPacer.on = true;
++		}
++		IOLockLock(fLock);
++		fPaceSwap = kept;
++		IOLockUnlock(fLock);
++	}
++	IOLog("SWEET PACE: each picture at the refresh it was made for: %s (0243)\n", !fPacer.on ? "no (sweetpace=0), only measured" :
++	    mode == 1 ? "always" : "tried in turns with the way before, and what is better stays");
++}
++
++/*
++ * 0243 (fLock held): the oldest picture not shown yet, but not older than the one before the newest: two wait at most. NULL: the newest. One
++ * that would be copied from its surface (no place of its own to be drawn into was free) is not shown late: that surface is given back when a newer
++ * swap comes, and may be drawn into again.
++ */
++const AppleCLCD::PaceSwap *
++AppleCLCD::paceNext(void)
++{
++	const uint64_t seq = fPendingSeq - 1;
++	const PaceSwap *kept = &fPaceSwap[seq % SWEET_FB_PACE_SWAPS];
++
++	if (seq == 0 || seq <= fShownSeq || fShownSeq == 0 || kept->seq != seq) {
++		return NULL;
++	}
++	for (uint32_t layer = 0; layer < SWEET_FB_LAYERS; layer++) {
++		if ((get32(kept->rec, 0x104) & (1u << layer)) != 0 && get32(kept->rec, 0x54 + 4 * layer) != 0 &&
++		    get32(kept->rec, SWEET_FB_REC_SHADOW(layer)) == 0) {
++			return NULL;
++		}
++	}
++	return kept;
++}
++
++/* 0243 (presenter thread): sleeps until 1 ms before the frame done at which the picture is meant to go to the panel; 0208 and 0169 do the rest */
++void
++AppleCLCD::paceWait(uint64_t arrived, uint64_t drawn, bool seen)
++{
++	struct refreshes r;
++	uint64_t now, due, guard, before;
++
++	if (!fPanelFine || !fTearFree || arrived == 0 || !sweetPaceRefreshes(&fPacer, &r, fLastFrameDone, fPanelAbs, fEarlyAbs)) {
++		return;
++	}
++	nanoseconds_to_absolutetime(300 * NSEC_PER_USEC, &guard);
++	nanoseconds_to_absolutetime(NSEC_PER_MSEC, &before);
++	due = sweetPaceDue(&fPacer, &r, arrived, drawn, seen, guard, fEarlyAbs) - before;
++	now = mach_absolute_time();
++	fStatPaced++;
++	if (now < due && due - now < 3 * fPanelAbs) {
++		sweet_fb_sleep_until(due);
++		fStatPaceWait += mach_absolute_time() - now;
++	}
++}
++
++/* 0243 (fLock held), every ten seconds with swaps */
++void
++AppleCLCD::paceSay(void)
++{
++	struct sweet_pace_sum w;
++	bool was, before = fPacer.decided;
++	uint64_t behind, wait;
++
++	const bool counted = sweetPaceWindow(&fPacer, &w, &was);
++	if (fPaceSwap == NULL) {
++		fPacer.on = false;
++	}
++	if (w.steps == 0) {
++		return;
++	}
++	absolutetime_to_nanoseconds(w.behind / w.steps, &behind);
++	absolutetime_to_nanoseconds(fStatPaced != 0 ? fStatPaceWait / fStatPaced : 0, &wait);
++	IOLog("SWEET PACE: %s: %u of %u steps uneven, %u pictures left out, %u refreshes too long, %llu us from swap to panel; waited "
++	    "%llu us each%s (0243)\n", was ? "paced" : "as before", w.uneven, w.steps, w.lost, w.longer, behind / 1000, wait / 1000,
++	    counted ? "" : ", too few to count");
++	fStatPaced = fStatPaceWait = 0;
++	if (fPacer.decided && !before) {
++		const struct sweet_pace_sum *t = fPacer.total;
++
++		IOLog("SWEET PACE: the trial is over: as before %u uneven and %u left out of %u, paced %u and %u of %u: %s from now on (0243)\n",
++		    t[0].uneven, t[0].lost, t[0].steps, t[1].uneven, t[1].lost, t[1].steps, fPacer.on ? "PACED" : "as before");
++	}
++}
++
 +void
 +AppleCLCD::presenterLoop(void)
 +{
@@ -20341,6 +20451,7 @@ index 0000000..ac7e616
 +			IOLog("SWEET FB: presenter bound to CPU %d\n", cpu);
 +		}
 +	}
++	paceStart();                    /* 0243 */
 +	IOLockLock(fLock);
 +	for (;;) {
 +		while (!fDirty || fPowerOff) {
@@ -20349,10 +20460,22 @@ index 0000000..ac7e616
 +		uint64_t gpu[2] = { fPendingGPU[0], fPendingGPU[1] };
 +		memcpy(waited, fPending, SWEET_FB_REC_SIZE);     /* 0176: the swap this wait is for */
 +		uint64_t waited_seq = fPendingSeq;                    /* 0190 */
++		const bool paced = fPaceSwap != NULL && fPacer.on;    /* 0243 */
++		if (paced) {
++			const PaceSwap *first = paceNext();
++
++			if (first != NULL) {
++				gpu[0] = first->gpu[0];
++				gpu[1] = first->gpu[1];
++				memcpy(waited, first->rec, SWEET_FB_REC_SIZE);
++				waited_seq = first->seq;
++			}
++		}
 +		IOLockUnlock(fLock);
 +
 +		uint64_t t0 = mach_absolute_time(), deadline, ns;
-+		if (!sweet_mali_fence_done(gpu[0]) || !sweet_mali_fence_done(gpu[1])) {
++		const bool seen = !sweet_mali_fence_done(gpu[0]) || !sweet_mali_fence_done(gpu[1]);    /* 0243: when it was drawn */
++		if (seen) {
 +			clock_interval_to_deadline(100, kMillisecondScale, &deadline);
 +			(void)sweet_mali_fences_wait(gpu, 2, true, deadline, NULL);
 +		}
@@ -20398,7 +20521,16 @@ index 0000000..ac7e616
 +		}
 +		not_drawn = 0;
 +		uint64_t seq;           /* 0190: the swap shown */
-+		if (newer && !newer_done && sweet_fb_keep_older) {
++		if (paced && waited_done) {
++			/* 0243: in its turn, whether the one after it is drawn or not */
++			memcpy(rec, waited, SWEET_FB_REC_SIZE);
++			seq = waited_seq;
++			if (fPendingSeq == waited_seq) {
++				fDirty = false;
++			} else {
++				fStatKept++;
++			}
++		} else if (newer && !newer_done && sweet_fb_keep_older) {
 +			seq = waited_seq;
 +			if (fHist != NULL) {
 +				/*
@@ -20434,10 +20566,14 @@ index 0000000..ac7e616
 +		}
 +		uint64_t t15;
 +		if (fStage == 0) {
++			const uint32_t left = fShownSeq != 0 && seq > fShownSeq ? (uint32_t)(seq - fShownSeq - 1) : 0;     /* 0243 */
 +			markShown(seq, rec);    /* 0190 (the stats) */
 +			uint64_t arrived = fSwapAt[seq % SWEET_FB_HIST];       /* 0208 */
 +			uint64_t swapBefore = fSwapAt[(seq - 1) % SWEET_FB_HIST], swapBy = fSwapBy[seq % SWEET_FB_HIST];        /* 0224 */
 +			IOLockUnlock(fLock);
++			if (paced) {
++				paceWait(arrived, t1, seen);    /* 0243 */
++			}
 +			if (!scanoutEarly(arrived)) {   /* 0208 */
 +				waitScanout();          /* 0169 */
 +			}
@@ -20447,6 +20583,10 @@ index 0000000..ac7e616
 +			sweet_fb_frames_shown++;
 +			sweet_fb_trace_event('P', 0);
 +			cadence(arrived, t1, swapBefore, swapBy);       /* 0208, 0224 */
++			struct refreshes r;
++			if (fPanelFine && sweetPaceRefreshes(&fPacer, &r, fLastFrameDone, fPanelAbs, fEarlyAbs)) {
++				sweetPaceShown(&fPacer, &r, arrived, fDoneAt, fEarlyAbs, left);         /* 0243 */
++			}
 +			frameInfo(rec);                 /* 0210 */
 +			if (sweet_fb_relbuf) {
 +				relbuf(get32(rec, 0x50));
@@ -20562,6 +20702,7 @@ index 0000000..ac7e616
 +		fStatCad[0] = fStatCad[1] = fStatCad[2] = fStatCad[3] = 0;
 +		fStatMissSwap = fStatMissGPU = fStatMissOther = fStatEarly = 0;
 +	}
++	paceSay();                              /* 0243 */
 +	if (fStatTicks != 0) {
 +		uint64_t average, longest;
 +
@@ -20691,6 +20832,14 @@ index 0000000..ac7e616
 +		uint32_t shadow = fScale && id != 0 ? sweet_fb_shadow_bind(id, fSeq) : 0;
 +
 +		memcpy(fPending + SWEET_FB_REC_SHADOW(layer), &shadow, sizeof(shadow));
++	}
++	if (fPaceSwap != NULL) {        /* 0243 */
++		PaceSwap *kept = &fPaceSwap[fSeq % SWEET_FB_PACE_SWAPS];
++
++		kept->seq = fSeq;
++		kept->gpu[0] = gpu[0];
++		kept->gpu[1] = gpu[1];
++		memcpy(kept->rec, fPending, SWEET_FB_REC_SIZE);
 +	}
 +	if (fHist != NULL) {            /* 0190 */
 +		SwapHist *h = &fHist[fSeq % SWEET_FB_HIST];
@@ -21471,6 +21620,239 @@ index 0000000..ac7e616
 +	(void)properties;
 +	return kIOReturnUnsupported;
 +}
+diff --git a/iokit/Kernel/arm/SweetFramebufferPace.h b/iokit/Kernel/arm/SweetFramebufferPace.h
+index b0f108b..d122c64 100644
+--- a/iokit/Kernel/arm/SweetFramebufferPace.h
++++ b/iokit/Kernel/arm/SweetFramebufferPace.h
+@@ -1,119 +1,139 @@
+ /*
+- * When the Pixel 10's display service (SweetFramebuffer.cpp) looks for a new frame, and what it tells iOS about the
+- * panel's refresh rate.
++ * 0243 (31/12/2026): each picture at the refresh it was made for. Sources: hakios.DisplayPace.h (oosexgang's HakiOS, 30/12/2026).
+  *
+- * The rate is the display core's (scion-kernel drivers/display/core/hakios.disp_core.h), read once the panel's driver has
+- * asked its panel for 120 Hz and the core has measured what came of it: 60 or 120.
++ * A picture went to the panel at the first refresh after the GPU was done with it (0141, 0208). CoreAnimation makes them for even
++ * steps, one refresh apart; but one that costs the GPU 14 ms and the next 18 are shown one and then two refreshes after the one before, and
++ * then two of them wait for the same refresh: a movement goes on by one step, by two, by one. On a POCO X5 Pro of theirs 63 steps of 100 were
++ * uneven and 9.4 pictures of 100 missed; with this 10 and 3.5. The phone's log of 27/12 counts here, in 10 s of use, 190 pictures one refresh
++ * after the last, 67 after two, 7 after three.
+  *
+- * The tick comes from the core too, right after each refresh, when the frame due at it is on its way: whatever is drawn
+- * then has the whole refresh to be drawn in and is shown at the next. A timer stands behind it, a few refreshes long, for
+- * when no refreshes come (the panel asleep). With no controller (QEMU) or one that keeps its own time, the timer alone.
++ * Whether it is better HERE only this phone can say: its panel gives 60 refreshes, and the pictures are drawn into three places, not more. So it
++ * measures itself: ten seconds of movement with it, ten without, six times, and what was better stays on ("SWEET PACE" in the log).
++ * Boot-arg sweetpace=0: never (measured only); 1: always; 2 (default): as said.
+  *
+- * iOS: a panel above 60 Hz is an iPhone's ProMotion one, "supports-apt" in the device tree's disp0, which MobileGestalt
+- * reads. CoreAnimation then counts in half refreshes: it holds an app that has not asked for more to four of them (60 Hz),
+- * and takes the count's length from "IOMFBDisplayRefresh". Without supports-apt it draws at the shortest interval always.
++ * Nothing here touches a register or a lock: tried on a computer with a GPU and a panel played in numbers (tools/ios27/pacetest.c).
+  */
+-#ifndef _SWEET_FRAMEBUFFER_PACE_H_
+-#define _SWEET_FRAMEBUFFER_PACE_H_
++#ifndef _SWEET_FRAMEBUFFER_PACE_H
++#define _SWEET_FRAMEBUFFER_PACE_H
+ 
+-#include <IOKit/IOLib.h>
+-#include <IOKit/IOService.h>
+-#include <IOKit/IOTimerEventSource.h>
+-#include <IOKit/IODeviceTreeSupport.h>
+-#include <libkern/c++/OSContainers.h>
+-#include <libkern/c++/OSData.h>
+-#include "hakios.disp_core.h"           /* scion-kernel, profiles/ios-27.copy */
++/* a picture keeps its place until the one after it is shown: with three of them, not two whole refreshes from its swap to the panel */
++#define PACE_FAR                (2 * PACE_ONE - PACE_ONE / 8)
++#include "hakios.DisplayPace.h"
+ 
+-#define SWEET_PACE_HZ           60u     /* no display controller, or one that does not say */
+-#define SWEET_PACE_SETTLE_MS    1500u   /* the panel asked, told its rate and its pulse measured: tenths of a second */
+-#define SWEET_PACE_LATE         4u      /* refreshes without word from the core before the timer ticks instead */
++#define SWEET_PACE_TURNS        6       /* windows with it, and as many without */
++#define SWEET_PACE_LEAST        60      /* steps in a window that counts */
+ 
+-static struct {
+-	uint32_t hz;
+-	uint32_t period_us;
+-	bool by_core;                   /* the core calls after each refresh */
+-} sweet_pace = { SWEET_PACE_HZ, 1000000u / SWEET_PACE_HZ, false };
++struct sweet_pace_sum {
++	uint32_t windows, steps, uneven, lost, longer;  /* (longer: refreshes a picture stayed beyond the time it was meant to) */
++	uint64_t behind;                                /* swap -> panel, absolute time, of the steps */
++};
+ 
+-/* the core's, after a refresh: the tick is due now */
+-static void
+-sweet_pace_refreshed(void *vsync)
++struct sweet_pacer {
++	int mode;
++	bool on, decided;
++	struct display_pace pace;
++	uint64_t anchor;                /* a frame done, and the number of its refresh */
++	int64_t number;
++	uint64_t readyBefore;
++	bool going;                     /* the picture shown before: its swap, its refresh */
++	uint64_t swapped;
++	int64_t shown;
++	struct sweet_pace_sum now, total[2];    /* this window; the trial's, without and with */
++};
++
++/* The panel's refreshes: one is the time in which a flip still makes it, up to EARLY after a frame done (0208). */
++static inline bool
++sweetPaceRefreshes(struct sweet_pacer *p, struct refreshes *r, uint64_t frameDone, uint64_t period, uint64_t early)
+ {
+-	((IOTimerEventSource *)vsync)->setTimeoutUS(0);
++	if (frameDone == 0 || period == 0) {
++		return false;
++	}
++	if (p->anchor == 0) {
++		p->anchor = frameDone;
++	} else if (frameDone > p->anchor) {
++		p->number += (int64_t)((frameDone - p->anchor + period / 2) / period);
++		p->anchor = frameDone;
++	}
++	r->start = p->anchor + early;
++	r->period = period;
++	r->number = p->number;
++	return true;
+ }
+ 
+-/* at start, once: the rate, and who gives the tick. The first tick is asked for */
+-static inline void
+-sweet_pace_start(IOTimerEventSource *vsync)
++/* The frame done at which the picture swapped at SWAPPED goes to the panel. READY: drawn by then; SEEN: not before the presenter looked. */
++static inline uint64_t
++sweetPaceDue(struct sweet_pacer *p, const struct refreshes *r, uint64_t swapped, uint64_t ready, bool seen, uint64_t guard, uint64_t early)
+ {
+-	bool settled = hakios_disp_wait_settled(SWEET_PACE_SETTLE_MS);
+-	uint32_t hz = hakios_disp_hz();
++	const uint64_t from = swapped > p->readyBefore ? swapped : p->readyBefore;
++	uint64_t cost = ready > from ? ready - from : 0;
+ 
+-	if (hz != 0) {
+-		sweet_pace.hz = hz;
+-		sweet_pace.period_us = (1000000u + hz / 2) / hz;
++	if (!seen && cost > r->period / 2) {
++		cost = r->period / 2;
+ 	}
+-	vsync->setTimeoutUS(sweet_pace.period_us);
+-	sweet_pace.by_core = hakios_disp_on_refresh(sweet_pace_refreshed, vsync) == 0;
+-	IOLog("SWEET FB: %u Hz%s, ticks by %s\n", sweet_pace.hz, hz == 0 ? " (no display controller)" : settled ? "" :
+-	    " (the panel was not through in time)", sweet_pace.by_core ? "the panel's refreshes" : "a timer");
++	p->readyBefore = ready;
++	return paceTime(r, paceFrame(&p->pace, r, swapped, ready, cost, 1, guard, false)) - early;
+ }
+ 
+-/*
+- * The next tick asked for: at the beginning of one and at its end. With the core, at the beginning only, and that is the
+- * late one: a refresh that comes while this tick still draws puts its own, sooner, in its place, and one asked for at the
+- * end would undo that. Without, at the end only, so that a slow machine is not all ticks.
+- */
++/* The picture swapped at SWAPPED was put on the panel in the blanking after the frame done DONE. */
+ static inline void
+-sweet_pace_begin(IOTimerEventSource *vsync)
++sweetPaceShown(struct sweet_pacer *p, const struct refreshes *r, uint64_t swapped, uint64_t done, uint64_t early, uint32_t left)
+ {
+-	if (sweet_pace.by_core) {
+-		vsync->setTimeoutUS(sweet_pace.period_us * SWEET_PACE_LATE);
++	const int64_t at = (paceAt(r, done + early) + PACE_ONE / 2) / PACE_ONE;
++
++	if (p->on && p->pace.going && at > p->pace.shown) {
++		p->pace.shown = at;             /* later than meant */
+ 	}
+-}
++	if (p->going && swapped > p->swapped && at > p->shown && swapped - p->swapped <= 6 * r->period && at - p->shown <= 12) {
++		const int64_t shown = at - p->shown;
++		int64_t meant = (int64_t)((swapped - p->swapped + r->period / 2) / r->period);
+ 
+-static inline void
+-sweet_pace_end(IOTimerEventSource *vsync)
+-{
+-	if (!sweet_pace.by_core) {
+-		vsync->setTimeoutUS(sweet_pace.period_us);
++		if (meant < 1) {
++			meant = 1;
++		}
++		p->now.steps++;
++		p->now.uneven += shown != meant;
++		p->now.longer += shown > meant ? (uint32_t)(shown - meant) : 0;
++		p->now.behind += done > swapped ? done - swapped : 0;
++		p->now.lost += left;
+ 	}
++	p->going = true;
++	p->swapped = swapped;
++	p->shown = at;
+ }
+ 
+-/* the device tree's word for a ProMotion panel, where MobileGestalt looks for it. False: there is no such node */
++/* Every ten seconds with pictures. True: the window counted (LAST: its numbers, WAS: whether pictures were paced in it). */
+ static inline bool
+-sweet_pace_say_promotion(void)
++sweetPaceWindow(struct sweet_pacer *p, struct sweet_pace_sum *last, bool *was)
+ {
+-	IORegistryEntry *disp0 = IORegistryEntry::fromPath("/arm-io/disp0", gIODTPlane);
+-	uint32_t one = 1;
+-	OSData *yes = OSData::withBytes(&one, sizeof(one));
+-	bool said = disp0 != NULL && yes != NULL && disp0->setProperty("supports-apt", yes);
+-
+-	OSSafeReleaseNULL(yes);
+-	OSSafeReleaseNULL(disp0);
+-	return said;
+-}
+-
+-/* what CoreAnimation reads of the display's rate; at most `hz` */
+-static inline void
+-sweet_pace_publish(IOService *display, uint32_t hz)
+-{
+-	bool promotion = hz > SWEET_PACE_HZ && sweet_pace_say_promotion();
+-	uint64_t step = 0;
+-
+-	nanoseconds_to_absolutetime(NSEC_PER_SEC / (promotion ? 2 * hz : hz), &step);
+-	OSDictionary *refresh = OSDictionary::withCapacity(2);
+-	OSNumber *interval = OSNumber::withNumber(((1ULL << 32) + hz / 2) / hz, 32);    /* seconds, in 2^-32 */
+-	OSNumber *ticks = OSNumber::withNumber(step, 32);
++	*last = p->now;
++	*was = p->on;
++	const struct sweet_pace_sum none = {};
++	p->now = none;
++	if (last->steps < SWEET_PACE_LEAST) {
++		return false;
++	}
++	struct sweet_pace_sum *t = &p->total[p->on];
++	t->windows++;
++	t->steps += last->steps;
++	t->uneven += last->uneven;
++	t->lost += last->lost;
++	t->longer += last->longer;
++	t->behind += last->behind;
++	if (p->mode != 2 || p->decided) {
++		return true;
++	}
++	if (p->total[0].windows >= SWEET_PACE_TURNS && p->total[1].windows >= SWEET_PACE_TURNS) {
++		/* uneven steps and pictures left out, in a thousand steps; two in a hundred better, or it is not worth its wait */
++		const uint64_t without = 1000ull * (p->total[0].uneven + p->total[0].lost) / p->total[0].steps;
++		const uint64_t with = 1000ull * (p->total[1].uneven + p->total[1].lost) / p->total[1].steps;
+ 
+-	if (refresh != NULL && interval != NULL && ticks != NULL) {
+-		refresh->setObject("displayMinRefreshInterval", interval);
+-		refresh->setObject("displayRefreshStepMachTime", ticks);
+-		display->setProperty("IOMFBDisplayRefresh", refresh);
++		p->decided = true;
++		p->on = with + 20 <= without;
++	} else {
++		p->on = !p->on;
+ 	}
+-	OSSafeReleaseNULL(interval);
+-	OSSafeReleaseNULL(ticks);
+-	OSSafeReleaseNULL(refresh);
+-	IOLog("SWEET FB: iOS is told of at most %u Hz, steps of %llu ticks%s\n", hz, step, promotion ? ", ProMotion" : "");
++	p->pace.going = false;
++	return true;
+ }
+ 
+-#endif /* _SWEET_FRAMEBUFFER_PACE_H_ */
++#endif /* _SWEET_FRAMEBUFFER_PACE_H */
 diff --git a/iokit/Kernel/arm/SweetMali.cpp b/iokit/Kernel/arm/SweetMali.cpp
 new file mode 100644
 index 0000000..d9bae59
@@ -23744,6 +24126,209 @@ index a94dc9e..8a142b5 100644
  	[kSweetSurfaceTrapReleaseFailed] = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapRelease },
  	[kSweetSurfaceTrapClearAll]      = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapClearAll },
  	[kSweetSurfaceTrapClear]         = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapClear },
+diff --git a/iokit/Kernel/arm/hakios.DisplayPace.h b/iokit/Kernel/arm/hakios.DisplayPace.h
+new file mode 100644
+index 0000000..39dae4d
+--- /dev/null
++++ b/iokit/Kernel/arm/hakios.DisplayPace.h
+@@ -0,0 +1,197 @@
++/*
++ * Which of the panel's refreshes a frame is for.
++ *
++ * A frame put on the panel as soon as the GPU is done with it is there at the next refresh, whichever that is. Where the GPU's
++ * work takes about as long as a refresh lasts (7 to 8.5 ms of 8.33: the home screen, a sheet of glass, on the POCO X5 Pro at
++ * 120 Hz) one frame just makes it and the next just does not: the picture moves by one refresh, then by two, then by one, though
++ * the frames were made for even steps. So every frame is meant for a refresh of its own when it is handed over, as many after
++ * the one before it as it was handed over after it, and waits for that one if it is ready sooner.
++ *
++ * A frame that misses its refresh moves those after it with it: they are a refresh further behind the finger from then on, and
++ * have that much more time. That is taken back once enough frames in a row had a refresh to spare, at the next frame the window
++ * server leaves out (one refresh cannot show two). A delay that had to come back soon after it was taken back is given up less
++ * readily the next time.
++ *
++ * Where the frames cost more than a refresh whatever the delay, on a fast panel they are shown at every second one, evenly, until
++ * they cost less.
++ *
++ * That a delay should follow the misses is an idea of tiann's iDroid, whose frames SurfaceFlinger shows; the code is not.
++ *
++ * Nothing here touches a register or a clock: times come in and a refresh's number goes out (tests/display_pace_test.cpp). Times
++ * are in any one unit; a refresh's number is the panel's own count of them.
++ *
++ * (iokit/Kernel/DisplayPace.h of oosexgang/hakios-xnu-kernel, branch common, commit 52f4438e, 30/12/2026; MIT, Copyright (c) 2026 the
++ * hakios-arm64e-renoir contributors. Changed here: PACE_FAR can be given from outside, the G05 has only three pictures to draw into.)
++ */
++#ifndef _IOKIT_DISPLAYPACE_H
++#define _IOKIT_DISPLAYPACE_H
++
++#include <stdbool.h>
++#include <stdint.h>
++
++#define PACE_ONE                256                     /* a refresh: positions between two are in parts of it */
++#define PACE_LEAD_LEAST         (PACE_ONE / 2)          /* the first of a movement: from its hand-over to the panel, at least */
++#define PACE_LEAD_MOST          (PACE_ONE + PACE_ONE / 2)
++#ifndef PACE_FAR
++#define PACE_FAR                (2 * PACE_ONE + PACE_ONE / 4)   /* no frame is meant for later than this after its hand-over */
++#endif
++#define PACE_SPARE              24                      /* frames in a row that had a refresh to spare, before the delay is taken back */
++#define PACE_SPARE_MOST         1536
++#define PACE_REGRET             240                     /* a miss so few frames after that: it should not have been */
++#define PACE_PAUSE              (6 * PACE_ONE)          /* a frame so long after the one before follows nothing */
++#define PACE_CHEAP              30                      /* frames in a row well under a refresh's time, before every refresh again */
++
++/* the panel's refreshes: number NUMBER began at START, and they come every PERIOD */
++struct refreshes {
++	uint64_t        start, period;
++	int64_t         number;
++};
++
++struct display_pace {
++	bool            going;                          /* there is a frame before */
++	int64_t         swapped;                        /* its hand-over, a position, */
++	int64_t         shown;                          /* ... and the refresh it got */
++	int32_t         lead;                           /* what the first frame of a movement is given */
++	uint32_t        late;                           /* a bit a frame, the newest lowest */
++	uint32_t        spare, spareAsked, sinceTaken;
++	uint64_t        cost;                           /* the GPU's time a frame, over the last sixteen or so */
++	uint32_t        cheap;
++	bool            halved;                         /* every second refresh: the frames cost more than one */
++	/* for whoever reports: frames that missed theirs, delays taken back, and steps on the panel that were not the hand-overs' */
++	uint32_t        statLate, statTaken, statUneven;
++};
++
++/* where TIME is among the refreshes, in parts of one */
++static inline int64_t
++paceAt(const struct refreshes * r, uint64_t time)
++{
++	const int64_t after = (int64_t) (time - r->start), period = (int64_t) r->period;
++	int64_t whole = after / period, rest = after % period;
++
++	if (rest < 0) {
++		rest += period;
++		whole--;
++	}
++	return (r->number + whole) * PACE_ONE + rest * PACE_ONE / period;
++}
++
++/* when refresh NUMBER begins */
++static inline uint64_t
++paceTime(const struct refreshes * r, int64_t number)
++{
++	return r->start + (uint64_t) ((number - r->number) * (int64_t) r->period);
++}
++
++/* the first refresh at or after a position */
++static inline int64_t
++paceUp(int64_t at)
++{
++	return at >= 0 ? (at + PACE_ONE - 1) / PACE_ONE : -(-at / PACE_ONE);
++}
++
++/*
++ * The refresh for a frame handed over at SWAPPED whose drawing is done at READY and took the GPU COST. SPACING: refreshes between
++ * two frames at least (1; more where nobody is touching the screen). GUARD: how long before a refresh a frame has to be given to
++ * the panel to be taken at it. FAST: the panel has refreshes to give away (every second one is still 60 a second).
++ */
++static inline int64_t
++paceFrame(struct display_pace * p, const struct refreshes * r, uint64_t swapped, uint64_t ready, uint64_t cost, uint32_t spacing,
++    uint64_t guard, bool fast)
++{
++	const int64_t at = paceAt(r, swapped), soonest = paceUp(paceAt(r, ready + guard) + 1);
++	int64_t meant, steps = 0;
++	bool follows = p->going && at >= p->swapped && at - p->swapped <= PACE_PAUSE;
++
++	if (p->spareAsked == 0) {
++		p->spareAsked = PACE_SPARE;
++		p->sinceTaken = PACE_REGRET;
++		p->lead = PACE_LEAD_LEAST;
++	}
++	p->cost = p->cost == 0 ? cost : p->cost - p->cost / 16 + cost / 16;
++	if (p->halved && spacing < 2) {
++		spacing = 2;
++	}
++	if (follows) {
++		/* as far after the one before as it was handed over after it, by whole refreshes: hand-overs wander about within one */
++		steps = (at - p->swapped + PACE_ONE / 2) / PACE_ONE;
++		if (steps < (int64_t) spacing) {
++			steps = spacing;
++		}
++		meant = p->shown + steps;
++		if (steps > (int64_t) spacing && p->spare >= p->spareAsked) {
++			meant--;
++			p->spare = 0;
++			p->sinceTaken = 0;
++			p->statTaken++;
++			p->lead = PACE_LEAD_LEAST;
++		}
++		if (meant * PACE_ONE - at > PACE_FAR + (int64_t) (spacing - 1) * PACE_ONE) {
++			meant = paceUp(at + PACE_ONE);
++			/* (but the spacing holds: a window server that hands over at every refresh is slowed by this and nothing else, its
++			 * queue full until a frame has gone) */
++			if (meant < p->shown + (int64_t) spacing) {
++				meant = p->shown + spacing;
++			}
++		}
++	} else {
++		meant = paceUp(at + p->lead);
++		p->late = 0;
++		p->spare = 0;
++	}
++	/* (never two frames for one refresh -- unless the panel's count has begun anew, and the one before was for a refresh far off) */
++	if (p->going && meant <= p->shown && p->shown * PACE_ONE - at < PACE_PAUSE) {
++		meant = p->shown + 1;
++	}
++
++	const bool late = soonest > meant;
++	const int64_t target = late ? soonest : meant;
++
++	if (follows) {
++		p->late = p->late << 1 | late;
++		p->statLate += late;
++		p->statUneven += target - p->shown != steps;
++		p->sinceTaken += p->sinceTaken < PACE_REGRET;
++		p->spare = soonest < meant ? p->spare + 1 : 0;
++		if (late) {
++			p->lead = PACE_LEAD_MOST;
++			if (p->sinceTaken < PACE_REGRET && p->spareAsked < PACE_SPARE_MOST) {
++				p->spareAsked *= 4;
++			}
++			p->sinceTaken = PACE_REGRET;
++		}
++	}
++	if (p->halved) {
++		p->cheap = cost < r->period * 3 / 4 ? p->cheap + 1 : 0;
++		p->halved = p->cheap < PACE_CHEAP;
++		p->late = 0;
++	} else if (fast && __builtin_popcount(p->late) >= 4 && p->cost > r->period - r->period / 16) {
++		p->halved = true;
++		p->cheap = 0;
++	}
++	p->going = true;
++	p->swapped = at;
++	p->shown = target;
++	return target;
++}
++
++/* A frame shown as soon as it is ready, as without all this: only the uneven steps are counted, to be told against the others'. */
++static inline void
++paceWatch(struct display_pace * p, const struct refreshes * r, uint64_t swapped, uint64_t ready, uint64_t guard)
++{
++	const int64_t at = paceAt(r, swapped);
++	int64_t target = paceUp(paceAt(r, ready + guard) + 1);
++
++	if (p->going && target <= p->shown && p->shown * PACE_ONE - at < PACE_PAUSE) {
++		target = p->shown + 1;
++	}
++	if (p->going && at >= p->swapped && at - p->swapped <= PACE_PAUSE) {
++		const int64_t steps = (at - p->swapped + PACE_ONE / 2) / PACE_ONE;
++
++		p->statUneven += target - p->shown != (steps < 1 ? 1 : steps);
++	}
++	p->going = true;
++	p->swapped = at;
++	p->shown = target;
++}
++
++#endif /* _IOKIT_DISPLAYPACE_H */
 diff --git a/iokit/Kernel/arm/hid/IOHIDEventServiceUserClient.cpp b/iokit/Kernel/arm/hid/IOHIDEventServiceUserClient.cpp
 index e350451..383f60b 100644
 --- a/iokit/Kernel/arm/hid/IOHIDEventServiceUserClient.cpp

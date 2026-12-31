@@ -37,6 +37,10 @@
 # (27/12/2026; tools/ios27/coreanimation-names.c reads all known names back).
 0x18448d4dc 34001408 d503201f CoreAnimation: a layer's own pipeline from the first frame (1)
 0x184525dd0 d0325780 14000019 CoreAnimation: a layer's own pipeline from the first frame (2)
+# Who asks for the display while backboardd is not ready yet waits 5 seconds and then ends itself ("the render server did not answer", query_displays(): SIGABRT). In the rush of
+# the start, with all processors taken for over a minute, chronod (the widgets), contextstored and callservicesd died of it at EVERY start, on the phone and in QEMU, and
+# launchd started them again: the widgets came later still. 30 seconds instead of 5 (fmov d0, #5.0 -> #30.0; 31/12/2026, from the crash reports of 27/12):
+0x1844ea868 1e629000 1e67d000 CoreAnimation: thirty seconds for the first answer of the render server
 # RenderBox does the same as CoreAnimation: RB::Device::render_pipeline_state() draws with "uber_fragment" (594 cycles a pixel here) while the pipeline made for the shape is
 # made on a queue. On the phone's sixth start (27/12) SpringBoard's picture of the lock screen's clock, 655x626 with 8 shapes, took 366 to 560 ms of GPU each time, 5.4 s in
 # all in the first half minute, and everything else waited for it. RB's own switch for it is use_uber_shader(): a debug value, 1 when nobody has set it; 0 = never, the right

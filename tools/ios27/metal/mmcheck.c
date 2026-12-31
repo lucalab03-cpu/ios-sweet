@@ -3,12 +3,13 @@
  * and how each ended in one log. It needs no Metal, only the kernel's SweetMali: iOS 27's driver tried on the G05's GPU
  * under iOS 16, before iOS 27 is ever started there.
  *
- *   mmcheck [--after SECONDS] [--once FILE] MMTEST LOG
+ *   mmcheck [--after SECONDS] [--once FILE] [--bench] MMTEST LOG
  *
  * Without arguments: --after 240 --once /var/sweet/mmcheck.done /usr/local/bin/mmtest /var/tmp/malitest-mm.log.
  * --after: goes on by itself in the background and waits that long first (sweetroot's "run" waits for what it starts).
  * --once: nothing if FILE holds this mmtest's size and date already (written first: a test that takes the phone down is
- * not run a second time). A test that takes more than its time is ended.
+ * not run a second time). A test that takes more than its time is ended. --bench: not the tests, but how fast the GPU fills
+ * (mmtest bench), with textures laid out in rows and then packed (MM_AFBC=1): sbfps.dylib starts it once under iOS 27.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -24,7 +25,19 @@
 #include <time.h>
 #include <unistd.h>
 
-static const struct { const char *name; int seconds; const char *env[2]; const char *args[12]; } tests[] = {
+struct test {
+	const char *name;
+	int seconds;
+	const char *env[2];
+	const char *args[12];
+};
+
+static const struct test bench[] = {
+	{ "how fast the GPU fills, textures in rows", 60, { "MM_AFBC=0" }, { "bench" } },
+	{ "how fast the GPU fills, textures packed", 60, { "MM_AFBC=1" }, { "bench" } },
+};
+
+static const struct test all[] = {
 	{ "the device", 20, { NULL }, { "device" } },
 	{ "jobs that only write memory", 20, { NULL }, { "--verbose", "probe" } },
 	{ "a clear, in the driver's memory", 20, { NULL }, { "--target", "texture", "clear", "256", "128", "0.25", "0.5", "0.75", "1" } },
@@ -82,7 +95,8 @@ main(int argc, char **argv)
 	const char *once = NULL;
 	unsigned after = 0;
 	struct stat st;
-	unsigned good = 0, count = sizeof(tests) / sizeof(tests[0]);
+	const struct test *tests = all;
+	unsigned good = 0, count = sizeof(all) / sizeof(all[0]);
 
 	static char *usual[] = { "mmcheck", "--after", "240", "--once", "/var/sweet/mmcheck.done", "/usr/local/bin/mmtest",
 		"/var/tmp/malitest-mm.log", NULL };
@@ -101,8 +115,14 @@ main(int argc, char **argv)
 		argv += 2;
 		argc -= 2;
 	}
+	if (argc >= 2 && strcmp(argv[1], "--bench") == 0) {
+		tests = bench;
+		count = sizeof(bench) / sizeof(bench[0]);
+		argv++;
+		argc--;
+	}
 	if (argc != 3 || stat(argv[1], &st) != 0) {
-		fprintf(stderr, "usage: mmcheck [--after SECONDS] [--once FILE] MMTEST LOG\n");
+		fprintf(stderr, "usage: mmcheck [--after SECONDS] [--once FILE] [--bench] MMTEST LOG\n");
 		return 2;
 	}
 	if (once != NULL) {
