@@ -26,6 +26,9 @@ it; a job of the user "mobile" in launchd.plist, `ProcessType` Interactive); wha
 Built with `cc -O2 -Wall -D_DARWIN_C_SOURCE -dynamiclib sbfps.c -install_name /usr/local/lib/sbfps.dylib`, put in by the boot-arg
 `sweetinject=/usr/local/lib/sbfps.dylib,SpringBoard`; `sb_fps=0` turns it off. The Clock icon's second hand (10 a second, for ever) is left as it is.
 
+`sbquick/`: SpringBoard with less to do at each gesture: Control Centre, the widget page and the blurred backgrounds stay ready (after danstronics/ios27-s9plus-exynos, MIT). Needs Apple's
+SDK: workflow progs27.yml. Loaded by sbfps.dylib; off with /private/var/sweet/sbquick.off (empty = all of it, or the letters of its parts, see the head of sbquick.m).
+
 `phone.py PAYLOAD KERNEL OUT map|nomap ARGS...` makes the payload; with `connsys_step=17` in it (the radio) iOS's own Wi-Fi program is started too.
 
 `ios27.sh` does it all on the phone, step by step: Apple's download and the volume out of it (`fromapple`), the 24 GB file (`tools/iosfile`), the start, the logs.

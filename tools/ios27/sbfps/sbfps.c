@@ -11,6 +11,7 @@
  * Not raised (theirs does): who prefers less than 15. That is a clock, not motion: the Clock icon's second hand asks for 10..120, 10 preferred, for as long
  * as the home screen is there, and at 60 the GPU would draw 60 pictures a second of a screen that stands still.
  * Put there by the kernel: boot-arg sweetinject=/usr/local/lib/sbfps.dylib,SpringBoard. Off: boot-arg sb_fps=0. On the console: "SBFPS: ...".
+ * It also brings in sbquick.dylib (../sbquick; its own off file), because the boot line has no room for one more name.
  *
  * Copyright (c) 2025-2026 the HakiOS authors
  *
@@ -150,6 +151,8 @@ __attribute__((constructor)) static void start(void)
 	size_t size = sizeof line - 2;
 	if (strcmp(getprogname(), "SpringBoard"))
 		return;
+	if (access("/usr/local/lib/sbquick.dylib", R_OK) == 0 && !dlopen("/usr/local/lib/sbquick.dylib", RTLD_NOW | RTLD_LOCAL))
+		say("SBFPS: sbquick.dylib: %.300s\n", dlerror());
 	if (sysctlbyname("kern.bootargs", line + 1, &size, NULL, 0) == 0 && strstr(line, " sb_fps=0")) {
 		say("SBFPS: off (sb_fps=0)\n");
 		return;
