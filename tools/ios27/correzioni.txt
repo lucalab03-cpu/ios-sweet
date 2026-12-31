@@ -15,3 +15,6 @@
 # RenderBox (SwiftUI's drawing: the lock screen's clock, icons, effects) no longer draws with its generic program, half a second of GPU for one picture of the clock, while the
 # right one is made: it has the right one made first (31/12/2026; cache-words-lamu.txt has the whole story):
 /System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.13 3199270 1a9f1408 2a1f03e8
+# The home screen keeps icons and widgets up when their page is out of sight (before, the widget page stayed empty for half a second at each visit), and the clock's icon
+# ticks once a second instead of moving sixty times (31/12/2026; from danstronics' Galaxy S9+ port; cache-words-lamu.txt has the whole story):
+/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.17 4fd3444 eb09005f d2800002 4fd3448 54000340 b4000349 4fe50e4 b40000e0 d503201f 518f098 52000280 52800000 525aee4 9a890114 aa0803f4

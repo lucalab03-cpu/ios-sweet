@@ -42,3 +42,12 @@
 # all in the first half minute, and everything else waited for it. RB's own switch for it is use_uber_shader(): a debug value, 1 when nobody has set it; 0 = never, the right
 # pipeline is made at once (a few ms from our shader cache). The value without a setting is 0 now: csinc w8, w0, wzr, ne -> mov w8, wzr.
 0x1b3599270 1a9f1408 2a1f03e8 RenderBox: no generic program while the right one is made
+# The home screen takes icons and widgets down as soon as their page is out of sight and hangs them up again at the next swipe: on this processor that is the widget page
+# that stays empty for half a second and more, and the hitches in the middle of a page change. They stay up. The clock's icon moves its second hand once a second (as in
+# Low Power Mode) and not sixty times: with it in sight the home screen was never at rest.
+# From danstronics' port to the Galaxy S9+ (github.com/danstronics/ios27-s9plus-exynos, tools/ios27/s9plus/cache-patches.py, there for 27.2.1; the same instructions here).
+0x1c53e50e4 b40000e0 d503201f SpringBoardHome: setCellVisibility:... keeps every icon of a page (as with a reason not to)
+0x1c53d3444 eb09005f d2800002 SpringBoardHome: -[SBIconView setContentVisibility:], always visible (1)
+0x1c53d3448 54000340 b4000349 SpringBoardHome: -[SBIconView setContentVisibility:], always visible (2)
+0x1c565aee4 9a890114 aa0803f4 SpringBoardHome: a widget's container shows it live, not a picture of it and then the widget again
+0x1c558f098 52000280 52800000 SpringBoardHome: the clock's icon ticks
