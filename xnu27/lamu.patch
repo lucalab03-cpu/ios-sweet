@@ -25,10 +25,10 @@ index 79efb74..ce8adea 100644
  # (and its kmem_alloc_contig() is starlte_wifi.c's: the radio's 44 MB, taken at boot while memory is in large pieces)
  hakios.lx.o_CFLAGS_ADD += -DHAKIOS_WIFI_STA -Dkmem_alloc_contig_guard=starlte_wifi_kmem_alloc_contig_guard -include vm/vm_kern_xnu.h
 diff --git a/bsd/conf/files b/bsd/conf/files
-index c875da2..3439c2b 100644
+index c875da2..2f77eb2 100644
 --- a/bsd/conf/files
 +++ b/bsd/conf/files
-@@ -174,6 +174,20 @@ bsd/dev/herolte_gpu.c	optional scion_generic_arm64
+@@ -174,6 +174,21 @@ bsd/dev/herolte_gpu.c	optional scion_generic_arm64
  bsd/dev/a5xelte_keys.c	optional scion_generic_arm64
  bsd/dev/a5xelte_touch.c	optional scion_generic_arm64
  bsd/dev/sweet_sample.c	optional scion_generic_arm64
@@ -46,6 +46,7 @@ index c875da2..3439c2b 100644
 +bsd/dev/lamu_connsys_glue.c	optional scion_lamu
 +bsd/dev/lamu_wifi.c	optional scion_lamu
 +bsd/dev/lamu_wpa.c	optional scion_lamu
++bsd/dev/lamu_vnet.c	optional scion_lamu
  bsd/dev/mem.c				standard
  bsd/dev/munge.c 			optional config_requires_u32_munging
  bsd/dev/unix_startup.c			standard
@@ -2953,10 +2954,10 @@ index 0000000..cbad415
 +#endif /* _BSD_DEV_LAMU_CONNSYS_H */
 diff --git a/bsd/dev/lamu_connsys_glue.c b/bsd/dev/lamu_connsys_glue.c
 new file mode 100644
-index 0000000..1c37f42
+index 0000000..a5dd66e
 --- /dev/null
 +++ b/bsd/dev/lamu_connsys_glue.c
-@@ -0,0 +1,135 @@
+@@ -0,0 +1,140 @@
 +/*
 + * LAMU (Moto G05, MT6768 + MT6631): between this tree and the imported Wi-Fi driver (lamu_connsys.c, lamu_wifi.c; lamu_connsys.h).
 + *
@@ -3081,6 +3082,11 @@ index 0000000..1c37f42
 +	uint32_t step = 0;
 +	thread_t thread;
 +
++	if (!radio) {
++		extern void hakios_virtio_net_init(void);
++
++		hakios_virtio_net_init();               /* 0240: lamu_vnet=1, a made-up radio with a network (lamu_vnet.c) */
++	}
 +	if (!PE_parse_boot_argn("connsys_step", &step, sizeof(step)) || step == 0) {
 +		return;
 +	}
@@ -3524,10 +3530,10 @@ index 0000000..70de108
 +}
 diff --git a/bsd/dev/lamu_top.c b/bsd/dev/lamu_top.c
 new file mode 100644
-index 0000000..b67ba44
+index 0000000..8d2c82f
 --- /dev/null
 +++ b/bsd/dev/lamu_top.c
-@@ -0,0 +1,276 @@
+@@ -0,0 +1,292 @@
 +/*
 + * LAMU (Motorola Moto G05): who uses the processors. After st_top() of bsd/dev/starlte_smp.c (Scion Project), which is the S9's alone.
 + *
@@ -3784,6 +3790,18 @@ index 0000000..b67ba44
 +	}
 +}
 +
++/* 0240: the watchdog's food (pexpert/arm/pe_serial.c): nothing but a processor and a clock is needed for it */
++static void
++alive_thread(__unused void *parameter, __unused wait_result_t result)
++{
++	extern void sweet_watchdog_feed(void);
++
++	for (;;) {
++		sweet_watchdog_feed();
++		delay_for_interval(5, NSEC_PER_SEC);
++	}
++}
++
 +void lamu_top_start(void);
 +void
 +lamu_top_start(void)
@@ -3791,6 +3809,10 @@ index 0000000..b67ba44
 +	thread_t thread;
 +	uint32_t on = 1;
 +
++	if (kernel_thread_start_priority(alive_thread, NULL, MAXPRI_KERNEL - 1, &thread) == KERN_SUCCESS) {
++		thread_set_thread_name(thread, "sweet-alive");
++		thread_deallocate(thread);
++	}
 +	hakios_extra_ram_canary_start();        /* 0239: arm_vm_init.c; IOKitBSDInit.cpp begins it on the S9 only */
 +	PE_parse_boot_argn("sweettop", &on, sizeof(on));
 +	if (on != 0) {
@@ -3804,12 +3826,392 @@ index 0000000..b67ba44
 +	}
 +}
 +#endif /* ARM64_BOARD_CONFIG_LAMU */
+diff --git a/bsd/dev/lamu_vnet.c b/bsd/dev/lamu_vnet.c
+new file mode 100644
+index 0000000..229f8d9
+--- /dev/null
++++ b/bsd/dev/lamu_vnet.c
+@@ -0,0 +1,374 @@
++/* SPDX-License-Identifier: MIT */
++/*
++ * LAMU, for a computer only (tools/qemu-sweet.py): a made-up radio behind en0, so that what iOS does once a network is joined -- its
++ * address, its names, every daemon's connections -- can be tried in this very kernel without the phone. boot-arg lamu_vnet=1; on the phone
++ * nothing looks for it. 0240, 27/12/2026: the phone died within five seconds of a password being given, and no frame but EAPOL had ever
++ * passed through this kernel's en0.
++ *
++ * The frames go through QEMU's virtio network device (-device virtio-net-device, -global virtio-mmio.force-legacy=false): virtio 1.2,
++ * MMIO transport version 2 (section 4.2), two split queues, no interrupts. The station has one WPA2 network, "Prova"; any password of eight
++ * characters or more is right. The locks are those of lamu_wifi.c, on purpose: one mutex over the join, the frames sent and the poll that
++ * hands frames up, with the link's news given while it is held.
++ */
++#if defined(ARM64_BOARD_CONFIG_LAMU)
++#include <kern/locks.h>
++#include <libkern/libkern.h>
++#include <mach/mach_types.h>
++#include <machine/atomic.h>
++#include <machine/machine_routines.h>
++#include <pexpert/pexpert.h>
++#include <sys/errno.h>
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/hakios.net.h>
++#include <sys/hakios.sta.h>
++#include <vm/vm_kern.h>
++#include <vm/vm_kern_xnu.h>
++
++#define VN_BUS          0x0a000000u             /* QEMU virt: 32 places of 0x200 bytes */
++#define VN_PLACES       32
++#define VN_PLACE_SIZE   0x200u
++#define VN_COUNT        64u                     /* descriptors in a queue */
++#define VN_BUFFER       2048u
++#define VN_HEADER       12u                     /* struct virtio_net_hdr_v1 */
++
++enum { R_MAGIC = 0x00, R_VERSION = 0x04, R_ID = 0x08, R_FEATURES = 0x10, R_FEATURES_SEL = 0x14, R_DRIVER = 0x20, R_DRIVER_SEL = 0x24,
++       R_QSEL = 0x30, R_QMAX = 0x34, R_QNUM = 0x38, R_QREADY = 0x44, R_NOTIFY = 0x50, R_STATUS = 0x70, R_QDESC = 0x80, R_QAVAIL = 0x90,
++       R_QUSED = 0xa0, R_CONFIG = 0x100 };
++
++struct vn_desc { uint64_t address; uint32_t length; uint16_t flags, next; };
++struct vn_avail { uint16_t flags, index, ring[VN_COUNT]; };
++struct vn_used { uint16_t flags, index; struct { uint32_t id, length; } ring[VN_COUNT]; };
++
++struct vn_queue {
++	volatile struct vn_desc *desc;
++	volatile struct vn_avail *avail;
++	volatile struct vn_used *used;
++	uint8_t *buffers;
++	uint64_t buffers_pa;
++	uint16_t seen, free[VN_COUNT];
++	unsigned free_count;
++};
++
++static LCK_GRP_DECLARE(vn_group, "lamu-vnet");
++static LCK_MTX_DECLARE(vn_lock, &vn_group);
++static volatile uint32_t *vn_regs;
++static struct vn_queue vn_rx, vn_tx;
++static struct hakios_sta_bss vn_bss;
++static enum hakios_sta_phase vn_phase = HAKIOS_STA_IDLE;
++static int vn_error;
++static bool vn_linked;
++static unsigned vn_sent, vn_not_sent, vn_received;
++
++static void
++vn_wr(uint32_t reg, uint32_t value)
++{
++	__builtin_arm_dsb(DSB_SY);
++	vn_regs[reg / 4] = value;
++	__builtin_arm_dsb(DSB_SY);
++}
++
++static void
++vn_give(struct vn_queue *q, uint16_t id, uint32_t length, bool device_writes)
++{
++	q->desc[id].address = q->buffers_pa + (uint64_t)id * VN_BUFFER;
++	q->desc[id].length = length;
++	q->desc[id].flags = device_writes ? 2 : 0;
++	q->desc[id].next = 0;
++	q->avail->ring[q->avail->index % VN_COUNT] = id;
++	__builtin_arm_dmb(DMB_ISH);
++	q->avail->index++;
++	__builtin_arm_dmb(DMB_ISH);
++}
++
++/* a buffer the device has done with, or -1 */
++static int
++vn_done(struct vn_queue *q, uint32_t *length)
++{
++	int id;
++
++	if (q->seen == q->used->index) {
++		return -1;
++	}
++	__builtin_arm_dmb(DMB_ISH);
++	id = (int)(q->used->ring[q->seen % VN_COUNT].id % VN_COUNT);
++	*length = q->used->ring[q->seen % VN_COUNT].length;
++	q->seen++;
++	return id;
++}
++
++static bool
++vn_queue_make(struct vn_queue *q, uint32_t index, bool device_writes)
++{
++	const vm_size_t size = round_page(0x3000 + VN_COUNT * VN_BUFFER);
++	vm_offset_t va = 0;
++	uint64_t pa;
++
++	vn_wr(R_QSEL, index);
++	if (vn_regs[R_QMAX / 4] < VN_COUNT || kmem_alloc_contig(kernel_map, &va, size, PAGE_MASK, 0, 0, KMA_KOBJECT | KMA_ZERO | KMA_DATA,
++	    VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
++		return false;
++	}
++	pa = kvtophys(va);
++	q->desc = (volatile struct vn_desc *)va;
++	q->avail = (volatile struct vn_avail *)(va + 0x1000);
++	q->used = (volatile struct vn_used *)(va + 0x2000);
++	q->buffers = (uint8_t *)va + 0x3000;
++	q->buffers_pa = pa + 0x3000;
++	vn_wr(R_QNUM, VN_COUNT);
++	for (uint32_t i = 0; i < 3; i++) {
++		static const uint32_t reg[3] = { R_QDESC, R_QAVAIL, R_QUSED };
++
++		vn_wr(reg[i], (uint32_t)(pa + i * 0x1000));
++		vn_wr(reg[i] + 4, (uint32_t)((pa + i * 0x1000) >> 32));
++	}
++	q->avail->flags = 1;                    /* no interrupts */
++	for (uint16_t i = 0; i < VN_COUNT; i++) {
++		if (device_writes) {
++			vn_give(q, i, VN_BUFFER, true);
++		} else {
++			q->free[q->free_count++] = i;
++		}
++	}
++	vn_wr(R_QREADY, 1);
++	return true;
++}
++
++static bool
++vn_transmit(mbuf_t packet, size_t length)
++{
++	struct vn_queue *q = &vn_tx;
++	uint32_t ignored;
++	uint8_t *buffer;
++	bool sent = false;
++	uint16_t id;
++	int done;
++
++	if (!vn_linked || length < 14 || length > HAKIOS_NET_FRAME_MAX) {
++		return false;
++	}
++	lck_mtx_lock(&vn_lock);
++	while ((done = vn_done(q, &ignored)) >= 0) {
++		q->free[q->free_count++] = (uint16_t)done;
++	}
++	if (vn_linked && q->free_count != 0) {
++		id = q->free[q->free_count - 1];
++		buffer = q->buffers + (size_t)id * VN_BUFFER;
++		bzero(buffer, VN_HEADER);
++		if (mbuf_copydata(packet, 0, length, buffer + VN_HEADER) == 0) {
++			q->free_count--;
++			vn_give(q, id, (uint32_t)(VN_HEADER + length), false);
++			vn_wr(R_NOTIFY, 1);
++			sent = true;
++		}
++	}
++	if (sent) {
++		vn_sent++;
++	} else {
++		vn_not_sent++;
++	}
++	lck_mtx_unlock(&vn_lock);
++	return sent;
++}
++
++static unsigned
++vn_poll(void)
++{
++	unsigned frames = 0;
++	uint32_t length;
++	int id;
++
++	if (!lck_mtx_try_lock(&vn_lock)) {
++		return 0;
++	}
++	while ((id = vn_done(&vn_rx, &length)) >= 0) {
++		if (vn_linked && length > VN_HEADER && length <= VN_BUFFER) {
++			hakios_net_input(vn_rx.buffers + (size_t)id * VN_BUFFER + VN_HEADER, length - VN_HEADER);
++			vn_received++;
++		}
++		vn_give(&vn_rx, (uint16_t)id, VN_BUFFER, true);
++		frames++;
++	}
++	if (frames != 0) {
++		vn_wr(R_NOTIFY, 0);
++	}
++	lck_mtx_unlock(&vn_lock);
++	return frames;
++}
++
++static struct hakios_net_link vn_link = {
++	.name = "a made-up radio (lamu_vnet=1)",
++	.address = { 0x02, 'l', 'a', 'm', 'u', 1 },
++	.wireless = true,
++	.transmit = vn_transmit,
++	.poll = vn_poll,
++};
++
++/* (vn_lock held) */
++static void
++vn_down(void)
++{
++	if (vn_linked) {
++		vn_linked = false;
++		hakios_net_link_state(false);
++	}
++}
++
++static int
++vn_op_power(bool on)
++{
++	lck_mtx_lock(&vn_lock);
++	if (!on) {
++		vn_down();
++	}
++	vn_phase = on ? HAKIOS_STA_IDLE : HAKIOS_STA_OFF;
++	lck_mtx_unlock(&vn_lock);
++	return 0;
++}
++
++static int
++vn_op_scan(__unused const struct hakios_sta_scan *what)
++{
++	delay(300000);
++	return vn_phase == HAKIOS_STA_OFF ? ENETDOWN : 0;
++}
++
++static void
++vn_op_heard(void (*each)(const struct hakios_sta_bss *bss, void *context), void *context)
++{
++	lck_mtx_lock(&vn_lock);
++	each(&vn_bss, context);
++	lck_mtx_unlock(&vn_lock);
++}
++
++static int
++vn_op_join(const struct hakios_sta_join *what)
++{
++	const bool ours = what->ssid_length == vn_bss.ssid_length && memcmp(what->ssid, vn_bss.ssid, what->ssid_length) == 0;
++
++	lck_mtx_lock(&vn_lock);
++	vn_down();
++	vn_error = vn_phase == HAKIOS_STA_OFF ? ENETDOWN : !ours ? ENOENT : what->security != HAKIOS_STA_WPA2_PSK ? EAUTH : 0;
++	printf("SWEET VNET: a join: %u characters of password, security %d: %d\n", what->passphrase_length, what->security, vn_error);
++	for (unsigned t = 0; t < 1000 && vn_error == 0; t += 10) {      /* what a handshake takes, the lock let go meanwhile */
++		vn_phase = HAKIOS_STA_JOINING;
++		lck_mtx_unlock(&vn_lock);
++		delay(10000);
++		lck_mtx_lock(&vn_lock);
++	}
++	if (vn_error == 0) {
++		vn_linked = true;
++		hakios_net_link_state(true);
++		vn_phase = HAKIOS_STA_JOINED;
++		printf("SWEET VNET: THE NETWORK IS JOINED\n");
++	}
++	lck_mtx_unlock(&vn_lock);
++	return vn_error;
++}
++
++static int
++vn_op_leave(void)
++{
++	lck_mtx_lock(&vn_lock);
++	vn_down();
++	if (vn_phase != HAKIOS_STA_OFF) {
++		vn_phase = HAKIOS_STA_IDLE;
++	}
++	lck_mtx_unlock(&vn_lock);
++	return 0;
++}
++
++static void
++vn_op_state(struct hakios_sta_state *state)
++{
++	bzero(state, sizeof(*state));
++	state->phase = vn_phase;
++	if (vn_linked) {
++		state->bss = vn_bss;
++	}
++	state->last_error = vn_error;
++}
++
++static unsigned
++vn_op_channels(struct hakios_sta_channel *channels, unsigned most)
++{
++	unsigned n = 0;
++
++	for (unsigned c = 1; c <= 13 && n < most; c++) {
++		channels[n++] = (struct hakios_sta_channel){ (uint16_t)(2407 + 5 * c), 0 };
++	}
++	return n;
++}
++
++static struct hakios_sta_ops vn_ops = {
++	.power = vn_op_power,
++	.scan = vn_op_scan,
++	.heard = vn_op_heard,
++	.join = vn_op_join,
++	.leave = vn_op_leave,
++	.state = vn_op_state,
++	.channels = vn_op_channels,
++};
++
++void hakios_virtio_net_init(void);
++void
++hakios_virtio_net_init(void)
++{
++	static const uint8_t elements[] = {
++		0, 5, 'P', 'r', 'o', 'v', 'a',
++		1, 8, 0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24,
++		3, 1, 6,
++		50, 4, 0x30, 0x48, 0x60, 0x6c,
++		48, 20, 1, 0, 0, 0x0f, 0xac, 4, 1, 0, 0, 0x0f, 0xac, 4, 1, 0, 0, 0x0f, 0xac, 2, 0, 0,
++	};
++	uint32_t on = 0;
++	vm_offset_t bus;
++
++	if (!PE_parse_boot_argn("lamu_vnet", &on, sizeof(on)) || on == 0 || (bus = ml_io_map(VN_BUS, VN_PLACES * VN_PLACE_SIZE)) == 0) {
++		return;
++	}
++	for (unsigned i = 0; i < VN_PLACES && vn_regs == NULL; i++) {
++		volatile uint32_t *r = (volatile uint32_t *)(bus + i * VN_PLACE_SIZE);
++
++		if (r[R_MAGIC / 4] == 0x74726976 && r[R_VERSION / 4] == 2 && r[R_ID / 4] == 1) {
++			vn_regs = r;
++		}
++	}
++	if (vn_regs == NULL) {
++		printf("SWEET VNET: no virtio network device of version 2\n");
++		return;
++	}
++	vn_wr(R_STATUS, 0);
++	vn_wr(R_STATUS, 1);
++	vn_wr(R_STATUS, 3);
++	vn_wr(R_DRIVER_SEL, 0);
++	vn_wr(R_DRIVER, 0);
++	vn_wr(R_DRIVER_SEL, 1);
++	vn_wr(R_DRIVER, 1);                     /* VIRTIO_F_VERSION_1 */
++	vn_wr(R_STATUS, 11);
++	if ((vn_regs[R_STATUS / 4] & 8) == 0 || !vn_queue_make(&vn_rx, 0, true) || !vn_queue_make(&vn_tx, 1, false)) {
++		printf("SWEET VNET: the device refused\n");
++		vn_wr(R_STATUS, 128);
++		return;
++	}
++	vn_wr(R_STATUS, 15);
++	vn_wr(R_NOTIFY, 0);
++
++	memcpy(vn_bss.ssid, "Prova", 5);
++	vn_bss.ssid_length = 5;
++	memcpy(vn_bss.bssid, (const uint8_t[6]){ 0x02, 'p', 'r', 'o', 'v', 'a' }, 6);
++	vn_bss.frequency = 2437;
++	vn_bss.rssi = -45;
++	vn_bss.beacon_interval = 100;
++	vn_bss.capability = 0x0431;             /* with privacy */
++	memcpy(vn_bss.elements, elements, sizeof(elements));
++	vn_bss.elements_length = sizeof(elements);
++
++	if (!hakios_net_attach(&vn_link)) {
++		return;
++	}
++	memcpy(vn_ops.address, vn_link.address, 6);
++	hakios_sta_attach(&vn_ops);
++	printf("SWEET VNET: en0 is a made-up radio with one network\n");
++}
++#endif /* ARM64_BOARD_CONFIG_LAMU */
 diff --git a/bsd/dev/lamu_wifi.c b/bsd/dev/lamu_wifi.c
 new file mode 100644
-index 0000000..4a43432
+index 0000000..06eae3c
 --- /dev/null
 +++ b/bsd/dev/lamu_wifi.c
-@@ -0,0 +1,2031 @@
+@@ -0,0 +1,2040 @@
 +/*
 + * LAMU (Moto G05, MediaTek MT6768 + MT6631): imported from github.com/oosexgang/xnu-kernel-mtk-helio, branch ios27, commit c408a46 (2026-11-19),
 + * kernel/overlay/bsd/dev/mtk_wifi.c, MIT licence (LICENSES/MIT.txt there: "Everything else is under the MIT licence unless a file's header says otherwise").
@@ -4437,6 +4839,8 @@ index 0000000..4a43432
 +#define RX_PKT_TYPE_RX_DATA             2
 +#define RX_PKT_TYPE_SW_DEFINED          7
 +#define WF_BSS_MOST                     48
++
++extern void sweet_log_now(unsigned int wait_ms);        /* 0240, sweet_ufs.c: what has been said, on the card */
 +
 +static LCK_GRP_DECLARE(wf_lock_group, "hakios-mtkwifi");
 +static LCK_MTX_DECLARE(wf_lock, &wf_lock_group);
@@ -5238,6 +5642,7 @@ index 0000000..4a43432
 +		    "message 1, answered" : what == LX_WPA_KEYS ? "message 3, answered; the keys go in" : what == LX_WPA_GROUP ?
 +		    "a new group key" : what == LX_WPA_NOTHING ? "not for us" : "REFUSED: ", what == LX_WPA_BAD && why != NULL ? why : "");
 +	}
++	sweet_log_now(wf_net.keyed ? 0 : 30);           /* (the answer is the first frame ever through TX 0, or the last before the keys) */
 +	if (what <= 0) {
 +		return;
 +	}
@@ -5265,6 +5670,8 @@ index 0000000..4a43432
 +	}
 +	if (what == LX_WPA_KEYS) {
 +		wf_net.keyed = true;
++		hakios_host_keep_add("connsys: step 17 [%u ms]: the keys are in", wf_ms());
++		sweet_log_now(0);
 +	}
 +}
 +
@@ -5470,6 +5877,7 @@ index 0000000..4a43432
 +	    wf_ms(), wf_net.bssid[0], wf_net.bssid[1], wf_net.bssid[2], wf_net.bssid[5], wf_net.channel, best->rssi, wf_net.secure ?
 +	    "WPA2" : "open", wf_net.operational, wf_net.basic);
 +
++	sweet_log_now(300);
 +	(void)wf_bss_active(true);
 +	if (!wf_channel(true)) {
 +		hakios_host_keep_add("connsys: step 17: the channel was NOT GRANTED");
@@ -5531,6 +5939,7 @@ index 0000000..4a43432
 +	}
 +	hakios_host_keep_add("connsys: step 17 [%u ms]: association %s (status %u, AID %u)", wf_ms(), status == 0 ? "accepted" :
 +	    got == 0 ? "NOT ANSWERED" : "REFUSED", status, wf_net.aid);
++	sweet_log_now(0);
 +	if (status != 0) {
 +		goto failed;
 +	}
@@ -5571,10 +5980,12 @@ index 0000000..4a43432
 +			goto failed;
 +		}
 +	}
++	sweet_log_now(100);
 +	wf_net.linked = true;
 +	hakios_net_link_state(true);
 +	hakios_host_keep_add("connsys: step 17 [%u ms]: THE NETWORK IS JOINED%s, %u ms in all", wf_ms(), wf_net.secure ?
 +	    " AND ITS KEYS ARE IN" : "", wf_ms() - began);
++	sweet_log_now(0);
 +	return 0;
 +
 +failed:
@@ -6475,6 +6886,21 @@ index 291a546..da8c240 100644
  					char buf[256];
  					c = MIN(uio_curriovlen(uio), sizeof(buf));
  					error = uiomove(buf, (int)c, uio);
+diff --git a/bsd/dev/starlte_wifi.c b/bsd/dev/starlte_wifi.c
+index 5807318..58c1679 100644
+--- a/bsd/dev/starlte_wifi.c
++++ b/bsd/dev/starlte_wifi.c
+@@ -302,8 +302,10 @@ starlte_wifi_kmem_alloc_contig_guard(vm_map_t map, vm_size_t size, vm_offset_t m
+ }
+ 
+ /* QEMU's virtio network device: not on the phone */
++#if !defined(ARM64_BOARD_CONFIG_LAMU)      /* bsd/dev/lamu_vnet.c */
+ void hakios_virtio_net_init(void);
+ void hakios_virtio_net_init(void) {}
++#endif
+ 
+ /*
+  * The start, late: on a thread that waits for the root filesystem and then wifi_delay seconds (default 60), so that the USB
 diff --git a/bsd/dev/sweet_conn.c b/bsd/dev/sweet_conn.c
 new file mode 100644
 index 0000000..8691c31
@@ -13766,10 +14192,10 @@ index 0000000..7dad6cb
 +#endif /* ARM64_BOARD_CONFIG_SWEET */
 diff --git a/bsd/dev/sweet_ufs.c b/bsd/dev/sweet_ufs.c
 new file mode 100644
-index 0000000..9266cc1
+index 0000000..e24a20c
 --- /dev/null
 +++ b/bsd/dev/sweet_ufs.c
-@@ -0,0 +1,1998 @@
+@@ -0,0 +1,2040 @@
 +/*
 + * SWEET internal storage root device (MT6768 variant: eMMC on MSDC0).
 + *
@@ -15505,6 +15931,16 @@ index 0000000..9266cc1
 +static uint32_t sweet_log_secs = SWEET_LOG_SECS;
 +
 +/*
++ * 0240 (2026-12-31): the text to the card at once, for whoever is about to do what a phone has died of. On 27/12 the start ended within five
++ * seconds of a Wi-Fi password, and the last piece written held nothing of the join. sweet_log_now(MS) wakes the log's thread, waits at most
++ * MS for all that has been said so far to be on the card, and has the thread write every second for the next minute.
++ */
++#define SWEET_LOG_HURRY         60u             /* rounds of a second */
++static uint64_t _Atomic sweet_log_saved;        /* bytes of the text that are on the card */
++static uint32_t _Atomic sweet_log_asked, sweet_log_hurry;
++static bool sweet_log_runs;
++
++/*
 + * 0227 (2026-12-25): the same text also where Android keeps its own last words. A boot that stops before the storage is there, or a panic
 + * that stops the storage, left nothing but a photo. Android's ramoops (lamu's command line: ramoops.mem_address=0x4d010000
 + * ramoops.mem_size=0xe0000 ramoops.pmsg_size=0x80000 ramoops.console_size=0x40000) is a piece of memory that XNU does not use; what lies
@@ -15634,6 +16070,24 @@ index 0000000..9266cc1
 +	return os_atomic_load(&sweet_log_total, relaxed);
 +}
 +
++void sweet_log_now(unsigned int wait_ms);
++
++void
++sweet_log_now(unsigned int wait_ms)
++{
++	const uint64_t want = os_atomic_load(&sweet_log_total, relaxed);
++
++	if (!sweet_log_runs) {
++		return;
++	}
++	os_atomic_store(&sweet_log_hurry, SWEET_LOG_HURRY, relaxed);
++	os_atomic_store(&sweet_log_asked, 1, release);
++	wakeup(&sweet_log_chan);
++	for (unsigned int ms = 0; ms < wait_ms && sweet_log_runs && os_atomic_load(&sweet_log_saved, relaxed) < want; ms += 1000 / hz) {
++		(void)tsleep(&sweet_log_saved, PZERO, "sweetlognow", 1);
++	}
++}
++
 +struct sweet_log_header {
 +	char magic[8];
 +	uint32_t version, size;
@@ -15648,11 +16102,22 @@ index 0000000..9266cc1
 +	void *bounce = (void *)(su.dma + DMA_BOUNCE);
 +	int guard = sweet_log_secs <= 10 ? (int)(120 / sweet_log_secs) : 0;     /* 0227: rounds the start is watched for */
 +
++	sweet_log_runs = true;
 +	printf("SWEET LOG: console log to the last %u KiB of the partition (block 0x%llx)\n",
 +	    SWEET_LOG_BLOCKS * UFS_BLOCK >> 10, base);
 +	for (;;) {
-+		(void)tsleep(&sweet_log_chan, PZERO, "sweetlog", hz * (int)sweet_log_secs);
-+		ufs_say();
++		bool hurry = os_atomic_load(&sweet_log_hurry, relaxed) != 0;            /* 0240 */
++
++		if (os_atomic_load(&sweet_log_asked, relaxed) == 0) {
++			(void)tsleep(&sweet_log_chan, PZERO, "sweetlog", hurry ? hz : hz * (int)sweet_log_secs);
++		}
++		if (hurry) {
++			os_atomic_dec(&sweet_log_hurry, relaxed);
++		}
++		hurry |= os_atomic_xchg(&sweet_log_asked, 0, acquire) != 0;
++		if (!hurry) {
++			ufs_say();
++		}
 +		uint64_t total = os_atomic_load(&sweet_log_total, relaxed);
 +		if (total == flushed && guard == 0) {
 +			continue;
@@ -15689,14 +16154,17 @@ index 0000000..9266cc1
 +			ufs_card_give(&turn);
 +		}
 +		if (error) {
++			sweet_log_runs = false;
 +			sweet_boot_watchdog(0);
 +			printf("SWEET LOG: write failed (%d), stopping\n", error);
 +			return;
 +		}
 +		if (guard > 0) {
-+			sweet_boot_watchdog(--guard > 0);       /* 0227 */
++			sweet_boot_watchdog(hurry || --guard > 0);      /* 0227 */
 +		}
 +		flushed = total;
++		os_atomic_store(&sweet_log_saved, total, relaxed);
++		wakeup(&sweet_log_saved);
 +	}
 +}
 +
@@ -25886,10 +26354,10 @@ index c447d95..b96b11c 100644
  		return starlte_boot_line;
  	}
 diff --git a/pexpert/arm/pe_serial.c b/pexpert/arm/pe_serial.c
-index 88720b2..a07e65f 100644
+index 88720b2..80bbbb1 100644
 --- a/pexpert/arm/pe_serial.c
 +++ b/pexpert/arm/pe_serial.c
-@@ -969,6 +969,200 @@ SECURITY_READ_ONLY_LATE(static struct pe_serial_functions) sweet_fbcon_serial_fu
+@@ -969,6 +969,224 @@ SECURITY_READ_ONLY_LATE(static struct pe_serial_functions) sweet_fbcon_serial_fu
  	.device = SERIAL_SWEET_FBCON
  };
  
@@ -25984,8 +26452,8 @@ index 88720b2..a07e65f 100644
 +#define SWEET_BUS_TICKS_MS      (266u * 1000u / 16u)
 +
 +static volatile uint32_t *sweet_infra, *sweet_bus;
-+static int sweet_bus_arg = 1, sweet_wdt_arg = 1;
-+static bool sweet_wdt_on;
++static int sweet_bus_arg = 1, sweet_wdt_arg = 2;
++static bool sweet_wdt_on, sweet_wdt_all;
 +
 +static void
 +sweet_bus_init(void)
@@ -26060,12 +26528,25 @@ index 88720b2..a07e65f 100644
 +	}
 +}
 +
-+/* 1: on, or once more 31 s; 0: off; -1: off without a word, in a panic */
++/*
++ * 1: on, or once more 31 s; 0: the start is over; -1: a panic. 0240 (2026-12-31), sweetbootwdt=2: after the start it stays on, fed by a thread
++ * of its own (lamu_top.c) that needs nothing but a processor, and a panic's text stays 31 s and no longer: whatever stops the whole
++ * phone ends in Android by a warm reset, which keeps the last words where Android shows them (0227; a long press of the power key may not).
++ * sweetbootwdt=1: only the start's, as before; 0: none.
++ */
 +void sweet_boot_watchdog(int on);
 +void
 +sweet_boot_watchdog(int on)
 +{
 +	if (sweet_rgu_base == NULL || sweet_wdt_arg == 0 || (on <= 0 && !sweet_wdt_on)) {
++		return;
++	}
++	if (on <= 0 && sweet_wdt_arg >= 2) {
++		sweet_rgu_base[0x08 / 4] = 0x1971u;
++		if (on == 0 && !sweet_wdt_all) {
++			sweet_wdt_all = true;
++			printf("SWEET RGU: the start is over; the watchdog stays on, fed every 5 s (sweetbootwdt=%d) (0240)\n", sweet_wdt_arg);
++		}
 +		return;
 +	}
 +	if (on > 0) {
@@ -26087,10 +26568,21 @@ index 88720b2..a07e65f 100644
 +	    sweet_wdt_arg);
 +}
 +
++/* 0240: from lamu_top.c's thread, every 5 s */
++void sweet_watchdog_feed(void);
++void
++sweet_watchdog_feed(void)
++{
++	if (sweet_wdt_all) {
++		sweet_rgu_base[0x08 / 4] = 0x1971u;
++		__builtin_arm_dsb(DSB_SY);
++	}
++}
++
  static void
  fbcon_probe(void)
  {
-@@ -1008,6 +1202,9 @@ fbcon_probe(void)
+@@ -1008,6 +1226,9 @@ fbcon_probe(void)
  		}
  		register_serial_functions(&sweet_fbcon_serial_functions);
  	}
