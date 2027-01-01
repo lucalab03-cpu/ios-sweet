@@ -8831,10 +8831,10 @@ index 0000000..863faa8
 +#endif /* ARM64_BOARD_CONFIG_SWEET */
 diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
 new file mode 100644
-index 0000000..e4b2e64
+index 0000000..ad526a3
 --- /dev/null
 +++ b/bsd/dev/sweet_mali.c
-@@ -0,0 +1,5309 @@
+@@ -0,0 +1,5315 @@
 +/*
 + * Moto G05 (MT6768 "lamu") Mali-G52 MC2 bring-up from XNU, steps 1 to 6.
 + *
@@ -10552,21 +10552,23 @@ index 0000000..e4b2e64
 +/*
 + * ios-sweet 0246 (2027-01-01): and no flush between a pass's two chains. What the vertices' chain leaves behind (the list of each tile's triangles, the
 + * numbers handed on to the pixels) only the GPU reads, in the pixels' chain right after it, out of the same L2; that one's end writes everything to
-+ * memory as before, and only then is the pass over for anyone who waits. ARM's own driver has always done it this way: its programs send vertices with
-+ * BASE_JD_REQ_SKIP_CACHE_END (mali_kbase_jm_hw.c: JS_CONFIG_END_FLUSH_NO_ACTION). Where the GPU has not flushed since the pass was sent, the pixels'
-+ * chain does it at its start (0245): nothing the processor wrote can be missed. Chains of kernels, and vertices sent alone, flush as before.
-+ * Boot-arg sweetmalipass and sysctl sweetmali.pass: 0 never, 1 always, 2 (default): three seconds of eight for the first five minutes, compared with the
-+ * three after them (both as 0245 has it, the other two are its old way), then the faster one for good.
++ * memory as before, and only then is the pass over for anyone who waits. ARM's driver has the means (BASE_JD_REQ_SKIP_CACHE_END: mali_kbase_jm_hw.c,
++ * JS_CONFIG_END_FLUSH_NO_ACTION), for programs that know what they send; whether each core's own small cache lets the other one see in time what it
++ * holds, this chip has to show: off until `mmtest tails` (mali-metal/mmtest/tails.c, started by sbfps.dylib a minute after SpringBoard) has drawn the
++ * same pictures both ways, every one alike and in no more time, and sets sweetmali.pass to 1. Where the GPU has not flushed since the pass was sent,
++ * the pixels' chain does it at its start (0245): nothing the processor wrote can be missed. Chains of kernels, and vertices sent alone, flush as before.
++ * Boot-arg sweetmalipass and sysctl sweetmali.pass (for every program): 0 never (default), 1 always, 2: three seconds of eight for five minutes,
++ * compared with the three after them (both as 0245 has it, the other two are its old way), then the faster one for good.
 + */
 +#define PASS_KINDS          2
-+static uint32_t queue_pass = 2;
++static uint32_t queue_pass, pass_told_as;
 +static bool pass_judged, pass_good = true;
 +static uint64_t pass_first, pass_told;
 +static struct {
 +	uint64_t chains, time;
 +} pass_seen[2][PASS_KINDS];                 /* [no flush between][vertices; the pixels of 128x128 or less] */
 +
-+SYSCTL_UINT(_sweetmali, OID_AUTO, pass, CTLFLAG_RW | CTLFLAG_LOCKED, &queue_pass, 0,
++SYSCTL_UINT(_sweetmali, OID_AUTO, pass, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_ANYBODY, &queue_pass, 0,
 +    "0246: no cache flush between a pass's vertices and its pixels: 0 never, 1 always, 2 after a trial");
 +static uint64_t queue_started;              /* when the newest chain started */
 +static bool queue_over;                     /* a chain has ended, and who waits for it has not been woken yet */
@@ -11131,6 +11133,10 @@ index 0000000..e4b2e64
 +{
 +	uint64_t each[2][PASS_KINDS];
 +
++	if (queue_pass != pass_told_as) {
++		pass_told_as = queue_pass;
++		printf("SWEET MALI: the flush between a pass's two chains (0246): %s\n", pass_told_as == 0 ? "kept" : pass_told_as == 1 ? "left out" : "on trial");
++	}
 +	if (queue_pass != 2 || pass_judged || pass_first == 0 || abs_to_us(now - MAX(pass_told, pass_first)) < 60000000) {
 +		return;
 +	}
