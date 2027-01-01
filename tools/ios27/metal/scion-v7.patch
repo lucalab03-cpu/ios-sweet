@@ -4366,7 +4366,7 @@ index 0000000..9dca9c4
 +!9 = !{i32 4, !"air.thread_index_in_threadgroup", !"air.arg_type_name", !"uint", !"air.arg_name", !"i"}
 +!10 = !{i32 5, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint3", !"air.arg_name", !"gid"}
 diff --git a/mali-metal/src/air.c b/mali-metal/src/air.c
-index 2b05e6c..92d00e3 100644
+index 2b05e6c..5dae9e5 100644
 --- a/mali-metal/src/air.c
 +++ b/mali-metal/src/air.c
 @@ -26,6 +26,7 @@
@@ -4879,7 +4879,7 @@ index 2b05e6c..92d00e3 100644
  /* Runs the lowering above with `*table` the driver table's uniform buffer, or, when there is none yet (-1), the next
   * one past the shader's; false and the reason in mm_set_error when a query cannot be lowered. */
  static bool
-@@ -811,6 +1232,327 @@ mm_lower_tex_queries(nir_shader *nir, const char *entry, int *table, uint32_t *t
+@@ -811,6 +1232,330 @@ mm_lower_tex_queries(nir_shader *nir, const char *entry, int *table, uint32_t *t
     return true;
  }
  
@@ -5161,7 +5161,10 @@ index 2b05e6c..92d00e3 100644
 +   util_dynarray_clear(&bytes);
 +   memset(&info, 0, sizeof(info));
 +   memset(&layout, 0, sizeof(layout));
-+   mm_known_compiles();
++   if (!mm_known_compiles()) {
++      util_dynarray_fini(&bytes);
++      return false;
++   }
 +   void *ctx = ralloc_context(NULL);
 +   struct air_shader_info air;
 +   nir_shader *nir = mm_air_translate(ctx, fn, NULL, 0, &air);
@@ -5207,7 +5210,7 @@ index 2b05e6c..92d00e3 100644
  bool
  mm_compile_air(struct mm_device *dev, const struct mm_air_function *fn, const struct mm_air_function *vs_fn,
                 const struct pan_varying_layout *vs_layout, struct pan_varying_layout *vs_layout_out,
-@@ -824,6 +1566,15 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
+@@ -824,6 +1569,15 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
                        const struct pan_varying_layout *vs_layout, struct pan_varying_layout *vs_layout_out,
                        const enum pipe_format *rt_formats, const struct mm_air_function *const *linked,
                        unsigned num_linked, struct mm_shader *out)
@@ -5223,7 +5226,7 @@ index 2b05e6c..92d00e3 100644
  {
     const uint64_t gpu_id = dev->gpu->gpu_id;
     const mesa_shader_stage stage = fn->stage;
-@@ -845,6 +1596,7 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
+@@ -845,6 +1599,7 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
     const uint32_t sizes[3] = {MM_CACHE_VERSION, sizeof(struct pan_shader_info), sizeof(struct pan_varying_layout)};
     _mesa_blake3_init(&b);
     _mesa_blake3_update(&b, "mali-metal air", 14);
@@ -5231,7 +5234,7 @@ index 2b05e6c..92d00e3 100644
     _mesa_blake3_update(&b, sizes, sizeof(sizes));
     _mesa_blake3_update(&b, &gpu_id, sizeof(gpu_id));
     _mesa_blake3_update(&b, &stage, sizeof(stage));
-@@ -852,6 +1604,13 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
+@@ -852,6 +1607,13 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
     if (stage == MESA_SHADER_VERTEX)
        _mesa_blake3_update(&b, &noperspective, sizeof(noperspective));
     mm_air_hash_linked(&b, linked, num_linked);
@@ -5245,15 +5248,18 @@ index 2b05e6c..92d00e3 100644
     if (stage == MESA_SHADER_FRAGMENT) {
        /* the targets' formats: a framebuffer fetch converts from them in the binary */
        enum pipe_format formats[MM_MAX_COLORS] = {0};
-@@ -899,6 +1658,7 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
+@@ -899,6 +1661,10 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
     if (!hit) {
        if (mm_shader_cache_only_miss(fn->entry))
           goto fail;
-+      mm_known_compiles();
++      if (!mm_known_compiles()) {
++         mm_set_error("mali-metal: function %s is put off", fn->entry);
++         goto fail;
++      }
        void *ctx = ralloc_context(NULL);
        struct air_shader_info info;
        nir_shader *nir = mm_air_translate(ctx, fn, linked, num_linked, &info);
-@@ -953,7 +1713,11 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
+@@ -953,7 +1719,11 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
           .gpu_id = gpu_id,
           .no_idvs = true, /* as the built-in shaders: a VERTEX job and a TILER job */
        };
@@ -5265,7 +5271,7 @@ index 2b05e6c..92d00e3 100644
        if (stage == MESA_SHADER_VERTEX) {
           pan_varying_collect_formats(&layout, nir, gpu_id, false, false);
           pan_build_varying_layout_compact(&layout, nir, gpu_id);
-@@ -986,8 +1750,25 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
+@@ -986,8 +1756,25 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
        const bool with_ext = mm_ubo_mutation != 2 && mm_ubo_ext_wanted(fn, ubo_mask);
        if (with_ext)
           mm_nir_ubo_extents(nir, &ext);
@@ -5292,7 +5298,7 @@ index 2b05e6c..92d00e3 100644
        if (binary.size == 0) {
           mm_set_error("mali-metal: the Bifrost compiler gave no code for %s", fn->entry);
           goto fail_ctx;
-@@ -995,6 +1776,8 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
+@@ -995,6 +1782,8 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
        /* The binary's trailer, cached with it: the constant data, its size and its uniform buffer (-1: none). */
        const uint32_t csize = const_ubo >= 0 ? info.constant_data_size : 0;
        const int32_t cubo = csize ? const_ubo : -1;
@@ -5301,7 +5307,7 @@ index 2b05e6c..92d00e3 100644
        /* P8: the device extents, past the code, before the UBO extents (where P7's build looks for those) */
        if (with_dev && kl.buffers)
           util_dynarray_append_array(&binary, uint8_t, &dext, sizeof(dext));
-@@ -1044,6 +1827,10 @@ compiled:
+@@ -1044,6 +1833,10 @@ compiled:
     struct mm_dev_ext dext;
     bool has_ubo, has_dev;
     uint32_t code_size = mm_entry_code(&binary, &ext, &has_ubo, &dext, &has_dev);
@@ -5312,7 +5318,7 @@ index 2b05e6c..92d00e3 100644
     if (has_ubo) {
        /* P7: a constant buffer with no air.buffer_size is cut to what the loads reach (16 bytes at least) */
        if (mm_ubo_mutation != 2) {
-@@ -1066,7 +1853,7 @@ compiled:
+@@ -1066,7 +1859,7 @@ compiled:
        if (!cd.cpu)
           goto fail;
        memset(cd.cpu, 0, ALIGN_POT(csize, 16));
@@ -5321,7 +5327,7 @@ index 2b05e6c..92d00e3 100644
        out->const_data = cd.gpu;
     }
     if (!(out->code = mm_code_upload(dev, binary.data, code_size)))
-@@ -1094,8 +1881,8 @@ fail:
+@@ -1094,8 +1887,8 @@ fail:
  
  /* ---- kernels (M3) ------------------------------------------------------------------------------------------ */
  
@@ -5332,7 +5338,7 @@ index 2b05e6c..92d00e3 100644
  
  bool
  mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, struct mm_kernel *out)
-@@ -1114,6 +1901,7 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
+@@ -1114,6 +1907,7 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
     const mesa_shader_stage stage = MESA_SHADER_COMPUTE;
     _mesa_blake3_init(&b);
     _mesa_blake3_update(&b, "mali-metal air kernel", 21);
@@ -5340,7 +5346,7 @@ index 2b05e6c..92d00e3 100644
     _mesa_blake3_update(&b, sizes, sizeof(sizes));
     _mesa_blake3_update(&b, &gpu_id, sizeof(gpu_id));
     _mesa_blake3_update(&b, &stage, sizeof(stage));
-@@ -1125,7 +1913,17 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
+@@ -1125,7 +1919,17 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
     struct pan_varying_layout layout;
     memset(&layout, 0, sizeof(layout));
  
@@ -5359,7 +5365,7 @@ index 2b05e6c..92d00e3 100644
        if (mm_shader_cache_only_miss(fn->entry))
           goto fail;
        void *ctx = ralloc_context(NULL);
-@@ -1138,7 +1936,7 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
+@@ -1138,7 +1942,7 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
        nir->info.shared_size = info.threadgroup_bytes;
        air_lower_panfrost_nir(nir);
        const int const_ubo = air_lower_constant_data_to_ubo(nir, &info);
@@ -5368,7 +5374,7 @@ index 2b05e6c..92d00e3 100644
           mm_set_error("mali-metal: not supported: function %s: texture writes and read-write textures (v6 has them "
                        "as attribute images, which the encoder does not bind; MM_VISIBLE=1 turns them on)", fn->entry);
           goto fail_ctx;
-@@ -1155,15 +1953,19 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
+@@ -1155,15 +1959,19 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
        uint32_t tex_sizes = 0;
        if (!mm_lower_tex_queries(nir, fn->entry, &kl.table, &tex_sizes))
           goto fail_ctx;
@@ -5389,7 +5395,7 @@ index 2b05e6c..92d00e3 100644
        pan_preprocess_nir(nir, gpu_id);
        pan_postprocess_nir(nir, &inputs, &out->cs.info);
        if (air_nir_compute_reads_stage_in(nir)) {
-@@ -1172,23 +1974,26 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
+@@ -1172,23 +1980,26 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
           goto fail_ctx;
        }
        pan_shader_compile(nir, &inputs, &binary, &out->cs.info);
@@ -5421,7 +5427,7 @@ index 2b05e6c..92d00e3 100644
        dev->air_compiles++;
        goto compiled;
     fail_ctx:
-@@ -1212,16 +2017,33 @@ compiled:;
+@@ -1212,16 +2023,33 @@ compiled:;
     uint32_t trailer[MM_KERNEL_TRAILER];
     memcpy(trailer, (const uint8_t *)binary.data + binary.size - tail, sizeof(trailer));
     if (csize > binary.size - tail || (csize && (cubo < 0 || cubo >= (int32_t)out->cs.info.ubo_count)) ||
@@ -5458,7 +5464,7 @@ index 2b05e6c..92d00e3 100644
     out->cs.const_ubo = csize ? cubo : -1;
     out->cs.table_ubo = -1; /* the kernel's own (out->table_ubo) is filled at dispatch */
     out->cs.const_size = csize;
-@@ -1230,7 +2052,7 @@ compiled:;
+@@ -1230,7 +2058,7 @@ compiled:;
        if (!cd.cpu)
           goto fail;
        memset(cd.cpu, 0, ALIGN_POT(csize, 16));
@@ -7240,10 +7246,10 @@ index e71c5d9..2e3213b 100644
     else
 diff --git a/mali-metal/src/known.c b/mali-metal/src/known.c
 new file mode 100644
-index 0000000..56541b4
+index 0000000..317eb05
 --- /dev/null
 +++ b/mali-metal/src/known.c
-@@ -0,0 +1,410 @@
+@@ -0,0 +1,436 @@
 +/* SPDX-License-Identifier: MIT */
 +/*
 + * MM_KNOWN: a heavy function compiled again for what its constants hold.
@@ -7255,12 +7261,13 @@ index 0000000..56541b4
 + * registers, 10 cycles; for the third of each tile's three draws nothing is left at all: it throws every pixel away.
 + *
 + * So a draw looks at the constants the function reads. What each holds, if it is one of a few numbers worth knowing (the tables
-+ * below), is the variant it wants. One that is there is drawn with; one that is not is compiled by a thread behind everything else,
++ * below), is the variant it wants. One that is there is drawn with; one that is not is compiled by a thread behind what the user looks at,
 + * and until then the draw uses the whole function, as before. The constants are the ones the encoder reads at the same moment for
 + * the function's push words (MM_PUSH, src/air.c): CoreAnimation fills them before each draw, on the CPU. Functions of other
 + * makers, whose constants nobody promises that, keep their one binary.
 + */
 +#include <pthread.h>
++#include <stdint.h>
 +#include <stdio.h>
 +#include <stdlib.h>
 +#include <string.h>
@@ -7301,7 +7308,9 @@ index 0000000..56541b4
 +   unsigned count;
 +};
 +
-+/* One thread for the process, there while there is something to make */
++/* Two threads for the process, each there while there is something for it. The first takes what the shader cache has, a millisecond
++ * each, and hands the second what is to be compiled. With one thread for both, three ready variants of iOS 27's home screen waited
++ * 25 seconds behind one that was compiled while the services of the start filled every processor (the G05, 1 January 2027). */
 +struct mm_known_job {
 +   struct mm_known_job *next;
 +   struct mm_variants *of;
@@ -7309,9 +7318,13 @@ index 0000000..56541b4
 +};
 +static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 +static pthread_cond_t idle = PTHREAD_COND_INITIALIZER;
-+static struct mm_known_job *first, **last = &first;
-+static struct mm_variants *busy; /* what the thread works on, outside the lock */
-+static bool running;
++enum { MM_KNOWN_READS, MM_KNOWN_COMPILES, MM_KNOWN_THREADS };
++static struct mm_known_queue {
++   struct mm_known_job *first, **last;
++   struct mm_variants *busy; /* what its thread works on, outside the lock */
++   bool running;
++} queues[MM_KNOWN_THREADS] = {{.last = &queues[0].first}, {.last = &queues[1].first}};
++static _Thread_local bool reads_only, put_off; /* this thread compiles nothing; something was to be compiled */
 +
 +static unsigned
 +mm_known_table(unsigned bytes, const uint32_t **table)
@@ -7352,31 +7365,39 @@ index 0000000..56541b4
 +   return info->stats.bifrost.cycles < 0.97f * cycles || (info->work_reg_count <= 32 && registers > 32);
 +}
 +
-+static void
++/* false: put off, it is to be compiled and this thread does not */
++static bool
 +mm_known_work(struct mm_variants *of, struct mm_variant *x)
 +{
++   put_off = false;
 +   if (!x) {
 +      struct mm_known reads;
 +      const bool ok = mm_air_known_reads(of->dev, of->desc.fs_air, &reads);
++      if (put_off)
++         return false;
 +      pthread_mutex_lock(&lock);
 +      of->reads = reads;
 +      of->reads_state = ok && reads.count ? MM_READS_READY : MM_READS_FAILED;
 +      pthread_mutex_unlock(&lock);
-+      return;
++      return true;
 +   }
 +   const uint64_t t0 = mm_known_ms();
 +   struct mm_known known;
 +   mm_known_of_code(&of->reads, x->code, &known);
 +   struct mm_pipeline_desc desc = of->desc;
 +   desc.known = &known;
-+   const unsigned compiled = of->dev->air_compiles;
 +   struct mm_pipeline *p = mm_pipeline_new(of->dev, &desc);
++   if (put_off) {
++      if (p)
++         mm_pipeline_destroy(p);
++      return false;
++   }
 +   const bool nothing = p && MM_DRAWS_NOTHING(&p->fs.info);
 +   const bool gains = p && mm_known_gains(of->cycles, of->registers, &p->fs.info);
 +   if (p)
 +      mm_log("known: %s %s: %.1f cycles instead of %.1f%s, %s in %llu ms", mm_air_function_name(desc.fs_air), x->code,
 +             (double)p->fs.info.stats.bifrost.cycles, (double)of->cycles, nothing ? " (draws nothing)" : gains ? "" : " (not worth it)",
-+             of->dev->air_compiles != compiled ? "compiled" : "read", (unsigned long long)(mm_known_ms() - t0));
++             reads_only ? "read" : "compiled", (unsigned long long)(mm_known_ms() - t0));
 +   else
 +      mm_log("known: %s %s: not made (%s)", mm_air_function_name(desc.fs_air), x->code, mm_last_error());
 +   pthread_mutex_lock(&lock);
@@ -7385,58 +7406,82 @@ index 0000000..56541b4
 +   pthread_mutex_unlock(&lock);
 +   if (p && !gains && !nothing)
 +      mm_pipeline_destroy(p);
++   return true;
 +}
 +
-+/* What is in the shader cache takes a millisecond to have, and the picture waits for it: the thread goes before the services that
-+ * fill every processor for minutes after a start (in QEMU nothing of it ran in five). Where something is to be compiled, a second of
-+ * work, it steps behind what the user looks at. Called by whoever is about to compile, on any thread. */
-+#ifdef __APPLE__
-+static pthread_t worker;
-+static bool worker_set;
-+#endif
-+void
++/* Asked by whoever is about to compile, on any thread: may it? The thread that only reads may not. */
++bool
 +mm_known_compiles(void)
 +{
-+#ifdef __APPLE__
-+   if (mm_sw.known < 2 && worker_set && pthread_equal(worker, pthread_self()))
-+      pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
-+#endif
++   put_off |= reads_only;
++   return !reads_only;
 +}
 +
++static bool mm_known_put(unsigned which, struct mm_known_job *job);
++
 +static void *
-+mm_known_thread(void *unused)
++mm_known_thread(void *which)
 +{
-+   (void)unused;
++   const unsigned me = (unsigned)(uintptr_t)which;
++   struct mm_known_queue *q = &queues[me];
++   reads_only = me == MM_KNOWN_READS;
 +#ifdef __APPLE__
-+   pthread_setname_np("mali-metal known");
++   pthread_setname_np(reads_only ? "mali-metal known" : "mali-metal known compiler");
 +#endif
 +   pthread_mutex_lock(&lock);
-+#ifdef __APPLE__
-+   worker = pthread_self(); /* one at a time: RUNNING */
-+   worker_set = true;
-+#endif
-+   while (first) {
-+      struct mm_known_job *job = first;
-+      if (!(first = job->next))
-+         last = &first;
-+      busy = job->of;
++   while (q->first) {
++      struct mm_known_job *job = q->first;
++      if (!(q->first = job->next))
++         q->last = &q->first;
++      job->next = NULL;
++      q->busy = job->of;
 +      pthread_mutex_unlock(&lock);
-+#ifdef __APPLE__
-+      pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
-+#endif
-+      mm_known_work(job->of, job->variant);
-+      free(job);
++      const bool done = mm_known_work(job->of, job->variant);
 +      pthread_mutex_lock(&lock);
-+      busy = NULL;
++      if (!done && !mm_known_put(MM_KNOWN_COMPILES, job)) {
++         if (job->variant)
++            job->variant->state = MM_VARIANT_FAILED;
++         else
++            job->of->reads_state = MM_READS_FAILED;
++      } else if (!done) {
++         job = NULL;
++      }
++      free(job);
++      q->busy = NULL;
 +      pthread_cond_broadcast(&idle);
 +   }
-+   running = false;
-+#ifdef __APPLE__
-+   worker_set = false;
-+#endif
++   q->running = false;
 +   pthread_cond_broadcast(&idle);
 +   pthread_mutex_unlock(&lock);
 +   return NULL;
++}
++
++/* With the lock held; false: no thread, and the job is still the caller's. What is read, a millisecond, the picture waits for: that
++ * thread goes before the services that fill every processor for minutes after a start (in QEMU nothing of it ran in five). What is
++ * compiled, a quarter of a second of work, steps behind what the user looks at, but not behind those services (at their rank, utility,
++ * one took 25 seconds). */
++static bool
++mm_known_put(unsigned which, struct mm_known_job *job)
++{
++   struct mm_known_queue *q = &queues[which];
++   if (!q->running) {
++      pthread_attr_t attr;
++      pthread_t thread;
++      pthread_attr_init(&attr);
++      pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
++#ifdef __APPLE__
++      pthread_attr_set_qos_class_np(&attr, which == MM_KNOWN_READS || mm_sw.known > 1 ? QOS_CLASS_USER_INITIATED : QOS_CLASS_DEFAULT, 0);
++#endif
++      pthread_attr_setstacksize(&attr, 4u << 20); /* it compiles, which other threads do on Metal's stacks */
++      q->running = pthread_create(&thread, &attr, mm_known_thread, (void *)(uintptr_t)which) == 0;
++      pthread_attr_destroy(&attr);
++      if (!q->running)
++         return false; /* nothing else waits: the thread runs while something does */
++   }
++   job->next = NULL;
++   *q->last = job;
++   q->last = &job->next;
++   return true;
 +}
 +
 +/* with the lock held; false: no memory, or no thread */
@@ -7448,25 +7493,9 @@ index 0000000..56541b4
 +      return false;
 +   job->of = of;
 +   job->variant = x;
-+   *last = job;
-+   last = &job->next;
-+   if (!running) {
-+      pthread_attr_t attr;
-+      pthread_t thread;
-+      pthread_attr_init(&attr);
-+      pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-+#ifdef __APPLE__
-+      pthread_attr_set_qos_class_np(&attr, QOS_CLASS_USER_INITIATED, 0);
-+#endif
-+      pthread_attr_setstacksize(&attr, 4u << 20); /* it compiles, which other threads do on Metal's stacks */
-+      running = pthread_create(&thread, &attr, mm_known_thread, NULL) == 0;
-+      pthread_attr_destroy(&attr);
-+      if (!running) {
-+         first = NULL; /* nothing else waits: the thread runs while something does */
-+         last = &first;
-+         free(job);
-+         return false;
-+      }
++   if (!mm_known_put(MM_KNOWN_READS, job)) {
++      free(job);
++      return false;
 +   }
 +   return true;
 +}
@@ -7498,20 +7527,23 @@ index 0000000..56541b4
 +   if (!v)
 +      return;
 +   pthread_mutex_lock(&lock);
-+   for (struct mm_known_job **at = &first; *at;) {
-+      struct mm_known_job *job = *at;
-+      if (job->of != v) {
-+         at = &job->next;
-+         continue;
++   for (unsigned i = 0; i < MM_KNOWN_THREADS;) {
++      struct mm_known_queue *q = &queues[i];
++      for (q->last = &q->first; *q->last;) {
++         struct mm_known_job *job = *q->last;
++         if (job->of != v) {
++            q->last = &job->next;
++            continue;
++         }
++         *q->last = job->next;
++         free(job);
 +      }
-+      *at = job->next;
-+      free(job);
++      /* (the first thread may put one into the second's queue until it is done with it) */
++      if (q->busy == v)
++         pthread_cond_wait(&idle, &lock);
++      else
++         i++;
 +   }
-+   last = &first;
-+   while (*last)
-+      last = &(*last)->next;
-+   while (busy == v)
-+      pthread_cond_wait(&idle, &lock);
 +   pthread_mutex_unlock(&lock);
 +   for (unsigned i = 0; i < v->count; i++) {
 +      mm_pipeline_destroy(v->v[i]->p);
@@ -7526,7 +7558,7 @@ index 0000000..56541b4
 +mm_variants_settle(void)
 +{
 +   pthread_mutex_lock(&lock);
-+   while (running)
++   while (queues[MM_KNOWN_READS].running || queues[MM_KNOWN_COMPILES].running)
 +      pthread_cond_wait(&idle, &lock);
 +   pthread_mutex_unlock(&lock);
 +}
@@ -7655,7 +7687,7 @@ index 0000000..56541b4
 +   return made;
 +}
 diff --git a/mali-metal/src/mm_private.h b/mali-metal/src/mm_private.h
-index 23d3bb4..9bf00e5 100644
+index 23d3bb4..f4a722e 100644
 --- a/mali-metal/src/mm_private.h
 +++ b/mali-metal/src/mm_private.h
 @@ -22,7 +22,7 @@
@@ -7845,7 +7877,7 @@ index 23d3bb4..9bf00e5 100644
 +/* for a check: the code of a draw's constants; the constants' places; the variant of a code, made at once */
 +bool mm_variants_code(struct mm_variants *, const struct mm_draw *d, char code[MM_KNOWN_MAX + 1]);
 +extern float mm_known_cycles;
-+void mm_known_compiles(void);
++bool mm_known_compiles(void);
 +bool mm_known_gains(float cycles, unsigned registers, const struct pan_shader_info *info);
 +const struct mm_known *mm_variants_reads(struct mm_variants *);
 +struct mm_pipeline *mm_variants_make(struct mm_variants *, const char *code);
