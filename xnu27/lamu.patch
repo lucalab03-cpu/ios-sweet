@@ -3981,10 +3981,10 @@ index 0000000..50ec0d3
 +#endif /* ARM64_BOARD_CONFIG_LAMU */
 diff --git a/bsd/dev/lamu_vnet.c b/bsd/dev/lamu_vnet.c
 new file mode 100644
-index 0000000..cdb4efd
+index 0000000..3bbdeb2
 --- /dev/null
 +++ b/bsd/dev/lamu_vnet.c
-@@ -0,0 +1,375 @@
+@@ -0,0 +1,407 @@
 +/* SPDX-License-Identifier: MIT */
 +/*
 + * LAMU, for a computer only (tools/qemu-sweet.py): a made-up radio behind en0, so that what iOS does once a network is joined -- its
@@ -3998,8 +3998,10 @@ index 0000000..cdb4efd
 + * hands frames up, with the link's news given while it is held.
 + */
 +#if defined(ARM64_BOARD_CONFIG_LAMU)
++#include <kern/clock.h>
 +#include <kern/locks.h>
 +#include <libkern/libkern.h>
++#include <mach/mach_time.h>
 +#include <mach/mach_types.h>
 +#include <machine/atomic.h>
 +#include <machine/machine_routines.h>
@@ -4047,6 +4049,8 @@ index 0000000..cdb4efd
 +static int vn_error;
 +static bool vn_linked;
 +static unsigned vn_sent, vn_not_sent, vn_received;
++static uint32_t vn_lose;                        /* boot-arg lamu_vnet_lose=N: the network is lost N seconds after each join */
++static uint64_t vn_lose_at;
 +
 +static void
 +vn_wr(uint32_t reg, uint32_t value)
@@ -4164,9 +4168,21 @@ index 0000000..cdb4efd
 +{
 +	unsigned frames = 0;
 +	uint32_t length;
++	bool lost;
 +	int id;
 +
 +	if (!lck_mtx_try_lock(&vn_lock)) {
++		return 0;
++	}
++	lost = vn_lose_at != 0 && vn_linked && mach_absolute_time() >= vn_lose_at;
++	if (lost) {
++		vn_lose_at = 0;
++		vn_linked = false;
++		vn_phase = HAKIOS_STA_IDLE;
++		lck_mtx_unlock(&vn_lock);
++		printf("SWEET VNET: the network is lost (lamu_vnet_lose=%u)\n", vn_lose);
++		hakios_net_link_state(false);
++		hakios_sta_lost(ECONNRESET);
 +		return 0;
 +	}
 +	while ((id = vn_done(&vn_rx, &length)) >= 0) {
@@ -4248,6 +4264,9 @@ index 0000000..cdb4efd
 +		vn_linked = true;
 +		hakios_net_link_state(true);
 +		vn_phase = HAKIOS_STA_JOINED;
++		if (vn_lose != 0) {
++			clock_interval_to_deadline(vn_lose, NSEC_PER_SEC, &vn_lose_at);
++		}
 +		printf("SWEET VNET: THE NETWORK IS JOINED\n");
 +	}
 +	lck_mtx_unlock(&vn_lock);
@@ -4288,7 +4307,19 @@ index 0000000..cdb4efd
 +	return n;
 +}
 +
++static int
++vn_op_quality(struct hakios_sta_quality *quality)
++{
++	static unsigned times;
++
++	bzero(quality, sizeof(*quality));
++	quality->rssi = (int16_t)(-45 - (int)(times++ / 4 % 5) * 9);   /* (louder and softer, for the bars) */
++	quality->tx_rate = quality->rx_rate = 54;
++	return 0;
++}
++
 +static struct hakios_sta_ops vn_ops = {
++	.link_quality = vn_op_quality,
 +	.power = vn_op_power,
 +	.scan = vn_op_scan,
 +	.heard = vn_op_heard,
@@ -4312,6 +4343,7 @@ index 0000000..cdb4efd
 +	uint32_t on = 0;
 +	vm_offset_t bus;
 +
++	(void)PE_parse_boot_argn("lamu_vnet_lose", &vn_lose, sizeof(vn_lose));
 +	if (!PE_parse_boot_argn("lamu_vnet", &on, sizeof(on)) || on == 0 || (bus = ml_io_map(VN_BUS, VN_PLACES * VN_PLACE_SIZE)) == 0) {
 +		return;
 +	}
@@ -4362,10 +4394,10 @@ index 0000000..cdb4efd
 +#endif /* ARM64_BOARD_CONFIG_LAMU */
 diff --git a/bsd/dev/lamu_wifi.c b/bsd/dev/lamu_wifi.c
 new file mode 100644
-index 0000000..9bd1b39
+index 0000000..3516095
 --- /dev/null
 +++ b/bsd/dev/lamu_wifi.c
-@@ -0,0 +1,2069 @@
+@@ -0,0 +1,2395 @@
 +/*
 + * LAMU (Moto G05, MediaTek MT6768 + MT6631): imported from github.com/oosexgang/xnu-kernel-mtk-helio, branch ios27, commit c408a46 (2026-11-19),
 + * kernel/overlay/bsd/dev/mtk_wifi.c, MIT licence (LICENSES/MIT.txt there: "Everything else is under the MIT licence unless a file's header says otherwise").
@@ -4405,6 +4437,7 @@ index 0000000..9bd1b39
 +
 +#include <kern/clock.h>
 +#include <kern/kalloc.h>
++#include <kern/sched_prim.h>
 +#include <kern/thread.h>
 +#include <libkern/libkern.h>
 +#include <mach/mach_types.h>
@@ -4439,9 +4472,11 @@ index 0000000..9bd1b39
 +#define WF_CSR_SIZE             0x100000u
 +
 +/* the 1 MB of the AP's memory the DMA is shown (HAKIOS_WIFI_DMA_PHYS, sys/hakios_input.h; BTIF's FIFO at +0) */
-+#define WF_DESC                 0x04000u        /* the rings' descriptors, 0x200 a ring */
-+#define WF_BUFS                 0x10000u        /* their buffers, 4 KB a slot */
-+#define WF_SLOTS                32u
++#define WF_DESC                 0x04000u        /* the rings' descriptors (wf_desc) */
++#define WF_BUFS                 0x10000u        /* the small rings' buffers, 4 KB a slot (wf_buf_offset) */
++#define WF_RX_BUFS              0x100000u       /* LAMU: RX 0's, 256 of them */
++#define WF_TOKEN_BUFS           0x200000u       /* LAMU: the data frames on their way out, one to each token (wf_tx_msdu) */
++#define WF_SLOTS_MOST           256u
 +#define WF_SLOT_SIZE            0x1000u
 +#define WF_RX_BUF_SIZE          3840u           /* RX_BUFFER_NORMSIZE */
 +
@@ -4512,6 +4547,15 @@ index 0000000..9bd1b39
 +static uint32_t wf_tx_cidx[WF_TX_COUNT];
 +enum { WF_RX_DATA = 0, WF_RX_EVENT = 1, WF_RX_COUNT };
 +static uint32_t wf_rx_cidx[WF_RX_COUNT];
++/*
++ * LAMU: how many slots a ring has. 32 each at first (the reference's), and on the phone (1/1) the network went after
++ * 100 s: frames come in faster than en0's thread empties 32 slots while another thread is in the driver; the chip's
++ * packet memory then fills with what it cannot hand over, takes nothing of ours either, and its receiver stops. This
++ * phone's gen4m has 256 and more for data (hif_pdma.h, TX_RING_DATA_SIZE).
++ */
++static const uint32_t wf_tx_slots[WF_TX_COUNT] = { 256, 32, 32 };
++static const uint32_t wf_rx_slots[WF_RX_COUNT] = { 256, 64 };
++static uint32_t wf_rx_most;                     /* the most frames RX 0 held at once (wf_pump) */
 +
 +static uint32_t
 +wf_ms(void)
@@ -4574,16 +4618,24 @@ index 0000000..9bd1b39
 +	}
 +}
 +
++static uint32_t
++wf_desc_offset(bool tx, unsigned ring)          /* 4 KB each: 256 slots of 16 bytes at most */
++{
++	return WF_DESC + ((tx ? 0 : WF_TX_COUNT) + ring) * (WF_SLOTS_MOST * 16u);
++}
++
 +static volatile uint32_t *
 +wf_desc(bool tx, unsigned ring, unsigned slot)
 +{
-+	return (volatile uint32_t *)(wf_dma + WF_DESC + ((tx ? 0 : WF_TX_COUNT) + ring) * 0x200u + slot * 16u);
++	return (volatile uint32_t *)(wf_dma + wf_desc_offset(tx, ring) + slot * 16u);
 +}
 +
 +static uint32_t
 +wf_buf_offset(bool tx, unsigned ring, unsigned slot)
 +{
-+	return WF_BUFS + ((tx ? 0 : WF_TX_COUNT) + ring) * (WF_SLOTS * WF_SLOT_SIZE) + slot * WF_SLOT_SIZE;
++	/* TX 1 and 2 (32 each), RX 1 (64), one after the other; RX 0 by itself. (TX 0's are its tokens': wf_token_offset) */
++	return (tx ? WF_BUFS + (ring - 1) * (32u * WF_SLOT_SIZE) : ring == WF_RX_EVENT ? WF_BUFS + 2 * (32u * WF_SLOT_SIZE) :
++	       WF_RX_BUFS) + slot * WF_SLOT_SIZE;
 +}
 +
 +/*
@@ -4636,7 +4688,7 @@ index 0000000..9bd1b39
 +	for (unsigned r = 0; r < WF_TX_COUNT; r++) {
 +		uint32_t at = WPDMA_TX_RING + wf_tx_hw[r] * 0x10u;
 +
-+		for (unsigned s = 0; s < WF_SLOTS; s++) {
++		for (unsigned s = 0; s < wf_tx_slots[r]; s++) {
 +			volatile uint32_t *d = wf_desc(true, r, s);
 +
 +			d[0] = 0;
@@ -4645,15 +4697,15 @@ index 0000000..9bd1b39
 +			d[3] = 0;
 +		}
 +		wf_tx_cidx[r] = 0;
-+		wf_wr(at + 0x0, HAKIOS_WIFI_DMA_PHYS + WF_DESC + r * 0x200u);
++		wf_wr(at + 0x0, HAKIOS_WIFI_DMA_PHYS + wf_desc_offset(true, r));
 +		wf_wr(at + 0x8, 0);
-+		wf_wr(at + 0x4, WF_SLOTS);
++		wf_wr(at + 0x4, wf_tx_slots[r]);
 +		wf_wr(WPDMA_TX_RING_EXT + wf_tx_sw[r] * 4u, 0);
 +	}
 +	for (unsigned r = 0; r < WF_RX_COUNT; r++) {
 +		uint32_t at = WPDMA_RX_RING + r * 0x10u;
 +
-+		for (unsigned s = 0; s < WF_SLOTS; s++) {
++		for (unsigned s = 0; s < wf_rx_slots[r]; s++) {
 +			volatile uint32_t *d = wf_desc(false, r, s);
 +
 +			d[0] = HAKIOS_WIFI_DMA_PHYS + wf_buf_offset(false, r, s);
@@ -4661,10 +4713,10 @@ index 0000000..9bd1b39
 +			d[2] = 0;
 +			d[3] = 0;
 +		}
-+		wf_rx_cidx[r] = WF_SLOTS - 1;
-+		wf_wr(at + 0x0, HAKIOS_WIFI_DMA_PHYS + WF_DESC + (WF_TX_COUNT + r) * 0x200u);
-+		wf_wr(at + 0x8, WF_SLOTS - 1);
-+		wf_wr(at + 0x4, WF_SLOTS);
++		wf_rx_cidx[r] = wf_rx_slots[r] - 1;
++		wf_wr(at + 0x0, HAKIOS_WIFI_DMA_PHYS + wf_desc_offset(false, r));
++		wf_wr(at + 0x8, wf_rx_slots[r] - 1);
++		wf_wr(at + 0x4, wf_rx_slots[r]);
 +		wf_wr(WPDMA_RX_RING_EXT + r * 4u, 0);
 +	}
 +	__asm__ volatile ("dsb sy" ::: "memory");
@@ -4678,15 +4730,17 @@ index 0000000..9bd1b39
 +	wf_wr(WPDMA_PAUSE_TX_Q, 0);
 +}
 +
-+/* one frame into a TX ring, and the DMA waited for until it has taken it */
++/* one frame into a TX ring (1 or 2: commands, the download), and the DMA waited for until it has taken it. LAMU: a
++ * command at most 5 ms -- whoever sends it has the rings to itself meanwhile, and what comes in waits --: it is in the
++ * ring and goes when its turn comes; only a ring that is full is a command lost */
 +static bool
 +wf_tx(unsigned ring, const void *frame, uint32_t length)
 +{
 +	const uint32_t hw = WPDMA_TX_RING + wf_tx_hw[ring] * 0x10u;
-+	uint32_t slot = wf_tx_cidx[ring], next = (slot + 1) % WF_SLOTS;
++	uint32_t slot = wf_tx_cidx[ring], next = (slot + 1) % wf_tx_slots[ring];
 +	volatile uint32_t *d = wf_desc(true, ring, slot);
 +
-+	if (length > WF_SLOT_SIZE) {
++	if (length > WF_SLOT_SIZE || ring == WF_TX_DATA || wf_rd(hw + 0xc) == next) {
 +		return false;
 +	}
 +	memcpy((void *)(wf_dma + wf_buf_offset(true, ring, slot)), frame, length);
@@ -4697,13 +4751,13 @@ index 0000000..9bd1b39
 +	__asm__ volatile ("dsb sy" ::: "memory");
 +	wf_tx_cidx[ring] = next;
 +	wf_wr(hw + 0x8, next);
-+	for (unsigned i = 0; i < 2000; i++) {
++	for (unsigned i = 0; i < (ring == WF_TX_CMD ? 100u : 2000u); i++) {
 +		if (wf_rd(hw + 0xc) == next) {
 +			return true;
 +		}
 +		delay(50);
 +	}
-+	return false;
++	return ring == WF_TX_CMD;
 +}
 +
 +/* the next frame the DMA put into an RX ring, or -1 after `wait_ms` */
@@ -4711,7 +4765,7 @@ index 0000000..9bd1b39
 +wf_rx(unsigned ring, uint8_t *frame, uint32_t room, unsigned wait_ms)
 +{
 +	const uint32_t hw = WPDMA_RX_RING + ring * 0x10u;
-+	uint32_t slot = (wf_rx_cidx[ring] + 1) % WF_SLOTS;
++	uint32_t slot = (wf_rx_cidx[ring] + 1) % wf_rx_slots[ring];
 +	volatile uint32_t *d = wf_desc(false, ring, slot);
 +	uint32_t length;
 +
@@ -4865,7 +4919,7 @@ index 0000000..9bd1b39
 +	hv = wf_access_reg(TOP_HVR, &hvr);
 +	fv = hv && wf_access_reg(TOP_FVR, &fvr);
 +	hakios_host_keep_add("connsys: step 12 [%u ms]: rings at %#x, GLO_CFG %#x; the ROM: TOP_HVR %s %#x, TOP_FVR %s %#x "
-+	    "(Android: 0x8a00, 0x8a00) | TX3 cidx/didx %u/%u RX1 %u/%u, INT_STA %#x", wf_ms(), HAKIOS_WIFI_DMA_PHYS + WF_DESC,
++	    "(Android: 0x8a00, 0x8a00) | TX3 cidx/didx %u/%u RX1 %u/%u, INT_STA %#x", wf_ms(), HAKIOS_WIFI_DMA_PHYS + wf_desc_offset(true, 0),
 +	    wf_rd(WPDMA_GLO_CFG), hv ? "=" : "NOT ANSWERED", hvr, fv ? "=" : "NOT ANSWERED", fvr, wf_rd(WPDMA_TX_RING + 0x38),
 +	    wf_rd(WPDMA_TX_RING + 0x3c), wf_rd(WPDMA_RX_RING + 0x18), wf_rd(WPDMA_RX_RING + 0x1c), wf_rd(WPDMA_INT_STA));
 +	return hv && fv;
@@ -4995,9 +5049,11 @@ index 0000000..9bd1b39
 +#define CMD_ID_GET_NIC_CAPABILITY_V2    0x8a
 +#define EVENT_ID_SCAN_DONE              0x0d
 +#define EVENT_ID_TX_DONE                0x0f
++#define EVENT_ID_BSS_BEACON_TIMEOUT     0x13    /* struct EVENT_BSS_BEACON_TIMEOUT: the BSS, a reason */
 +#define EVENT_ID_NIC_CAPABILITY_V2      0xec
 +#define WIFI_EVENT_SIZE                 12      /* struct WIFI_EVENT, behind the RX descriptor */
 +#define RX_PKT_TYPE_RX_DATA             2
++#define RX_PKT_TYPE_MSDU_REPORT         6       /* frames of ours that have gone out (struct HW_MAC_MSDU_REPORT) */
 +#define RX_PKT_TYPE_SW_DEFINED          7
 +#define WF_BSS_MOST                     48
 +
@@ -5013,6 +5069,7 @@ index 0000000..9bd1b39
 +	uint8_t body[1024];
 +};
 +static struct wf_mail wf_mail[WF_MAIL];
++static void wf_lost(const char *how, unsigned reason);
 +static unsigned wf_mail_next;
 +static struct hakios_sta_bss *wf_heard;        /* what the last scan heard, WF_BSS_MOST of it at most */
 +static unsigned wf_heard_count, wf_frames, wf_other_events, wf_rx_dropped, wf_rx_ethernets;
@@ -5021,7 +5078,9 @@ index 0000000..9bd1b39
 +	unsigned tx, tx_failed, arp, udp, tcp, other, unicast, broadcast, clear, wtbl, error, said, dropped_said;
 +	uint8_t last_eid[4], last_mgmt[4];      /* the last events and management subtypes that came while joined */
 +	unsigned events, mgmt;
++	unsigned no_slot, no_token, reports, returned, late, lost, rejoined;    /* LAMU: wf_tx_msdu, wf_msdu_report, wf_lost */
 +} wf_st;
++static int wf_rssi;                     /* LAMU: the access point's frames, a running mean in 1/16 dBm; 0: none yet */
 +static bool wf_net_made;          /* en0 is there, with wf_address */
 +
 +/* the network joined (step 17): its access point is WTBL entry 1, its broadcasts entry 2 */
@@ -5125,6 +5184,7 @@ index 0000000..9bd1b39
 +	bss->frequency = wf_frequency(channel);
 +}
 +
++static void wf_msdu_report(const uint8_t *report, uint32_t length);
 +static void wf_rx_mgmt(const uint8_t *frame, uint32_t length);
 +static void wf_rx_ethernet(const uint8_t *frame, uint32_t length, bool protected);
 +
@@ -5144,6 +5204,10 @@ index 0000000..9bd1b39
 +	int rssi = -100;
 +
 +	wf_frames++;
++	if (got >= 8 && f[3] >> 5 == RX_PKT_TYPE_MSDU_REPORT) {
++		wf_msdu_report(f, got);
++		return;
++	}
 +	/* (all of it inside what was received: the descriptor's count is the firmware's word, not a bound) */
 +	if (got < 16 || count > got || (((type >> 13) & 7) != RX_PKT_TYPE_RX_DATA && (type & 0xe00f) != 0xe001)) {
 +		return;
@@ -5161,6 +5225,12 @@ index 0000000..9bd1b39
 +	}
 +	frame = f + at;
 +	length = count - at;
++	if (rx_vector != 0) {
++		rssi = (int)(f[rx_vector + 12] / 2) - 110;
++		if (f[8] == WF_WTBL_AP && wf_net.joined && rssi < 0 && rssi > -110) {
++			wf_rssi = wf_rssi == 0 ? rssi * 16 : wf_rssi + rssi - wf_rssi / 16;
++		}
++	}
 +	/*
 +	 * Data only from the access point joined (its WTBL entry, which the hardware found by the transmitter's address),
 +	 * whole (no FCS, ICV, cipher or length error: RX_STATUS_FLAG_*) -- and once the keys are in, only what came
@@ -5187,9 +5257,6 @@ index 0000000..9bd1b39
 +	}
 +	if (length < 24) {
 +		return;
-+	}
-+	if (rx_vector != 0) {
-+		rssi = (int)(f[rx_vector + 12] / 2) - 110;
 +	}
 +	switch ((frame[0] >> 2) & 3) {
 +	case 0:                                 /* management */
@@ -5230,10 +5297,13 @@ index 0000000..9bd1b39
 +wf_pump(uint8_t eid, uint8_t seq, uint8_t *body, uint32_t room)
 +{
 +	int got, found = -1;
++	uint32_t held = 0;
 +
 +	while ((got = wf_rx(WF_RX_DATA, wf_frame_buf, sizeof(wf_frame_buf), 0)) >= 0) {
 +		wf_rx_frame(wf_frame_buf, (uint32_t)got);
++		held++;
 +	}
++	wf_rx_most = held > wf_rx_most ? held : wf_rx_most;
 +	while (found < 0 && (got = wf_rx(WF_RX_EVENT, wf_frame_buf, sizeof(wf_frame_buf), 0)) >= 0) {
 +		const uint8_t *e = wf_frame_buf + INIT_RXD_SIZE;
 +		const uint32_t length = (uint32_t)got > INIT_RXD_SIZE + WIFI_EVENT_SIZE ? (uint32_t)got - INIT_RXD_SIZE -
@@ -5260,6 +5330,10 @@ index 0000000..9bd1b39
 +
 +			if (wf_net.joined) {
 +				wf_st.last_eid[wf_st.events++ % 4] = e[4];
++			}
++			if (e[4] == EVENT_ID_BSS_BEACON_TIMEOUT && wf_net.joined && length >= 2 && e[WIFI_EVENT_SIZE] == 0) {
++				wf_lost("its beacons are no longer heard", e[WIFI_EVENT_SIZE + 1]);
++				continue;
 +			}
 +			if (e[4] == EVENT_ID_TX_DONE && length >= 12 && wf_net.status_said++ < 12) {
 +				const uint8_t *t = e + WIFI_EVENT_SIZE;         /* struct EVENT_TX_DONE */
@@ -5466,7 +5540,7 @@ index 0000000..9bd1b39
 +#define CMD_ID_INDICATE_PM_BSS_CONNECTED 0x16
 +#define CMD_ID_CH_PRIVILEGE             0x1c
 +#define EVENT_ID_CH_PRIVILEGE           0x10
-+#define WF_TOKEN_BASE                   0x100   /* (the MSDU IDs of ours: a TX 0 slot each) */
++#define WF_TOKEN_BASE                   0x100   /* (the MSDU IDs of ours: a token each) */
 +
 +
 +static struct {
@@ -5573,24 +5647,107 @@ index 0000000..9bd1b39
 +}
 +
 +/*
-+ * One data frame onto TX 0: TXD and TXP into the slot's buffer, the frame behind them, and only the 64 bytes of the
-+ * two given to the DMA (the frame is fetched through the TXP's pointer: halWpdmaWriteMsdu).
++ * LAMU: the data frames on their way out. The DMA takes only the 64 bytes of TXD and TXP; the frame itself is fetched
++ * from our memory when its turn on the air comes, so its buffer is its own until the chip says it is done with it
++ * (RX_PKT_TYPE_MSDU_REPORT, halDefaultProcessMsduReport): a token each, as gen4m's (struct MSDU_TOKEN_ENTRY). Before,
++ * a slot's buffer was written again 32 frames later, sent or not. A token the chip has not given back after 3 s is
++ * taken again; and while no report has ever come, whichever is the oldest.
++ */
++#define WF_TOKENS                       512u
++#define WF_TOKEN_LATE_MS                3000u
++static struct {
++	uint32_t at;                            /* wf_ms() when it went out */
++	bool out;
++} wf_token[WF_TOKENS];
++static uint32_t wf_token_next, wf_tokens_out;
++
++static uint32_t
++wf_token_offset(uint32_t token)
++{
++	return WF_TOKEN_BUFS + token * WF_SLOT_SIZE;
++}
++
++static int
++wf_token_take(void)
++{
++	const uint32_t now = wf_ms();
++
++	for (uint32_t i = 0; i < WF_TOKENS; i++) {
++		const uint32_t token = (wf_token_next + i) % WF_TOKENS;
++
++		if (wf_token[token].out && wf_st.reports != 0 && now - wf_token[token].at < WF_TOKEN_LATE_MS) {
++			continue;
++		}
++		if (wf_token[token].out) {
++			wf_st.late++;
++		} else {
++			wf_tokens_out++;
++		}
++		wf_token[token].out = true;
++		wf_token[token].at = now;
++		wf_token_next = (token + 1) % WF_TOKENS;
++		return (int)token;
++	}
++	return -1;
++}
++
++/* the chip is done with these: format 1 (CONNAC), 4 bytes each, the ID in the first two; format 0, 2 bytes each */
++static void
++wf_msdu_report(const uint8_t *report, uint32_t length)
++{
++	const unsigned count = report[2] & 0x7f, version = report[6] & 7, each = version == 0 ? 2 : 4;
++
++	if (wf_st.reports++ < 2) {
++		hakios_host_keep_add("connsys: a report of frames sent: %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x, %u bytes: %u "
++		    "frames, format %u", report[0], report[1], report[2], report[3], report[4], report[5], report[6], report[7],
++		    length >= 12 ? report[8] : 0, length >= 12 ? report[9] : 0, length >= 12 ? report[10] : 0, length >= 12 ?
++		    report[11] : 0, length, count, version);
++	}
++	for (unsigned i = 0; i < count && 8 + (i + 1) * each <= length; i++) {
++		const uint32_t id = (uint32_t)(report[8 + i * each] | report[9 + i * each] << 8) & 0x7fff;
++
++		if (id >= WF_TOKEN_BASE && id - WF_TOKEN_BASE < WF_TOKENS && wf_token[id - WF_TOKEN_BASE].out) {
++			wf_token[id - WF_TOKEN_BASE].out = false;
++			wf_tokens_out--;
++			wf_st.returned++;
++		}
++	}
++}
++
++/*
++ * One data frame onto TX 0: TXD and TXP into its token's buffer, the frame behind them, and only the 64 bytes of the
++ * two given to the DMA (the frame is fetched through the TXP's pointer: halWpdmaWriteMsdu). LAMU: never waited for.
++ * The reference waited here up to 40 ms for the DMA to take it, the rings locked: on the phone (1/1), as soon as the
++ * chip's packet memory was full, each frame of ours kept what came in from being read, which is what it was full of --
++ * 137 frames and 5 s in which the radio heard nothing, and the access point gave us up (its "reason 6"). A ring that
++ * is full is a frame dropped, as on any interface: TCP sends it again.
 + */
 +static bool
 +wf_tx_msdu(const uint8_t *frame, uint32_t length, int eapol_way, uint8_t wlan, bool protect)
 +{
 +	const uint32_t hw = WPDMA_TX_RING + wf_tx_hw[WF_TX_DATA] * 0x10u;
-+	const uint32_t slot = wf_tx_cidx[WF_TX_DATA], next = (slot + 1) % WF_SLOTS;
-+	const uint32_t buffer = wf_buf_offset(true, WF_TX_DATA, slot), pa = HAKIOS_WIFI_DMA_PHYS + buffer;
++	const uint32_t slot = wf_tx_cidx[WF_TX_DATA], next = (slot + 1) % wf_tx_slots[WF_TX_DATA];
 +	volatile uint32_t *d = wf_desc(true, WF_TX_DATA, slot);
-+	uint8_t *b = (uint8_t *)(wf_dma + buffer);
-+	uint8_t head[64];
-+	uint16_t msdu_id = (uint16_t)((WF_TOKEN_BASE + slot) | 0x8000u), len = (uint16_t)(length | 0x8000u);
-+	const uint32_t payload = pa + 64;
++	uint8_t head[64], *b;
++	uint16_t msdu_id, len = (uint16_t)(length | 0x8000u);
++	uint32_t pa, payload;
++	int token;
 +
 +	if (length == 0 || 64 + length > WF_SLOT_SIZE) {
 +		return false;
 +	}
++	if (wf_rd(hw + 0xc) == next) {
++		wf_st.no_slot++;
++		return false;
++	}
++	if ((token = wf_token_take()) < 0) {
++		wf_st.no_token++;
++		return false;
++	}
++	pa = HAKIOS_WIFI_DMA_PHYS + wf_token_offset((uint32_t)token);
++	payload = pa + 64;
++	b = (uint8_t *)(wf_dma + wf_token_offset((uint32_t)token));
++	msdu_id = (uint16_t)((WF_TOKEN_BASE + (uint32_t)token) | 0x8000u);
 +	bzero(head, sizeof(head));
 +	wf_txd(head, frame, length, false, false, wlan, protect, 0);
 +	if (eapol_way >= 0) {
@@ -5609,17 +5766,12 @@ index 0000000..9bd1b39
 +	d[0] = pa;
 +	d[2] = 0;
 +	d[3] = 0;
++	__asm__ volatile ("dsb sy" ::: "memory");
 +	d[1] = (64u << 16) | (1u << 30);
 +	__asm__ volatile ("dsb sy" ::: "memory");
 +	wf_tx_cidx[WF_TX_DATA] = next;
 +	wf_wr(hw + 0x8, next);
-+	for (unsigned i = 0; i < 2000; i++) {
-+		if (wf_rd(hw + 0xc) == next) {
-+			return true;
-+		}
-+		delay(20);
-+	}
-+	return false;
++	return true;
 +}
 +
 +static uint16_t wf_mgmt_seq;
@@ -5707,6 +5859,42 @@ index 0000000..9bd1b39
 +	}
 +}
 +
++/*
++ * LAMU: the network lost -- not left: the access point sent us away, or its beacons stopped. Joined again right here,
++ * by the same name and key, before the system is told: to it the link stays up, its addresses and connections with it,
++ * as when a radio's own firmware roams (iOS's own drivers do; wifid by itself only scanned, every 3 s, and never asked
++ * for the network again -- the phone, 1/1). Five tries in some 15 s (wf_rejoin_runs); only then it is told. And five
++ * losses within a minute are no accident: told at once.
++ */
++static struct hakios_sta_join wf_known;         /* the network joined: its name and its key as the PMK */
++static struct hakios_sta_bss wf_known_bss;
++static bool wf_known_there, wf_rejoining, wf_join_runs, wf_join_stop, wf_rejoin_thread_made;
++static uint32_t wf_lost_at[5], wf_lost_next;
++
++static void
++wf_lost(const char *how, unsigned reason)       /* (wf_lock held) */
++{
++	const uint32_t now = wf_ms(), fifth = wf_lost_at[wf_lost_next % 5];
++
++	wf_net.joined = wf_net.linked = wf_net.keyed = false;
++	if (wf_join_runs) {
++		hakios_host_keep_add("connsys: step 17 [%u ms]: lost while it was being joined: %s (reason %u)", now, how, reason);
++		return;                         /* (wf_join sees it) */
++	}
++	wf_lost_at[wf_lost_next++ % 5] = now | 1;
++	wf_st.lost++;
++	wf_rejoining = wf_known_there && wf_rejoin_thread_made && (fifth == 0 || now - fifth > 60000);
++	hakios_host_keep_add("connsys: step 17 [%u ms]: %s (reason %u): %s", now, how, reason, wf_rejoining ?
++	    "joined again from here" : "the system is told");
++	sweet_log_now(0);
++	if (wf_rejoining) {
++		thread_wakeup(&wf_rejoining);
++		return;
++	}
++	hakios_net_link_state(false);
++	hakios_sta_lost(ECONNRESET);
++}
++
 +static unsigned wf_mgmt_heard;
 +
 +static void
@@ -5719,11 +5907,8 @@ index 0000000..9bd1b39
 +	}
 +	wf_mgmt_heard++;
 +	if ((subtype == 12 || subtype == 10) && wf_net.joined) {       /* deauthentication, disassociation */
-+		hakios_host_keep_add("connsys: step 17 [%u ms]: the access point %s us (reason %u)", wf_ms(), subtype == 12 ?
-+		    "deauthenticated" : "disassociated", length >= 26 ? frame[24] | frame[25] << 8 : 0);
-+		wf_net.joined = wf_net.linked = wf_net.keyed = false;
-+		hakios_net_link_state(false);
-+		hakios_sta_lost(ECONNRESET);
++		wf_lost(subtype == 12 ? "the access point deauthenticated us" : "the access point disassociated us",
++		    length >= 26 ? frame[24] | frame[25] << 8 : 0);
 +		return;
 +	}
 +	if (wf_net.joined) {
@@ -5986,8 +6171,23 @@ index 0000000..9bd1b39
 +	return sizeof(ours);
 +}
 +
++static enum hakios_sta_phase wf_phase = HAKIOS_STA_OFF;
++static int wf_join_once(const struct hakios_sta_join *what);
++
 +static int
 +wf_join(const struct hakios_sta_join *what)
++{
++	int error;
++
++	wf_join_runs = true;
++	wf_rssi = 0;
++	error = wf_join_once(what);
++	wf_join_runs = false;
++	return error;
++}
++
++static int
++wf_join_once(const struct hakios_sta_join *what)
 +{
 +	static uint8_t body[320];
 +	const uint32_t began = wf_ms();
@@ -6136,7 +6336,7 @@ index 0000000..9bd1b39
 +	}
 +	wf_net.joined = true;
 +	if (wf_net.secure) {
-+		for (unsigned t = 0; t < 8000 && !wf_net.keyed && wf_net.joined; t += 10) {
++		for (unsigned t = 0; t < 8000 && !wf_net.keyed && wf_net.joined && !wf_join_stop; t += 10) {
 +			(void)wf_pump(0xff, 0xff, NULL, 0);
 +			lck_mtx_unlock(&wf_lock);
 +			delay(10000);
@@ -6171,11 +6371,21 @@ index 0000000..9bd1b39
 +	return wf_net.secure && wf_net.eapol_said != 0 ? EAUTH : ETIMEDOUT;
 +}
 +
++/* the firmware told that there is no network */
++static void
++wf_gone(void)
++{
++	const uint8_t remove[4] = { 0, 0, 0, 0 };
++
++	(void)wf_cmd(CMD_ID_REMOVE_STA_RECORD, true, remove, sizeof(remove));
++	wf_bss_info(false);
++	(void)wf_bss_active(false);
++}
++
 +static void
 +wf_leave(void)
 +{
 +	const uint8_t reason[2] = { 3, 0 };     /* leaving */
-+	const uint8_t remove[4] = { 0, 0, 0, 0 };
 +
 +	if (!wf_net.joined) {
 +		return;
@@ -6183,9 +6393,96 @@ index 0000000..9bd1b39
 +	(void)wf_tx_mgmt(12, reason, sizeof(reason));
 +	wf_net.joined = wf_net.linked = wf_net.keyed = false;
 +	hakios_net_link_state(false);
-+	(void)wf_cmd(CMD_ID_REMOVE_STA_RECORD, true, remove, sizeof(remove));
-+	wf_bss_info(false);
-+	(void)wf_bss_active(false);
++	wf_gone();
++}
++
++/*
++ * The station's calls (the station's thread) and the joining again (its own) one at a time: wf_wait gives wf_lock away
++ * between two looks at the rings, so that alone does not keep a scan out of a join. Taken before wf_lock.
++ */
++static LCK_MTX_DECLARE(wf_calls, &wf_lock_group);
++
++/* a call of the station's begins: what it asks for takes the place of a joining again */
++static void
++wf_call_begins(bool ends_rejoin)
++{
++	if (ends_rejoin) {
++		lck_mtx_lock(&wf_lock);
++		wf_join_stop = true;
++		if (wf_rejoining) {
++			wf_rejoining = false;
++			hakios_net_link_state(false);
++		}
++		lck_mtx_unlock(&wf_lock);
++	}
++	lck_mtx_lock(&wf_calls);
++	lck_mtx_lock(&wf_lock);
++	wf_join_stop = false;
++}
++
++static void
++wf_call_ends(void)
++{
++	lck_mtx_unlock(&wf_lock);
++	lck_mtx_unlock(&wf_calls);
++}
++
++static void
++wf_rejoin_runs(__unused void *parameter, __unused wait_result_t result)
++{
++	static const unsigned after_ms[] = { 20, 500, 1500, 3000, 5000 };
++	const unsigned most = sizeof(after_ms) / sizeof(after_ms[0]);
++
++	for (;;) {
++		uint32_t began;
++		unsigned try;
++
++		lck_mtx_lock(&wf_lock);
++		while (!wf_rejoining) {
++			lck_mtx_sleep(&wf_lock, LCK_SLEEP_DEFAULT, (event_t)&wf_rejoining, THREAD_UNINT);
++		}
++		lck_mtx_unlock(&wf_lock);
++		began = wf_ms();
++		for (try = 0; try < most; try++) {
++			bool done;
++
++			delay_for_interval(after_ms[try], NSEC_PER_MSEC);
++			wf_call_begins(false);
++			if (wf_rejoining) {
++				struct hakios_sta_join again = wf_known;
++
++				if (try == 0) {
++					wf_gone();
++				}
++				if (try < 2) {          /* (the same access point first, then whichever has the name) */
++					memcpy(again.bssid, wf_known_bss.bssid, 6);
++				} else {
++					wf_heard_count = 0;     /* (what was heard is old: the join scans first) */
++				}
++				if (wf_join(&again) == 0) {
++					wf_rejoining = false;
++					wf_known_bss = wf_net.bss;
++					wf_st.rejoined++;
++					hakios_host_keep_add("connsys: step 17 [%u ms]: JOINED AGAIN at try %u, %u ms after the loss; the system was "
++					    "not told", wf_ms(), try + 1, wf_ms() - began);
++				}
++				bzero(&again, sizeof(again));
++			}
++			done = !wf_rejoining;
++			if (!done && try + 1 == most) {
++				wf_rejoining = false;
++				wf_phase = HAKIOS_STA_IDLE;
++				hakios_host_keep_add("connsys: step 17 [%u ms]: not joined again after %u tries: the system is told", wf_ms(), most);
++				hakios_net_link_state(false);
++				hakios_sta_lost(ECONNRESET);
++			}
++			wf_call_ends();
++			if (done) {
++				break;
++			}
++		}
++		sweet_log_now(0);
++	}
 +}
 +
 +/*
@@ -6197,35 +6494,36 @@ index 0000000..9bd1b39
 + * the station's thread's calls, and en0's poll, which pumps them every 2 to 10 ms.
 + */
 +static bool wf_up;                              /* the firmware ready and the station attached */
-+static enum hakios_sta_phase wf_phase = HAKIOS_STA_OFF;
 +static int wf_last_error;
 +
 +static int
 +wf_op_power(bool on)
 +{
-+	lck_mtx_lock(&wf_lock);
++	wf_call_begins(!on);
 +	if (!on) {
 +		wf_leave();
 +	}
 +	wf_phase = on ? HAKIOS_STA_IDLE : HAKIOS_STA_OFF;
-+	lck_mtx_unlock(&wf_lock);
++	wf_call_ends();
 +	return 0;
 +}
 +
 +static int
 +wf_op_scan(__unused const struct hakios_sta_scan *what)
 +{
++	enum hakios_sta_phase before;
 +	bool done;
 +
-+	lck_mtx_lock(&wf_lock);
++	wf_call_begins(false);
 +	if (wf_phase == HAKIOS_STA_OFF) {
-+		lck_mtx_unlock(&wf_lock);
++		wf_call_ends();
 +		return ENETDOWN;
 +	}
++	before = wf_phase == HAKIOS_STA_JOINED ? HAKIOS_STA_JOINED : HAKIOS_STA_IDLE;
 +	wf_phase = HAKIOS_STA_SCANNING;
 +	done = wf_scan();
-+	wf_phase = HAKIOS_STA_IDLE;
-+	lck_mtx_unlock(&wf_lock);
++	wf_phase = before;
++	wf_call_ends();
 +	return done ? 0 : EIO;
 +}
 +
@@ -6244,9 +6542,9 @@ index 0000000..9bd1b39
 +{
 +	int error;
 +
-+	lck_mtx_lock(&wf_lock);
++	wf_call_begins(true);
 +	if (wf_phase == HAKIOS_STA_OFF) {
-+		lck_mtx_unlock(&wf_lock);
++		wf_call_ends();
 +		return ENETDOWN;
 +	}
 +	wf_leave();
@@ -6254,29 +6552,46 @@ index 0000000..9bd1b39
 +	error = wf_join(what);
 +	wf_phase = error == 0 ? HAKIOS_STA_JOINED : HAKIOS_STA_IDLE;
 +	wf_last_error = error;
-+	lck_mtx_unlock(&wf_lock);
++	wf_known_there = error == 0;
++	if (error == 0) {
++		wf_known = *what;
++		bzero(wf_known.passphrase, sizeof(wf_known.passphrase));
++		wf_known.passphrase_length = 0;
++		memcpy(wf_known.pmk, wf_net.wpa.pmk, sizeof(wf_known.pmk));
++		wf_known_bss = wf_net.bss;
++	} else {
++		bzero(&wf_known, sizeof(wf_known));
++	}
++	wf_call_ends();
 +	return error;
 +}
 +
 +static int
 +wf_op_leave(void)
 +{
-+	lck_mtx_lock(&wf_lock);
++	wf_call_begins(true);
 +	wf_leave();
++	wf_known_there = false;
++	bzero(&wf_known, sizeof(wf_known));
 +	if (wf_phase == HAKIOS_STA_JOINED) {
 +		wf_phase = HAKIOS_STA_IDLE;
 +	}
-+	lck_mtx_unlock(&wf_lock);
++	wf_call_ends();
 +	return 0;
 +}
 +
 +static void
 +wf_op_state(struct hakios_sta_state *state)
 +{
++	const bool again = wf_rejoining;        /* (to the system the network is there all the while) */
++
 +	bzero(state, sizeof(*state));
-+	state->phase = wf_net.joined ? HAKIOS_STA_JOINED : wf_phase == HAKIOS_STA_JOINED ? HAKIOS_STA_IDLE : wf_phase;
-+	if (wf_net.joined) {
-+		state->bss = wf_net.bss;
++	state->phase = wf_net.joined || again ? HAKIOS_STA_JOINED : wf_phase == HAKIOS_STA_JOINED ? HAKIOS_STA_IDLE : wf_phase;
++	if (wf_net.joined || again) {
++		state->bss = again ? wf_known_bss : wf_net.bss;
++		if (wf_rssi != 0) {
++			state->bss.rssi = (int16_t)(wf_rssi / 16);
++		}
 +	}
 +	state->last_error = wf_last_error;
 +}
@@ -6301,7 +6616,21 @@ index 0000000..9bd1b39
 +	return n;
 +}
 +
++/* LAMU: how loud the access point is now: what the bars show */
++static int
++wf_op_quality(struct hakios_sta_quality *quality)
++{
++	if (!wf_net.joined || wf_rssi == 0) {
++		return ENOTCONN;
++	}
++	bzero(quality, sizeof(*quality));
++	quality->rssi = (int16_t)(wf_rssi / 16);
++	quality->tx_rate = quality->rx_rate = 54;       /* (the association asks for no more than 802.11a/g's) */
++	return 0;
++}
++
 +static struct hakios_sta_ops wf_ops = {
++	.link_quality = wf_op_quality,
 +	.power = wf_op_power,
 +	.scan = wf_op_scan,
 +	.heard = wf_op_heard,
@@ -6331,15 +6660,17 @@ index 0000000..9bd1b39
 +	return sent;
 +}
 +
-+/* en0's thread, every 2 to 10 ms: whatever the rings hold (frames for the scan, events for the mailbox) */
++/* en0's thread, every 2 to 10 ms: whatever the rings hold (frames for the scan, events for the mailbox). LAMU: it waits
++ * for the rings (the reference tried, and came back later: with somebody sending all the time it never got them) */
 +static unsigned
 +wf_link_poll(void)
 +{
 +	unsigned before;
 +
-+	if (!wf_up || !lck_mtx_try_lock(&wf_lock)) {
++	if (!wf_up) {
 +		return 0;
 +	}
++	lck_mtx_lock(&wf_lock);
 +	before = wf_frames;
 +	(void)wf_pump(0xff, 0xff, NULL, 0);     /* (no event is 0xff: all of them to the mailbox) */
 +	if (wf_linked_at != 0 && wf_ms() - wf_linked_at >= 30000) {
@@ -6348,11 +6679,31 @@ index 0000000..9bd1b39
 +		sweet_log_mark(0, 0);
 +	}
 +	{
-+		static uint32_t last;
++		static uint32_t last, still_at, still_didx, stood;
++		const uint32_t hw = WPDMA_TX_RING + wf_tx_hw[WF_TX_DATA] * 0x10u, now = wf_ms();
 +
-+		if (wf_net.linked && wf_ms() - last >= 10000 && wf_st.said < 40) {
-+			last = wf_ms();
++		/* TX 0 standing still with frames in it, said once each time: the registers that say why */
++		if (now - still_at >= 1000) {
++			const uint32_t didx = wf_rd(hw + 0xc);
++
++			still_at = now;
++			if (didx == wf_tx_cidx[WF_TX_DATA] || didx != still_didx) {
++				stood = 0;
++			} else if (++stood == 2) {
++				hakios_host_keep_add("connsys: TX 0 STANDS STILL [%u ms]: index %u of %u, %u tokens out; GLO_CFG %#x, interrupts %#x, "
++				    "the scheduler's status %#x, group 0 %#x", now, didx, wf_tx_cidx[WF_TX_DATA], wf_tokens_out, wf_rd(WPDMA_GLO_CFG),
++				    wf_rd(WPDMA_INT_STA), wf_rd(DMASHDL + 0x100), wf_rd(DMASHDL + 0x140));
++			}
++			still_didx = didx;
++		}
++		/* every 10 s for the first ten minutes, then once a minute */
++		if (wf_net.linked && now - last >= (wf_st.said < 60 ? 10000u : 60000u) && wf_st.said < 400) {
++			last = now;
 +			wf_st.said++;
++			hakios_host_keep_add("connsys: TX 0 [%u ms]: %u tokens out, %u reports gave %u back, %u late; not sent: %u the ring full, %u "
++			    "no token; RX 0 held %u at most; %d dBm; lost %u times, joined again %u", last, wf_tokens_out, wf_st.reports,
++			    wf_st.returned, wf_st.late, wf_st.no_slot, wf_st.no_token, wf_rx_most, wf_rssi / 16, wf_st.lost, wf_st.rejoined);
++			wf_rx_most = 0;
 +			hakios_host_keep_add("connsys: carried [%u ms]: sent %u (%u not), in: %u to us, %u to all -- ARP %u, UDP %u, TCP %u, "
 +			    "other %u; dropped: %u in the clear, %u of another WTBL entry, %u with errors; events %u (%02x %02x %02x %02x), "
 +			    "management %u (%02x %02x %02x %02x)", last, wf_st.tx, wf_st.tx_failed,
@@ -6405,7 +6756,14 @@ index 0000000..9bd1b39
 +	}
 +	if (scanned && last >= 16) {
 +		memcpy(wf_ops.address, wf_address, sizeof(wf_ops.address));
++		thread_t thread;
++
 +		wf_phase = HAKIOS_STA_IDLE;
++		if (kernel_thread_start(wf_rejoin_runs, NULL, &thread) == KERN_SUCCESS) {
++			thread_set_thread_name(thread, "wifi-rejoin");
++			thread_deallocate(thread);
++			wf_rejoin_thread_made = true;
++		}
 +		wf_up = true;
 +		hakios_sta_attach(&wf_ops);
 +		hakios_host_keep_add("connsys: step 16 [%u ms]: the radio is the station behind en0: The system's Wi-Fi side can scan",
@@ -18504,7 +18862,7 @@ index dcade7f..8a4c472 100644
 +#endif /* !ARM64_BOARD_CONFIG_LAMU */
 diff --git a/iokit/Kernel/arm/SweetFramebufferLamu.h b/iokit/Kernel/arm/SweetFramebufferLamu.h
 new file mode 100644
-index 0000000..1119957
+index 0000000..987ac9b
 --- /dev/null
 +++ b/iokit/Kernel/arm/SweetFramebufferLamu.h
 @@ -0,0 +1,3112 @@
@@ -20326,7 +20684,7 @@ index 0000000..1119957
 +void
 +AppleCLCD::paceStart(void)
 +{
-+	int mode = 2;
++	int mode = 1;                   /* (the phone, 1/1/2027: 91 steps of 1000 uneven as before, 50 paced: what the trial chose) */
 +
 +	PE_parse_boot_argn("sweetpace", &mode, sizeof(mode));
 +	fPacer.mode = mode;
@@ -21621,7 +21979,7 @@ index 0000000..1119957
 +	return kIOReturnUnsupported;
 +}
 diff --git a/iokit/Kernel/arm/SweetFramebufferPace.h b/iokit/Kernel/arm/SweetFramebufferPace.h
-index b0f108b..d122c64 100644
+index b0f108b..c503fe9 100644
 --- a/iokit/Kernel/arm/SweetFramebufferPace.h
 +++ b/iokit/Kernel/arm/SweetFramebufferPace.h
 @@ -1,119 +1,139 @@
@@ -21641,9 +21999,9 @@ index b0f108b..d122c64 100644
 - * The tick comes from the core too, right after each refresh, when the frame due at it is on its way: whatever is drawn
 - * then has the whole refresh to be drawn in and is shown at the next. A timer stands behind it, a few refreshes long, for
 - * when no refreshes come (the panel asleep). With no controller (QEMU) or one that keeps its own time, the timer alone.
-+ * Whether it is better HERE only this phone can say: its panel gives 60 refreshes, and the pictures are drawn into three places, not more. So it
-+ * measures itself: ten seconds of movement with it, ten without, six times, and what was better stays on ("SWEET PACE" in the log).
-+ * Boot-arg sweetpace=0: never (measured only); 1: always; 2 (default): as said.
++ * Whether it is better HERE only this phone could say: its panel gives 60 refreshes, and the pictures are drawn into three places, not more. So it
++ * measured itself: ten seconds of movement with it, ten without, six times. 1/1/2027: as before 175 of 1502 steps uneven and 74 pictures left
++ * out, paced 96 and 12 of 1918. So: always. Boot-arg sweetpace=0: never (measured only); 1 (default): always; 2: the trial again.
   *
 - * iOS: a panel above 60 Hz is an iPhone's ProMotion one, "supports-apt" in the device tree's disp0, which MobileGestalt
 - * reads. CoreAnimation then counts in half refreshes: it holds an app that has not asked for more to four of them (60 Hz),
