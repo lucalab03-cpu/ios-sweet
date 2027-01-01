@@ -11,8 +11,8 @@
  * Not raised (theirs does): who prefers less than 15. That is a clock, not motion: the Clock icon's second hand asks for 10..120, 10 preferred, for as long
  * as the home screen is there, and at 60 the GPU would draw 60 pictures a second of a screen that stands still.
  * Put there by the kernel: boot-arg sweetinject=/usr/local/lib/sbfps.dylib,SpringBoard. Off: boot-arg sb_fps=0. On the console: "SBFPS: ...".
- * It also brings in sbquick.dylib (../sbquick; its own off file), because the boot line has no room for one more name, and starts the GPU's own measure
- * (mmcheck --bench), once for each driver, two and a half minutes after SpringBoard: /private/var/tmp/malitest-bench.log.
+ * It also brings in sbquick.dylib (../sbquick) and wallcolor.dylib (../wallcolor), because the boot line has no room for more names, and, where there is a file
+ * /private/var/sweet/gputests.on, starts the GPU's own measures (mmcheck --bench, mmtest tails): /private/var/tmp/malitest-bench.log, mmtails.log.
  *
  * Copyright (c) 2025-2026 the HakiOS authors
  *
@@ -186,8 +186,12 @@ static void try_tails(void)
 static void *count(void *unused)
 {
 	(void)unused;
-	measure_gpu();
-	try_tails();
+	/* Both have given their answers on the G05 (1/1/2027); in the log of the eleventh package they took the GPU for up to 330 ms of a second and a core
+	 * beside it, 60 and 150 s after the start, while the phone was being tried. Only where somebody asks for them. */
+	if (access("/private/var/sweet/gputests.on", F_OK) == 0) {
+		measure_gpu();
+		try_tails();
+	}
 	for (unsigned said = 0;; sleep(60)) {
 		unsigned now = __atomic_load_n(&seen, __ATOMIC_RELAXED);
 		char line[260];
@@ -212,6 +216,8 @@ __attribute__((constructor)) static void start(void)
 		return;
 	if (access("/usr/local/lib/sbquick.dylib", R_OK) == 0 && !dlopen("/usr/local/lib/sbquick.dylib", RTLD_NOW | RTLD_LOCAL))
 		say("SBFPS: sbquick.dylib: %.300s\n", dlerror());
+	if (access("/usr/local/lib/wallcolor.dylib", R_OK) == 0 && !dlopen("/usr/local/lib/wallcolor.dylib", RTLD_NOW | RTLD_LOCAL))
+		say("SBFPS: wallcolor.dylib: %.300s\n", dlerror());
 	if (sysctlbyname("kern.bootargs", line + 1, &size, NULL, 0) == 0 && strstr(line, " sb_fps=0")) {
 		say("SBFPS: off (sb_fps=0)\n");
 		return;

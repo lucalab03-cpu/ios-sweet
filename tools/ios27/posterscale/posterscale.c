@@ -9,7 +9,12 @@
  * "resize"; everything after that is made from the drawable's size. So a smaller nativeScale, in this one program, is a picture of fewer pixels that
  * CoreAnimation stretches to the screen: at 60 % 450x1002, a third of the work. It has no text and no hard edges.
  *
- * Put there by the kernel: boot-arg sweetinject=/usr/local/lib/posterscale.dylib,MercuryPosterExtension. Boot-arg posterscale=PERCENT (60; 100: off).
+ * And 30 times a second instead of 60: measured on the phone (01/01/2027, the eleventh package) it still took 190 to 380 ms of the GPU in each of the worst
+ * seconds, and the window server, which waits for its picture, up to 90 ms for a turn. Its CADisplayLink gets the range 30..30; its motion is made from the
+ * link's times, so it goes as fast as before. That also halves its processor time (9 ms a picture).
+ *
+ * Put there by the kernel: boot-arg sweetinject=/usr/local/lib/posterscale.dylib,MercuryPosterExtension. Boot-args posterscale=PERCENT (60; 100: off),
+ * posterfps=PICTURES (30; 60: off).
  * On the console: "POSTERSCALE: ...". No Apple headers: built on Linux as tools/ios27/sbfps.
  */
 #include <dlfcn.h>
@@ -37,6 +42,34 @@ static void say(const char *format, ...)
 	}
 }
 
+typedef struct { float minimum, maximum, preferred; } range;    /* CAFrameRateRange */
+static float pictures = 30;
+static void *(*make_link)(void *, void *, void *, void *);
+static void (*link_range)(void *, void *, range);
+static void (*link_rate)(void *, void *, long);
+static void *range_name;
+
+static void my_link_range(void *self, void *sel, range r)
+{
+	static int said;
+	if (!__atomic_exchange_n(&said, 1, __ATOMIC_RELAXED))
+		say("POSTERSCALE: %s[%d]: %g pictures a second instead of %g..%g(%g)\n", getprogname(), getpid(), pictures, r.minimum, r.maximum, r.preferred);
+	link_range(self, sel, (range){ pictures, pictures, pictures });
+}
+
+static void my_link_rate(void *self, void *sel, long rate)
+{
+	link_rate(self, sel, rate == 0 || rate > (long)pictures ? (long)pictures : rate);
+}
+
+static void *my_make_link(void *class, void *sel, void *target, void *action)
+{
+	void *link = make_link(class, sel, target, action);
+	if (link)
+		link_range(link, range_name, (range){ pictures, pictures, pictures });
+	return link;
+}
+
 static double my_native_scale(void *self, void *sel)
 {
 	static int said;
@@ -46,28 +79,53 @@ static double my_native_scale(void *self, void *sel)
 	return is * part;
 }
 
-__attribute__((constructor)) static void start(void)
+static void *(*get_class)(const char *), *(*selector)(const char *), *(*method_of)(void *, void *), *(*class_method_of)(void *, void *);
+static void *(*replace)(void *, void *);
+static const char *(*types_of)(void *);
+
+static void take(const char *class, const char *name, int of_class, const char *types, void *mine, void *theirs)
 {
-	char line[2048] = " ", *at;
-	size_t size = sizeof line - 2;
-	if (sysctlbyname("kern.bootargs", line + 1, &size, NULL, 0) == 0 && (at = strstr(line, " posterscale=")) != NULL) {
-		int percent = atoi(at + strlen(" posterscale="));
-		if (percent < 25 || percent >= 100)
-			return;
-		part = percent / 100.0;
-	}
-	void *(*get_class)(const char *) = (void *(*)(const char *))dlsym(RTLD_DEFAULT, "objc_getClass");
-	void *(*selector)(const char *) = (void *(*)(const char *))dlsym(RTLD_DEFAULT, "sel_registerName");
-	void *(*method_of)(void *, void *) = (void *(*)(void *, void *))dlsym(RTLD_DEFAULT, "class_getInstanceMethod");
-	void *(*replace)(void *, void *) = (void *(*)(void *, void *))dlsym(RTLD_DEFAULT, "method_setImplementation");
-	const char *(*types_of)(void *) = (const char *(*)(void *))dlsym(RTLD_DEFAULT, "method_getTypeEncoding");
-	void *screen = get_class ? get_class("UIScreen") : NULL;
-	void *method = screen && selector && method_of ? method_of(screen, selector("nativeScale")) : NULL;
-	const char *types = method && types_of ? types_of(method) : NULL;
-	if (!types || strcmp(types, "d16@0:8") || !replace) {
-		say("POSTERSCALE: -[UIScreen nativeScale] is %s: left alone\n", types ? types : "not there");
+	void *c = get_class(class), *m = c ? (of_class ? class_method_of : method_of)(c, selector(name)) : NULL;
+	const char *is = m ? types_of(m) : NULL;
+	if (!is || strcmp(is, types)) {
+		say("POSTERSCALE: %s %s is %s: left alone\n", class, name, is ? is : "not there");
 		return;
 	}
-	void *was = replace(method, (void *)my_native_scale);
-	memcpy(&native_scale, &was, sizeof was);
+	void *was = replace(m, mine);
+	memcpy(theirs, &was, sizeof was);
+}
+
+static int number(const char *line, const char *name, int otherwise)
+{
+	const char *at = strstr(line, name);
+	return at ? atoi(at + strlen(name)) : otherwise;
+}
+
+__attribute__((constructor)) static void start(void)
+{
+	char line[2048] = " ";
+	size_t size = sizeof line - 2;
+	if (sysctlbyname("kern.bootargs", line + 1, &size, NULL, 0))
+		line[1] = 0;
+	int percent = number(line, " posterscale=", 60), fps = number(line, " posterfps=", 30);
+	get_class = (void *(*)(const char *))dlsym(RTLD_DEFAULT, "objc_getClass");
+	selector = (void *(*)(const char *))dlsym(RTLD_DEFAULT, "sel_registerName");
+	method_of = (void *(*)(void *, void *))dlsym(RTLD_DEFAULT, "class_getInstanceMethod");
+	class_method_of = (void *(*)(void *, void *))dlsym(RTLD_DEFAULT, "class_getClassMethod");
+	replace = (void *(*)(void *, void *))dlsym(RTLD_DEFAULT, "method_setImplementation");
+	types_of = (const char *(*)(void *))dlsym(RTLD_DEFAULT, "method_getTypeEncoding");
+	if (!get_class || !selector || !method_of || !class_method_of || !replace || !types_of)
+		return;
+	if (percent >= 25 && percent < 100) {
+		part = percent / 100.0;
+		take("UIScreen", "nativeScale", 0, "d16@0:8", (void *)my_native_scale, &native_scale);
+	}
+	if (fps >= 10 && fps < 60) {
+		pictures = (float)fps;
+		range_name = selector("setPreferredFrameRateRange:");
+		take("CADisplayLink", "setPreferredFrameRateRange:", 0, "v28@0:8{CAFrameRateRange=fff}16", (void *)my_link_range, &link_range);
+		take("CADisplayLink", "setPreferredFramesPerSecond:", 0, "v24@0:8q16", (void *)my_link_rate, &link_rate);
+		if (link_range)
+			take("CADisplayLink", "displayLinkWithTarget:selector:", 1, "@32@0:8@16:24", (void *)my_make_link, &make_link);
+	}
 }
