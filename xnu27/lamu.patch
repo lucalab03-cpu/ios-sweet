@@ -8831,10 +8831,10 @@ index 0000000..863faa8
 +#endif /* ARM64_BOARD_CONFIG_SWEET */
 diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
 new file mode 100644
-index 0000000..d7f8db2
+index 0000000..5bddb4e
 --- /dev/null
 +++ b/bsd/dev/sweet_mali.c
-@@ -0,0 +1,5137 @@
+@@ -0,0 +1,5229 @@
 +/*
 + * Moto G05 (MT6768 "lamu") Mali-G52 MC2 bring-up from XNU, steps 1 to 6.
 + *
@@ -8920,6 +8920,7 @@ index 0000000..d7f8db2
 +
 +/* Mali registers (Linux drivers/gpu/drm/panfrost/panfrost_regs.h) */
 +#define GPU_ID              0x000u
++#define GPU_LATEST_FLUSH    0x038u      /* 0245: how many times the GPU has emptied its caches */
 +#define GPU_INT_RAWSTAT     0x020u
 +#define GPU_INT_CLEAR       0x024u
 +#define GPU_INT_MASK        0x028u
@@ -8947,6 +8948,8 @@ index 0000000..d7f8db2
 +#define JS_AFFINITY_NEXT_HI 0x54u
 +#define JS_CONFIG_NEXT      0x58u
 +#define JS_COMMAND_NEXT     0x60u
++#define JS_FLUSH_ID_NEXT    0x70u       /* 0245 */
++#define JS_CONFIG_REDUCTION (1u << 14)  /* 0245: no flush at the start when one came after JS_FLUSH_ID */
 +#define JS_CONFIG           ((3u << 8) | (3u << 12) | (8u << 16))   /* AS 0, caches flushed at both ends */
 +
 +#define AS0                 0x2400u
@@ -10429,6 +10432,8 @@ index 0000000..d7f8db2
 +	uint32_t owner;                        /* 0234: the program's pid */
 +	uint8_t turn;                          /* 0234: SWEET_MALI_TURN_*, its own or that of a chain that waits for it */
 +	uint8_t state;                         /* 0234: JOB_* */
++	bool reduced, spare;                   /* 0245: started without its first flush if it could be; whether it could */
++	uint32_t flush;                        /* 0245: GPU_LATEST_FLUSH when it was sent */
 +};
 +
 +#define JOB_QUEUED          1
@@ -10520,6 +10525,28 @@ index 0000000..d7f8db2
 + * Sysctl sweetmali.tight, boot-arg sweetmalitight: those microseconds (default 40; 0: as before 0219, the order too).
 + */
 +static uint32_t queue_tight = 40;
++/*
++ * ios-sweet 0245 (2027-01-01): one flush less for each chain. JS_CONFIG has the GPU write back and empty its caches when a chain starts and when it
++ * ends: that walks the whole L2, ~10 us each time, and a pass is two chains. An animation of iOS 27 has 20 to 92 passes a frame (ios27-log 5: 5336
++ * chains in a second, 26 us for a chain of one rectangle's vertices, 65 us for a pass of a few thousand pixels): 1 to 3 ms of a frame's 16.7 go there.
++ * The one at the start is for what the processor has written since the caches were last emptied; the end of the chain before has emptied them already
++ * when this one waited in the queue meanwhile. The GPU can tell ("flush reduction"): it counts its flushes in GPU_LATEST_FLUSH, the chain brings the
++ * count of the moment it was sent, and the flush is left out when the count has moved on. Linux does it on the same GPU (drivers/gpu/drm/panfrost:
++ * hw_features_g52 has HW_FEATURE_FLUSH_REDUCTION; panfrost_job_hw_submit), and so do Scion's Galaxy S9 queue (sgu_flushred) and cooblg's Note 9.
++ * Boot-arg and sysctl sweetmaliflush: 0 never, 1 always, 2 (default): for the first five minutes of drawing two seconds of eight are as before, and
++ * the two are compared (only chains whose first flush is or could have been left out): one line a minute, and the slower way is given up.
++ */
++#define FLUSH_TRIAL_S       300u
++#define FLUSH_KINDS         3
++static uint32_t queue_flush = 2;
++static bool flush_judged, flush_good = true;
++static uint64_t flush_first, flush_told;
++static struct {
++	uint64_t chains, time;
++} flush_seen[2][FLUSH_KINDS];               /* [left out][vertices; a pass of 128x128 or less; the screen's size] */
++
++SYSCTL_UINT(_sweetmali, OID_AUTO, flush, CTLFLAG_RW | CTLFLAG_LOCKED, &queue_flush, 0,
++    "0245: a chain's flush at its start left out when the GPU has flushed since it was sent: 0 never, 1 always, 2 after a trial");
 +static uint64_t queue_started;              /* when the newest chain started */
 +static bool queue_over;                     /* a chain has ended, and who waits for it has not been woken yet */
 +static struct {
@@ -10992,6 +11019,62 @@ index 0000000..d7f8db2
 +	}
 +}
 +
++/* 0245, with queue_lock held: whether the chain that starts now leaves its first flush out, where it can */
++static bool
++flush_leave_out(uint64_t now)
++{
++	if (queue_flush != 2) {
++		return queue_flush != 0;
++	}
++	if (flush_judged) {
++		return flush_good;
++	}
++	if (flush_first == 0) {
++		flush_first = now;
++	}
++	return (abs_to_us(now - flush_first) / 1000000) % 8 < 6;
++}
++
++/* 0245, with queue_lock held: a chain that ended well goes into the comparison */
++static void
++flush_note(uint32_t s, const struct queued_job *job, uint64_t took)
++{
++	const uint32_t w = job->size & 0xffff, h = job->size >> 16;
++	const int kind = s == 1 ? 0 : w * h == 0 ? -1 : w * h <= 128 * 128 ? 1 : w * h >= 720 * 1280 ? 2 : -1;
++
++	if (queue_flush == 2 && !flush_judged && job->spare && kind >= 0) {
++		flush_seen[job->reduced][kind].chains++;
++		flush_seen[job->reduced][kind].time += took;
++	}
++}
++
++/* 0245, with queue_lock held, between two chains: what the comparison says, once a minute and at its end */
++static void
++flush_line(uint64_t now)
++{
++	static const char *const what[FLUSH_KINDS] = { "a pass's vertices", "its pixels, 128x128 or less", "the screen's size" };
++	uint64_t each[2][FLUSH_KINDS];
++
++	if (queue_flush != 2 || flush_judged || flush_first == 0 || abs_to_us(now - MAX(flush_told, flush_first)) < 60000000) {
++		return;
++	}
++	flush_told = now;
++	for (int way = 0; way < 2; way++) {
++		for (int k = 0; k < FLUSH_KINDS; k++) {
++			each[way][k] = flush_seen[way][k].chains != 0 ? abs_to_us(flush_seen[way][k].time) * 10 / flush_seen[way][k].chains : 0;
++		}
++	}
++	if (abs_to_us(now - flush_first) >= FLUSH_TRIAL_S * 1000000ull && flush_seen[0][0].chains >= 500 && flush_seen[1][0].chains >= 500) {
++		flush_judged = true;
++		flush_good = each[1][0] <= each[0][0] + 5;
++	}
++	for (int k = 0; k < FLUSH_KINDS; k++) {
++		printf("SWEET MALI: the flush at a chain's start (0245), %s: %llu.%llu us without it (%llu chains), %llu.%llu with it (%llu)%s\n", what[k],
++		    each[1][k] / 10, each[1][k] % 10, flush_seen[1][k].chains, each[0][k] / 10, each[0][k] % 10, flush_seen[0][k].chains,
++		    k != 0 || !flush_judged ? "" : flush_good ? ": left out from now on" : ": kept from now on");
++	}
++}
++
 +/* With queue_lock held: a chain of `slot` is started. */
 +static void
 +start_job(uint32_t s, struct queued_job *job)
@@ -11007,7 +11090,10 @@ index 0000000..d7f8db2
 +	wr(mali, js + JS_HEAD_NEXT_HI, (uint32_t)(job->chain >> 32));
 +	wr(mali, js + JS_AFFINITY_NEXT_LO, shader_mask);
 +	wr(mali, js + JS_AFFINITY_NEXT_HI, 0);
-+	wr(mali, js + JS_CONFIG_NEXT, JS_CONFIG);
++	job->reduced = flush_leave_out(now);            /* 0245 */
++	job->spare = queue_flush == 2 && !flush_judged && rd(mali, GPU_LATEST_FLUSH) != job->flush;
++	wr(mali, js + JS_FLUSH_ID_NEXT, job->flush);
++	wr(mali, js + JS_CONFIG_NEXT, JS_CONFIG | (job->reduced ? JS_CONFIG_REDUCTION : 0));
 +	wr(mali, js + JS_COMMAND_NEXT, 1);
 +	q->running = true;
 +	q->run = (uint32_t)(job - q->jobs);
@@ -11109,6 +11195,8 @@ index 0000000..d7f8db2
 +	qstats.last = now;
 +	if (status != 0) {
 +		qstats.faults++;
++	} else {
++		flush_note(s, job, took);       /* 0245 */
 +	}
 +	queue_over = true;
 +	if (queue_tight == 0) {
@@ -11270,6 +11358,7 @@ index 0000000..d7f8db2
 +		    queue_slow[i].size & 0xffff, queue_slow[i].size >> 16);
 +	}
 +	queue_slows = 0;
++	flush_line(now);                        /* 0245 */
 +	/* 0217: once a second at the most, not up to ten times (half of round 83's log); the DDR's level when it is another one,
 +	 * the temperature every 10 s */
 +	if (qstats.chains >= 256 && abs_to_us(now - qstats.first) >= 1000000) {
@@ -11669,6 +11758,8 @@ index 0000000..d7f8db2
 +	job->queued = mach_absolute_time();
 +	job->size = c->fragment ? chain_size(c->chain) : 0;   /* 0217 */
 +	job->owner = c->owner;
++	/* (0245: read here, when the processor has written all the chain reads) */
++	job->flush = rd(mali, GPU_LATEST_FLUSH);
 +	job->turn = (uint8_t)MIN(c->turn, SWEET_MALI_TURN_FIRST);
 +	fence = fence_of(s, job->seq);
 +	for (uint32_t i = 0; i < c->ndeps; i++) {
@@ -11820,6 +11911,7 @@ index 0000000..d7f8db2
 +	(void)PE_parse_boot_argn("sweetmalifault", &queue_fault_us, sizeof(queue_fault_us));
 +	(void)PE_parse_boot_argn("sweetmalitight", &queue_tight, sizeof(queue_tight));
 +	(void)PE_parse_boot_argn("sweetmaliturns", &queue_turns, sizeof(queue_turns));
++	(void)PE_parse_boot_argn("sweetmaliflush", &queue_flush, sizeof(queue_flush));
 +	(void)PE_parse_boot_argn("sweetmaliquiet", &queue_quiet, sizeof(queue_quiet));
 +	(void)PE_parse_boot_argn("sweetmalistarve", &queue_starve, sizeof(queue_starve));
 +	printf("SWEET MALI: %s (0234)\n", queue_turns != 0 ? "the window server's chains go first" :
