@@ -3724,7 +3724,7 @@ index 0000000..9dca9c4
 +!9 = !{i32 4, !"air.thread_index_in_threadgroup", !"air.arg_type_name", !"uint", !"air.arg_name", !"i"}
 +!10 = !{i32 5, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint3", !"air.arg_name", !"gid"}
 diff --git a/mali-metal/src/air.c b/mali-metal/src/air.c
-index 2b05e6c..dc72762 100644
+index 2b05e6c..e35b55d 100644
 --- a/mali-metal/src/air.c
 +++ b/mali-metal/src/air.c
 @@ -26,6 +26,7 @@
@@ -3976,7 +3976,268 @@ index 2b05e6c..dc72762 100644
  bool
  mm_lower_srgb_images(nir_shader *nir, int table)
  {
-@@ -811,6 +978,80 @@ mm_lower_tex_queries(nir_shader *nir, const char *entry, int *table, uint32_t *t
+@@ -789,6 +956,260 @@ mm_lower_srgb_images(nir_shader *nir, int table)
+    return progress;
+ }
+ 
++/* A loop's 16-bit counter that is widened only to be compared with a constant (`for (short i = 0; i < 2; i++)`: RenderBox's
++ * filter_blur_fragment) is compared as the 16-bit number it is: Mesa's loop analysis does not look through the
++ * conversion, so the loop stayed a loop, its index a run-time one, and the 160 bytes of constants it reads from went
++ * through the thread's memory for every pixel (59 cycles of loads and stores, 131 ns a pixel on the G52). Unrolled, the
++ * index is a constant and the copy folds away. The same truth value for every input; only inside loops. */
++static bool
++narrow_loop_compare(nir_builder *b, nir_alu_instr *alu, void *data)
++{
++   nir_op op = alu->op;
++   if (op != nir_op_ige && op != nir_op_ilt && op != nir_op_ieq && op != nir_op_ine && op != nir_op_uge && op != nir_op_ult)
++      return false;
++   if (alu->def.num_components != 1 || nir_src_bit_size(alu->src[0].src) != 32)
++      return false;
++   nir_cf_node *n = alu->instr.block->cf_node.parent;
++   while (n && n->type != nir_cf_node_loop)
++      n = n->parent;
++   if (!n)
++      return false;
++   for (unsigned i = 0; i < 2; i++) {
++      nir_scalar x = nir_scalar_resolved(alu->src[i].src.ssa, alu->src[i].swizzle[0]);
++      nir_scalar c = nir_scalar_resolved(alu->src[1 - i].src.ssa, alu->src[1 - i].swizzle[0]);
++      if (!nir_scalar_is_const(c) || !nir_scalar_is_alu(x))
++         continue;
++      const nir_op conv = nir_scalar_alu_op(x);
++      if (conv != nir_op_i2i32 && conv != nir_op_u2u32)
++         continue;
++      nir_scalar s = nir_scalar_chase_alu_src(x, 0);
++      if (s.def->bit_size != 16)
++         continue;
++      const int64_t v = nir_scalar_as_int(c);
++      const bool equal = op == nir_op_ieq || op == nir_op_ine;
++      if (conv == nir_op_i2i32) {
++         /* unsigned orders of a sign-extended number are left alone */
++         if (v < INT16_MIN || v > INT16_MAX || !(equal || op == nir_op_ige || op == nir_op_ilt))
++            continue;
++      } else {
++         /* never negative: both orders are the unsigned one */
++         if (v < 0 || v > UINT16_MAX)
++            continue;
++         op = op == nir_op_ige ? nir_op_uge : op == nir_op_ilt ? nir_op_ult : op;
++      }
++      b->cursor = nir_before_instr(&alu->instr);
++      nir_def *a = nir_mov_scalar(b, s), *k = nir_imm_intN_t(b, v, 16);
++      nir_def_replace(&alu->def, nir_build_alu2(b, op, i ? k : a, i ? a : k));
++      return true;
++   }
++   return false;
++}
++
++static void
++mm_narrow_loop_compares(nir_shader *nir)
++{
++   static int off = -1; /* MM_UNROLL=0: as before */
++   if (off < 0) {
++      const char *e = getenv("MM_UNROLL");
++      off = e && *e == '0';
++   }
++   if (!off)
++      NIR_PASS(_, nir, nir_shader_alu_pass, narrow_loop_compare, nir_metadata_control_flow, NULL);
++}
++
++/* A block that ends in y + w * (x - y), entered when a uniform says so, is left out for the pixels whose weight w is zero. CoreAnimation's glass mixes
++ * its outer refraction in near the edge alone (w is a ramp of the distance to it), yet every pixel of the glass computed it: 40 instruction pairs and a
++ * trilinear sample of the 300 pairs a pixel inside takes, half of Control Centre's GPU time being glass (the G05's log of 1 Jan). The weight's own
++ * instructions, a few, are made again before the branch, and the condition is "asked for, and w is not zero". MM_SKIP=0: as before. */
++struct mm_skip {
++   nir_scalar w;
++   bool found;
++};
++
++static bool
++mm_scalar_is(nir_scalar a, nir_scalar b)
++{
++   if (nir_scalar_is_const(a) && nir_scalar_is_const(b))
++      return a.def->bit_size == b.def->bit_size && nir_scalar_as_uint(a) == nir_scalar_as_uint(b);
++   return nir_scalar_equal(a, b);
++}
++
++/* t is y + w * anything, for the w found so far or a first one; `second`: the product's other factor is tried as w */
++static bool
++mm_lerp_of(nir_scalar t, nir_scalar y, struct mm_skip *k, bool second)
++{
++   if (!nir_scalar_is_alu(t))
++      return false;
++   const nir_op op = nir_scalar_alu_op(t);
++   nir_scalar f[2];
++   if (op == nir_op_ffma) {
++      if (!mm_scalar_is(nir_scalar_resolved(nir_scalar_chase_alu_src(t, 2).def, nir_scalar_chase_alu_src(t, 2).comp), y))
++         return false;
++      f[0] = nir_scalar_chase_alu_src(t, 0);
++      f[1] = nir_scalar_chase_alu_src(t, 1);
++   } else if (op == nir_op_fadd) {
++      nir_scalar a = nir_scalar_chase_alu_src(t, 0), b = nir_scalar_chase_alu_src(t, 1);
++      a = nir_scalar_resolved(a.def, a.comp);
++      b = nir_scalar_resolved(b.def, b.comp);
++      nir_scalar m = mm_scalar_is(a, y) ? b : a;
++      if (!mm_scalar_is(a, y) && !mm_scalar_is(b, y))
++         return false;
++      if (!nir_scalar_is_alu(m) || nir_scalar_alu_op(m) != nir_op_fmul)
++         return false;
++      f[0] = nir_scalar_chase_alu_src(m, 0);
++      f[1] = nir_scalar_chase_alu_src(m, 1);
++   } else {
++      return false;
++   }
++   for (unsigned i = 0; i < 2; i++)
++      f[i] = nir_scalar_resolved(f[i].def, f[i].comp);
++   if (!k->found) {
++      k->w = f[second];
++      k->found = true;
++      return true;
++   }
++   return mm_scalar_is(f[0], k->w) || mm_scalar_is(f[1], k->w);
++}
++
++/* the instructions `block` has for `def`, counted; false when one of them cannot be made again before the branch */
++#define MM_SKIP_MAX 24
++static bool
++mm_skip_collect(nir_def *def, nir_block *block, nir_instr **list, unsigned *n)
++{
++   nir_instr *in = nir_def_instr(def);
++   if (in->block != block)
++      return nir_block_dominates(in->block, nir_cf_node_as_block(nir_cf_node_prev(block->cf_node.parent)));
++   for (unsigned i = 0; i < *n; i++)
++      if (list[i] == in)
++         return true;
++   if (in->type == nir_instr_type_intrinsic) {
++      nir_intrinsic_instr *intr = nir_instr_as_intrinsic(in);
++      if (intr->intrinsic != nir_intrinsic_load_ubo || !nir_src_is_const(intr->src[0]) || !nir_src_is_const(intr->src[1]))
++         return false;
++   } else if (in->type == nir_instr_type_alu) {
++      nir_alu_instr *alu = nir_instr_as_alu(in);
++      for (unsigned i = 0; i < nir_op_infos[alu->op].num_inputs; i++)
++         if (!mm_skip_collect(alu->src[i].src.ssa, block, list, n))
++            return false;
++   } else if (in->type != nir_instr_type_load_const) {
++      return false;
++   }
++   if (in->type == nir_instr_type_intrinsic) {
++      nir_intrinsic_instr *intr = nir_instr_as_intrinsic(in);
++      if (!mm_skip_collect(intr->src[0].ssa, block, list, n) || !mm_skip_collect(intr->src[1].ssa, block, list, n))
++         return false;
++   }
++   if (*n == MM_SKIP_MAX)
++      return false;
++   list[(*n)++] = in;
++   return true;
++}
++
++static bool
++mm_skip_if(nir_builder *b, nir_if *nif)
++{
++   nir_block *then = nir_if_first_then_block(nif), *other = nir_if_first_else_block(nif);
++   if (then != nir_if_last_then_block(nif) || other != nir_if_last_else_block(nif) || !exec_list_is_empty(&other->instr_list))
++      return false;
++   /* nothing in it but values, none of them of a pixel's neighbours: the pixels of a quad may now go different ways */
++   unsigned cost = 0;
++   nir_foreach_instr(in, then) {
++      if (in->type == nir_instr_type_intrinsic) {
++         const nir_intrinsic_op op = nir_instr_as_intrinsic(in)->intrinsic;
++         if (op != nir_intrinsic_load_ubo)
++            return false;
++      } else if (in->type == nir_instr_type_tex) {
++         const nir_texop op = nir_instr_as_tex(in)->op;
++         if (op != nir_texop_txl && op != nir_texop_txf && op != nir_texop_txd)
++            return false;
++         cost += 8;
++      } else if (in->type == nir_instr_type_alu) {
++         cost++;
++      } else if (in->type != nir_instr_type_load_const && in->type != nir_instr_type_undef) {
++         return false;
++      }
++   }
++   if (cost < 24)
++      return false;
++   nir_block *after = nir_cf_node_as_block(nir_cf_node_next(&nif->cf_node));
++   struct mm_skip k = {0};
++   for (unsigned second = 0; second < 2; second++) {
++      bool all = true;
++      k.found = false;
++      nir_foreach_phi(phi, after) {
++         nir_def *t = nir_phi_get_src_from_block(phi, then)->src.ssa, *y = nir_phi_get_src_from_block(phi, other)->src.ssa;
++         for (unsigned c = 0; all && c < phi->def.num_components; c++) {
++            nir_scalar tc = nir_scalar_resolved(t, c), yc = nir_scalar_resolved(y, c);
++            all = mm_scalar_is(tc, yc) || mm_lerp_of(tc, yc, &k, second);
++         }
++         if (!all)
++            break;
++      }
++      if (!all || !k.found || nir_scalar_is_const(k.w)) {
++         k.found = false;
++         continue;
++      }
++      nir_instr *list[MM_SKIP_MAX];
++      unsigned n = 0;
++      if (nir_def_instr(k.w.def)->block != then || !mm_skip_collect(k.w.def, then, list, &n) || n * 2 > cost) {
++         k.found = false;
++         continue;
++      }
++      struct hash_table *map = _mesa_pointer_hash_table_create(NULL);
++      b->cursor = nir_before_cf_node(&nif->cf_node);
++      for (unsigned i = 0; i < n; i++) {
++         nir_instr *copy = nir_instr_clone_deep(b->shader, list[i], map);
++         nir_builder_instr_insert(b, copy);
++      }
++      struct hash_entry *e = _mesa_hash_table_search(map, k.w.def);
++      nir_def *w = e ? e->data : NULL;
++      _mesa_hash_table_destroy(map, NULL);
++      if (!w)
++         return false;
++      nir_def *asked = nif->condition.ssa, *some = nir_fneu_imm(b, nir_channel(b, w, k.w.comp), 0.0);
++      nir_src_rewrite(&nif->condition, nir_iand(b, asked, some));
++      return true;
++   }
++   return false;
++}
++
++static bool
++mm_skip_list(nir_builder *b, struct exec_list *list)
++{
++   bool progress = false;
++   foreach_list_typed(nir_cf_node, node, node, list) {
++      if (node->type == nir_cf_node_if) {
++         nir_if *nif = nir_cf_node_as_if(node);
++         progress |= mm_skip_list(b, &nif->then_list);
++         progress |= mm_skip_list(b, &nif->else_list);
++         progress |= mm_skip_if(b, nif);
++      } else if (node->type == nir_cf_node_loop) {
++         progress |= mm_skip_list(b, &nir_cf_node_as_loop(node)->body);
++      }
++   }
++   return progress;
++}
++
++static bool
++mm_skip_zero_weights(nir_shader *nir)
++{
++   static int off = -1;
++   if (off < 0) {
++      const char *e = getenv("MM_SKIP");
++      off = e && *e == '0';
++   }
++   if (off)
++      return false;
++   bool progress = false;
++   nir_foreach_function_impl(impl, nir) {
++      nir_metadata_require(impl, nir_metadata_dominance | nir_metadata_block_index);
++      nir_builder b = nir_builder_create(impl);
++      const bool here = mm_skip_list(&b, &impl->body);
++      progress |= nir_progress(here, impl, nir_metadata_control_flow);
++   }
++   return progress;
++}
++
+ /* Runs the lowering above with `*table` the driver table's uniform buffer, or, when there is none yet (-1), the next
+  * one past the shader's; false and the reason in mm_set_error when a query cannot be lowered. */
+ static bool
+@@ -811,6 +1232,80 @@ mm_lower_tex_queries(nir_shader *nir, const char *entry, int *table, uint32_t *t
     return true;
  }
  
@@ -4057,7 +4318,7 @@ index 2b05e6c..dc72762 100644
  bool
  mm_compile_air(struct mm_device *dev, const struct mm_air_function *fn, const struct mm_air_function *vs_fn,
                 const struct pan_varying_layout *vs_layout, struct pan_varying_layout *vs_layout_out,
-@@ -845,6 +1086,7 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
+@@ -845,6 +1340,7 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
     const uint32_t sizes[3] = {MM_CACHE_VERSION, sizeof(struct pan_shader_info), sizeof(struct pan_varying_layout)};
     _mesa_blake3_init(&b);
     _mesa_blake3_update(&b, "mali-metal air", 14);
@@ -4065,7 +4326,7 @@ index 2b05e6c..dc72762 100644
     _mesa_blake3_update(&b, sizes, sizeof(sizes));
     _mesa_blake3_update(&b, &gpu_id, sizeof(gpu_id));
     _mesa_blake3_update(&b, &stage, sizeof(stage));
-@@ -852,6 +1094,9 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
+@@ -852,6 +1348,9 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
     if (stage == MESA_SHADER_VERTEX)
        _mesa_blake3_update(&b, &noperspective, sizeof(noperspective));
     mm_air_hash_linked(&b, linked, num_linked);
@@ -4075,7 +4336,17 @@ index 2b05e6c..dc72762 100644
     if (stage == MESA_SHADER_FRAGMENT) {
        /* the targets' formats: a framebuffer fetch converts from them in the binary */
        enum pipe_format formats[MM_MAX_COLORS] = {0};
-@@ -986,8 +1231,20 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
+@@ -953,7 +1452,9 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
+          .gpu_id = gpu_id,
+          .no_idvs = true, /* as the built-in shaders: a VERTEX job and a TILER job */
+       };
++      mm_narrow_loop_compares(nir);
+       pan_preprocess_nir(nir, gpu_id);
++      NIR_PASS(_, nir, mm_skip_zero_weights);
+       if (stage == MESA_SHADER_VERTEX) {
+          pan_varying_collect_formats(&layout, nir, gpu_id, false, false);
+          pan_build_varying_layout_compact(&layout, nir, gpu_id);
+@@ -986,8 +1487,20 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
        const bool with_ext = mm_ubo_mutation != 2 && mm_ubo_ext_wanted(fn, ubo_mask);
        if (with_ext)
           mm_nir_ubo_extents(nir, &ext);
@@ -4097,7 +4368,7 @@ index 2b05e6c..dc72762 100644
        if (binary.size == 0) {
           mm_set_error("mali-metal: the Bifrost compiler gave no code for %s", fn->entry);
           goto fail_ctx;
-@@ -995,6 +1252,8 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
+@@ -995,6 +1508,8 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
        /* The binary's trailer, cached with it: the constant data, its size and its uniform buffer (-1: none). */
        const uint32_t csize = const_ubo >= 0 ? info.constant_data_size : 0;
        const int32_t cubo = csize ? const_ubo : -1;
@@ -4106,7 +4377,7 @@ index 2b05e6c..dc72762 100644
        /* P8: the device extents, past the code, before the UBO extents (where P7's build looks for those) */
        if (with_dev && kl.buffers)
           util_dynarray_append_array(&binary, uint8_t, &dext, sizeof(dext));
-@@ -1044,6 +1303,10 @@ compiled:
+@@ -1044,6 +1559,10 @@ compiled:
     struct mm_dev_ext dext;
     bool has_ubo, has_dev;
     uint32_t code_size = mm_entry_code(&binary, &ext, &has_ubo, &dext, &has_dev);
@@ -4117,7 +4388,7 @@ index 2b05e6c..dc72762 100644
     if (has_ubo) {
        /* P7: a constant buffer with no air.buffer_size is cut to what the loads reach (16 bytes at least) */
        if (mm_ubo_mutation != 2) {
-@@ -1066,7 +1329,7 @@ compiled:
+@@ -1066,7 +1585,7 @@ compiled:
        if (!cd.cpu)
           goto fail;
        memset(cd.cpu, 0, ALIGN_POT(csize, 16));
@@ -4126,7 +4397,7 @@ index 2b05e6c..dc72762 100644
        out->const_data = cd.gpu;
     }
     if (!(out->code = mm_code_upload(dev, binary.data, code_size)))
-@@ -1094,8 +1357,8 @@ fail:
+@@ -1094,8 +1613,8 @@ fail:
  
  /* ---- kernels (M3) ------------------------------------------------------------------------------------------ */
  
@@ -4137,7 +4408,7 @@ index 2b05e6c..dc72762 100644
  
  bool
  mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, struct mm_kernel *out)
-@@ -1114,6 +1377,7 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
+@@ -1114,6 +1633,7 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
     const mesa_shader_stage stage = MESA_SHADER_COMPUTE;
     _mesa_blake3_init(&b);
     _mesa_blake3_update(&b, "mali-metal air kernel", 21);
@@ -4145,7 +4416,7 @@ index 2b05e6c..dc72762 100644
     _mesa_blake3_update(&b, sizes, sizeof(sizes));
     _mesa_blake3_update(&b, &gpu_id, sizeof(gpu_id));
     _mesa_blake3_update(&b, &stage, sizeof(stage));
-@@ -1125,7 +1389,17 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
+@@ -1125,7 +1645,17 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
     struct pan_varying_layout layout;
     memset(&layout, 0, sizeof(layout));
  
@@ -4164,7 +4435,7 @@ index 2b05e6c..dc72762 100644
        if (mm_shader_cache_only_miss(fn->entry))
           goto fail;
        void *ctx = ralloc_context(NULL);
-@@ -1138,7 +1412,7 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
+@@ -1138,7 +1668,7 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
        nir->info.shared_size = info.threadgroup_bytes;
        air_lower_panfrost_nir(nir);
        const int const_ubo = air_lower_constant_data_to_ubo(nir, &info);
@@ -4173,7 +4444,7 @@ index 2b05e6c..dc72762 100644
           mm_set_error("mali-metal: not supported: function %s: texture writes and read-write textures (v6 has them "
                        "as attribute images, which the encoder does not bind; MM_VISIBLE=1 turns them on)", fn->entry);
           goto fail_ctx;
-@@ -1155,10 +1429,13 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
+@@ -1155,15 +1685,19 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
        uint32_t tex_sizes = 0;
        if (!mm_lower_tex_queries(nir, fn->entry, &kl.table, &tex_sizes))
           goto fail_ctx;
@@ -4188,7 +4459,13 @@ index 2b05e6c..dc72762 100644
        if (unsupported) {
           mm_set_error("mali-metal: not supported: function %s: %s", fn->entry, unsupported);
           goto fail_ctx;
-@@ -1172,23 +1449,26 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
+       }
+       struct pan_compile_inputs inputs = {.gpu_id = gpu_id};
++      mm_narrow_loop_compares(nir);
+       pan_preprocess_nir(nir, gpu_id);
+       pan_postprocess_nir(nir, &inputs, &out->cs.info);
+       if (air_nir_compute_reads_stage_in(nir)) {
+@@ -1172,23 +1706,26 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
           goto fail_ctx;
        }
        pan_shader_compile(nir, &inputs, &binary, &out->cs.info);
@@ -4220,7 +4497,7 @@ index 2b05e6c..dc72762 100644
        dev->air_compiles++;
        goto compiled;
     fail_ctx:
-@@ -1212,16 +1492,33 @@ compiled:;
+@@ -1212,16 +1749,33 @@ compiled:;
     uint32_t trailer[MM_KERNEL_TRAILER];
     memcpy(trailer, (const uint8_t *)binary.data + binary.size - tail, sizeof(trailer));
     if (csize > binary.size - tail || (csize && (cubo < 0 || cubo >= (int32_t)out->cs.info.ubo_count)) ||
@@ -4257,7 +4534,7 @@ index 2b05e6c..dc72762 100644
     out->cs.const_ubo = csize ? cubo : -1;
     out->cs.table_ubo = -1; /* the kernel's own (out->table_ubo) is filled at dispatch */
     out->cs.const_size = csize;
-@@ -1230,7 +1527,7 @@ compiled:;
+@@ -1230,7 +1784,7 @@ compiled:;
        if (!cd.cpu)
           goto fail;
        memset(cd.cpu, 0, ALIGN_POT(csize, 16));
@@ -4640,7 +4917,7 @@ index 04f7517..c242ad2 100644
     if (!drmIoctl(g->fd, DRM_IOCTL_PANFROST_GET_PARAM, &p))
        g->gpu.max_threads_per_wg = (uint32_t)p.value;
 diff --git a/mali-metal/src/encoder.c b/mali-metal/src/encoder.c
-index 5b494b7..07039d6 100644
+index 5b494b7..324979d 100644
 --- a/mali-metal/src/encoder.c
 +++ b/mali-metal/src/encoder.c
 @@ -276,6 +276,9 @@ mm_switches_init(void)
@@ -5584,7 +5861,7 @@ index 5b494b7..07039d6 100644
     free(pass->uses.ranges);
     free(pass);
  }
-@@ -3626,6 +3961,81 @@ mm_pass_cpu(const struct mm_pass *pass, uint64_t gpu, uint64_t size)
+@@ -3626,6 +3961,115 @@ mm_pass_cpu(const struct mm_pass *pass, uint64_t gpu, uint64_t size)
     return NULL;
  }
  
@@ -5634,6 +5911,40 @@ index 5b494b7..07039d6 100644
 +   return area;
 +}
 +
++/* Draw `i` of a finished pass in a few words, for the log: its function, "+" when it is blended, the compiler's cycles a pixel, and the box its
++ * vertices make, cut to the scissor. False past the last. */
++bool
++mm_pass_draw_describe(const struct mm_pass *pass, unsigned i, char *out, size_t size)
++{
++   if (i >= pass->nr_notes)
++      return false;
++   const struct mm_draw_note *n = &pass->notes[i];
++   const struct mm_pipeline *p = n->pipeline;
++   const char *fs = strstr(p->label, " / ");
++   fs = fs ? fs + 3 : p->label;
++   float x0 = n->box[0], y0 = n->box[1], x1 = n->box[2], y1 = n->box[3];
++   if (n->range && n->range <= 4096) {
++      const float *v = mm_pass_cpu(pass, n->positions + 16ull * n->first, 16ull * n->range);
++      float a0 = INFINITY, b0 = INFINITY, a1 = -INFINITY, b1 = -INFINITY;
++      for (unsigned k = 0; v && k < n->range; k++) {
++         a0 = fminf(a0, v[4 * k]);
++         b0 = fminf(b0, v[4 * k + 1]);
++         a1 = fmaxf(a1, v[4 * k]);
++         b1 = fmaxf(b1, v[4 * k + 1]);
++      }
++      if (v) {
++         x0 = fmaxf(x0, a0);
++         y0 = fmaxf(y0, b0);
++         x1 = fminf(x1, a1);
++         y1 = fminf(y1, b1);
++      }
++   }
++   const bool blended = (pass->rt_read_mask & 1) && !p->blend[0].opaque;
++   snprintf(out, size, "%.28s%s %.1f %.0f,%.0f-%.0f,%.0f", fs, blended ? "+" : "", (double)p->fs.info.stats.bifrost.cycles, (double)x0, (double)y0,
++            (double)x1, (double)y1);
++   return true;
++}
++
 +unsigned
 +mm_pass_costs(const struct mm_pass *pass, struct mm_pass_cost *out, unsigned max, struct mm_pass_size *size)
 +{
@@ -5666,7 +5977,7 @@ index 5b494b7..07039d6 100644
  bool
  mm_pass_chain_faulted(const struct mm_pass *pass, uint64_t first_job)
  {
-@@ -3775,7 +4185,7 @@ mm_pass_rt_report(const struct mm_pass *pass, unsigned rt, struct mm_rt_report *
+@@ -3775,7 +4219,7 @@ mm_pass_rt_report(const struct mm_pass *pass, unsigned rt, struct mm_rt_report *
  {
     if (!pass->fbd.cpu || rt >= pass->layout.rt_count)
        return false;
@@ -5675,7 +5986,7 @@ index 5b494b7..07039d6 100644
     pan_unpack((const struct mali_rgb_render_target_packed *)(rts + rt * pan_size(RENDER_TARGET)), RGB_RENDER_TARGET,
                r);
     *out = (struct mm_rt_report){
-@@ -3992,7 +4402,7 @@ mm_pass_same_targets(const struct mm_pass *pass, const struct mm_pass *next)
+@@ -3992,7 +4436,7 @@ mm_pass_same_targets(const struct mm_pass *pass, const struct mm_pass *next)
        return false;
     for (unsigned rt = 0; rt < pass->layout.rt_count; rt++)
        if (pass->target_base[rt] != next->target_base[rt] || pass->target_level[rt] != next->target_level[rt] ||
@@ -5684,7 +5995,7 @@ index 5b494b7..07039d6 100644
           return false;
     return true;
  }
-@@ -4016,7 +4426,7 @@ mm_pass_why_not_continue(const struct mm_pass *pass, const struct mm_pass *next)
+@@ -4016,7 +4460,7 @@ mm_pass_why_not_continue(const struct mm_pass *pass, const struct mm_pass *next)
        if (next->target_base[rt] && next->target_load[rt] == MM_LOAD_CLEAR)
           return (next->target_memoryless & BITFIELD_BIT(rt)) ? "memoryless cleared" : "clear";
     }
@@ -5693,7 +6004,7 @@ index 5b494b7..07039d6 100644
        return "uses";
     return NULL;
  }
-@@ -4026,6 +4436,9 @@ mm_pass_describe_targets(const struct mm_pass *pass, char *out, size_t size)
+@@ -4026,6 +4470,9 @@ mm_pass_describe_targets(const struct mm_pass *pass, char *out, size_t size)
  {
     size_t n = (size_t)snprintf(out, size, "%ux%u, %u draws:", pass->layout.width_px, pass->layout.height_px,
                                 pass->compute ? pass->dispatches : pass->draws);
@@ -5703,7 +6014,7 @@ index 5b494b7..07039d6 100644
     for (unsigned rt = 0; rt < pass->layout.rt_count && n < size; rt++)
        n += (size_t)snprintf(out + n, size - n, " rt%u %s0x%llx/l%u/f%u load %u store %u", rt,
                              (pass->target_memoryless & BITFIELD_BIT(rt)) ? "memoryless " : "",
-@@ -4314,6 +4727,6 @@ mm_pass_hang_report(const struct mm_pass *pass, const char *what, uint64_t vtc_j
+@@ -4314,6 +4761,6 @@ mm_pass_hang_report(const struct mm_pass *pass, const char *what, uint64_t vtc_j
            "0x%llx; frame shader 0x%llx", (unsigned long long)h->gpu, (unsigned long long)(h->gpu + h->size),
            (unsigned long long)(h->size >> 10), (unsigned long long)bottom, (unsigned long long)top,
            (unsigned long long)plist, (unsigned long long)pass->frame_shader_code);
@@ -10352,8 +10663,23 @@ index 71eb992..67faf12 100644
  unsigned mm_image_levels(const struct mm_image *);
  /* Metal's swizzle on the image's sampled view: MTLTextureSwizzleChannels as four bytes, red's lowest (each an
   * MTLTextureSwizzle: 0 zero, 1 one, 2 red, 3 green, 4 blue, 5 alpha), 0 the identity. Only sampling reads through it, as
+diff --git a/native-metal/include/mm_objects.h b/native-metal/include/mm_objects.h
+index 79827c1..797a176 100644
+--- a/native-metal/include/mm_objects.h
++++ b/native-metal/include/mm_objects.h
+@@ -149,6 +149,10 @@ uint64_t mm_objects_backgrounds(struct NmbDevice *);
+ /* the resource cache's size, and the idle trims' floors: the first keeps a close's worth of textures (P9; P8 kept
+  * 8 MiB and a close after a few seconds' sit made 50 to 80 textures again), the deep one what P8's did */
+ #define MM_RES_CACHE_LIMIT_DEFAULT (48ull << 20)
++/* backboardd's: memory pressure takes them like the others */
++#define MM_RES_CACHE_LIMIT_COMPOSITOR (128ull << 20)
++#define MM_IDLE_KEEP_RES_COMPOSITOR (96ull << 20)
++#define MM_IDLE_DEEP_KEEP_RES_COMPOSITOR (32ull << 20)
+ #define MM_IDLE_KEEP_PASS_DEFAULT (16ull << 20)
+ #define MM_IDLE_KEEP_RES_DEFAULT (48ull << 20)
+ #define MM_IDLE_DEEP_MS_DEFAULT 60000u
 diff --git a/native-metal/include/mm_pass.h b/native-metal/include/mm_pass.h
-index 4c8bdbc..cb45f14 100644
+index 4c8bdbc..caff2da 100644
 --- a/native-metal/include/mm_pass.h
 +++ b/native-metal/include/mm_pass.h
 @@ -62,6 +62,7 @@ struct mm_draw_zs {
@@ -10397,7 +10723,7 @@ index 4c8bdbc..cb45f14 100644
  /* Ends the pass: the vertex/tiler chain (0 when the pass drew nothing) and the fragment chain. The pass's
   * descriptors stay alive (and readable for the tests) until mm_pass_destroy. */
  bool mm_pass_end(struct mm_pass *, uint64_t *vtc_jc, uint64_t *frag_jc);
-@@ -132,6 +142,20 @@ struct mm_pass_stats {
+@@ -132,6 +142,21 @@ struct mm_pass_stats {
  };
  void mm_pass_get_stats(const struct mm_pass *, struct mm_pass_stats *);
  void mm_pass_draw_stats(const struct mm_pass *, struct mm_draw_stats *);
@@ -10415,10 +10741,11 @@ index 4c8bdbc..cb45f14 100644
 +   bool loads; /* its targets were read back first */
 +};
 +unsigned mm_pass_costs(const struct mm_pass *, struct mm_pass_cost *out, unsigned max, struct mm_pass_size *size);
++bool mm_pass_draw_describe(const struct mm_pass *, unsigned i, char *out, size_t size);
  /* A pass whose jobs the GPU did not finish, decoded enough to say which job of which draw (always, not MM_VERBOSE's
   * dump): the chains' jobs by type and exception status, the first unfinished one and the draw it belongs to (its
   * pipeline's functions, vertex range, instances and their padded size, indices, primitive), the framebuffer and its
-@@ -148,6 +172,7 @@ struct mm_dispatch {
+@@ -148,6 +173,7 @@ struct mm_dispatch {
     uint32_t groups[3];          /* threadgroups in the grid */
     uint32_t group_size[3];      /* threads in a threadgroup */
     uint32_t threadgroup_length; /* setThreadgroupMemoryLength:atIndex:0 */
@@ -10426,7 +10753,7 @@ index 4c8bdbc..cb45f14 100644
     struct mm_buffer_binding buffers[MM_MAX_BUFFERS];
     struct mm_image *textures[MM_MAX_TEXTURES];
     struct mm_sampler *samplers[MM_MAX_TEXTURES];
-@@ -182,6 +207,11 @@ bool mm_pass_record_jobs(struct mm_pass *, uint64_t vtc_jc, uint64_t frag_jc);
+@@ -182,6 +208,11 @@ bool mm_pass_record_jobs(struct mm_pass *, uint64_t vtc_jc, uint64_t frag_jc);
  bool mm_pass_same_targets(const struct mm_pass *pass, const struct mm_pass *next);
  const char *mm_pass_why_not_continue(const struct mm_pass *pass, const struct mm_pass *next);
  bool mm_pass_uses_conflict(const struct mm_pass *a, const struct mm_pass *b);
@@ -10770,7 +11097,7 @@ index 6c9d71f..66d57af 100644
  const char *
  mmd_device_answer_selector(size_t index, uint32_t *kind)
 diff --git a/native-metal/src/device/device.c b/native-metal/src/device/device.c
-index db4ec75..4b0b583 100644
+index db4ec75..35a2070 100644
 --- a/native-metal/src/device/device.c
 +++ b/native-metal/src/device/device.c
 @@ -3,6 +3,7 @@
@@ -10781,7 +11108,35 @@ index db4ec75..4b0b583 100644
  
  const char *
  mmd_last_error(void)
-@@ -96,10 +97,12 @@ static void
+@@ -32,7 +33,14 @@ mmd_device_open(const char *loader, const char *cache)
+    pthread_mutex_init(&d->imports_lock, NULL);
+    pthread_mutex_init(&d->life_lock, NULL);
+    pthread_mutex_init(&d->res_cache.lock, NULL);
+-   d->res_cache.limit = MM_RES_CACHE_LIMIT_DEFAULT;
++   {
++      /* MM_RES_CACHE_MIB, or 128 MiB for the compositor: a transition of iOS 27 takes 13 to 30 textures of a screen's size
++       * within one frame, and with 48 the cache was full at every look and gave them back in between: 1.4 to 1.8 ms each
++       * to make again, 20 to 50 ms of a transition's first frame (the G05, 1 Jan). */
++      const char *e = getenv("MM_RES_CACHE_MIB");
++      d->res_cache.limit = e ? (uint64_t)strtoull(e, NULL, 10) << 20
++                             : mo_is_compositor() ? MM_RES_CACHE_LIMIT_COMPOSITOR : MM_RES_CACHE_LIMIT_DEFAULT;
++   }
+    pthread_mutex_init(&d->trim_lock, NULL);
+    pthread_cond_init(&d->trim_cond, NULL);
+    {
+@@ -41,9 +49,9 @@ mmd_device_open(const char *loader, const char *cache)
+       /* P8: MM_IDLE_KEEP_KIB=pass,resource; P9: MM_IDLE_DEEP_MS and MM_IDLE_DEEP_KEEP_KIB=pass,resource (defaults in
+        * mm_objects.h) */
+       d->idle_keep_pass = MM_IDLE_KEEP_PASS_DEFAULT;
+-      d->idle_keep_res = MM_IDLE_KEEP_RES_DEFAULT;
++      d->idle_keep_res = mo_is_compositor() ? MM_IDLE_KEEP_RES_COMPOSITOR : MM_IDLE_KEEP_RES_DEFAULT;
+       d->deep_keep_pass = MM_IDLE_DEEP_KEEP_PASS_DEFAULT;
+-      d->deep_keep_res = MM_IDLE_DEEP_KEEP_RES_DEFAULT;
++      d->deep_keep_res = mo_is_compositor() ? MM_IDLE_DEEP_KEEP_RES_COMPOSITOR : MM_IDLE_DEEP_KEEP_RES_DEFAULT;
+       const char *ih = getenv("MM_IDLE_HEAP");
+       d->idle_heap = ih && strtoul(ih, NULL, 10) == 1;
+       const char *dm = getenv("MM_IDLE_DEEP_MS");
+@@ -96,10 +104,12 @@ static void
  mo_device_destroy(NmbDevice *d)
  {
     mo_trim_stop(d);
@@ -10795,7 +11150,7 @@ index db4ec75..4b0b583 100644
     mo_res_cache_finish(d);
     mm_device_destroy(d->dev);
 diff --git a/native-metal/src/device/device.h b/native-metal/src/device/device.h
-index 78630f8..2e10303 100644
+index 78630f8..15c97d2 100644
 --- a/native-metal/src/device/device.h
 +++ b/native-metal/src/device/device.h
 @@ -55,12 +55,15 @@ struct NmbDevice {
@@ -10814,7 +11169,25 @@ index 78630f8..2e10303 100644
     /* Its queues alive. A device released while one is (a handler that drops the last references to its command
      * buffer, queue and device: the queue's threads still run) goes when the last of them does (mo_device_queue_gone). */
     pthread_mutex_t life_lock;
-@@ -140,6 +143,7 @@ extern _Thread_local struct mo_costs mo_tls_costs;
+@@ -128,6 +131,17 @@ void mo_bo_put(NmbDevice *d, struct mm_bo *bo);
+ uint64_t mo_trim_keep(NmbDevice *d, const char *why, uint64_t keep_pass, uint64_t keep_res);
+ uint64_t mo_heap_give_back(NmbDevice *d, const char *why);
+ void mo_res_cache_finish(NmbDevice *d);
++/* backboardd, whose caches are larger (MM_RES_CACHE_LIMIT_COMPOSITOR); never on a host */
++static inline bool
++mo_is_compositor(void)
++{
++#ifdef __APPLE__
++   const char *name = getprogname();
++   return name && strcmp(name, "backboardd") == 0;
++#else
++   return false;
++#endif
++}
+ 
+ /* -- trim.c -- */
+ 
+@@ -140,6 +154,7 @@ extern _Thread_local struct mo_costs mo_tls_costs;
  extern struct mo_cpu_work mo_cpu;
  extern const char *const mo_merge_why_names[MO_MERGE_WHYS_N];
  void mo_cpu_note(unsigned kind, double t0, uint64_t bytes, const char *what, uint64_t w, uint64_t h, uint64_t format);
@@ -13259,10 +13632,10 @@ index 88d6fdb..738a910 100644
     pthread_cond_destroy(&cb->done);
 diff --git a/native-metal/src/queue/cost.c b/native-metal/src/queue/cost.c
 new file mode 100644
-index 0000000..dea6240
+index 0000000..b9d6d3b
 --- /dev/null
 +++ b/native-metal/src/queue/cost.c
-@@ -0,0 +1,206 @@
+@@ -0,0 +1,281 @@
 +/* SPDX-License-Identifier: MIT */
 +/* Which functions the GPU's time goes to, for the log: the passes past 2 ms, by the time the kernel measured for each of
 + * them (ops->took), shared out among their functions by the pixels covered and the compiler's cycles for one. An
@@ -13352,8 +13725,29 @@ index 0000000..dea6240
 +   }
 +}
 +
++/* Every draw of a pass, in order, on as many lines as it takes: what is drawn over what. */
++static void
++mo_cost_draws(const struct mm_pass *pass, const char *what, uint32_t us)
++{
++   struct mm_pass_size size;
++   struct mm_pass_cost none;
++   char line[1400], one[96];
++   size_t at = 0;
++   mm_pass_costs(pass, &none, 0, &size);
++   for (unsigned i = 0; mm_pass_draw_describe(pass, i, one, sizeof(one)); i++) {
++      at += (size_t)snprintf(line + at, sizeof(line) - at, "%s%s", at ? "; " : "", one);
++      if (at > sizeof(line) - 128) {
++         mm_log(MM_DRIVER ": %s, %ux%u, %.1f ms: %s", what, size.width, size.height, us / 1e3, line);
++         at = 0;
++      }
++   }
++   if (at)
++      mm_log(MM_DRIVER ": %s, %ux%u, %.1f ms: %s (the last)", what, size.width, size.height, us / 1e3, line);
++}
++
 +/* MM_FRAMES=N: every command buffer of N passes or more, pass by pass: its targets, which earlier passes' targets it
-+ * reads, and its functions with the area they cover. For finding out what a frame of a program is made of. */
++ * reads, and its functions with the area they cover; and the draws of its passes of 20 draws or more. For finding out
++ * what a frame of a program is made of. */
 +static void
 +mo_cost_frame(NmbCommandBuffer *cb)
 +{
@@ -13383,7 +13777,60 @@ index 0000000..dea6240
 +                                costs[k].blended ? "+" : "", costs[k].draws, whole > 0 ? costs[k].area / whole : 0,
 +                                (double)costs[k].cycles);
 +      mm_log(MM_DRIVER ": frame %u pass %u/%u: %s%s", f, i, cb->nr_passes, targets, line);
++      if (size.draws >= 20) {
++         char what[64];
++         snprintf(what, sizeof(what), "frame %u pass %u's draws", f, i);
++         mo_cost_draws(cb->passes[i].pass, what, 0);
++      }
 +   }
++}
++
++/* A frame whose passes took the GPU longer than a refresh: which, with each pass's size and time, and for the longest of them, once for each number
++ * of draws, every draw in order. So that a log says what is drawn over what. At most MO_HEAVY_FRAMES and MO_HEAVY_PASSES a run. */
++#define MO_HEAVY_US 14000u
++#define MO_HEAVY_FRAMES 60
++#define MO_HEAVY_PASSES 14
++static void
++mo_cost_heavy(NmbCommandBuffer *cb, const uint32_t *us, unsigned n)
++{
++   static unsigned frames, passes, seen[MO_HEAVY_PASSES];
++   static double last;
++   uint64_t sum = 0;
++   unsigned most = 0;
++   for (unsigned i = 0; i < n; i++) {
++      sum += us[i];
++      most = us[i] > us[most] ? i : most;
++   }
++   if (sum < MO_HEAVY_US)
++      return;
++   const double now = mo_now();
++   char line[1400];
++   size_t at = 0;
++   if (frames < MO_HEAVY_FRAMES && now - last >= 1.0) {
++      frames++;
++      last = now;
++      line[0] = 0;
++      for (unsigned i = 0; i < n && at < sizeof(line); i++) {
++         struct mm_pass_size size;
++         struct mm_pass_cost none;
++         mm_pass_costs(cb->passes[i].pass, &none, 0, &size);
++         at += (size_t)snprintf(line + at, sizeof(line) - at, "%s%ux%u%s %ud %.1f", i ? ", " : "", size.width, size.height, size.loads ? "L" : "",
++                                size.draws, us[i] / 1e3);
++      }
++      mm_log(MM_DRIVER ": heavy frame: %.1f ms of GPU in %u passes (size, L = loads, draws, ms): %s", sum / 1e3, cb->nr_passes, line);
++   }
++   if (us[most] < 6000 || passes == MO_HEAVY_PASSES)
++      return;
++   struct mm_pass_size size;
++   struct mm_pass_cost none;
++   mm_pass_costs(cb->passes[most].pass, &none, 0, &size);
++   for (unsigned k = 0; k < passes; k++)
++      if (seen[k] == size.draws)
++         return;
++   seen[passes++] = size.draws;
++   char what[32];
++   snprintf(what, sizeof(what), "heavy pass %u", passes);
++   mo_cost_draws(cb->passes[most].pass, what, us[most]);
 +}
 +
 +/* A finished command buffer, on the completion thread, its passes' memory still there */
@@ -13410,6 +13857,7 @@ index 0000000..dea6240
 +      return;
 +   }
 +   pthread_mutex_lock(&mo_cost.lock);
++   mo_cost_heavy(cb, us, n);
 +   for (unsigned i = 0; i < n; i++) {
 +      mo_cost.passes++;
 +      mo_cost.us += us[i];
