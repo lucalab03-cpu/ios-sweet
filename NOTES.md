@@ -6364,6 +6364,7 @@ What fetch45 + log-area45 (pid 215, first ~9440 lines) still show, and what this
     (3) from before: 60 % of the live wallpaper's pixels (posterscale).
   - **Our own tests took the GPU while Luca was trying the phone**: sbfps.dylib started `mmtest tails` 60 s after each start and the bench 150 s after the first start of each driver: up to 338 ms of one second, and a core. Both have answered (tails: "kept": without the flush a pass is slower, 112 us against 84). Now only with
     /private/var/sweet/gputests.on.
+  - **Handed over 17:30** (consegna16/ios27-dodicesimo.bin, encrypted): a small novita.pkg of 87 files over the eleventh (package 1798820454, sha256 00588f9f...), same payload-ios27-12.bin, driver out34. QEMU x12 with this very package, the CPU draws: lock screen, home, Settings as in x5, no panic.
   - Cache: + 83 files (the floats' variants of codes10; addall with MM_GROUP8=0 and 1).
   - Where a lock screen picture of 15-19 ms goes ("heavy frame"): the base 4.6-6.7 ms (2.7 of them the conversion), the blur's two halvings 2.0, the three passes after it on the whole screen 1.4-2.4 + 3.3 + 2.0, the scaling 750 -> 720 1.2-1.5.
   - Next: that last scaling; a full-screen layer with a colour matrix (2.3 cycles); cameracaptured's 5223 pipelines at each start (~50 functions, each made dozens of times; the 3.4 s of the first ones are waiting, not compiling: 3 compile in 0.1 s here).
