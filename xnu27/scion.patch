@@ -1,15 +1,82 @@
-Two changes that scion-kernel (MIT) made after the commit in pins, to files its profiles/ios-27.copy puts into the kernel's tree. build.sh
-applies them after the copy; they go when SCION_SHA moves past them.
+Changes to files that scion-kernel's (MIT) profiles/ios-27.copy puts into the kernel's tree. build.sh
+applies them after the copy. Two are scion-kernel's own, made after the commit in pins; they go when SCION_SHA moves past them.
 - 3bfefa3 "apple80211: iOS 27 reads a join's outcome from the event": without it every joined Wi-Fi network counts as failed, is not
   remembered and not joined again by itself.
 - b79bc6e "IOSurface: the rules of a release in two steps" (the fork's half, b1f2c49, is in lamu.patch).
+And ours (not in scion-kernel as of 1 January 2027):
+- a network's TIMESTAMP (iOS 27, offset 0x8d0) and the reason of a lost link: without the first auto-join throws every network away as too old.
 
 diff --git a/bsd/dev/hakios.apple80211.c b/bsd/dev/hakios.apple80211.c
-index 17d66ae..4136999 100644
+index 17d66ae..3ad7b94 100644
 --- a/bsd/dev/hakios.apple80211.c
 +++ b/bsd/dev/hakios.apple80211.c
-@@ -715,12 +715,22 @@ hakios_apple80211_event(enum hakios_sta_event event, int status)
+@@ -238,12 +238,41 @@ give(const struct apple80211req *request, const void *data, size_t length)
+ 	       request->req_len);
+ }
+ 
++#ifdef HAKIOS_APPLE80211_27
++/*
++ * iOS 27's result says twice how long ago the network was heard: "AGE" in ms (0x84, as in 16.5) and, new, "TIMESTAMP" at 0x8d0
++ * (IO80211.framework, __addScanResultToList): 64 bits, the nanoseconds of CLOCK_MONOTONIC_RAW at which it was. wifid and CoreWiFi go by the
++ * second. Left 0 it means "when the phone was started": Settings shows such a network all the same, but auto-join throws every one away
++ * (wifid: "excluding old entry (..., age=571569ms, max=60000ms)", "auto-join failed with no network found"), so no known network was ever
++ * joined by itself, neither after it was lost nor after a start. Seen in wifid's own log, 1 January 2027, 24A446.
++ */
++#define A80211_RESULT_TIMESTAMP 0x8d0
++#define A80211_RESULT_LONGEST   2048u           /* the elements' room; what follows are fields of their own */
++_Static_assert(A80211_RESULT_TIMESTAMP >= offsetof(struct apple80211_scan_result, elements) + A80211_RESULT_LONGEST &&
++    A80211_RESULT_TIMESTAMP + sizeof(uint64_t) <= sizeof(struct apple80211_scan_result), "the time is behind the elements");
++
++static uint64_t scan_over;                      /* when the last scan was over, by that clock; 0: none yet */
++
++static uint64_t
++raw_ns(void)
++{
++	uint64_t ns;
++
++	absolutetime_to_nanoseconds(mach_continuous_time(), &ns);
++	return ns;
++}
++#endif
++
+ /* An access point in the form a scan's result has; the caller has said how much room for elements there is. */
+ static int
+ give_network(const struct apple80211req *request, const struct hakios_sta_bss *bss)
+ {
+ 	struct apple80211_scan_result *result = kalloc_data(sizeof(*result), Z_WAITOK | Z_ZERO);
++#ifdef HAKIOS_APPLE80211_27
++	unsigned room = A80211_RESULT_LONGEST;
++#else
+ 	unsigned room = sizeof(result->elements);
++#endif
+ 	int error;
+ 
+ 	if (result == NULL) {
+@@ -281,6 +310,17 @@ give_network(const struct apple80211req *request, const struct hakios_sta_bss *b
+ 			}
+ 		}
+ 	}
++#ifdef HAKIOS_APPLE80211_27
++	/* (the network joined, 103, is heard now; one of a scan, when the scan was over at the latest) */
++	uint64_t heard = raw_ns(), over = os_atomic_load(&scan_over, relaxed), before = (uint64_t)bss->age_ms * NSEC_PER_MSEC;
++
++	if (request->req_type != 103 && over != 0 && over < heard) {
++		result->age_ms += (uint32_t)((heard - over) / NSEC_PER_MSEC);
++		heard = over;
++	}
++	heard -= before < heard ? before : 0;
++	memcpy((uint8_t *)result + A80211_RESULT_TIMESTAMP, &heard, sizeof(heard));
++#endif
+ 	error = give(request, result, sizeof(*result));
+ 	kfree_data(result, sizeof(*result));
+ 	return error;
+@@ -713,14 +753,27 @@ hakios_apple80211_event(enum hakios_sta_event event, int status)
+ 		lck_mtx_lock(&apple80211_lock);
+ 		result_next = 0;
  		lck_mtx_unlock(&apple80211_lock);
++#ifdef HAKIOS_APPLE80211_27
++		os_atomic_store(&scan_over, raw_ns(), relaxed);
++#endif
  		post(EVENT_SCAN_DONE, NULL, 0);
  		break;
 -	case HAKIOS_STA_JOIN_DONE:
@@ -34,7 +101,7 @@ index 17d66ae..4136999 100644
  		struct apple80211_link_changed link;
  		struct hakios_sta_state *state = kalloc_data(sizeof(*state), Z_WAITOK | Z_ZERO);
 diff --git a/bsd/dev/hakios.apple80211_lqm.h b/bsd/dev/hakios.apple80211_lqm.h
-index 2d83b7a..298c3b8 100644
+index 2d83b7a..555dd1d 100644
 --- a/bsd/dev/hakios.apple80211_lqm.h
 +++ b/bsd/dev/hakios.apple80211_lqm.h
 @@ -1,8 +1,8 @@
@@ -81,6 +148,17 @@ index 2d83b7a..298c3b8 100644
  /* A kernel event's size as kev_post_msg() counts it: its header, the interface's name, the payload. */
  #define HAKIOS_LQM_KEV_HEADER   24u
  #define HAKIOS_LQM_KEV_NAME     16u
+@@ -155,7 +181,9 @@ hakios_lqm_link_event(struct apple80211_link_changed *link, int status, int rssi
+ 	memset(link, 0, sizeof(*link));
+ 	link->down = status != 1;
+ 	link->involuntary = status != 1 && status != 0;
+-	link->reason = status != 1 && status != 0 ? 4u : 0u;    /* (4: gone, not asked) */
++	/* (wifid's names for it: 1 "Deauth", 2 "Beacon Lost", 3 "Internal Error", 4 "System Sleep", 5 "Powered Off", 8 "Disassociate"; 4 until
++	 * 1 January 2027, and wifid took every lost network for the phone's own sleep) */
++	link->reason = status != 1 && status != 0 ? 2u : 0u;
+ 	if (status == 1) {
+ 		link->rssi = rssi;
+ 		if (hakios_lqm_noise_known(noise)) {
 diff --git a/iokit/Kernel/arm/hakios.sweetsurf_ref.h b/iokit/Kernel/arm/hakios.sweetsurf_ref.h
 new file mode 100644
 index 0000000..20cf40e
