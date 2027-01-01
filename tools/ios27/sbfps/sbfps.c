@@ -28,6 +28,7 @@
  * IN THE SOFTWARE.
  */
 #include <dlfcn.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <spawn.h>
@@ -35,6 +36,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -144,10 +146,48 @@ static void measure_gpu(void)
 		waitpid(pid, &status, 0);       /* it goes on by itself */
 }
 
+/*
+ * A minute after SpringBoard: may the GPU keep its caches between a pass's vertices and its pixels (kernel 0246)? `mmtest tails` draws the same
+ * pictures both ways and sets sweetmali.pass. Two that never came to an end (the phone went down with them, or was switched off) are the last.
+ */
+static void try_tails(void)
+{
+	static char *const args[] = { "mmtest", "tails", NULL }, *const env[] = { "PATH=/usr/bin:/bin", NULL };
+	static const char begun[] = "/private/var/mobile/Library/mmtails.begun", told[] = "/private/var/tmp/mmtails.log";
+	posix_spawn_file_actions_t to;
+	struct stat is = { 0 };
+	pid_t pid;
+	int error, status = -1, fd;
+	if (access("/usr/local/bin/mmtest", X_OK))
+		return;
+	sleep(60);
+	if (stat(begun, &is) == 0 && is.st_size >= 2) {
+		say("SBFPS: mmtest tails did not end twice: not tried any more (%s)\n", begun);
+		return;
+	}
+	if ((fd = open(begun, O_WRONLY | O_CREAT | O_APPEND, 0644)) >= 0) {
+		if (write(fd, ".", 1) != 1 || fsync(fd))
+			say("SBFPS: %s: %s\n", begun, strerror(errno));
+		close(fd);
+	}
+	posix_spawn_file_actions_init(&to);
+	posix_spawn_file_actions_addopen(&to, 1, told, O_WRONLY | O_CREAT | O_APPEND, 0644);
+	posix_spawn_file_actions_adddup2(&to, 1, 2);
+	error = posix_spawn(&pid, "/usr/local/bin/mmtest", &to, NULL, args, env);
+	posix_spawn_file_actions_destroy(&to);
+	if (error)
+		say("SBFPS: mmtest tails does not start: %s\n", strerror(error));
+	else
+		waitpid(pid, &status, 0);
+	unlink(begun);
+	say("SBFPS: mmtest tails: %s (%s)\n", status == 0 ? "no flush between a pass's two chains from now on" : "the flush between a pass's two chains stays", told);
+}
+
 static void *count(void *unused)
 {
 	(void)unused;
 	measure_gpu();
+	try_tails();
 	for (unsigned said = 0;; sleep(60)) {
 		unsigned now = __atomic_load_n(&seen, __ATOMIC_RELAXED);
 		char line[260];

@@ -1,5 +1,5 @@
 diff --git a/mali-metal/Makefile b/mali-metal/Makefile
-index 326c352..82ae5be 100644
+index 326c352..3362d52 100644
 --- a/mali-metal/Makefile
 +++ b/mali-metal/Makefile
 @@ -22,7 +22,7 @@ MESA_LIBS   = $(shell cat $(MESA_OUT)/mali-metal.libs 2>/dev/null)
@@ -28,7 +28,7 @@ index 326c352..82ae5be 100644
  DRM_FLAGS = -I$(DRM) -DMM_DRM_MMAP_IS_ADDRESS=1
  
 -MMTEST_OBJS = $(patsubst %.c,$(OUT)/%.o,$(SRC) mmtest/mmtest.c mmtest/depth.c mmtest/no_drm.c) $(SHARED_OBJS) $(OUT)/gen/stubs.o
-+MMTEST_OBJS = $(patsubst %.c,$(OUT)/%.o,$(SRC) mmtest/mmtest.c mmtest/depth.c mmtest/more.c mmtest/scene.c mmtest/bench.c mmtest/no_drm.c) $(SHARED_OBJS) $(OUT)/gen/stubs.o
++MMTEST_OBJS = $(patsubst %.c,$(OUT)/%.o,$(SRC) mmtest/mmtest.c mmtest/depth.c mmtest/more.c mmtest/scene.c mmtest/bench.c mmtest/tails.c mmtest/no_drm.c) $(SHARED_OBJS) $(OUT)/gen/stubs.o
  PIPELINES_OBJS = $(patsubst %.c,$(OUT)/%.o,$(SRC) mmtest/pipelines.c mmtest/isolate.c mmtest/kernel_isolate.c \
  	mmtest/no_drm.c tests/decode.c) $(SHARED_OBJS) $(OUT)/gen/stubs.o
  
@@ -537,20 +537,21 @@ index 0000000..b6e8b89
 +   return !ok || b.failed;
 +}
 diff --git a/mali-metal/mmtest/mmtest.c b/mali-metal/mmtest/mmtest.c
-index 782b048..3f27388 100644
+index 782b048..49c8065 100644
 --- a/mali-metal/mmtest/mmtest.c
 +++ b/mali-metal/mmtest/mmtest.c
-@@ -70,6 +70,9 @@
+@@ -70,6 +70,10 @@
  static bool use_builtin, use_m2, use_hole, target_texture;
  
  int mmtest_depth(NmbDevice *dev, NmbQueue *q, uint32_t w, uint32_t h, bool fake);
 +int mmtest_more(NmbDevice *dev, NmbQueue *q, const char *name, bool fake);
 +int mmtest_bench(NmbDevice *dev, NmbQueue *q, unsigned rounds, bool fake);
++int mmtest_tails(NmbDevice *dev, NmbQueue *q, bool fake);
 +int mmtest_scene(NmbDevice *dev, NmbQueue *q, const char *library, unsigned frames, const char *picture, bool fake);
  
  enum { FMT_RGBA8 = 70, FMT_BGRA8 = 80, LOAD_CLEAR = 2, STORE_STORE = 1, PRIM_TRIANGLE = 3, FLOAT2 = 29 };
  
-@@ -729,7 +732,7 @@ cmd_features(NmbDevice *dev, NmbQueue *q, uint32_t w, uint32_t h, bool fake)
+@@ -729,7 +733,7 @@ cmd_features(NmbDevice *dev, NmbQueue *q, uint32_t w, uint32_t h, bool fake)
     static const float tri[] = {-1, 1, 0, 0, 1, 1, 1, 0, -1, -1, 0, 1};
     static const float full[] = {-1, 1, 0, 0, 3, 1, 2, 0, -1, -3, 0, 2};
     int faults = 0, rc = 1;
@@ -559,7 +560,7 @@ index 782b048..3f27388 100644
     struct target t;
     uint32_t *tex_px = malloc(64 * 64 * 4), *want = NULL;
     NmbLibrary *lv = mmd_library_new(dev, mm_tri_vs_bc, mm_tri_vs_bc_size, true);
-@@ -932,11 +935,93 @@ cmd_features(NmbDevice *dev, NmbQueue *q, uint32_t w, uint32_t h, bool fake)
+@@ -932,11 +936,93 @@ cmd_features(NmbDevice *dev, NmbQueue *q, uint32_t w, uint32_t h, bool fake)
               "pixels wrong%s\n", bad_levels, level_px, nothing);
        mmd_command_buffer_release(cb);
     }
@@ -654,7 +655,7 @@ index 782b048..3f27388 100644
     target_free(&t);
  out:
     mmd_fence_release(fence);
-@@ -972,6 +1057,10 @@ usage(void)
+@@ -972,6 +1058,10 @@ usage(void)
                     "              triangle W H [out.bgra]\n"
                     "       mmtest [--backend panfrost|fake] [--verbose] [--target buffer|texture] features W H\n"
                     "       MM_DEPTH=1 mmtest [--backend panfrost|fake] depth W H   (depth and stencil against the CPU's)\n"
@@ -665,7 +666,7 @@ index 782b048..3f27388 100644
                     "       mmtest --reference triangle W H out.bgra\n"
                     "       mmtest [--backend panfrost|fake] [--target buffer|texture] stress W H PASSES [MAXDRAWS [IDLE_US\n"
                     "              [TRIM_EVERY [SEED]]]] (defaults 300 2000 8 1)\n"
-@@ -992,6 +1081,7 @@ dims(const char *ws, const char *hs, uint32_t *w, uint32_t *h)
+@@ -992,6 +1082,7 @@ dims(const char *ws, const char *hs, uint32_t *w, uint32_t *h)
  int
  main(int argc, char **argv)
  {
@@ -673,7 +674,7 @@ index 782b048..3f27388 100644
     const char *backend = "panfrost", *cache = NULL;
     bool ref = false;
     int i = 1;
-@@ -1064,6 +1154,12 @@ main(int argc, char **argv)
+@@ -1064,6 +1155,14 @@ main(int argc, char **argv)
                        left > 6 ? (uint32_t)strtoul(argv[i + 6], NULL, 0) : 1, fake);
     } else if (strcmp(cmd, "depth") == 0 && left == 2 && dims(argv[i], argv[i + 1], &w, &h)) {
        rc = mmtest_depth(dev, q, w, h, fake); /* mmtest/depth.c: MM_DEPTH=1's phone test */
@@ -683,6 +684,8 @@ index 782b048..3f27388 100644
 +      rc = mmtest_scene(dev, q, argv[i], (unsigned)strtoul(argv[i + 1], NULL, 0), left == 3 ? argv[i + 2] : NULL, fake); /* mmtest/scene.c */
 +   } else if (strcmp(cmd, "bench") == 0 && left <= 1) {
 +      rc = mmtest_bench(dev, q, left ? (unsigned)strtoul(argv[i], NULL, 0) : 0, fake); /* mmtest/bench.c */
++   } else if (strcmp(cmd, "tails") == 0 && left == 0) {
++      rc = mmtest_tails(dev, q, fake); /* mmtest/tails.c */
     } else if (strcmp(cmd, "features") == 0 && left == 2 && dims(argv[i], argv[i + 1], &w, &h)) {
        rc = cmd_features(dev, q, w, h, fake);
     } else {
@@ -2762,6 +2765,225 @@ index 0000000..dd35e3f
 +   free(planks);
 +   free(pass);
 +   return rc;
++}
+diff --git a/mali-metal/mmtest/tails.c b/mali-metal/mmtest/tails.c
+new file mode 100644
+index 0000000..c94f11b
+--- /dev/null
++++ b/mali-metal/mmtest/tails.c
+@@ -0,0 +1,213 @@
++/* SPDX-License-Identifier: MIT */
++/*
++ * mmtest tails: may this GPU go without emptying its caches between a pass's vertices and its pixels? (ios-sweet's kernel 0246,
++ * sysctl sweetmali.pass.) The vertices' chain leaves each corner's place and texture coordinates in the caches, the pixels' chain
++ * right behind it reads them, maybe on the other core. 24 passes at a time of 512 small triangles, every corner with a texture
++ * coordinate of its own drawn by lot over a texture of 4096 different pixels: one wrong number is a wrong picture. Drawn with the
++ * flush (twice: the same pictures must come out), then without and with it in turn, over the same memory with other numbers in it.
++ * Only when not one picture differs and the time is not worse is the switch left on; else it is off. Without it three times,
++ * some seconds apart: the kernel's own trial (0245) flushes at every chain's start for two seconds of eight, which would hide a
++ * wrong number.
++ */
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++#ifdef __APPLE__
++#include <sys/sysctl.h>
++#endif
++
++#include "mm_tri_air.h"
++#include "mmd_abi.h"
++
++int mmtest_tails(NmbDevice *dev, NmbQueue *q, bool fake);
++
++#define SIDE 128
++#define CELLS 16
++#define CORNERS (CELLS * CELLS * 6)
++#define PASSES 24
++#define SETS 4
++#define ROUNDS 24
++#define BGRA8 80
++
++static uint32_t
++tails_lot(uint32_t *s)
++{
++   *s ^= *s << 13;
++   *s ^= *s >> 17;
++   *s ^= *s << 5;
++   return *s;
++}
++
++/* false: there is no such switch */
++static bool
++tails_switch(unsigned on)
++{
++#ifdef __APPLE__
++   return sysctlbyname("sweetmali.pass", NULL, NULL, &on, sizeof(on)) == 0;
++#else
++   (void)on;
++   return false;
++#endif
++}
++
++static uint64_t
++tails_sum(const uint32_t *px, unsigned n)
++{
++   uint64_t h = 0xcbf29ce484222325ull;
++   for (unsigned i = 0; i < n; i++)
++      h = (h ^ px[i]) * 0x100000001b3ull;
++   return h;
++}
++
++/* one command buffer of PASSES passes; its time on the GPU in ms, below 0: refused */
++static double
++tails_round(NmbQueue *q, NmbRenderPipeline *pipe, NmbBuffer *const *corners, NmbTexture *pattern, NmbSampler *nearest, NmbTexture *const *target,
++            uint32_t *px, uint64_t *sums, unsigned *colours)
++{
++   const uint64_t all[6] = {0, 0, 0, SIDE, SIDE, 1}, box[4] = {0, 0, SIDE, SIDE};
++   const double vp[6] = {0, 0, SIDE, SIDE, 0, 1};
++   NmbCommandBuffer *cb = mmd_command_buffer_new(q);
++   bool ok = cb != NULL;
++   for (unsigned n = 0; ok && n < PASSES; n++) {
++      struct NmbRenderPassDescriptor *rp = calloc(1, sizeof(*rp));
++      if (!rp) {
++         ok = false;
++         break;
++      }
++      rp->width = rp->height = SIDE;
++      rp->colors[0] = (struct NmbPassAttachment){.texture = target[n], .load = 2, .store = 1, .clear = {0, 0, 0, 1}};
++      NmbEncoder *e = mmd_render_encoder_new(cb, rp);
++      free(rp);
++      ok = e && mmd_render_set_viewport(e, vp) && mmd_render_set_scissor(e, box) && mmd_render_set_pipeline(e, pipe) &&
++           mmd_encoder_set_buffer(e, 1, corners[n], 0, 30) && mmd_encoder_set_texture(e, 2, pattern, 0) &&
++           mmd_encoder_set_sampler(e, 2, nearest, 0) && mmd_render_draw(e, 3, 0, CORNERS, 1, 0);
++      if (!ok && e)
++         mmd_encoder_discard(e);
++      ok = ok && mmd_encoder_end(e);
++   }
++   ok = ok && mmd_command_buffer_commit(cb) && mmd_command_buffer_wait(cb, 4000) >= 0;
++   const double ms = ok ? 1000 * (mmd_command_buffer_gpu_time(cb, true) - mmd_command_buffer_gpu_time(cb, false)) : -1;
++   if (cb)
++      mmd_command_buffer_release(cb);
++   for (unsigned n = 0; ok && n < PASSES; n++) {
++      ok = mmd_texture_get_bytes(target[n], px, SIDE * 4, SIDE * SIDE * 4, SIDE * SIDE * 4, all, 0, 0);
++      sums[n] = ok ? tails_sum(px, SIDE * SIDE) : 0;
++      for (unsigned i = 1; ok && colours && i < SIDE * SIDE; i++)
++         *colours += px[i] != px[i - 1];
++   }
++   return ok ? ms : -1;
++}
++
++int
++mmtest_tails(NmbDevice *dev, NmbQueue *q, bool fake)
++{
++   static const unsigned char order[] = {0, 0, 1, 0, 1, 0, 1}; /* the first: what the others have to be like */
++   static uint64_t like[SETS][PASSES], sums[PASSES];
++   NmbBuffer *corners[SETS][PASSES] = {0};
++   NmbTexture *target[PASSES] = {0}, *pattern = NULL;
++   NmbSampler *nearest = NULL;
++   struct NmbRenderPipelineDescriptor *d = calloc(1, sizeof(*d));
++   uint32_t *px = malloc(SIDE * SIDE * 4), seed = 0x5eed1e55, lot[64 * 64];
++   float (*v)[4] = malloc(CORNERS * sizeof(*v));
++   const uint64_t small[6] = {0, 0, 0, 64, 64, 1};
++   struct NmbTextureDescriptor td = {.type = 2, .format = BGRA8, .width = 64, .height = 64, .depth = 1, .levels = 1, .samples = 1,
++                                     .array_length = 1, .usage = 1 | 4};
++   const struct NmbSamplerDescriptor sd = {.normalized = 1, .max_anisotropy = 1, .lod_max = 0};
++   NmbLibrary *vl = mmd_library_new(dev, mm_tri_vs_bc, mm_tri_vs_bc_size, true), *fl = mmd_library_new(dev, mm_tri_fs_bc, mm_tri_fs_bc_size, true);
++   NmbFunction *vs = vl ? mmd_function_new(vl, "mm_tri_vs") : NULL, *fs = fl ? mmd_function_new(fl, "mm_tri_fs") : NULL;
++   NmbRenderPipeline *pipe = NULL;
++   bool ok = d && px && v && vs && fs;
++   if (ok) {
++      d->vertex = vs;
++      d->fragment = fs;
++      d->samples = 1;
++      d->colors[0] = (struct NmbColorAttachment){.format = BGRA8, .write_mask = 0xf, .source_rgb = 1, .source_alpha = 1};
++      d->vertex_inputs = 1;
++      d->attributes[0] = (struct NmbVertexAttribute){29, 0, 30};
++      d->attributes[1] = (struct NmbVertexAttribute){29, 8, 30};
++      d->layouts[30] = (struct NmbVertexLayout){16, 1, 1};
++      pipe = mmd_render_pipeline_new(dev, d);
++      pattern = mmd_texture_new(dev, &td);
++      nearest = mmd_sampler_new(dev, &sd);
++      for (unsigned i = 0; i < 64 * 64; i++)
++         lot[i] = i * 2654435761u | 0xff000000;
++      ok = pipe && pattern && nearest && mmd_texture_replace(pattern, small, 0, 0, lot, 64 * 4, sizeof(lot), sizeof(lot));
++   }
++   td.width = td.height = SIDE;
++   for (unsigned n = 0; ok && n < PASSES; n++) {
++      ok = (target[n] = mmd_texture_new(dev, &td)) != NULL;
++      for (unsigned s = 0; ok && s < SETS; s++) {
++         for (unsigned c = 0; c < CORNERS; c++) {
++            static const unsigned char dx[6] = {0, 1, 0, 1, 1, 0}, dy[6] = {0, 0, 1, 0, 1, 1};
++            const unsigned cell = c / 6, k = c % 6;
++            v[c][0] = (float)(cell % CELLS + dx[k]) * 2 / CELLS - 1;
++            v[c][1] = (float)(cell / CELLS + dy[k]) * 2 / CELLS - 1;
++            v[c][2] = (float)(tails_lot(&seed) & 0xffff) / 65536;
++            v[c][3] = (float)(tails_lot(&seed) & 0xffff) / 65536;
++         }
++         ok = (corners[s][n] = mmd_buffer_new(dev, CORNERS * sizeof(*v), 0, v)) != NULL;
++      }
++   }
++   unsigned wrong[2] = {0, 0}, drawn[2] = {0, 0}, colours = 0;
++   double least[2] = {1e9, 1e9}, sum[2] = {0, 0};
++   bool there = tails_switch(0);
++   for (unsigned t = 0; ok && t < sizeof(order); t++) {
++      const unsigned way = order[t];
++      if (there && way && t > 2)
++         sleep(3);
++      there &= tails_switch(way);
++      for (unsigned r = 0; ok && r < ROUNDS; r++) {
++         const unsigned s = r % SETS;
++         const double ms = tails_round(q, pipe, corners[s], pattern, nearest, target, px, sums, t == 0 && r == 0 ? &colours : NULL);
++         ok = ms >= 0;
++         if (t == 0 && r < SETS) {
++            memcpy(like[s], sums, sizeof(sums));
++            continue;
++         }
++         for (unsigned n = 0; ok && n < PASSES; n++)
++            wrong[way] += sums[n] != like[s][n];
++         drawn[way] += PASSES;
++         if (t) { /* (the first rounds warm up) */
++            sum[way] += ms;
++            least[way] = ms < least[way] ? ms : least[way];
++         }
++      }
++   }
++   const double with = sum[0] / 3 / ROUNDS / PASSES * 1000, without = sum[1] / 3 / ROUNDS / PASSES * 1000;
++   const bool good = ok && colours > PASSES * SIDE && !wrong[0] && !wrong[1] && without <= with * 1.01;
++   if (!ok)
++      printf("mali-metal: tails: refused: %s\n", mmd_last_error());
++   else
++      printf("mali-metal: tails: no flush between a pass's vertices and its pixels (0246): %u of %u pictures differ (with it %u of %u), %u changes of colour; "
++             "%.1f us a pass, %.1f with it (at best %.1f, %.1f)%s\n", wrong[1], drawn[1], wrong[0], drawn[0], colours, without, with,
++             least[1] * 1000 / PASSES, least[0] * 1000 / PASSES, fake ? " (no GPU: it means nothing)" : "");
++   there &= tails_switch(good);
++   printf("mali-metal: tails: %s\n", !there ? "there is no switch sweetmali.pass here" : good ? "left out from now on" : "kept");
++   for (unsigned n = 0; n < PASSES; n++) {
++      for (unsigned s = 0; s < SETS; s++)
++         if (corners[s][n])
++            mmd_buffer_release(corners[s][n]);
++      if (target[n])
++         mmd_texture_release(target[n]);
++   }
++   if (pattern)
++      mmd_texture_release(pattern);
++   if (nearest)
++      mmd_sampler_release(nearest);
++   if (pipe)
++      mmd_render_pipeline_release(pipe);
++   if (vs)
++      mmd_function_release(vs);
++   if (fs)
++      mmd_function_release(fs);
++   if (vl)
++      mmd_library_release(vl);
++   if (fl)
++      mmd_library_release(fl);
++   free(d);
++   free(px);
++   free(v);
++   return fake ? !ok : !good;
 +}
 diff --git a/mali-metal/shaders/mm_args_cs.ll b/mali-metal/shaders/mm_args_cs.ll
 new file mode 100644
