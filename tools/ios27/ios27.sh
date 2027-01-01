@@ -9,6 +9,7 @@
 #                          before that, the words of correzioni.txt and the files of novita.pkg go into the volume, if they are not there yet
 #   sh ios27.sh correggi [togli]  only that; "togli" puts the old words back
 #   sh ios27.sh log        after a start: iOS 27's logs, in ios27-log.tar; and Android's Wi-Fi and Bluetooth on again, if "avvia" switched them off
+#   sh ios27.sh registro   after a start with sweetoslog=1: what iOS's programs said (logd's store), in ios27-registro.tgz; read with logarchive.py's tools
 #   sh ios27.sh togli si   the 24 GB file and ios27.img deleted
 URL=https://updates.cdn-apple.com/2026FallFCS/0ff99efa-0099-463a-85d0-8d0c83b3a7a1/iPhone12,1_27.0.1_24A446_Restore.ipsw
 MIB=24064 # the volume's 24000 and the kernel's log
@@ -162,6 +163,20 @@ log)
 	tar -cf ios27-log.tar iosfile.tar riavvii.txt $(ls -t ultime-*.txt 2>/dev/null | head -n 4) && rm -f iosfile.tar || mv iosfile.tar ios27-log.tar
 	ls -l ios27-log.tar
 	;;
+registro)
+	radio_back
+	rm -f ios27-registro.tar
+	./iosfile get "$FILE" ios27-registro.tar /private/var/db/diagnostics /private/var/mobile/Library/Logs/mobileactivationd \
+		/private/var/log/com.apple.xpc.launchd || no "mandami queste righe"
+	# the store keeps weeks: only the newest pieces
+	rm -rf registro && mkdir registro && tar -xf ios27-registro.tar -C registro || no "mandami queste righe"
+	for D in Persist Special HighVolume Signpost; do
+		ls -t "registro/private/var/db/diagnostics/$D" 2>/dev/null | tail -n +17 | while read -r F; do rm -f "registro/private/var/db/diagnostics/$D/$F"; done
+	done
+	rm -f ios27-registro.tar
+	tar -czf ios27-registro.tgz -C registro . && rm -rf registro || no "mandami queste righe"
+	ls -l ios27-registro.tgz
+	;;
 togli)
 	[ "$2" = si ] || no "cancella iOS 27 dal telefono: 'sh ios27.sh togli si'"
 	running && kill "$(cat scarica.pid)"
@@ -169,6 +184,6 @@ togli)
 	echo "ios27: tolto. $(df -h /data | tail -n 1)"
 	;;
 *)
-	no "scarica | stato | metti | avvia | correggi | log | togli"
+	no "scarica | stato | metti | avvia | correggi | log | registro | togli"
 	;;
 esac
