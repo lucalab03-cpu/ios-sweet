@@ -26,3 +26,42 @@
 # Finding a class by its name takes 1 or 2 comparisons again, and not one with every class a program has brought along (306 in SpringBoard, at every touch and every
 # decoded object): the instruction that spread the names over a table does not exist on this processor and had been replaced by one that gives 0 for each (31/12/2026):
 /System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.01 e548 92607d08 9aca5d08 e56c 92607d08 1ac95908 e580 92607d08 1ac95908 e590 92607d08 1ac95908 e594 d360fd00 aa0803e0
+# Calling a method reads, in one instruction, a pair of words another processor may be writing at that moment: the method's address and its name. Apple's
+# processors read and write such a pair whole; the Cortex-A55 and A75 (Armv8.2, without FEAT_LSE2) do not promise it, and now and then the name is there already
+# and the address still 0: the program jumps to 0 and ends. Seen twice on the phone (duetexpertd 25/12, parsecd 1/1: pc 0, x17 0, x9 == x1); any program can be hit,
+# SpringBoard too. An address of 0 is now a miss: the slow way finds the method. The word it takes the place of only served the signature of pointers, which this
+# processor does not have. Apple keeps 34 copies of these functions, one every 128 MB (1/1/2027); cache-words-lamu.txt has them by address:
+/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.01 7c00848 ca01014a b40022d1 7c00968 ca01014a b4001ed1 7c00b00 ca01014a b4000d11 7c00be0 ca01014a b4000b11
+/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.03 7c00848 ca01014a b40022d1 7c00968 ca01014a b4001ed1 7c00b00 ca01014a b4000d11 7c00be0 ca01014a b4000b11
+/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.05 7c00848 ca01014a b40022d1 7c00968 ca01014a b4001ed1 7c00b00 ca01014a b4000d11 7c00be0 ca01014a b4000b11
+/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.07 7c00848 ca01014a b40022d1 7c00968 ca01014a b4001ed1 7c00b00 ca01014a b4000d11 7c00be0 ca01014a b4000b11
+/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.09 7c00848 ca01014a b40022d1 7c00968 ca01014a b4001ed1 7c00b00 ca01014a b4000d11 7c00be0 ca01014a b4000b11
+/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.11 7c00848 ca01014a b40022d1 7c00968 ca01014a b4001ed1 7c00b00 ca01014a b4000d11 7c00be0 ca01014a b4000b11
+/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.13 7c00848 ca01014a b40022d1 7c00968 ca01014a b4001ed1 7c00b00 ca01014a b4000d11 7c00be0 ca01014a b4000b11
+/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.15 7c00848 ca01014a b40022d1 7c00968 ca01014a b4001ed1 7c00b00 ca01014a b4000d11 7c00be0 ca01014a b4000b11
+/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.17 7c00848 ca01014a b40022d1 7c00968 ca01014a b4001ed1 7c00b00 ca01014a b4000d11 7c00be0 ca01014a b4000b11
+/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.19 7c00848 ca01014a b40022d1 7c00968 ca01014a b4001ed1 7c00b00 ca01014a b4000d11 7c00be0 ca01014a b4000b11
+/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.21 7c00848 ca01014a b40022d1 7c00968 ca01014a b4001ed1 7c00b00 ca01014a b4000d11 7c00be0 ca01014a b4000b11
+/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.23 7c00848 ca01014a b40022d1 7c00968 ca01014a b4001ed1 7c00b00 ca01014a b4000d11 7c00be0 ca01014a b4000b11
+/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.28 7c00848 ca01014a b40022d1 7c00968 ca01014a b4001ed1 7c00b00 ca01014a b4000d11 7c00be0 ca01014a b4000b11
+/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.30 7c00848 ca01014a b40022d1 7c00968 ca01014a b4001ed1 7c00b00 ca01014a b4000d11 7c00be0 ca01014a b4000b11
+/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.32 7c00848 ca01014a b40022d1 7c00968 ca01014a b4001ed1 7c00b00 ca01014a b4000d11 7c00be0 ca01014a b4000b11
+/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.34 7c00848 ca01014a b40022d1 7c00968 ca01014a b4001ed1 7c00b00 ca01014a b4000d11 7c00be0 ca01014a b4000b11
+/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.36 7c00848 ca01014a b40022d1 7c00968 ca01014a b4001ed1 7c00b00 ca01014a b4000d11 7c00be0 ca01014a b4000b11
+/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.38 7c00848 ca01014a b40022d1 7c00968 ca01014a b4001ed1 7c00b00 ca01014a b4000d11 7c00be0 ca01014a b4000b11
+/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.40 7c00848 ca01014a b40022d1 7c00968 ca01014a b4001ed1 7c00b00 ca01014a b4000d11 7c00be0 ca01014a b4000b11
+/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.42 7c00848 ca01014a b40022d1 7c00968 ca01014a b4001ed1 7c00b00 ca01014a b4000d11 7c00be0 ca01014a b4000b11
+/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.44 7c00848 ca01014a b40022d1 7c00968 ca01014a b4001ed1 7c00b00 ca01014a b4000d11 7c00be0 ca01014a b4000b11
+/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.46 7c00848 ca01014a b40022d1 7c00968 ca01014a b4001ed1 7c00b00 ca01014a b4000d11 7c00be0 ca01014a b4000b11
+/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.48 7c00848 ca01014a b40022d1 7c00968 ca01014a b4001ed1 7c00b00 ca01014a b4000d11 7c00be0 ca01014a b4000b11
+/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.50 7c00848 ca01014a b40022d1 7c00968 ca01014a b4001ed1 7c00b00 ca01014a b4000d11 7c00be0 ca01014a b4000b11
+/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.52 7c00848 ca01014a b40022d1 7c00968 ca01014a b4001ed1 7c00b00 ca01014a b4000d11 7c00be0 ca01014a b4000b11
+/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.54 7c00848 ca01014a b40022d1 7c00968 ca01014a b4001ed1 7c00b00 ca01014a b4000d11 7c00be0 ca01014a b4000b11
+/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.59 7c00848 ca01014a b40022d1 7c00968 ca01014a b4001ed1 7c00b00 ca01014a b4000d11 7c00be0 ca01014a b4000b11
+/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.61 7c00848 ca01014a b40022d1 7c00968 ca01014a b4001ed1 7c00b00 ca01014a b4000d11 7c00be0 ca01014a b4000b11
+/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.63 7c00848 ca01014a b40022d1 7c00968 ca01014a b4001ed1 7c00b00 ca01014a b4000d11 7c00be0 ca01014a b4000b11
+/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.65 7c00848 ca01014a b40022d1 7c00968 ca01014a b4001ed1 7c00b00 ca01014a b4000d11 7c00be0 ca01014a b4000b11
+/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.67 7c00848 ca01014a b40022d1 7c00968 ca01014a b4001ed1 7c00b00 ca01014a b4000d11 7c00be0 ca01014a b4000b11
+/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.69 7c00848 ca01014a b40022d1 7c00968 ca01014a b4001ed1 7c00b00 ca01014a b4000d11 7c00be0 ca01014a b4000b11
+/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.71 7c00848 ca01014a b40022d1 7c00968 ca01014a b4001ed1 7c00b00 ca01014a b4000d11 7c00be0 ca01014a b4000b11
+/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.73 7c00848 ca01014a b40022d1 7c00968 ca01014a b4001ed1 7c00b00 ca01014a b4000d11 7c00be0 ca01014a b4000b11

@@ -505,45 +505,67 @@ static void drop(const char *package) {
  * instructions in the shared cache, which would otherwise be another 10 GB. Only the file's own blocks are written, and nothing at all unless every
  * word is the old one or already the new one. The volume's lists and journal do not know: neither size, place nor date of the file change.
  */
-static void poke(char *path, int count, char **words) {
+static void poke(int args, char **words) {
 	struct word {
 		uint64_t at, block; /* in the file; which block of the volume's */
 		uint32_t in, old, new;
+		char *path;
 		bool done;
-	} *w = calloc(count / 3, sizeof *w);
-	uint32_t n, left = 0;
-	if (!w) die("memory");
-	count /= 3;
-	open_volume(1, &path);
-	const struct hfs_file *f = NULL;
-	for (size_t i = 0; i < file_count; i++)
-		if (files[i].parent != links_folder) f = &files[i];
-	if (f && f->link) f = linked(f);
-	if (!f) die("no file %s in the volume", path);
-	struct extent *all = all_extents(f->id, f->ext, &n);
-	for (int i = 0; i < count; i++) {
+	} *w = calloc(args / 3 + 1, sizeof *w);
+	char **paths = calloc(args, sizeof *paths), *path = NULL;
+	struct extent *all = NULL;
+	uint32_t n = 0, left = 0;
+	uint64_t size = 0;
+	int count = 0, path_count = 0;
+	if (!w || !paths) die("memory");
+	for (int i = 0; i < args; i++) {
+		bool known = false;
+		if (words[i][0] != '/') continue;
+		for (int k = 0; k < path_count; k++) known |= !strcmp(paths[k], words[i]);
+		if (!known) paths[path_count++] = words[i];
+	}
+	open_volume(path_count, paths);
+	for (int a = 0; a < args; a += 3, count++) {
 		char *end[3];
-		w[i].at = strtoull(words[3 * i], &end[0], 16);
-		w[i].old = strtoul(words[3 * i + 1], &end[1], 16);
-		w[i].new = strtoul(words[3 * i + 2], &end[2], 16);
-		if (*end[0] || *end[1] || *end[2] || w[i].at % 4 || w[i].at + 4 > f->size) die("%s %s %s: OFFSET OLD NEW, inside the file", words[3 * i], words[3 * i + 1], words[3 * i + 2]);
-		uint64_t at = w[i].at, place = 0;
+		if (words[a][0] == '/') {
+			const struct hfs_file *f = NULL;
+			path = words[a++];
+			for (size_t i = 0; i < file_count; i++) {
+				char whole[2048];
+				if (files[i].parent == links_folder || !folder_path(files[i].parent, whole, sizeof whole)) continue;
+				size_t at = strlen(whole);
+				snprintf(whole + at, sizeof whole - at, "/%s", names + files[i].name);
+				if (!strcmp(whole, path)) f = &files[i];
+			}
+			if (f && f->link) f = linked(f);
+			if (!f) die("no file %s in the volume", path);
+			all = all_extents(f->id, f->ext, &n);
+			size = f->size;
+		}
+		if (!path || a + 3 > args) die("/IOS/PATH OFFSET OLD NEW [OFFSET OLD NEW...]");
+		struct word *x = &w[count];
+		x->path = path;
+		x->at = strtoull(words[a], &end[0], 16);
+		x->old = strtoul(words[a + 1], &end[1], 16);
+		x->new = strtoul(words[a + 2], &end[2], 16);
+		if (*end[0] || *end[1] || *end[2] || x->at % 4 || x->at + 4 > size) die("%s %s %s: OFFSET OLD NEW, inside the file", words[a], words[a + 1], words[a + 2]);
+		uint64_t at = x->at, place = 0;
 		for (uint32_t k = 0; k < n && !place; k++) {
 			uint64_t have = (uint64_t)all[k].blocks * hfs_block;
 			if (at < have) place = (uint64_t)all[k].start * hfs_block + at;
 			else at -= have;
 		}
 		if (!place) die("a file of the volume is shorter than it says");
-		w[i].block = place / BLOCK, w[i].in = place % BLOCK;
-		if (w[i].block >= map.nblocks - 1 - LOG_BLOCKS) die("the volume points outside the file");
+		x->block = place / BLOCK, x->in = place % BLOCK;
+		if (x->block >= map.nblocks - 1 - LOG_BLOCKS) die("the volume points outside the file");
 		for (size_t k = 0; k < late_count; k++)
-			if (late[k].at / (BLOCK / 512) == w[i].block) die("the journal still has something for this place: start iOS once more, then again");
+			if (late[k].at / (BLOCK / 512) == x->block) die("the journal still has something for this place: start iOS once more, then again");
 		uint32_t now;
-		read_card(hfs_card, w[i].block, 1, piece);
-		memcpy(&now, piece + w[i].in, 4);
-		w[i].done = now == w[i].new;
-		if (!w[i].done && now != w[i].old) die("%s +%llx: %08x, not %08x: nothing changed", path, (unsigned long long)w[i].at, now, w[i].old);
-		left += !w[i].done;
+		read_card(hfs_card, x->block, 1, piece);
+		memcpy(&now, piece + x->in, 4);
+		x->done = now == x->new;
+		if (!x->done && now != x->old) die("%s +%llx: %08x, not %08x: nothing changed", path, (unsigned long long)x->at, now, x->old);
+		left += !x->done;
 	}
 	int card = open(part_path, O_RDWR | O_DIRECT);
 	if (card < 0) die("%s: %s", part_path, strerror(errno));
@@ -553,7 +575,7 @@ static void poke(char *path, int count, char **words) {
 			memcpy(piece + w[i].in, &w[i].new, 4);
 			write_card(card, w[i].block, 1);
 		}
-		printf("%s +%llx: %08x %s\n", path, (unsigned long long)w[i].at, w[i].new, w[i].done ? "was there already" : "written and read back");
+		printf("%s +%llx: %08x %s\n", w[i].path, (unsigned long long)w[i].at, w[i].new, w[i].done ? "was there already" : "written and read back");
 	}
 	if (fsync(card)) die("fsync: %s", strerror(errno));
 	close(card);

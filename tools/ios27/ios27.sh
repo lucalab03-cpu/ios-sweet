@@ -23,17 +23,20 @@ running() { [ -f scarica.pid ] && grep -aq fromapple "/proc/$(cat scarica.pid)/c
 # With "togli" the old and the new words change places.
 words() {
 	[ -f correzioni.txt ] || return 0
+	LIST=
 	while read -r LINE; do
 		case "$LINE" in "" | \#*) continue ;; esac
 		set -- $LINE
-		W=$1 LIST=
+		LIST="$LIST $1"
 		shift
 		while [ $# -ge 3 ]; do
 			if [ "$BACK" = togli ]; then LIST="$LIST $1 $3 $2"; else LIST="$LIST $1 $2 $3"; fi
 			shift 3
 		done
-		./iosfile poke "$FILE" "$W" $LIST < /dev/null || return 1
 	done < correzioni.txt
+	chmod 755 iosfile
+	./iosfile poke "$FILE" $LIST < /dev/null > parole.txt 2>&1 || { tail -n 20 parole.txt; return 1; }
+	tail -n 1 parole.txt
 }
 
 # A payload whose kernel brings the Wi-Fi up (connsys_step=): the radio's memory has to be where the payload says, and Android has to let go of the

@@ -15678,8 +15678,955 @@ index 0000000..a03c442
 + 
 +    nir_src *offset = &instr->src[0];
 +    assert(!nir_intrinsic_base(instr) && "base must be zero");
+diff --git a/tools/ios27/mesa-ios/mesa26-bifrost-schedule-search.patch b/tools/ios27/mesa-ios/mesa26-bifrost-schedule-search.patch
+new file mode 100644
+index 0000000..ff5383a
+--- /dev/null
++++ b/tools/ios27/mesa-ios/mesa26-bifrost-schedule-search.patch
+@@ -0,0 +1,941 @@
++Bifrost: a block's schedule searched for, instead of taken as it comes.
++
++A tuple has an FMA and an ADD place; an instruction that finds no partner costs a whole cycle. Mesa fills them greedily from the block's end: an ADD
++instruction first, then any FMA one that its uniform word, constants and registers still leave room for. In Core Animation's Liquid Glass fragment shaders a
++third of the places stay empty (597 instructions in 438 tuples, 1984 in 1393).
++
++* bi_choose_pair looks at every ADD+FMA pair that the same checks as before allow (bi_instr_schedulable) and takes the one of the highest score;
++* bi_schedule_block does that in several ways (weights and noise of the score) on copies of the block, the old way among them, and keeps the one of the
++  fewest tuples;
++* bi_sched_rename: registers are allocated before this pass, always the lowest free one, which ties values together that have nothing to do with each
++  other; values that live within the block get the register left alone for the longest, of those the shader has anyway.
++
++BI_SCHED_TRIES=N says in how many ways (8; 0: the scheduler as it was). Measured on the 27000 shaders of QuartzCore's and RenderBox's journals with 64:
++fragment shaders take 13 % fewer tuples (glass 7 and 14 %), 11 % fewer cycles by Mesa's own count.
++
++With assertions on (a build without NDEBUG) every schedule is followed value by value and compared with the block in its own order (bi_sched_verify).
++
++--- a/src/panfrost/compiler/bifrost/bifrost/bi_schedule.c	2027-01-01 04:18:46.155153148 +0000
+++++ b/src/panfrost/compiler/bifrost/bifrost/bi_schedule.c	2027-01-01 04:18:46.159107199 +0000
++@@ -25,8 +25,30 @@
++     * scheduled before (after) this instruction. */
++    unsigned *dep_counts;
++    BITSET_WORD **dependents;
+++
+++   /* Search (bi_schedule_block): how the next pair is chosen. NULL: one
+++    * instruction at a time, as without the search. */
+++   struct bi_sched_try *search;
+++
+++   /* Instructions on the longest chain from the block's start to this one */
+++   unsigned *height;
+++};
+++
+++/* One try of the search: the weights of bi_choose_pair, and its noise */
+++struct bi_sched_try {
+++   uint32_t state;
+++   float w_height, w_flexible, w_message, w_last, w_spill, w_noise, w_order;
+++
+++   /* The FMA instruction chosen along with the ADD one: an index, ~0 for
+++    * none, or BI_FMA_OPEN if it is still to be chosen */
+++   unsigned fma;
+++
+++   /* Values get other registers first (bi_sched_rename) */
+++   uint32_t rename;
++ };
++ 
+++#define BI_FMA_OPEN (~0u - 1)
+++
++ /* State of a single tuple and clause under construction */
++ 
++ struct bi_reg_state {
++@@ -1313,6 +1335,130 @@
++       clause->ftz = ftz;
++ }
++ 
+++static float
+++bi_sched_noise(struct bi_sched_try *t)
+++{
+++   t->state ^= t->state << 13;
+++   t->state ^= t->state >> 17;
+++   t->state ^= t->state << 5;
+++   return (t->state >> 8) * (1.0f / (1 << 24));
+++}
+++
+++static float
+++bi_sched_score(struct bi_worklist st, unsigned i, struct bi_tuple_state *tuple)
+++{
+++   struct bi_sched_try *t = st.search;
+++   bi_instr *I = st.instructions[i];
+++   float score = 1.0f + t->w_height * st.height[i] + t->w_order * i +
+++                 t->w_noise * bi_sched_noise(t);
+++
+++   if (bi_can_fma(I) && bi_can_add(I))
+++      score -= t->w_flexible;
+++   if (bi_must_message(I))
+++      score += t->w_message;
+++   if (bi_get_opcode_props(I)->last)
+++      score += t->w_last;
+++
+++   return score;
+++}
+++
+++/* The ADD and the FMA instruction of a tuple together: every pair that fits is
+++ * looked at, where bi_choose_index would take an ADD instruction first and then
+++ * whatever its uniform word, its constants and its registers leave room for.
+++ * Returns the ADD instruction (or ~0), the FMA one goes to st.search->fma. */
+++static unsigned
+++bi_choose_pair(bi_context *ctx, struct bi_worklist st,
+++               struct bi_clause_state *clause, struct bi_tuple_state *tuple,
+++               uint64_t live_after_temp)
+++{
+++   struct bi_sched_try *t = st.search;
+++   unsigned best_add = ~0, best_fma = ~0;
+++   float best = 0.0f;
+++   unsigned i, j;
+++
+++   /* No ADD instruction: an FMA one alone */
+++   BITSET_FOREACH_SET(j, st.worklist, st.count) {
+++      if (!bi_instr_schedulable(ctx, st.instructions[j], clause, tuple,
+++                                live_after_temp, true))
+++         continue;
+++
+++      float score = bi_sched_score(st, j, tuple);
+++      if (best_fma == ~0 || score > best) {
+++         best = score;
+++         best_fma = j;
+++      }
+++   }
+++
+++   BITSET_FOREACH_SET(i, st.worklist, st.count) {
+++      bi_instr *add = st.instructions[i];
+++
+++      if (!bi_instr_schedulable(ctx, add, clause, tuple, live_after_temp,
+++                                false))
+++         continue;
+++
+++      struct bi_tuple_state with = *tuple;
+++      unsigned access_count = clause->access_count;
+++      enum bi_ftz_state ftz = clause->ftz;
+++      bool message = clause->message;
+++      float alone = bi_sched_score(st, i, tuple);
+++
+++      with.add = add;
+++      bi_pop_instr(ctx, clause, &with, add, live_after_temp, false);
+++      if (with.reg.nr_reads > 3)
+++         alone -= t->w_spill;
+++
+++      float pair = alone;
+++      unsigned fma = ~0;
+++
+++      if (add->op == BI_OPCODE_CUBEFACE || add->op == BI_OPCODE_SEG_ADD_I64 ||
+++          add->op == BI_OPCODE_ATOM_RETURN_I32 ||
+++          add->op == BI_OPCODE_ATOM1_RETURN_I32 ||
+++          add->op == BI_OPCODE_ATOM_RETURN_I64 ||
+++          add->op == BI_OPCODE_ATOM1_RETURN_I64 || add->table) {
+++         /* The FMA half comes with it */
+++         pair += 1.0f;
+++         fma = BI_FMA_OPEN;
+++      } else {
+++         /* One message a clause */
+++         if (bi_must_message(add))
+++            clause->message = true;
+++
+++         for (unsigned pass = 0; pass < 2; ++pass) {
+++            BITSET_WORD *set = pass ? st.dependents[i] : st.worklist;
+++            if (!set)
+++               continue;
+++
+++            BITSET_FOREACH_SET(j, set, st.count) {
+++               if (j == i || (pass && st.dep_counts[j] != 1))
+++                  continue;
+++               if (!bi_instr_schedulable(ctx, st.instructions[j], clause, &with,
+++                                         live_after_temp, true))
+++                  continue;
+++
+++               float score = alone + bi_sched_score(st, j, &with);
+++               if (fma == ~0 || score > pair) {
+++                  pair = score;
+++                  fma = j;
+++               }
+++            }
+++         }
+++      }
+++
+++      clause->access_count = access_count;
+++      clause->ftz = ftz;
+++      clause->message = message;
+++
+++      if ((best_add == ~0 && best_fma == ~0) || pair > best) {
+++         best = pair;
+++         best_add = i;
+++         best_fma = fma;
+++      }
+++   }
+++
+++   t->fma = best_fma;
+++   return best_add;
+++}
+++
++ /* Choose the best instruction and pop it off the worklist. Returns NULL if no
++  * instruction is available. This function is destructive. */
++ 
++@@ -1348,6 +1494,8 @@
++       bi_builder b = bi_init_builder(ctx, bi_before_tuple(tuple->prev));
++       bi_instr *mov = bi_mov_i32_to(&b, src, src);
++       bi_pop_instr(ctx, clause, tuple, mov, live_after_temp, fma);
+++      if (st.search)
+++         st.search->fma = BI_FMA_OPEN;
++       return mov;
++    }
++ 
++@@ -1357,7 +1505,15 @@
++       return NULL;
++ #endif
++ 
++-   unsigned idx = bi_choose_index(ctx, st, clause, tuple, live_after_temp, fma);
+++   unsigned idx;
+++
+++   if (st.search && !fma) {
+++      idx = bi_choose_pair(ctx, st, clause, tuple, live_after_temp);
+++   } else if (st.search && st.search->fma != BI_FMA_OPEN) {
+++      idx = st.search->fma;
+++   } else {
+++      idx = bi_choose_index(ctx, st, clause, tuple, live_after_temp, fma);
+++   }
++ 
++    if (idx >= st.count)
++       return NULL;
++@@ -2006,7 +2162,8 @@
++ }
++ 
++ static void
++-bi_schedule_block(bi_context *ctx, bi_block *block)
+++bi_schedule_block_once(bi_context *ctx, bi_block *block,
+++                       struct bi_sched_try *search)
++ {
++    list_inithead(&block->clauses);
++ 
++@@ -2019,6 +2176,19 @@
++       return;
++    }
++ 
+++   st.search = search;
+++   if (search) {
+++      /* A dependent comes earlier in the program: in program order, each
+++       * one's chain is known when those that need it are looked at */
+++      st.height = calloc(st.count, sizeof(st.height[0]));
+++      for (unsigned i = 0; i < st.count; ++i) {
+++         for (unsigned j = i + 1; j < st.count; ++j) {
+++            if (BITSET_TEST(st.dependents[j], i))
+++               st.height[j] = MAX2(st.height[j], st.height[i] + 1);
+++         }
+++      }
+++   }
+++
++    /* We need to track liveness during scheduling in order to determine whether
++     * we can use temporary (passthrough) registers */
++    uint64_t live = block->reg_live_out;
++@@ -2067,9 +2237,703 @@
++       UNREACHABLE("The above instructions failed to schedule.");
++ #endif
++ 
+++   free(st.height);
++    bi_free_worklist(st);
++ }
++ 
+++/* A value within a block: a register from one write of it to its last read */
+++struct bi_sched_value {
+++   signed def, last;
+++   unsigned reg;
+++   bool pinned;
+++};
+++
+++static bool
+++bi_sched_keeps_registers(bi_instr *I)
+++{
+++   switch (I->op) {
+++   case BI_OPCODE_ATEST:
+++   case BI_OPCODE_BLEND:
+++   case BI_OPCODE_ZS_EMIT:
+++   case BI_OPCODE_SEG_ADD_I64:
+++   case BI_OPCODE_SHADDX_S64:
+++   case BI_OPCODE_SHADDX_U64:
+++   case BI_OPCODE_TEXC:
+++   case BI_OPCODE_TEXC_DUAL:
+++   case BI_OPCODE_ATOM_RETURN_I32:
+++   case BI_OPCODE_ATOM_RETURN_I64:
+++   case BI_OPCODE_ATOM1_RETURN_I32:
+++   case BI_OPCODE_ATOM1_RETURN_I64:
+++   case BI_OPCODE_AXCHG_I32:
+++   case BI_OPCODE_AXCHG_I64:
+++   case BI_OPCODE_ACMPXCHG_I32:
+++   case BI_OPCODE_ACMPXCHG_I64:
+++      return true;
+++   default:
+++      return I->nr_dests > 1;
+++   }
+++}
+++
+++/* Register allocation takes the lowest register that is free, so one register
+++ * holds one value after another, and the scheduler, which comes after it, has to
+++ * keep them in that order though the values have nothing to do with each other.
+++ * Here the values that are written and read within the block, one register wide,
+++ * get another register of those the shader has anyway, the one left alone for
+++ * the longest. Returns false, with nothing changed, if there is no room. */
+++static bool
+++bi_sched_rename(bi_context *ctx, bi_block *block, uint32_t seed)
+++{
+++   if (ctx->inputs->is_blend)
+++      return false;
+++
+++   uint64_t allowed = ctx->info.work_reg_count > 32
+++                         ? BITFIELD64_MASK(64)
+++                         : (BITFIELD64_MASK(16) | (BITFIELD64_MASK(16) << 48));
+++   unsigned count = list_length(&block->instructions);
+++   unsigned max_values = 64, n = 0;
+++
+++   bi_foreach_instr_in_block(block, I)
+++      max_values += 64 * (I->op == BI_OPCODE_BLEND) + 8 * I->nr_dests;
+++
+++   struct bi_sched_value *v = calloc(max_values, sizeof(*v));
+++   signed(*src)[BI_MAX_PHYS_SRCS + 2] = malloc(count * sizeof(*src));
+++   signed *dest = malloc(count * sizeof(*dest));
+++   bi_instr **list = malloc(count * sizeof(*list));
+++   struct util_dynarray pins[64];
+++   struct bi_sched_try noise = {.state = seed | 1};
+++   signed cur[64], i = 0;
+++   bool ok = true;
+++
+++   for (unsigned r = 0; r < 64; ++r) {
+++      cur[r] = -1;
+++      pins[r] = UTIL_DYNARRAY_INIT;
+++   }
+++
+++   bi_foreach_instr_in_block(block, I) {
+++      bool keep = bi_sched_keeps_registers(I);
+++
+++      list[i] = I;
+++      dest[i] = -1;
+++      ok &= I->nr_srcs <= ARRAY_SIZE(src[i]);
+++      for (unsigned s = 0; s < ARRAY_SIZE(src[i]); ++s)
+++         src[i][s] = -1;
+++
+++      bi_foreach_src(I, s) {
+++         if (I->src[s].type != BI_INDEX_REGISTER || !ok)
+++            continue;
+++         unsigned nr = bi_count_read_registers(I, s);
+++
+++         for (unsigned c = 0; c < nr; ++c) {
+++            unsigned reg = I->src[s].value + c;
+++            if (cur[reg] < 0) {
+++               cur[reg] = n;
+++               v[n++] = (struct bi_sched_value){-1, -1, reg, true};
+++            }
+++            v[cur[reg]].last = i;
+++            v[cur[reg]].pinned |= keep || nr > 1;
+++            if (nr == 1)
+++               src[i][s] = cur[reg];
+++         }
+++      }
+++
+++      if (I->op == BI_OPCODE_BLEND) {
+++         /* A blend shader has R0-R15 for itself */
+++         for (unsigned reg = 0; reg < 16; ++reg) {
+++            cur[reg] = n;
+++            v[n++] = (struct bi_sched_value){i, i, reg, true};
+++         }
+++      }
+++
+++      bi_foreach_dest(I, d) {
+++         if (I->dest[d].type != BI_INDEX_REGISTER)
+++            continue;
+++         unsigned nr = bi_count_write_registers(I, d);
+++
+++         for (unsigned c = 0; c < nr; ++c) {
+++            unsigned reg = I->dest[d].value + c;
+++            cur[reg] = n;
+++            v[n++] = (struct bi_sched_value){i, i, reg, keep || nr > 1};
+++         }
+++         if (nr == 1 && d == 0)
+++            dest[i] = n - 1;
+++      }
+++
+++      ++i;
+++   }
+++
+++   for (unsigned reg = 0; reg < 64; ++reg) {
+++      if (!(block->reg_live_out & BITFIELD64_BIT(reg)))
+++         continue;
+++      if (cur[reg] < 0) {
+++         cur[reg] = n;
+++         v[n++] = (struct bi_sched_value){-1, -1, reg, true};
+++      }
+++      v[cur[reg]].last = count;
+++      v[cur[reg]].pinned = true;
+++   }
+++
+++   assert(n <= max_values);
+++
+++   /* Values are in the order of their writes: what is pinned first, the others
+++    * between them */
+++   signed busy[64]; /* last read of the register's latest value */
+++   unsigned next[64] = {0};
+++
+++   for (unsigned r = 0; r < 64; ++r)
+++      busy[r] = -2;
+++   for (unsigned k = 0; k < n; ++k) {
+++      if (v[k].pinned)
+++         util_dynarray_append(&pins[v[k].reg], k);
+++   }
+++
+++   for (signed at = -1; ok && at < (signed)count; ++at) {
+++      /* The pinned values written here take their registers */
+++      u_foreach_bit64(r, ~0ull) {
+++         unsigned *p = util_dynarray_begin(&pins[r]);
+++         unsigned nr = util_dynarray_num_elements(&pins[r], unsigned);
+++         while (next[r] < nr && v[p[next[r]]].def == at) {
+++            ok &= busy[r] <= at;
+++            busy[r] = MAX2(v[p[next[r]]].last, at);
+++            next[r]++;
+++         }
+++      }
+++
+++      if (at < 0 || dest[at] < 0 || v[dest[at]].pinned)
+++         continue;
+++
+++      struct bi_sched_value *x = &v[dest[at]];
+++      float best = -1.0f;
+++
+++      u_foreach_bit64(r, allowed) {
+++         unsigned *p = util_dynarray_begin(&pins[r]);
+++         unsigned nr = util_dynarray_num_elements(&pins[r], unsigned);
+++         signed after = next[r] < nr ? v[p[next[r]]].def : (signed)count;
+++
+++         if (busy[r] > at || after < x->last)
+++            continue;
+++
+++         /* Its last value's reads come before this write, and this one's reads
+++          * before the next pinned write */
+++         float gap = MIN2(MIN2(at - busy[r], after - x->last), 24);
+++         gap += 8.0f * bi_sched_noise(&noise);
+++         if (gap > best) {
+++            best = gap;
+++            x->reg = r;
+++         }
+++      }
+++
+++      if (best < 0.0f)
+++         ok = false;
+++      else
+++         busy[x->reg] = MAX2(x->last, at);
+++   }
+++
+++   if (ok) {
+++      for (unsigned k = 0; k < count; ++k) {
+++         bi_foreach_src(list[k], s) {
+++            if (src[k][s] >= 0)
+++               list[k]->src[s].value = v[src[k][s]].reg;
+++         }
+++         if (dest[k] >= 0)
+++            list[k]->dest[0].value = v[dest[k]].reg;
+++      }
+++   }
+++
+++   for (unsigned r = 0; r < 64; ++r)
+++      util_dynarray_fini(&pins[r]);
+++   free(v);
+++   free(src);
+++   free(dest);
+++   free(list);
+++   return ok;
+++}
+++
+++/* What a block's schedule costs: its tuples, a cycle each; of two with as many,
+++ * the one with fewer clauses */
+++static unsigned
+++bi_schedule_cost(bi_block *block)
+++{
+++   unsigned cost = 0;
+++
+++   bi_foreach_clause_in_block(block, clause)
+++      cost += 8 * clause->tuple_count + 1;
+++
+++   return cost;
+++}
+++
+++static void
+++bi_sched_try_init(struct bi_sched_try *t, unsigned n)
+++{
+++   *t = (struct bi_sched_try){
+++      .state = 0x9e3779b9u * (n + 1),
+++      .w_height = 0.02f,
+++      .w_flexible = 0.1f,
+++      .w_message = 0.1f,
+++      .w_last = 0.2f,
+++      .w_spill = 0.5f,
+++      .w_noise = 0.0f,
+++      .w_order = 0.0001f,
+++      .rename = n % 4 ? 0x85ebca6bu * (n + 1) : 0,
+++   };
+++
+++   if (n) {
+++      t->w_height = 0.08f * bi_sched_noise(t) * bi_sched_noise(t);
+++      t->w_flexible = 0.3f * bi_sched_noise(t);
+++      t->w_message = 0.6f * bi_sched_noise(t) - 0.2f;
+++      t->w_spill = bi_sched_noise(t);
+++      t->w_noise = 0.5f * bi_sched_noise(t);
+++      t->w_order = 0.004f * bi_sched_noise(t);
+++   }
+++}
+++
+++/* BI_SCHED_TRIES=N: how many ways, 0: as without the search. Eight are right
+++ * for a compile somebody waits for; a cache made in advance takes more. */
+++static unsigned
+++bi_schedule_tries(void)
+++{
+++   static int tries = -1;
+++
+++   if (tries < 0) {
+++      const char *e = getenv("BI_SCHED_TRIES");
+++      tries = e ? atoi(e) : 8;
+++   }
+++
+++   return tries;
+++}
+++
+++#ifndef NDEBUG
+++/* Says whether a block's schedule computes what its instructions did in their
+++ * order: both are followed with a number for each value (a hash of the
+++ * instruction and the numbers it reads), the schedule as the hardware runs it:
+++ * a tuple's two instructions read the registers as the tuple before the last
+++ * left them, the last one's results through its passthrough, constants and
+++ * uniforms through the tuple's fast-access word. What is live at the end and
+++ * all messages, in their order, have to be the same. */
+++static uint64_t
+++bi_vn(uint64_t h, uint64_t x)
+++{
+++   h ^= x + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
+++   h *= 0xff51afd7ed558ccdull;
+++   return h ^ (h >> 32);
+++}
+++
+++static uint64_t
+++bi_vn_const(uint32_t c)
+++{
+++   return bi_vn(0xc0457, c);
+++}
+++
+++static uint64_t
+++bi_vn_fau(unsigned fau, unsigned hi)
+++{
+++   return fau == BIR_FAU_ZERO ? bi_vn_const(0) : bi_vn(bi_vn(0xfa0, fau), hi);
+++}
+++
+++static uint64_t
+++bi_vn_modifiers(bi_index src)
+++{
+++   return src.swizzle | (src.abs << 8) | (src.neg << 9);
+++}
+++
+++static uint64_t
+++bi_vn_instr(const bi_instr *I)
+++{
+++   /* All but the links, the operands and the numbers of them */
+++   uint64_t h = bi_vn(0x1457, I->op);
+++   h = bi_vn(h, (uintptr_t)I->branch_target);
+++   h = bi_vn(h, I->register_format);
+++   h = bi_vn(h, I->vecsize);
+++
+++   const uint8_t *p = (const uint8_t *)&I->table;
+++   for (; p < (const uint8_t *)(I + 1); ++p)
+++      h = bi_vn(h, *p);
+++
+++   return h;
+++}
+++
+++/* The two forms an instruction may have in either unit, as one */
+++static bi_instr *
+++bi_vn_form(bi_context *ctx, bi_instr *I)
+++{
+++   if (I->op != BI_OPCODE_IADD_U32 && !bi_can_replace_with_csel(I))
+++      return I;
+++
+++   struct list_head list;
+++   list_inithead(&list);
+++   bi_block scratch = {.instructions = list};
+++   list_inithead(&scratch.instructions);
+++   bi_builder b = bi_init_builder(ctx, bi_after_block(&scratch));
+++
+++   if (I->op == BI_OPCODE_IADD_U32)
+++      return bi_can_iaddc(I) ? bi_iaddc_i32_to(&b, I->dest[0], I->src[0],
+++                                               I->src[1], bi_zero())
+++                             : I;
+++   return bi_csel_from_mux(&b, I, false);
+++}
+++
+++struct bi_vn_state {
+++   uint64_t now[64];    /* the registers */
+++   uint64_t before[64]; /* as the tuple before the last left them */
+++   uint64_t fma, add, last_fma, last_add;
+++   uint64_t messages;
+++
+++   /* Operands that may be anything (bi_dontcare) look like a passthrough */
+++   const struct util_dynarray *any;
+++};
+++
+++static uint64_t
+++bi_vn_src(struct bi_vn_state *s, const bi_instr *I, unsigned k,
+++          const bi_tuple *tuple, const bi_clause *clause, bool fma)
+++{
+++   bi_index src = I->src[k];
+++   uint64_t v = 0;
+++
+++   /* Where a branch goes: a word of its own, filled in when packing */
+++   if (I->branch_target && k + 1 == I->nr_srcs) {
+++      assert(tuple ? (src.type == BI_INDEX_PASS &&
+++                      src.value == BIFROST_SRC_FAU_HI &&
+++                      (unsigned)(tuple->fau_idx & ~0xF) ==
+++                         (unsigned)bi_constant_field(clause->pcrel_idx))
+++                   : (src.type == BI_INDEX_CONSTANT && src.value == 0));
+++      return 0xb4a;
+++   }
+++
+++   switch (src.type) {
+++   case BI_INDEX_NULL:
+++      return 0;
+++   case BI_INDEX_CONSTANT:
+++      v = bi_vn_const(src.value);
+++      break;
+++   case BI_INDEX_FAU:
+++      v = bi_vn_fau(src.value, src.offset);
+++      break;
+++   case BI_INDEX_REGISTER: {
+++      unsigned n = bi_count_read_registers(I, k);
+++      const uint64_t *regs = tuple ? s->before : s->now;
+++
+++      /* A message's registers are read on their own, after the last tuple has
+++       * written */
+++      if (tuple && !fma && bi_is_staging_src(I, k))
+++         regs = s->now;
+++
+++      v = regs[src.value];
+++      for (unsigned c = 1; c < n; ++c)
+++         v = bi_vn(v, regs[src.value + c]);
+++      break;
+++   }
+++   case BI_INDEX_PASS:
+++      util_dynarray_foreach(s->any, const bi_index *, it) {
+++         if (*it == &I->src[k])
+++            return 0xa21;
+++      }
+++
+++      assert(tuple);
+++      switch (src.value) {
+++      case BIFROST_SRC_STAGE:
+++         v = fma ? bi_vn_const(0) : s->fma;
+++         break;
+++      case BIFROST_SRC_PASS_FMA:
+++         v = s->last_fma;
+++         break;
+++      case BIFROST_SRC_PASS_ADD:
+++         v = s->last_add;
+++         break;
+++      case BIFROST_SRC_FAU_LO:
+++      case BIFROST_SRC_FAU_HI: {
+++         bool hi = src.value == BIFROST_SRC_FAU_HI;
+++         unsigned word = ~0;
+++         for (unsigned w = 0; w < clause->constant_count; ++w) {
+++            if ((unsigned)(tuple->fau_idx & ~0xF) ==
+++                (unsigned)bi_constant_field(w))
+++               word = w;
+++         }
+++         if (word == ~0)
+++            v = bi_vn_fau(tuple->fau_idx, hi);
+++         else if (hi)
+++            v = bi_vn_const(clause->constants[word] >> 32);
+++         else
+++            v = bi_vn_const((clause->constants[word] & ~0xFull) |
+++                            (tuple->fau_idx & 0xF));
+++         break;
+++      }
+++      default:
+++         UNREACHABLE("no such passthrough");
+++      }
+++      break;
+++   default:
+++      UNREACHABLE("no such operand");
+++   }
+++
+++   return bi_vn(v, bi_vn_modifiers(src));
+++}
+++
+++static uint64_t
+++bi_vn_run(bi_context *ctx, struct bi_vn_state *s, bi_instr *I,
+++          const bi_tuple *tuple, const bi_clause *clause, bool fma)
+++{
+++   uint64_t v;
+++
+++   bi_instr *form = bi_vn_form(ctx, I);
+++
+++   if (I->op == BI_OPCODE_MOV_I32 && !I->src[0].abs && !I->src[0].neg &&
+++       I->src[0].swizzle == BI_SWIZZLE_H01) {
+++      /* A copy. (undo the modifiers' mix: compare as a value) */
+++      bi_index src = I->src[0];
+++      if (src.type == BI_INDEX_REGISTER)
+++         v = (tuple ? s->before : s->now)[src.value];
+++      else if (src.type == BI_INDEX_PASS && src.value == BIFROST_SRC_PASS_FMA)
+++         v = s->last_fma;
+++      else if (src.type == BI_INDEX_PASS && src.value == BIFROST_SRC_PASS_ADD)
+++         v = s->last_add;
+++      else if (src.type == BI_INDEX_PASS && src.value == BIFROST_SRC_STAGE &&
+++               !fma)
+++         v = s->fma;
+++      else
+++         v = bi_vn(0x407, bi_vn_src(s, I, 0, tuple, clause, fma));
+++   } else {
+++      v = bi_vn_instr(form);
+++      bi_foreach_src(form, k)
+++         v = bi_vn(v, bi_vn_src(s, form, k, tuple, clause, fma));
+++   }
+++
+++   if (bi_message_type_for_instr(I) || bi_side_effects(I) || I->nr_dests == 0)
+++      s->messages = bi_vn(s->messages, v);
+++
+++   return v;
+++}
+++
+++static void
+++bi_vn_write(struct bi_vn_state *s, bi_instr *I, uint64_t v, bool is_blend)
+++{
+++   if (!I)
+++      return;
+++
+++   if (I->op == BI_OPCODE_BLEND && !is_blend) {
+++      for (unsigned r = 0; r < 16; ++r)
+++         s->now[r] = bi_vn(v, 100 + r);
+++   }
+++
+++   bi_foreach_dest(I, d) {
+++      if (I->dest[d].type != BI_INDEX_REGISTER)
+++         continue;
+++      unsigned n = bi_count_write_registers(I, d);
+++      for (unsigned c = 0; c < n; ++c)
+++         s->now[I->dest[d].value + c] = (d || c || n > 1) ? bi_vn(v, 8 * d + c) : v;
+++   }
+++}
+++
+++static bool
+++bi_sched_can_verify(bi_block *block)
+++{
+++   bi_foreach_instr_in_block(block, I) {
+++      if (I->op == BI_OPCODE_CUBEFACE || I->op == BI_OPCODE_SEG_ADD_I64 ||
+++          I->op == BI_OPCODE_ATOM_RETURN_I32 ||
+++          I->op == BI_OPCODE_ATOM1_RETURN_I32 ||
+++          I->op == BI_OPCODE_ATOM_RETURN_I64 ||
+++          I->op == BI_OPCODE_ATOM1_RETURN_I64 || I->table)
+++         return false;
+++   }
+++
+++   return true;
+++}
+++
+++/* before: a copy of the block as it was, not scheduled */
+++static void
+++bi_sched_verify(bi_context *ctx, bi_block *before, bi_block *after,
+++                const struct util_dynarray *any)
+++{
+++   struct bi_vn_state a, b;
+++   memset(&a, 0, sizeof(a));
+++   a.any = any;
+++   for (unsigned r = 0; r < 64; ++r)
+++      a.now[r] = bi_vn(0x4e6, r);
+++   b = a;
+++   memcpy(b.before, b.now, sizeof(b.now));
+++
+++   bi_foreach_instr_in_block(before, I)
+++      bi_vn_write(&a, I, bi_vn_run(ctx, &a, I, NULL, NULL, false),
+++                  ctx->inputs->is_blend);
+++
+++   bi_foreach_clause_in_block(after, clause) {
+++      uint64_t accessed = 0; /* by the message, for the tuples after it */
+++
+++      for (unsigned t = 0; t < clause->tuple_count; ++t) {
+++         bi_tuple *tuple = &clause->tuples[t];
+++
+++         /* A clause's first tuple sees everything that was written */
+++         if (t == 0)
+++            memcpy(b.before, b.now, sizeof(b.now));
+++
+++         /* Three registers at most are read, and with what the tuple before it
+++          * writes, four places are used */
+++         bi_foreach_instr_in_tuple(tuple, I) {
+++            uint64_t uses = 0;
+++            bi_foreach_src(I, k) {
+++               if (I->src[k].type == BI_INDEX_REGISTER)
+++                  uses |= BITFIELD64_MASK(bi_count_read_registers(I, k))
+++                          << I->src[k].value;
+++            }
+++            bi_foreach_dest(I, d) {
+++               if (I->dest[d].type == BI_INDEX_REGISTER)
+++                  uses |= BITFIELD64_MASK(bi_count_write_registers(I, d))
+++                          << I->dest[d].value;
+++            }
+++            if (uses & accessed) {
+++               fprintf(stderr, "schedule: a message's register used after it\n");
+++               abort();
+++            }
+++         }
+++
+++         /* Written by the last tuple, read now from the file: too early */
+++         uint64_t old[64];
+++         memcpy(old, b.now, sizeof(old));
+++
+++         b.fma = b.add = 0;
+++         if (tuple->fma)
+++            b.fma = bi_vn_run(ctx, &b, tuple->fma, tuple, clause, true);
+++         if (tuple->add)
+++            b.add = bi_vn_run(ctx, &b, tuple->add, tuple, clause, false);
+++
+++         memcpy(b.before, old, sizeof(old));
+++         bi_vn_write(&b, tuple->fma, b.fma, ctx->inputs->is_blend);
+++         bi_vn_write(&b, tuple->add, b.add, ctx->inputs->is_blend);
+++
+++         if (tuple->add && bi_must_message(tuple->add)) {
+++            bi_foreach_dest(tuple->add, d) {
+++               if (d == 0 && bi_get_opcode_props(tuple->add)->sr_write)
+++                  accessed |= BITFIELD64_MASK(
+++                                 bi_count_write_registers(tuple->add, d))
+++                              << tuple->add->dest[d].value;
+++            }
+++            if (bi_get_opcode_props(tuple->add)->sr_read &&
+++                tuple->add->src[0].type == BI_INDEX_REGISTER)
+++               accessed |=
+++                  BITFIELD64_MASK(bi_count_read_registers(tuple->add, 0))
+++                  << tuple->add->src[0].value;
+++         }
+++
+++         b.last_fma = b.fma;
+++         b.last_add = b.add;
+++      }
+++   }
+++
+++   bool same = a.messages == b.messages;
+++   u_foreach_bit64(r, after->reg_live_out)
+++      same &= a.now[r] == b.now[r];
+++
+++   if (!same) {
+++      fprintf(stderr, "schedule: not what the program does (%s)\n",
+++              a.messages == b.messages ? "a register" : "the messages");
+++      u_foreach_bit64(r, after->reg_live_out) {
+++         if (a.now[r] != b.now[r])
+++            fprintf(stderr, "r%u differs\n", (unsigned)r);
+++      }
+++      fprintf(stderr, "before:\n");
+++      bi_foreach_instr_in_block(before, I)
+++         bi_print_instr(I, stderr);
+++      fprintf(stderr, "after:\n");
+++      bi_foreach_instr_in_block(after, I)
+++         bi_print_instr(I, stderr);
+++      abort();
+++   }
+++}
+++#endif
+++
+++/* A copy of a block's instructions, in a context of its own */
+++static bi_block *
+++bi_sched_copy(bi_context *ctx, bi_block *block, bi_context **tmp)
+++{
+++   *tmp = ralloc(NULL, bi_context);
+++   **tmp = *ctx;
+++
+++   bi_block *copy = ralloc(*tmp, bi_block);
+++   *copy = *block;
+++   list_inithead(&copy->instructions);
+++
+++   bi_foreach_instr_in_block(block, I) {
+++      size_t operands = (I->nr_dests + I->nr_srcs) * sizeof(bi_index);
+++      bi_instr *c = ralloc_size(*tmp, sizeof(bi_instr) + operands);
+++      *c = *I;
+++      c->dest = (bi_index *)(c + 1);
+++      c->src = c->dest + I->nr_dests;
+++      memcpy(c->dest, I->dest, I->nr_dests * sizeof(bi_index));
+++      memcpy(c->src, I->src, I->nr_srcs * sizeof(bi_index));
+++      list_addtail(&c->link, &copy->instructions);
+++   }
+++
+++   return copy;
+++}
+++
+++/* Tries a block's schedule in several ways on copies of its instructions, and
+++ * does it for good in the way that took the fewest tuples. Every way goes
+++ * through the same checks of what the hardware allows (bi_instr_schedulable);
+++ * only the order in which instructions are offered differs. */
+++static void
+++bi_schedule_block(bi_context *ctx, bi_block *block)
+++{
+++   unsigned tries = bi_schedule_tries();
+++   unsigned count = list_length(&block->instructions);
+++   unsigned best = ~0, best_try = 0;
+++   struct bi_sched_try t;
+++
+++   if (!tries || count < 3)
+++      tries = 0;
+++
+++#ifndef NDEBUG
+++   bi_context *was_ctx;
+++   bi_block *was = bi_sched_copy(ctx, block, &was_ctx);
+++   bool verify = bi_sched_can_verify(was);
+++   struct util_dynarray any = UTIL_DYNARRAY_INIT;
+++   bi_block *both[] = {block, was};
+++   for (unsigned i = 0; i < 2; ++i) {
+++      bi_foreach_instr_in_block(both[i], I) {
+++         bi_foreach_src(I, s) {
+++            if (I->src[s].type == BI_INDEX_PASS)
+++               util_dynarray_append(&any, (const bi_index *)&I->src[s]);
+++         }
+++      }
+++   }
+++#endif
+++
+++   for (unsigned n = 0; tries && n <= tries; ++n) {
+++      bi_context *tmp;
+++      bi_block *copy = bi_sched_copy(ctx, block, &tmp);
+++
+++      if (n) {
+++         bi_sched_try_init(&t, n - 1);
+++         if (t.rename)
+++            bi_sched_rename(tmp, copy, t.rename);
+++      }
+++      bi_schedule_block_once(tmp, copy, n ? &t : NULL);
+++
+++      unsigned cost = bi_schedule_cost(copy);
+++      if (cost < best) {
+++         best = cost;
+++         best_try = n;
+++      }
+++
+++      ralloc_free(tmp);
+++
+++      /* No fewer tuples than half the instructions */
+++      if (best <= 8 * DIV_ROUND_UP(count, 2) + 1)
+++         break;
+++   }
+++
+++   if (best_try) {
+++      bi_sched_try_init(&t, best_try - 1);
+++      if (t.rename)
+++         bi_sched_rename(ctx, block, t.rename);
+++   }
+++   bi_schedule_block_once(ctx, block, best_try ? &t : NULL);
+++
+++#ifndef NDEBUG
+++   if (verify)
+++      bi_sched_verify(was_ctx, was, block, &any);
+++   util_dynarray_fini(&any);
+++   ralloc_free(was_ctx);
+++#endif
+++}
+++
++ static bool
++ bi_check_fau_src(bi_instr *ins, unsigned s, uint32_t *constants,
++                  unsigned *cwords, bi_index *fau)
 diff --git a/tools/ios27/metal/mk-panvk27.sh b/tools/ios27/metal/mk-panvk27.sh
-index 3d642a4..3cd2af0 100755
+index 3d642a4..5c505e9 100755
 --- a/tools/ios27/metal/mk-panvk27.sh
 +++ b/tools/ios27/metal/mk-panvk27.sh
 @@ -13,7 +13,7 @@ SB=${SB:-$(cd "$(dirname "$0")/../../.." && pwd)}
@@ -15687,7 +16634,7 @@ index 3d642a4..3cd2af0 100755
  PATCHES="mesa26-panvk-ios mesa26-panvk-null-vs mesa26-panvk-shader-size-cap mesa26-bifrost-ra-multispill mesa26-bifrost-v6-clper-read-invocation mesa26-panvk-host-images mesa26-panvk-spare-slabs
  	mesa26-panvk-tiler-heap-halves mesa26-panvk-batch-stats mesa26-panvk-cpu-desc-copy mesa26-panvk-cpu-minmax mesa26-panvk-cpu-direct
 -	mesa26-panvk-compile-budget mesa26-panvk-fp16-knob mesa26-panvk-cache-id mesa26-panvk-alloc-fail mesa26-bifrost-loop-blocks mesa26-bifrost-ra-livelist"
-+	mesa26-panvk-compile-budget mesa26-panvk-fp16-knob mesa26-panvk-cache-id mesa26-panvk-alloc-fail mesa26-bifrost-loop-blocks mesa26-bifrost-ra-livelist bifrost-atomics-and-swizzles bifrost-late-alu-width mesa26-bifrost-push-reserved"
++	mesa26-panvk-compile-budget mesa26-panvk-fp16-knob mesa26-panvk-cache-id mesa26-panvk-alloc-fail mesa26-bifrost-loop-blocks mesa26-bifrost-ra-livelist bifrost-atomics-and-swizzles bifrost-late-alu-width mesa26-bifrost-push-reserved mesa26-bifrost-schedule-search"
  # mesa26-bifrost-ra-livelist (17 December, on: a compile-time fix, the same binaries): the register allocator's interference
  # pass walked every node of the shader for every value an instruction writes, to find the live ones. QuartzCore's Liquid Glass
  # fragment shaders (Control Centre, the switcher) are ~40k nodes and ~40k writes: 1.6e9 steps, about 1.2 s of a 1.8 s compile on
