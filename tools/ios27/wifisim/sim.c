@@ -39,9 +39,9 @@ static void *device(void*x){ uint64_t rxnext=0; static uint32_t rseq; for(;;){ u
       if(cp[7]==2&&cp[37]==0xa0&&cp[5]==0xa0){ uint8_t cid=cp[36]; if(cid==0x1c&&cp[64+2]==0){ uint8_t g[24]={0}; event(0x10,0,g,24);} if(cid==3){ if(sim_ap) beacon(); uint8_t g[64]={cp[64]}; event(0x0d,0,g,64);} }
       else if(sim_ap){ uint8_t s=cp[32]>>4; if(s==11){ uint8_t r[6]={0,0,2,0,0,0}; mgmt(11,r,6);} if(s==0){ uint8_t r[6]={1,0,0,0,1,0xc0}; mgmt(1,r,6);} } }
     else { uint16_t id; memcpy(&id,f+32,2); uint32_t pa; memcpy(&pa,f+40,4); uint16_t l; memcpy(&l,f+44,2); air[at_%1024].id=id&0x7fff; air[at_%1024].pa=pa; air[at_%1024].len=l&0x3fff; air[at_%1024].due=t+ (at_%7==0?30000000ull:2000000ull); at_++; txd_[i]=(txd_[i]+1)%cnt; *R(b+12)=txd_[i]; } }
-  /* the air: in order, each fetched only now */
-  uint8_t rep[8+4*32]={0}; int n=0; while(ah!=at_&&air[ah%1024].due<=t&&n<32){ uint32_t s; memcpy(&s,P(air[ah%1024].pa)+20,4); if(s!=air_seq) corrupt++; air_seq=s+1; aired++; memcpy(rep+8+4*n,&air[ah%1024].id,2); rep[10+4*n]=1; n++; ah++; }
-  if(n){ rep[0]=8+4*n; rep[2]=n; rep[3]=6<<5; rep[4]=n; rep[6]=1; give_wait(0,rep,8+4*n); }
+  /* the air: in order, each fetched only now; told on RX 1, one frame (12 bytes) or two at a time, as the phone's chip does (1/1/2027) */
+  uint8_t rep[8+4*32]={0}; int n=0; while(ah!=at_&&air[ah%1024].due<=t&&n<(ah%5<3?1:2)){ uint32_t s; memcpy(&s,P(air[ah%1024].pa)+20,4); if(s!=air_seq) corrupt++; air_seq=s+1; aired++; memcpy(rep+8+4*n,&air[ah%1024].id,2); rep[10+4*n]=1; n++; ah++; }
+  if(n){ rep[0]=8+4*n; rep[2]=n; rep[3]=6<<5; rep[4]=n; rep[6]=1; give_wait(1,rep,8+4*n); }
   if(sim_rx_flow&&t>=rxnext){ rxnext=t+250000; uint8_t f[1600]={0}; int l=1500,tt=16+l; f[0]=tt; f[1]=tt>>8; uint16_t ty=(2<<13)|1; f[2]=ty; f[3]=ty>>8; f[6]=0x80; f[8]=1; uint8_t*e=f+16; memcpy(e,wf_address,6); memcpy(e+6,AP,6); e[12]=8; e[12+11]=6; rseq++; memcpy(e+20,&rseq,4); if(!give(0,f,tt)) deaf++; }
   } return NULL; }
 static void *poller(void*x){ for(;;){ wf_link_poll(); usleep(2000);} return NULL; }

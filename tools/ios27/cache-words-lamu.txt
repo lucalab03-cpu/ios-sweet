@@ -215,3 +215,6 @@
 # FileProviderDaemon: a volume that is not APFS is taken too. Ours is HFS+; FPVolumeFPFSSupported says no, -[FPDVolume initWithStatFS:knownRole:volumeManager:]
 # gives nothing, and fileproviderd ends itself for want of its root volume (1/1/2027; after Scion-Project/scion-kernel #1140, MIT).
 0x1d84db880 34000a40 d503201f FileProviderDaemon: -[FPDVolume initWithStatFS:knownRole:volumeManager:], FPVolumeFPFSSupported's no
+# PosterLegibilityKit: the apps' names under the icons are made or read at quality of service 3, "utility" (PFTScheduler: 2 background, 3 utility, 4 user-initiated,
+# 5 user-interactive), behind the 300 programs of the start: seconds after the icons (1/1/2027). 4 instead.
+0x297f4ff20 52800063 52800083 PosterLegibilityKit: -[PLKCachedImageGenerator initWithCache:keyGenerator:imageGenerator:], its operation queue's quality of service

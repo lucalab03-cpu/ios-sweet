@@ -68,3 +68,6 @@
 # The Files app's service (fileproviderd) takes our volume, which is HFS+ and not APFS: it asked FPVolumeFPFSSupported, got a no, had no volume at all and ended itself at
 # every start (1/1/2027; after Scion-Project/scion-kernel #1140, MIT):
 /System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.23 db880 34000a40 d503201f
+# The apps' names under the icons (PosterLegibilityKit's PLKCachedImageGenerator, read from its cache or drawn): at "utility" they stand behind the 300 programs of
+# the start, and came seconds after the icons (Luca, 1/1/2027). "User-initiated" instead (the operation queue's quality of service, 3 -> 4):
+/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.61 7b4ff20 52800063 52800083

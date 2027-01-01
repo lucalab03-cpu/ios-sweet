@@ -4394,10 +4394,10 @@ index 0000000..3bbdeb2
 +#endif /* ARM64_BOARD_CONFIG_LAMU */
 diff --git a/bsd/dev/lamu_wifi.c b/bsd/dev/lamu_wifi.c
 new file mode 100644
-index 0000000..5937ec2
+index 0000000..068d8fc
 --- /dev/null
 +++ b/bsd/dev/lamu_wifi.c
-@@ -0,0 +1,2427 @@
+@@ -0,0 +1,2432 @@
 +/*
 + * LAMU (Moto G05, MediaTek MT6768 + MT6631): imported from github.com/oosexgang/xnu-kernel-mtk-helio, branch ios27, commit c408a46 (2026-11-19),
 + * kernel/overlay/bsd/dev/mtk_wifi.c, MIT licence (LICENSES/MIT.txt there: "Everything else is under the MIT licence unless a file's header says otherwise").
@@ -5310,6 +5310,14 @@ index 0000000..5937ec2
 +		    WIFI_EVENT_SIZE : 0;
 +		const uint16_t type = (uint16_t)(wf_frame_buf[2] | wf_frame_buf[3] << 8);
 +
++		/*
++		 * LAMU: what has gone out is told here, and a report of one frame is 12 bytes: under the 16 asked for below, it was
++		 * thrown away without a word, while one of two (16 bytes) passed. Two frames in three of ours never "came back".
++		 */
++		if (got >= 8 && type >> 13 == RX_PKT_TYPE_MSDU_REPORT) {
++			wf_msdu_report(wf_frame_buf, (uint32_t)got);
++			continue;
++		}
 +		/* (frames come here too: the scan's beacons and probe responses -- run 442, eight of them as "events") */
 +		if (got >= 16 && (type & 0xe00f) != 0xe000) {
 +			if (wf_other_events++ < 2) {
@@ -5653,17 +5661,14 @@ index 0000000..5937ec2
 + * a slot's buffer was written again 32 frames later, sent or not. A token the chip has not given back after 3 s is
 + * taken again; and while no report has ever come, whichever is the oldest.
 + *
-+ * On the phone (1 Jan, 25,000 frames) two frames in three are never given back: what comes are reports of exactly two frames
-+ * (3846 reports, 7706 frames), one in ten of an idle network's and four in ten of a busy one's -- two that ended together,
-+ * while one that ended alone is not told, at least not here. Waited for 3 s each, they held all 512 tokens, and 9665 frames
-+ * of ours, a quarter, were dropped for want of one. So a token is its frame's for 300 ms: on a network joined the chip has a
-+ * frame for a few ms, or for the ~110 ms a scan is away on another channel. Written over before that, a frame would go out
-+ * twice, the second cut to the first one's length, and the receiver's checksum refuses it: nothing worse. And there are 1024,
-+ * of 2 KB. What the reports say is counted more closely now (the log: "the reports"), for the cause.
++ * On the phone (1 Jan, 25,000 frames) two frames in three were never given back: 3846 reports, 7706 frames. The report of a
++ * frame that ended alone was thrown away by wf_pump (see there). Waited for 3 s each, they held all 512 tokens, and 9665
++ * frames of ours, a quarter, were dropped for want of one. All reports are read now; and there are 1024 tokens, of 2 KB,
++ * each given up after 1 s (a scan takes the chip ~110 ms to another channel, a frame is tried again for less than that).
 + */
 +#define WF_TOKENS                       1024u
 +#define WF_TOKEN_SIZE                   2048u
-+#define WF_TOKEN_LATE_MS                300u
++#define WF_TOKEN_LATE_MS                1000u
 +static struct {
 +	uint32_t at;                            /* wf_ms() when it went out */
 +	bool out;
