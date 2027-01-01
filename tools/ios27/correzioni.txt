@@ -71,3 +71,13 @@
 # The apps' names under the icons (PosterLegibilityKit's PLKCachedImageGenerator, read from its cache or drawn): at "utility" they stand behind the 300 programs of
 # the start, and came seconds after the icons (Luca, 1/1/2027). "User-initiated" instead (the operation queue's quality of service, 3 -> 4):
 /System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.61 7b4ff20 52800063 52800083
+# The screen's colours: MobileGestalt says "P3" when the device tree has no "artwork-display-gamut" or has it so (iPhone 11), and then programs (WebKit, SwiftUI, widgets) draw in
+# the extended formats (BGRA10_XR and the two-plane BGR10_XR + A8), which the Mali does not read: our driver makes an ordinary copy of each such picture before each pass that
+# shows it, up to 19 a frame in Safari, 15-20 ms (the phone, 1/1/2027, ios27-log 11.tar). This panel has ordinary colours. No answer now, as on the iPads with sRGB screens:
+# mov x0, #0; ret. The answers are also kept in com.apple.MobileGestalt.plist (CacheData, written once and not again if it is taken away): so three questions of its table
+# (the gamut, HasExtendedColorDisplay, ArtworkTraits) are marked as never kept (their place in CacheData, 0x24, 0x19c and 0x25, is -1 now) and each program asks anew:
+/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.11 7a728ac d503237f d2800000 7a728b0 a9be4ff4 d65f03c0
+/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.25.dylddata a158218 00240018 ffff0018 a1594d8 019c0019 ffff0019 a15b8d8 00250018 ffff0018
+# The widgets' pictures (RenderBox, RB::ColorMode::pixel_format): on this family of GPU in two planes ('_RB4', format 542), another one the Mali does not read and the driver copies
+# before each pass that shows it, on the Home Screen too. Ordinary BGRA8 (80/81) always, as on the older GPUs: b.cc -> b:
+/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.13 319e37c 540000a3 14000005

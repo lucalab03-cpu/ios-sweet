@@ -7,7 +7,7 @@
  *
  * The wallpaper asks for its size once: the view's bounds times -[UIScreen nativeScale], the drawable's size of its CAMetalLayer, whose gravity is
  * "resize"; everything after that is made from the drawable's size. So a smaller nativeScale, in this one program, is a picture of fewer pixels that
- * CoreAnimation stretches to the screen: at 60 % 450x1002, a third of the work. It has no text and no hard edges.
+ * CoreAnimation stretches to the screen: at 60 % 450x1002, a third of the work (from 26/12); at 50 % 375x835, a quarter (from 01/01/2027: at 60 each picture still took 5.8 ms). It has no text and no hard edges.
  *
  * And 30 times a second instead of 60: measured on the phone (01/01/2027, the eleventh package) it still took 190 to 380 ms of the GPU in each of the worst
  * seconds, and the window server, which waits for its picture, up to 90 ms for a turn. Its CADisplayLink gets the range 30..30; its motion is made from the
@@ -18,7 +18,7 @@
  * GPU a second). So a drawable asked for less than a refresh and a half after the layer's last is refused, which the program takes as "no picture this
  * time", and the layer is asked again when the time has come: the last state is always drawn.
  *
- * Put there by the kernel: boot-arg sweetinject=/usr/local/lib/posterscale.dylib,MercuryPosterExtension. Boot-args posterscale=PERCENT (60; 100: off),
+ * Put there by the kernel: boot-arg sweetinject=/usr/local/lib/posterscale.dylib,MercuryPosterExtension. Boot-args posterscale=PERCENT (50; 100: off),
  * posterfps=PICTURES (30; 60: off).
  * On the console: "POSTERSCALE: ...". No Apple headers: built on Linux as tools/ios27/sbfps.
  */
@@ -34,7 +34,7 @@
 #include <time.h>
 #include <unistd.h>
 
-static double part = 0.60;
+static double part = 0.50;
 static double (*native_scale)(void *, void *);
 
 static void say(const char *format, ...)
@@ -156,13 +156,37 @@ static int number(const char *line, const char *name, int otherwise)
 	return at ? atoi(at + strlen(name)) : otherwise;
 }
 
+/* What MobileGestalt answers a program about the screen's colours, once, for the log: with correzioni.txt's words no gamut and no extended colours (the Mali reads none
+ * of the formats programs draw in otherwise) */
+static void colours(void *nothing)
+{
+	(void)nothing;
+	void *lib = dlopen("/usr/lib/libMobileGestalt.dylib", RTLD_LAZY);
+	void *(*answer)(void *) = lib ? (void *(*)(void *))dlsym(lib, "MGCopyAnswer") : NULL;
+	void *(*string)(void *, const char *, unsigned) = (void *(*)(void *, const char *, unsigned))dlsym(RTLD_DEFAULT, "CFStringCreateWithCString");
+	void *(*describe)(void *) = (void *(*)(void *))dlsym(RTLD_DEFAULT, "CFCopyDescription");
+	unsigned char (*text)(void *, char *, long, unsigned) = (unsigned char (*)(void *, char *, long, unsigned))dlsym(RTLD_DEFAULT, "CFStringGetCString");
+	static const char *const names[] = {"HasExtendedColorDisplay", "ArtworkTraits"};
+	for (int i = 0; answer && string && describe && text && i < 2; i++) {
+		void *name = string(NULL, names[i], 0x08000100), *is = name ? answer(name) : NULL, *in_words = is ? describe(is) : NULL;
+		char line[400] = "nothing";
+		if (in_words)
+			text(in_words, line, sizeof line, 0x08000100);
+		for (char *c = line; *c; c++)
+			if (*c == '\n')
+				*c = ' ';
+		say("POSTERSCALE: %s: %s\n", names[i], line);
+	}
+}
+
 __attribute__((constructor)) static void start(void)
 {
 	char line[2048] = " ";
 	size_t size = sizeof line - 2;
 	if (sysctlbyname("kern.bootargs", line + 1, &size, NULL, 0))
 		line[1] = 0;
-	int percent = number(line, " posterscale=", 60), fps = number(line, " posterfps=", 30);
+	dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 10000000000ll), dispatch_get_global_queue(0, 0), NULL, colours);
+	int percent = number(line, " posterscale=", 50), fps = number(line, " posterfps=", 30);
 	get_class = (void *(*)(const char *))dlsym(RTLD_DEFAULT, "objc_getClass");
 	selector = (void *(*)(const char *))dlsym(RTLD_DEFAULT, "sel_registerName");
 	method_of = (void *(*)(void *, void *))dlsym(RTLD_DEFAULT, "class_getInstanceMethod");

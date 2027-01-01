@@ -29,7 +29,7 @@ Built with `cc -O2 -Wall -D_DARWIN_C_SOURCE -dynamiclib sbfps.c -install_name /u
 `wallcolor/`: the wallpaper's still picture, which calls itself Display P3, goes to the screen with its numbers as they are, instead of being converted again at every
 picture (2.7 ms of the G05's GPU). Built as sbfps, loaded by it; off with /private/var/sweet/wallcolor.off.
 
-`posterscale/`: the live wallpaper (MercuryPosterExtension) with 60 % of the pixels and 30 pictures a second, whoever asks for them (its display link, or its layer's -setNeedsDisplay). Built as sbfps; boot-args `posterscale=`, `posterfps=`.
+`posterscale/`: the live wallpaper (MercuryPosterExtension) with 50 % of the side and 30 pictures a second, whoever asks for them (its display link, or its layer's -setNeedsDisplay). Built as sbfps; boot-args `posterscale=`, `posterfps=`.
 
 `sbquick/`: SpringBoard with less to do at each gesture: Control Centre, the widget page and the blurred backgrounds stay ready (after danstronics/ios27-s9plus-exynos, MIT). Needs Apple's
 SDK: workflow progs27.yml. Loaded by sbfps.dylib; off with /private/var/sweet/sbquick.off (empty = all of it, or the letters of its parts, see the head of sbquick.m).

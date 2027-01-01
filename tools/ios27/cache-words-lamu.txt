@@ -218,3 +218,16 @@
 # PosterLegibilityKit: the apps' names under the icons are made or read at quality of service 3, "utility" (PFTScheduler: 2 background, 3 utility, 4 user-initiated,
 # 5 user-interactive), behind the 300 programs of the start: seconds after the icons (1/1/2027). 4 instead.
 0x297f4ff20 52800063 52800083 PosterLegibilityKit: -[PLKCachedImageGenerator initWithCache:keyGenerator:imageGenerator:], its operation queue's quality of service
+# The screen's colours: MobileGestalt says "P3" when the device tree has no "artwork-display-gamut" or has it so (iPhone 11), and then programs (WebKit, SwiftUI, widgets) draw in
+# the extended formats (BGRA10_XR and the two-plane BGR10_XR + A8), which the Mali does not read: our driver makes an ordinary copy of each such picture before each pass that
+# shows it, up to 19 a frame in Safari, 15-20 ms (the phone, 1/1/2027, ios27-log 11.tar). This panel has ordinary colours. No answer now, as on the iPads with sRGB screens:
+# mov x0, #0; ret. The answers are also kept in com.apple.MobileGestalt.plist (CacheData, written once and not again if it is taken away): so three questions of its table
+# (the gamut, HasExtendedColorDisplay, ArtworkTraits) are marked as never kept (their place in CacheData, 0x24, 0x19c and 0x25, is -1 now) and each program asks anew:
+0x1afe728ac d503237f d2800000 libMobileGestalt: the display's gamut, not P3 (1)
+0x1afe728b0 a9be4ff4 d65f03c0 libMobileGestalt: the display's gamut, not P3 (2)
+0x1ec264218 00240018 ffff0018 libMobileGestalt's table: the display's gamut, not kept
+0x1ec2654d8 019c0019 ffff0019 libMobileGestalt's table: HasExtendedColorDisplay, not kept
+0x1ec2678d8 00250018 ffff0018 libMobileGestalt's table: ArtworkTraits, not kept
+# The widgets' pictures (RenderBox, RB::ColorMode::pixel_format): on this family of GPU in two planes ('_RB4', format 542), another one the Mali does not read and the driver copies
+# before each pass that shows it, on the Home Screen too. Ordinary BGRA8 (80/81) always, as on the older GPUs: b.cc -> b:
+0x1b359e37c 540000a3 14000005 RenderBox: RB::ColorMode::pixel_format, never the two-plane formats
