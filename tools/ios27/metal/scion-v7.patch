@@ -4376,18 +4376,20 @@ index 0000000..9dca9c4
 +!9 = !{i32 4, !"air.thread_index_in_threadgroup", !"air.arg_type_name", !"uint", !"air.arg_name", !"i"}
 +!10 = !{i32 5, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint3", !"air.arg_name", !"gid"}
 diff --git a/mali-metal/src/air.c b/mali-metal/src/air.c
-index 2b05e6c..5dae9e5 100644
+index 2b05e6c..c45a9cf 100644
 --- a/mali-metal/src/air.c
 +++ b/mali-metal/src/air.c
-@@ -26,6 +26,7 @@
+@@ -26,6 +26,9 @@
  #include "compiler/nir/nir_format_convert.h"
  #include "lib/pan_blend.h"
  #include "lib/pan_shader.h"
++#define XXH_INLINE_ALL
++#include "util/xxhash.h"
 +#include "util/build_id.h"
  #include "util/hash_table.h"
  #include "util/mesa-blake3.h"
  #include "util/ralloc.h"
-@@ -335,6 +336,84 @@ mm_entry_code(const struct util_dynarray *binary, struct mm_ubo_ext *ubo, bool *
+@@ -335,6 +338,84 @@ mm_entry_code(const struct util_dynarray *binary, struct mm_ubo_ext *ubo, bool *
     return code;
  }
  
@@ -4472,7 +4474,7 @@ index 2b05e6c..5dae9e5 100644
  const nir_shader_compiler_options *
  mm_air_nir_options(mesa_shader_stage stage)
  {
-@@ -401,8 +480,39 @@ mm_device_set_cache(struct mm_device *dev, const char *dir)
+@@ -401,8 +482,39 @@ mm_device_set_cache(struct mm_device *dev, const char *dir)
     mm_shader_cache_open(&dev->cache, dir);
  }
  
@@ -4512,7 +4514,7 @@ index 2b05e6c..5dae9e5 100644
  static bool
  lower_viewport(nir_builder *b, nir_intrinsic_instr *intr, void *data)
  {
-@@ -486,6 +596,14 @@ mm_simd_group_intrinsic(nir_intrinsic_op op)
+@@ -486,6 +598,14 @@ mm_simd_group_intrinsic(nir_intrinsic_op op)
     }
  }
  
@@ -4527,7 +4529,7 @@ index 2b05e6c..5dae9e5 100644
  /* What this path does not bind yet, found before the Bifrost compiler asserts on it: refused instead. Constant
   * buffers are bound (the encoder's uniform buffer table, by Metal buffer index): *ubo_mask is the ones read. */
  static const char *
-@@ -495,7 +613,7 @@ mm_air_unsupported(nir_shader *nir, uint32_t *ubo_mask)
+@@ -495,7 +615,7 @@ mm_air_unsupported(nir_shader *nir, uint32_t *ubo_mask)
     /* MM_VISIBLE: a kernel's stores to and loads from 2D textures are attribute images the dispatch binds
      * (mm_pass_dispatch); every other image operation, and an image in a vertex or fragment function, refuses */
     const bool images = nir->info.stage == MESA_SHADER_COMPUTE && mm_switch_visible();
@@ -4536,7 +4538,7 @@ index 2b05e6c..5dae9e5 100644
        return "texture writes and read-write textures (v6 has them as attribute images, which the encoder does not "
               "bind)";
     if (nir->info.num_ssbos)
-@@ -526,8 +644,9 @@ mm_air_unsupported(nir_shader *nir, uint32_t *ubo_mask)
+@@ -526,8 +646,9 @@ mm_air_unsupported(nir_shader *nir, uint32_t *ubo_mask)
                                nir_intrinsic_infos[intr->intrinsic].name);
                       return what;
                    }
@@ -4548,7 +4550,7 @@ index 2b05e6c..5dae9e5 100644
                    if (!nir_src_is_const(intr->src[0]) || nir_src_as_uint(intr->src[0]) >= MM_MAX_TEXTURES)
                       return "a written texture chosen at run time";
                 }
-@@ -575,6 +694,8 @@ mm_noperspective_mask(const struct mm_air_function *vs_fn, const struct mm_air_f
+@@ -575,6 +696,8 @@ mm_noperspective_mask(const struct mm_air_function *vs_fn, const struct mm_air_f
     return mask;
  }
  
@@ -4557,7 +4559,7 @@ index 2b05e6c..5dae9e5 100644
  /* What Metal gives a kernel at dispatch time, from the driver's table (MM_KT_*): the threadgroup size and the grid,
   * which Bifrost has only as the job's INVOCATION fields, and each `device` buffer's address and length. nir_lower_ssbo
   * has made every device access a global one at load_ssbo_address(index) + offset. */
-@@ -596,6 +717,13 @@ lower_kernel_table(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+@@ -596,6 +719,13 @@ lower_kernel_table(nir_builder *b, nir_intrinsic_instr *intr, void *data)
     case nir_intrinsic_load_num_workgroups:
        offset = MM_KT_GROUPS, comps = 3, bits = 32;
        break;
@@ -4571,7 +4573,7 @@ index 2b05e6c..5dae9e5 100644
     case nir_intrinsic_load_ssbo_address:
     case nir_intrinsic_get_ssbo_size: {
        if (!nir_src_is_const(intr->src[0])) {
-@@ -700,8 +828,8 @@ lower_tex_query(nir_builder *b, nir_instr *instr, void *data)
+@@ -700,8 +830,8 @@ lower_tex_query(nir_builder *b, nir_instr *instr, void *data)
     if (tex->op != nir_texop_txs && tex->op != nir_texop_query_levels && tex->op != nir_texop_texture_samples)
        return false;
     b->cursor = nir_before_instr(&tex->instr);
@@ -4582,7 +4584,7 @@ index 2b05e6c..5dae9e5 100644
        return true;
     }
     if (nir_tex_instr_src_index(tex, nir_tex_src_texture_offset) >= 0 ||
-@@ -781,6 +909,45 @@ lower_srgb_image(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+@@ -781,6 +911,45 @@ lower_srgb_image(nir_builder *b, nir_intrinsic_instr *intr, void *data)
     return true;
  }
  
@@ -4628,7 +4630,7 @@ index 2b05e6c..5dae9e5 100644
  bool
  mm_lower_srgb_images(nir_shader *nir, int table)
  {
-@@ -789,6 +956,260 @@ mm_lower_srgb_images(nir_shader *nir, int table)
+@@ -789,6 +958,260 @@ mm_lower_srgb_images(nir_shader *nir, int table)
     return progress;
  }
  
@@ -4889,7 +4891,7 @@ index 2b05e6c..5dae9e5 100644
  /* Runs the lowering above with `*table` the driver table's uniform buffer, or, when there is none yet (-1), the next
   * one past the shader's; false and the reason in mm_set_error when a query cannot be lowered. */
  static bool
-@@ -811,6 +1232,330 @@ mm_lower_tex_queries(nir_shader *nir, const char *entry, int *table, uint32_t *t
+@@ -811,6 +1234,330 @@ mm_lower_tex_queries(nir_shader *nir, const char *entry, int *table, uint32_t *t
     return true;
  }
  
@@ -5220,7 +5222,7 @@ index 2b05e6c..5dae9e5 100644
  bool
  mm_compile_air(struct mm_device *dev, const struct mm_air_function *fn, const struct mm_air_function *vs_fn,
                 const struct pan_varying_layout *vs_layout, struct pan_varying_layout *vs_layout_out,
-@@ -824,6 +1569,15 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
+@@ -824,6 +1571,15 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
                        const struct pan_varying_layout *vs_layout, struct pan_varying_layout *vs_layout_out,
                        const enum pipe_format *rt_formats, const struct mm_air_function *const *linked,
                        unsigned num_linked, struct mm_shader *out)
@@ -5236,7 +5238,7 @@ index 2b05e6c..5dae9e5 100644
  {
     const uint64_t gpu_id = dev->gpu->gpu_id;
     const mesa_shader_stage stage = fn->stage;
-@@ -845,6 +1599,7 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
+@@ -845,6 +1601,7 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
     const uint32_t sizes[3] = {MM_CACHE_VERSION, sizeof(struct pan_shader_info), sizeof(struct pan_varying_layout)};
     _mesa_blake3_init(&b);
     _mesa_blake3_update(&b, "mali-metal air", 14);
@@ -5244,7 +5246,7 @@ index 2b05e6c..5dae9e5 100644
     _mesa_blake3_update(&b, sizes, sizeof(sizes));
     _mesa_blake3_update(&b, &gpu_id, sizeof(gpu_id));
     _mesa_blake3_update(&b, &stage, sizeof(stage));
-@@ -852,6 +1607,13 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
+@@ -852,6 +1609,13 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
     if (stage == MESA_SHADER_VERTEX)
        _mesa_blake3_update(&b, &noperspective, sizeof(noperspective));
     mm_air_hash_linked(&b, linked, num_linked);
@@ -5258,7 +5260,7 @@ index 2b05e6c..5dae9e5 100644
     if (stage == MESA_SHADER_FRAGMENT) {
        /* the targets' formats: a framebuffer fetch converts from them in the binary */
        enum pipe_format formats[MM_MAX_COLORS] = {0};
-@@ -899,6 +1661,10 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
+@@ -899,6 +1663,10 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
     if (!hit) {
        if (mm_shader_cache_only_miss(fn->entry))
           goto fail;
@@ -5269,7 +5271,7 @@ index 2b05e6c..5dae9e5 100644
        void *ctx = ralloc_context(NULL);
        struct air_shader_info info;
        nir_shader *nir = mm_air_translate(ctx, fn, linked, num_linked, &info);
-@@ -953,7 +1719,11 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
+@@ -953,7 +1721,11 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
           .gpu_id = gpu_id,
           .no_idvs = true, /* as the built-in shaders: a VERTEX job and a TILER job */
        };
@@ -5281,7 +5283,7 @@ index 2b05e6c..5dae9e5 100644
        if (stage == MESA_SHADER_VERTEX) {
           pan_varying_collect_formats(&layout, nir, gpu_id, false, false);
           pan_build_varying_layout_compact(&layout, nir, gpu_id);
-@@ -986,8 +1756,25 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
+@@ -986,8 +1758,25 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
        const bool with_ext = mm_ubo_mutation != 2 && mm_ubo_ext_wanted(fn, ubo_mask);
        if (with_ext)
           mm_nir_ubo_extents(nir, &ext);
@@ -5308,7 +5310,7 @@ index 2b05e6c..5dae9e5 100644
        if (binary.size == 0) {
           mm_set_error("mali-metal: the Bifrost compiler gave no code for %s", fn->entry);
           goto fail_ctx;
-@@ -995,6 +1782,8 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
+@@ -995,6 +1784,8 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
        /* The binary's trailer, cached with it: the constant data, its size and its uniform buffer (-1: none). */
        const uint32_t csize = const_ubo >= 0 ? info.constant_data_size : 0;
        const int32_t cubo = csize ? const_ubo : -1;
@@ -5317,7 +5319,7 @@ index 2b05e6c..5dae9e5 100644
        /* P8: the device extents, past the code, before the UBO extents (where P7's build looks for those) */
        if (with_dev && kl.buffers)
           util_dynarray_append_array(&binary, uint8_t, &dext, sizeof(dext));
-@@ -1044,6 +1833,10 @@ compiled:
+@@ -1044,6 +1835,10 @@ compiled:
     struct mm_dev_ext dext;
     bool has_ubo, has_dev;
     uint32_t code_size = mm_entry_code(&binary, &ext, &has_ubo, &dext, &has_dev);
@@ -5328,7 +5330,7 @@ index 2b05e6c..5dae9e5 100644
     if (has_ubo) {
        /* P7: a constant buffer with no air.buffer_size is cut to what the loads reach (16 bytes at least) */
        if (mm_ubo_mutation != 2) {
-@@ -1066,7 +1859,7 @@ compiled:
+@@ -1066,12 +1861,13 @@ compiled:
        if (!cd.cpu)
           goto fail;
        memset(cd.cpu, 0, ALIGN_POT(csize, 16));
@@ -5337,7 +5339,13 @@ index 2b05e6c..5dae9e5 100644
        out->const_data = cd.gpu;
     }
     if (!(out->code = mm_code_upload(dev, binary.data, code_size)))
-@@ -1094,8 +1887,8 @@ fail:
+       goto fail;
+    out->code_size = code_size;
++   out->code_hash = XXH64(binary.data, code_size, code_size);
+    util_dynarray_fini(&binary);
+    if (stage == MESA_SHADER_VERTEX) {
+       /* The renderer state's attribute count bounds the index an LD_ATTR may use. The records keep Metal's holes (NIR
+@@ -1094,8 +1890,8 @@ fail:
  
  /* ---- kernels (M3) ------------------------------------------------------------------------------------------ */
  
@@ -5348,7 +5356,7 @@ index 2b05e6c..5dae9e5 100644
  
  bool
  mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, struct mm_kernel *out)
-@@ -1114,6 +1907,7 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
+@@ -1114,6 +1910,7 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
     const mesa_shader_stage stage = MESA_SHADER_COMPUTE;
     _mesa_blake3_init(&b);
     _mesa_blake3_update(&b, "mali-metal air kernel", 21);
@@ -5356,7 +5364,7 @@ index 2b05e6c..5dae9e5 100644
     _mesa_blake3_update(&b, sizes, sizeof(sizes));
     _mesa_blake3_update(&b, &gpu_id, sizeof(gpu_id));
     _mesa_blake3_update(&b, &stage, sizeof(stage));
-@@ -1125,7 +1919,17 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
+@@ -1125,7 +1922,17 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
     struct pan_varying_layout layout;
     memset(&layout, 0, sizeof(layout));
  
@@ -5375,7 +5383,7 @@ index 2b05e6c..5dae9e5 100644
        if (mm_shader_cache_only_miss(fn->entry))
           goto fail;
        void *ctx = ralloc_context(NULL);
-@@ -1138,7 +1942,7 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
+@@ -1138,7 +1945,7 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
        nir->info.shared_size = info.threadgroup_bytes;
        air_lower_panfrost_nir(nir);
        const int const_ubo = air_lower_constant_data_to_ubo(nir, &info);
@@ -5384,7 +5392,7 @@ index 2b05e6c..5dae9e5 100644
           mm_set_error("mali-metal: not supported: function %s: texture writes and read-write textures (v6 has them "
                        "as attribute images, which the encoder does not bind; MM_VISIBLE=1 turns them on)", fn->entry);
           goto fail_ctx;
-@@ -1155,15 +1959,19 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
+@@ -1155,15 +1962,19 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
        uint32_t tex_sizes = 0;
        if (!mm_lower_tex_queries(nir, fn->entry, &kl.table, &tex_sizes))
           goto fail_ctx;
@@ -5405,7 +5413,7 @@ index 2b05e6c..5dae9e5 100644
        pan_preprocess_nir(nir, gpu_id);
        pan_postprocess_nir(nir, &inputs, &out->cs.info);
        if (air_nir_compute_reads_stage_in(nir)) {
-@@ -1172,23 +1980,26 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
+@@ -1172,23 +1983,26 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
           goto fail_ctx;
        }
        pan_shader_compile(nir, &inputs, &binary, &out->cs.info);
@@ -5437,7 +5445,7 @@ index 2b05e6c..5dae9e5 100644
        dev->air_compiles++;
        goto compiled;
     fail_ctx:
-@@ -1212,16 +2023,33 @@ compiled:;
+@@ -1212,16 +2026,33 @@ compiled:;
     uint32_t trailer[MM_KERNEL_TRAILER];
     memcpy(trailer, (const uint8_t *)binary.data + binary.size - tail, sizeof(trailer));
     if (csize > binary.size - tail || (csize && (cubo < 0 || cubo >= (int32_t)out->cs.info.ubo_count)) ||
@@ -5474,7 +5482,7 @@ index 2b05e6c..5dae9e5 100644
     out->cs.const_ubo = csize ? cubo : -1;
     out->cs.table_ubo = -1; /* the kernel's own (out->table_ubo) is filled at dispatch */
     out->cs.const_size = csize;
-@@ -1230,7 +2058,7 @@ compiled:;
+@@ -1230,7 +2061,7 @@ compiled:;
        if (!cd.cpu)
           goto fail;
        memset(cd.cpu, 0, ALIGN_POT(csize, 16));
@@ -5857,7 +5865,7 @@ index 04f7517..c242ad2 100644
     if (!drmIoctl(g->fd, DRM_IOCTL_PANFROST_GET_PARAM, &p))
        g->gpu.max_threads_per_wg = (uint32_t)p.value;
 diff --git a/mali-metal/src/encoder.c b/mali-metal/src/encoder.c
-index 5b494b7..143f281 100644
+index 5b494b7..d42c367 100644
 --- a/mali-metal/src/encoder.c
 +++ b/mali-metal/src/encoder.c
 @@ -42,6 +42,7 @@
@@ -5868,7 +5876,7 @@ index 5b494b7..143f281 100644
  #include "util/format/u_format.h"
  #include "util/hash_table.h"
  #define XXH_INLINE_ALL
-@@ -276,6 +277,12 @@ mm_switches_init(void)
+@@ -276,6 +277,13 @@ mm_switches_init(void)
     mm_sw.skip_blend_shaders = mm_env_uint("MM_SKIP_BLEND_SHADERS", 0, 1);
     mm_sw.skip_textured = mm_env_uint("MM_SKIP_TEXTURED", 0, 1);
     mm_sw.no_tiler = mm_env_uint("MM_NO_TILER", 0, 1);
@@ -5876,12 +5884,13 @@ index 5b494b7..143f281 100644
 +   mm_sw.push = mm_env_uint("MM_PUSH", 1, 2);
 +   mm_sw.fpk = mm_env_uint("MM_FPK", 1, 2);
 +   mm_sw.hidden = mm_env_uint("MM_HIDDEN", 1, 1);
++   mm_sw.code_hashes = mm_env_uint("MM_CODE_HASHES", 0, 1);
 +   mm_sw.known = mm_env_uint("MM_KNOWN", 1, 2);
 +   mm_sw.group8 = mm_env_uint("MM_GROUP8", 0, 1);
     mm_sw.tiler_heap_bytes = mm_env_uint("MM_TILER_HEAP_MB", 16, 256) << 20;
     if (!mm_sw.tiler_heap_bytes)
        mm_sw.tiler_heap_bytes = MM_TILER_HEAP_BYTES;
-@@ -354,7 +361,7 @@ mm_device_new(struct mm_gpu *gpu)
+@@ -354,7 +362,7 @@ mm_device_new(struct mm_gpu *gpu)
     dev->gpu = gpu;
     mm_switches_read();
     dev->model = pan_get_model(gpu->gpu_id, 0);
@@ -5890,7 +5899,7 @@ index 5b494b7..143f281 100644
        mm_set_error("mali-metal: GPU 0x%llx is not a Bifrost v6 GPU Mesa knows", (unsigned long long)gpu->gpu_id);
        free(dev);
        return NULL;
-@@ -565,6 +572,7 @@ mm_device_destroy(struct mm_device *dev)
+@@ -565,6 +573,7 @@ mm_device_destroy(struct mm_device *dev)
  {
     if (!dev)
        return;
@@ -5898,7 +5907,7 @@ index 5b494b7..143f281 100644
     mm_pool_finish(&dev->state);
     mm_pool_finish(&dev->code);
     if (dev->locks)
-@@ -638,7 +646,7 @@ mm_image_layout(struct pan_image *image, struct pan_image_plane *plane, enum pip
+@@ -638,7 +647,7 @@ mm_image_layout(struct pan_image *image, struct pan_image_plane *plane, enum pip
         (samples != 1 && !(samples == 4 && dim == MALI_TEXTURE_DIMENSION_2D && levels == 1 && layers == 1 &&
                            depth == 1 && !row_pitch && !compressed)) ||
         (cube && (width != height || row_pitch)) || layers == 0 || layers > 2048 ||
@@ -5907,7 +5916,7 @@ index 5b494b7..143f281 100644
         (dim == MALI_TEXTURE_DIMENSION_1D && height != 1) || depth == 0 || (!three_d && depth != 1) ||
         (three_d && (row_pitch || width > 2048 || height > 2048 || depth > 2048)) ||
         (compressed && dim != MALI_TEXTURE_DIMENSION_2D) ||
-@@ -746,7 +754,19 @@ mm_image_emit(struct mm_image *img)
+@@ -746,7 +755,19 @@ mm_image_emit(struct mm_image *img)
     if (!payload.cpu)
        return false;
     memset(payload.cpu, 0, size);
@@ -5928,7 +5937,7 @@ index 5b494b7..143f281 100644
     mm_write_barrier(); /* P8: the descriptors out to the GPU before another thread's pass reads them */
     img->payload = payload.gpu;
     img->payload_cpu = payload.cpu;
-@@ -870,6 +890,15 @@ mm_image_new_array(struct mm_device *dev, uint64_t mtl_format, uint32_t width, u
+@@ -870,6 +891,15 @@ mm_image_new_array(struct mm_device *dev, uint64_t mtl_format, uint32_t width, u
     return mm_image_create(dev, mtl_format, MALI_TEXTURE_DIMENSION_2D, width, height, 1, levels, gpu_base, 0, layers, 1);
  }
  
@@ -5944,7 +5953,7 @@ index 5b494b7..143f281 100644
  struct mm_image *
  mm_image_new_msaa(struct mm_device *dev, uint64_t mtl_format, uint32_t width, uint32_t height, unsigned samples,
                    uint64_t gpu_base)
-@@ -916,16 +945,23 @@ mm_image_layer_offset(const struct mm_image *img)
+@@ -916,16 +946,23 @@ mm_image_layer_offset(const struct mm_image *img)
               : (uint64_t)img->view.first_layer_or_z_slice * img->plane.layout.array_stride_B;
  }
  
@@ -5973,7 +5982,7 @@ index 5b494b7..143f281 100644
        return NULL;
     }
     struct mm_image *img = malloc(sizeof(*img));
-@@ -1169,6 +1205,14 @@ mm_image_swizzle(struct mm_image *img, uint32_t metal)
+@@ -1169,6 +1206,14 @@ mm_image_swizzle(struct mm_image *img, uint32_t metal)
  
  struct mm_image *
  mm_image_new_view(const struct mm_image *of, uint64_t mtl_format, unsigned first_level, unsigned last_level)
@@ -5988,7 +5997,7 @@ index 5b494b7..143f281 100644
  {
     const enum pipe_format format = mtl_format ? mm_image_format(mtl_format) : of->view.format;
     if (format == PIPE_FORMAT_NONE)
-@@ -1184,6 +1228,13 @@ mm_image_new_view(const struct mm_image *of, uint64_t mtl_format, unsigned first
+@@ -1184,6 +1229,13 @@ mm_image_new_view(const struct mm_image *of, uint64_t mtl_format, unsigned first
                     util_format_short_name(format), levels, util_format_short_name(of->view.format));
        return NULL;
     }
@@ -6002,7 +6011,7 @@ index 5b494b7..143f281 100644
     struct mm_image *img = malloc(sizeof(*img));
     if (!img) {
        mm_set_error("mali-metal: out of memory");
-@@ -1192,6 +1243,11 @@ mm_image_new_view(const struct mm_image *of, uint64_t mtl_format, unsigned first
+@@ -1192,6 +1244,11 @@ mm_image_new_view(const struct mm_image *of, uint64_t mtl_format, unsigned first
     *img = *of;
     img->image.planes[0] = &img->plane;
     img->view.planes[0].image = &img->image;
@@ -6014,7 +6023,7 @@ index 5b494b7..143f281 100644
     img->view.format = format;
     img->view.astc.hdr = util_format_is_astc_hdr(format);
     img->view.first_level = of->view.first_level + first_level;
-@@ -1333,14 +1389,19 @@ mm_varying_index(unsigned present, enum pan_special_varying v)
+@@ -1333,14 +1390,19 @@ mm_varying_index(unsigned present, enum pan_special_varying v)
  static mali_pixel_format
  mm_special_format(enum pan_special_varying v)
  {
@@ -6038,7 +6047,7 @@ index 5b494b7..143f281 100644
     default:
        UNREACHABLE("special varying");
     }
-@@ -1364,7 +1425,11 @@ mm_emit_varying(struct mali_attribute_packed *out, gl_varying_slot loc, enum pip
+@@ -1364,7 +1426,11 @@ mm_emit_varying(struct mali_attribute_packed *out, gl_varying_slot loc, enum pip
           cfg.offset = 0;
        } else if (format == PIPE_FORMAT_NONE) {
           cfg.buffer_index = 0;
@@ -6050,7 +6059,7 @@ index 5b494b7..143f281 100644
           cfg.offset = 0;
        } else {
           cfg.buffer_index = mm_varying_index(present, PAN_VARY_GENERAL);
-@@ -1635,10 +1700,10 @@ mm_zs_resolve(const struct mm_draw_zs *zs, bool has_z, bool has_s, struct mm_zs_
+@@ -1635,10 +1701,10 @@ mm_zs_resolve(const struct mm_draw_zs *zs, bool has_z, bool has_s, struct mm_zs_
  }
  
  /* The fragment RENDERER_STATE of pipeline P. zs NULL: the pipeline's own, packed once (a pass with no depth or
@@ -6063,7 +6072,7 @@ index 5b494b7..143f281 100644
            struct mali_renderer_state_packed *out)
  {
     const struct pan_shader_info *fs = &p->fs.info;
-@@ -1646,21 +1711,34 @@ mm_fs_rsd(const struct mm_pipeline *p, const struct mm_draw_zs *zs, bool has_z,
+@@ -1646,21 +1712,34 @@ mm_fs_rsd(const struct mm_pipeline *p, const struct mm_draw_zs *zs, bool has_z,
     mm_zs_resolve(zs, has_z, has_s, &r);
  
     /* panfrost_prepare_fs_state() for: no depth/stencil, no MSAA, colour targets blended by the
@@ -6102,7 +6111,7 @@ index 5b494b7..143f281 100644
                                                              PAN_EARLYZS_ZS_TILEBUF_NOT_READ);
     struct mali_renderer_state_packed rsd;
     pan_pack(&rsd, RENDERER_STATE, cfg) {
-@@ -1668,7 +1746,7 @@ mm_fs_rsd(const struct mm_pipeline *p, const struct mm_draw_zs *zs, bool has_z,
+@@ -1668,7 +1747,7 @@ mm_fs_rsd(const struct mm_pipeline *p, const struct mm_draw_zs *zs, bool has_z,
        cfg.properties.zs_update_operation = earlyzs.update;
        cfg.properties.allow_forward_pixel_to_kill = fpk;
        /* early ZS check for FPK is the driver's on v6 (panvk_draw_prepare_fs_rsd) */
@@ -6111,7 +6120,7 @@ index 5b494b7..143f281 100644
        cfg.multisample_misc.sample_mask = 0xFFFF;
        /* MM_MSAA: coverage a sample (Gallium's and PanVK's multisample_enable); the function runs once a pixel */
        cfg.multisample_misc.multisample_enable = p->sample_count > 1;
-@@ -1700,17 +1778,24 @@ mm_fs_rsd(const struct mm_pipeline *p, const struct mm_draw_zs *zs, bool has_z,
+@@ -1700,22 +1779,30 @@ mm_fs_rsd(const struct mm_pipeline *p, const struct mm_draw_zs *zs, bool has_z,
           cfg.stencil_back.mask = 0xFF;
        }
        if (r.bias) {
@@ -6141,7 +6150,14 @@ index 5b494b7..143f281 100644
     *out = rsd;
  }
  
-@@ -1723,7 +1808,7 @@ mm_pack_fs_state(struct mm_pipeline *p)
++/* P's renderer state and blend records */
+ static bool
+-mm_pack_fs_state(struct mm_pipeline *p)
++mm_pack_fs_state_as(const struct mm_pipeline *p, struct pan_ptr *out)
+ {
+    const struct pan_shader_info *fs = &p->fs.info;
+    struct pan_ptr t =
+@@ -1723,7 +1810,7 @@ mm_pack_fs_state(struct mm_pipeline *p)
     if (!t.cpu)
        return false;
     struct mali_renderer_state_packed rsd;
@@ -6150,7 +6166,7 @@ index 5b494b7..143f281 100644
     memcpy(t.cpu, &rsd, sizeof(rsd));
  
     /* panfrost_emit_blend(), fixed function, one record per target; a target the function does not write (or a
-@@ -1774,6 +1859,13 @@ mm_pack_fs_state(struct mm_pipeline *p)
+@@ -1774,16 +1861,150 @@ mm_pack_fs_state(struct mm_pipeline *p)
           cfg.internal.fixed_function.alpha_zero_nop = !b->opaque && b->alpha_zero_nop;
           cfg.internal.fixed_function.alpha_one_store = !b->opaque && b->alpha_one_store;
           cfg.internal.fixed_function.conversion.memory_format = GENX(pan_dithered_format_from_pipe_format)(format, false);
@@ -6164,7 +6180,20 @@ index 5b494b7..143f281 100644
           cfg.internal.fixed_function.rt = rt;
           cfg.internal.fixed_function.conversion.register_format =
              writes ? pan_blend_type_from_nir(fs->bifrost.blend[rt].type) : MALI_REGISTER_FILE_FORMAT_F32;
-@@ -1784,6 +1876,69 @@ mm_pack_fs_state(struct mm_pipeline *p)
+       }
+    }
++   *out = t;
++   return true;
++}
++
++static bool
++mm_pack_fs_state(struct mm_pipeline *p)
++{
++   struct pan_ptr t;
++   if (!mm_pack_fs_state_as(p, &t))
++      return false;
+    p->fs_rsd = t.gpu;
+    p->fs_rsd_cpu = t.cpu; /* the state pool's memory lives as long as the device: a draw's copy reads the BLENDs */
     return true;
  }
  
@@ -6231,10 +6260,64 @@ index 5b494b7..143f281 100644
 +   return true;
 +}
 +
++/* Whether P is CoreAnimation's plain colour (fixed_vert_lph_spc and fixed_frag_lph_cph with every function constant off but the
++ * target's number): the vertices' colour, attribute 3, and nothing else. By the code: one binary in, one binary out, whatever made it. A compiler that
++ * makes another is not known here, and the colour is drawn. MM_CODE_HASHES=1 writes them (tools' mm-pipelines over a journal). */
++static bool
++mm_solid_code(const struct mm_pipeline *p)
++{
++   static const uint64_t vs[] = {0x4565a08e83a48d62ull}, fs[] = {0xe5f6051c05d76d82ull};
++   bool v = false, f = false;
++   for (unsigned i = 0; i < ARRAY_SIZE(vs); i++)
++      v |= p->vs.code_hash == vs[i];
++   for (unsigned i = 0; i < ARRAY_SIZE(fs); i++)
++      f |= p->fs.code_hash == fs[i];
++   return v && f;
++}
++
++/* What a pipeline that draws into the second target alone means for a group of CoreAnimation (mm_group_starts, mm_group_draw) */
++void
++mm_group_functions(struct mm_pipeline *p)
++{
++   if (p->rt_count < 2 || p->sample_count != 1 || p->blend[1].color_mask != 0xf || p->fs.info.fs.outputs_read || p->alpha_to_coverage ||
++       !((p->fs.info.outputs_written >> FRAG_RESULT_DATA1) & 1) || p->fs.info.writes_global || p->z_format != PIPE_FORMAT_NONE ||
++       p->s_format != PIPE_FORMAT_NONE)
++      return;
++   for (unsigned rt = 0; rt < p->rt_count && rt < MM_MAX_COLORS; rt++)
++      if (rt != 1 && p->blend[rt].color_mask)
++         return;
++   struct pan_blend_equation eq;
++   if (strstr(p->label, "attachment_clear_frag_")) {
++      p->group_clear = !p->blend[1].shader && !p->blend[1].load_destination;
++      return;
++   }
++   if (!p->ca_fixed)
++      return;
++   if (p->blend_shader[1] && mm_blend_equation(&p->blend[1], p->rt_formats[1], &eq) && eq.rgb_func == PIPE_BLEND_ADD &&
++              eq.alpha_func == PIPE_BLEND_ADD && eq.rgb_src_factor == PIPE_BLENDFACTOR_ONE && eq.alpha_src_factor == PIPE_BLENDFACTOR_ONE) {
++      /* one times what it draws and something times zero: where the target holds zeros, what it draws */
++      struct mm_pipeline over = *p;
++      struct pan_ptr t;
++      over.blend[1] = (struct mm_blend_state){0};
++      const struct pan_blend_equation whole = {
++         .rgb_func = PIPE_BLEND_ADD, .rgb_src_factor = PIPE_BLENDFACTOR_ONE, .rgb_dst_factor = PIPE_BLENDFACTOR_ZERO,
++         .alpha_func = PIPE_BLEND_ADD, .alpha_src_factor = PIPE_BLENDFACTOR_ONE, .alpha_dst_factor = PIPE_BLENDFACTOR_ZERO, .color_mask = 0xf,
++      };
++      over.blend[1].equation = pan_pack_blend(whole);
++      over.blend[1].color_mask = 0xf;
++      over.blend[1].opaque = true;
++      over.blend_shader[1] = 0;
++      if (mm_pack_fs_state_as(&over, &t))
++         p->fs_rsd_zero = t.gpu;
++   }
++   p->group_solid = (p->fs_rsd_zero || (p->blend[1].opaque && !p->blend[1].shader && !p->blend[1].load_destination)) && p->attribute_count > 3 &&
++                    p->attrs[3].format == 27 /* MTLVertexFormatHalf4 */ && mm_solid_code(p);
++}
++
  struct mm_pipeline *
  mm_pipeline_new(struct mm_device *dev, const struct mm_pipeline_desc *desc)
  {
-@@ -1801,6 +1956,10 @@ mm_pipeline_new(struct mm_device *dev, const struct mm_pipeline_desc *desc)
+@@ -1801,6 +2022,10 @@ mm_pipeline_new(struct mm_device *dev, const struct mm_pipeline_desc *desc)
        }
        rt_count = rt + 1;
     }
@@ -6245,21 +6328,17 @@ index 5b494b7..143f281 100644
     /* MM_DEPTH: the depth and stencil attachments' formats. Off, a pipeline with one refuses by name. */
     enum pipe_format z_format = PIPE_FORMAT_NONE, s_format = PIPE_FORMAT_NONE;
     if (desc->depth_format || desc->stencil_format) {
-@@ -1863,6 +2022,13 @@ mm_pipeline_new(struct mm_device *dev, const struct mm_pipeline_desc *desc)
+@@ -1863,6 +2088,9 @@ mm_pipeline_new(struct mm_device *dev, const struct mm_pipeline_desc *desc)
     snprintf(p->label, sizeof(p->label), "%s / %s",
              desc->vs_air ? mm_air_function_name(desc->vs_air) : "built-in", 
              desc->fs_air ? mm_air_function_name(desc->fs_air) : "built-in");
 +   if (desc->known)
 +      strncat(p->label, "*", sizeof(p->label) - 1 - strlen(p->label)); /* the log's sign for it */
 +   p->ca_fixed = !strncmp(p->label, "fixed_vert_lph_", 15) || !strncmp(p->label, "fixed_vert_lpf_", 15);
-+   p->group_clear = strstr(p->label, "attachment_clear_frag_") && p->rt_count > 1 && !p->blend[0].color_mask && p->blend[1].color_mask == 0xf &&
-+                    !p->blend[1].load_destination && !p->blend[1].shader && p->sample_count == 1;
-+   for (unsigned rt = 2; rt < p->rt_count && rt < MM_MAX_COLORS; rt++)
-+      p->group_clear &= !p->blend[rt].color_mask;
     memcpy(p->rt_formats, rt_formats, sizeof(rt_formats));
     p->rt_count = rt_count;
     p->z_format = z_format;
-@@ -1888,6 +2054,8 @@ mm_pipeline_new(struct mm_device *dev, const struct mm_pipeline_desc *desc)
+@@ -1888,6 +2116,8 @@ mm_pipeline_new(struct mm_device *dev, const struct mm_pipeline_desc *desc)
           p->blend[rt].opaque = true;
        }
     }
@@ -6268,7 +6347,7 @@ index 5b494b7..143f281 100644
  
     if (!(desc->vs_air ? mm_compile_air_linked(dev, desc->vs_air, desc->fs_air, NULL, &p->vs_layout, NULL, desc->vs_linked,
                                       desc->vs_linked_count, &p->vs)
-@@ -1897,8 +2065,8 @@ mm_pipeline_new(struct mm_device *dev, const struct mm_pipeline_desc *desc)
+@@ -1897,8 +2127,8 @@ mm_pipeline_new(struct mm_device *dev, const struct mm_pipeline_desc *desc)
        mm_set_error("mali-metal: not supported: an AIR fragment function after a built-in vertex function");
        goto fail;
     }
@@ -6279,7 +6358,7 @@ index 5b494b7..143f281 100644
           : desc->fs == MM_FS_CONVERT ? mm_conv_compile(dev, desc->conv, &p->vs_layout, &p->fs)
                                       : mm_compile_builtin(dev, desc->fs, &p->vs_layout, NULL, desc->solid_color, &p->fs)))
        goto fail;
-@@ -1910,6 +2078,9 @@ mm_pipeline_new(struct mm_device *dev, const struct mm_pipeline_desc *desc)
+@@ -1910,6 +2140,9 @@ mm_pipeline_new(struct mm_device *dev, const struct mm_pipeline_desc *desc)
     p->attribute_count = desc->attribute_count;
     p->attribute_buffer_count = attribute_buffer_count;
     memcpy(p->buffer_stride, desc->buffer_stride, sizeof(p->buffer_stride));
@@ -6289,7 +6368,7 @@ index 5b494b7..143f281 100644
     memcpy(p->attrs, desc->attributes, sizeof(p->attrs));
  
     struct pan_ptr vs_rsd = pan_pool_alloc_desc(&dev->state.base, RENDERER_STATE);
-@@ -1946,22 +2117,36 @@ mm_pipeline_new(struct mm_device *dev, const struct mm_pipeline_desc *desc)
+@@ -1946,22 +2179,40 @@ mm_pipeline_new(struct mm_device *dev, const struct mm_pipeline_desc *desc)
        }
     }
  
@@ -6298,6 +6377,10 @@ index 5b494b7..143f281 100644
        goto fail;
 +   p->variants = mm_variants_new(dev, desc, p);
     mm_write_barrier(); /* P8: its state records (attributes, renderer state) out to the GPU from the pipeline's thread */
++   mm_group_functions(p);
++   if (mm_sw.code_hashes)
++      mm_log("mali-metal: code %016llx %016llx %s%s%s%s", (unsigned long long)p->vs.code_hash, (unsigned long long)p->fs.code_hash, p->label,
++             p->group_clear ? ", clears a group" : "", p->fs_rsd_zero ? ", written over zeros" : "", p->group_solid ? ", one colour" : "");
     return p;
  
  fail:
@@ -6328,7 +6411,7 @@ index 5b494b7..143f281 100644
  uint32_t
  mm_pipeline_vs_size(const struct mm_pipeline *p)
  {
-@@ -2009,6 +2194,24 @@ mm_pass_uses(const struct mm_pass *pass, const struct mm_range **ranges, bool *a
+@@ -2009,6 +2260,24 @@ mm_pass_uses(const struct mm_pass *pass, const struct mm_range **ranges, bool *a
     return pass->uses.nr;
  }
  
@@ -6353,7 +6436,7 @@ index 5b494b7..143f281 100644
  /* MM_MSAA: a colour attachment of a pass of four samples. The multisampled image is the tile buffer's alone (a
   * memoryless image: Metal's usual multisampled target, and what this slice has); what leaves the pass is the average
   * of each pixel's samples, written by the hardware into the resolve image -- a format the fixed-function unit can
-@@ -2095,11 +2298,15 @@ mm_pass_begin(struct mm_device *dev, const struct mm_pass_desc *desc)
+@@ -2095,11 +2364,15 @@ mm_pass_begin(struct mm_device *dev, const struct mm_pass_desc *desc)
                     mm_switch_msaa() ? "MM_MSAA: 4" : "MM_MSAA=1 turns 4 on");
        return NULL;
     }
@@ -6374,7 +6457,7 @@ index 5b494b7..143f281 100644
     }
     unsigned rt_count = 0;
     for (unsigned rt = 0; rt < MM_MAX_COLORS; rt++) {
-@@ -2200,6 +2407,15 @@ mm_pass_begin(struct mm_device *dev, const struct mm_pass_desc *desc)
+@@ -2200,6 +2473,15 @@ mm_pass_begin(struct mm_device *dev, const struct mm_pass_desc *desc)
        const struct mm_image *img = desc->colors[rt].image;
        pass->layout.rt_formats[rt] = img ? img->image.props.format : PIPE_FORMAT_NONE;
     }
@@ -6390,7 +6473,7 @@ index 5b494b7..143f281 100644
     GENX(pan_select_fb_tile_size)(&pass->layout);
  
     for (unsigned rt = 0; rt < rt_count; rt++) {
-@@ -2222,6 +2438,8 @@ mm_pass_begin(struct mm_device *dev, const struct mm_pass_desc *desc)
+@@ -2222,6 +2504,8 @@ mm_pass_begin(struct mm_device *dev, const struct mm_pass_desc *desc)
            * touch. */
           pass->load.rts[rt] = pan_fb_load_iview(&c->image->view);
           pass->load_images[rt] = c->image;
@@ -6399,7 +6482,7 @@ index 5b494b7..143f281 100644
        }
        /* a memoryless target, or a don't-care store: nothing is written back (the tile buffer only) */
        if (c->store == MM_STORE_STORE)
-@@ -2285,6 +2503,7 @@ mm_pass_begin(struct mm_device *dev, const struct mm_pass_desc *desc)
+@@ -2285,6 +2569,7 @@ mm_pass_begin(struct mm_device *dev, const struct mm_pass_desc *desc)
           continue;
        pass->target_base[rt] = c->image->plane.base;
        pass->target_level[rt] = c->image->view.first_level;
@@ -6407,10 +6490,22 @@ index 5b494b7..143f281 100644
        pass->target_format[rt] = (uint32_t)c->image->view.format;
        pass->target_load[rt] = (uint8_t)c->load;
        pass->target_store[rt] = (uint8_t)c->store;
-@@ -2431,6 +2650,158 @@ mm_switch_skips(struct mm_pass *pass, const struct mm_pipeline *p, const struct
+@@ -2431,6 +2716,377 @@ mm_switch_skips(struct mm_pass *pass, const struct mm_pipeline *p, const struct
     return true;
  }
  
++/* Vertex buffer B of a draw as the CPU reads it, NULL: it cannot */
++static const char *
++mm_vertices(const struct mm_draw *d, unsigned b)
++{
++   const char *v = d->vertex_bytes[b];
++   for (unsigned i = 0; !v && i < MM_MAX_BUFFERS; i++)
++      if ((!d->buffer_mask_valid || ((d->buffer_mask[0] >> i) & 1)) && d->buffers[0][i].cpu &&
++          d->buffers[0][i].gpu == d->vertex_buffers[b])
++         v = d->buffers[0][i].cpu;
++   return v;
++}
++
 +/* The box around the vertices of a draw through CoreAnimation's fixed_vert functions, in the numbers it gives them, and the
 + * matrix (constant buffer 2) that takes them to clip space. corners: bit 0..3, a vertex at (x0, y0), (x1, y0), (x0, y1),
 + * (x1, y1); *rectangle: the draw is two triangles that fill the box. False: not such a draw, or its vertices cannot be read. */
@@ -6427,11 +6522,7 @@ index 5b494b7..143f281 100644
 +   if (p->buffer_divisor[b] || stride < 16 || (d->buffer_mask_valid && !((d->buffer_mask[0] >> 2) & 1)) || !m->cpu ||
 +       m->size < 64 || p->attrs[0].offset + ((uint64_t)first + range) * stride > d->vertex_buffer_size[b])
 +      return false;
-+   const char *v = d->vertex_bytes[b];
-+   for (unsigned i = 0; !v && i < MM_MAX_BUFFERS; i++)
-+      if ((!d->buffer_mask_valid || ((d->buffer_mask[0] >> i) & 1)) && d->buffers[0][i].cpu &&
-+          d->buffers[0][i].gpu == d->vertex_buffers[b])
-+         v = d->buffers[0][i].cpu;
++   const char *v = mm_vertices(d, b);
 +   if (!v)
 +      return false;
 +   v += p->attrs[0].offset + (uint64_t)first * stride;
@@ -6481,6 +6572,233 @@ index 5b494b7..143f281 100644
 +   return true;
 +}
 +
++/* Where the corners of BOX come out in the target, as the function and the viewport put them (the sysvals of its push constants).
++ * True: not cut by the depth range (the tiler drops what is outside), and upright in the target. */
++static bool
++mm_ca_corners(const float matrix[16], const float box[4], const double viewport[6], float corners[4])
++{
++   const float z = matrix[14];
++   corners[0] = (float)((matrix[0] * box[0] + matrix[4] * box[1] + matrix[12]) * viewport[2] / 2 + viewport[0] + viewport[2] / 2);
++   corners[1] = (float)((matrix[1] * box[0] + matrix[5] * box[1] + matrix[13]) * -viewport[3] / 2 + viewport[1] + viewport[3] / 2);
++   corners[2] = (float)((matrix[0] * box[2] + matrix[4] * box[3] + matrix[12]) * viewport[2] / 2 + viewport[0] + viewport[2] / 2);
++   corners[3] = (float)((matrix[1] * box[2] + matrix[5] * box[3] + matrix[13]) * -viewport[3] / 2 + viewport[1] + viewport[3] / 2);
++   for (unsigned i = 0; i < 2; i++)
++      if (corners[i] > corners[i + 2]) {
++         const float t = corners[i];
++         corners[i] = corners[i + 2];
++         corners[i + 2] = t;
++      }
++   return z >= 0 && z <= 1 && matrix[2] == 0 && matrix[6] == 0 && matrix[1] == 0 && matrix[4] == 0;
++}
++
++/* RECT covers every pixel of the pass's target: the centres of the outermost ones, half a pixel in from the edges, are well inside */
++static bool
++mm_covers(const struct mm_pass *pass, const uint16_t px[4], const float corners[4])
++{
++   return px[0] == 0 && px[1] == 0 && px[2] >= pass->layout.width_px && px[3] >= pass->layout.height_px && corners[0] <= 0.25f &&
++          corners[1] <= 0.25f && corners[2] >= pass->layout.width_px - 0.25f && corners[3] >= pass->layout.height_px - 0.25f;
++}
++
++/* The pass's second target begins with zeros (or may: what it holds is nobody's) and nothing of the pass was in it yet */
++static bool
++mm_group_untouched(const struct mm_pass *pass)
++{
++   const struct pan_fb_load_target *lt = &pass->load.rts[1];
++   static const union pipe_color_union zero;
++   return __atomic_load_n(&mm_sw.hidden, __ATOMIC_RELAXED) && !mm_sw.no_tiler && pass->layout.rt_count > 1 && pass->layout.sample_count == 1 &&
++          !((pass->rt_written_mask | pass->rt_read_mask) & 2) && !pass->load_images[1] &&
++          (lt->in_bounds_load == PAN_FB_LOAD_NONE ||
++           (lt->in_bounds_load == PAN_FB_LOAD_CLEAR && !memcmp(&lt->clear.color, &zero, sizeof(zero))));
++}
++
++enum { MM_GROUP_ZEROS, MM_GROUP_ZEROS_OUT, MM_GROUP_ZEROS_DRAWN, MM_GROUP_COLOUR, MM_GROUP_COLOUR_DRAWN, MM_GROUP_WRITTEN, MM_GROUP_OVER, MM_GROUP_SHAPE,
++       MM_GROUP_NO_ZEROS };
++static void
++mm_group_count(const struct mm_pass *pass, unsigned what)
++{
++   __atomic_fetch_add(&pass->dev->draw_stats.group[what], 1, __ATOMIC_RELAXED);
++}
++
++static void
++mm_group_begin(struct mm_pass *pass, const float color[4])
++{
++   struct pan_fb_load_target *lt = &pass->load.rts[1];
++   if (lt->in_bounds_load != PAN_FB_LOAD_CLEAR)
++      *lt = (struct pan_fb_load_target){.in_bounds_load = PAN_FB_LOAD_CLEAR, .border_load = PAN_FB_LOAD_CLEAR, .msaa = PAN_FB_MSAA_COPY_ALL};
++   memcpy(lt->clear.color.f, color, sizeof(lt->clear.color.f));
++   pass->load0.rts[1] = *lt; /* mm_pass_continue begins with it */
++   pass->group = (struct mm_group){.begun = true};
++   if (color[0] || color[1] || color[2] || color[3]) {
++      pass->group.count = 1;
++      pass->group.box[0][2] = pass->group.box[0][3] = UINT16_MAX;
++   }
++}
++
++/* CoreAnimation begins a group by drawing zeros over its box in the second target (attachment_clear), and very often puts one colour over
++ * the whole of it next, the dimming behind a folder, a menu or the app switcher: two layers of 16-bit floats, which the G52 blends at half the
++ * speed of 8-bit colours, before anything of the group itself. When nothing of the pass was in that target yet and what it holds at the
++ * beginning is nobody's, its tiles can begin with the zeros, and then with the colour, instead: that costs the GPU nothing. True: the draw
++ * is done so. PX NULL: before the draw's scissor is known (the zeros). */
++static bool
++mm_group_starts(struct mm_pass *pass, const struct mm_draw *d, const struct mm_pipeline *p, uint32_t first, uint32_t range, const uint16_t px[4],
++                const double viewport[6])
++{
++   static const float zero[4];
++   if (!p->group_clear && !p->group_solid)
++      return false;
++   if (d->count_mode || !mm_group_untouched(pass) || (p->group_clear ? px != NULL : px == NULL))
++      return false;
++   if (p->group_clear) {
++      mm_group_begin(pass, zero);
++      mm_group_count(pass, MM_GROUP_ZEROS);
++   } else {
++      float matrix[16], box[4], corners[4], color[4];
++      bool rectangle;
++      /* the zeros have to be there already: beside the rectangle they are what the target holds */
++      if (pass->load.rts[1].in_bounds_load != PAN_FB_LOAD_CLEAR || d->instance_count > 1 || d->cull_front || d->cull_back ||
++          !mm_ca_box(p, d, first, range, matrix, box, &rectangle) || !rectangle || !mm_ca_corners(matrix, box, viewport, corners) ||
++          !mm_covers(pass, px, corners))
++         return false;
++      const unsigned b = p->attrs[3].buffer;
++      const uint32_t stride = p->buffer_stride[b];
++      const char *v = mm_vertices(d, b);
++      if (!v || p->buffer_divisor[b] || p->attrs[3].offset + ((uint64_t)first + range - 1) * stride + 8 > d->vertex_buffer_size[b])
++         return false;
++      v += p->attrs[3].offset + (uint64_t)first * stride;
++      uint16_t half[4];
++      memcpy(half, v, sizeof(half));
++      for (uint32_t k = 1; k < range; k++)
++         if (memcmp(v + (uint64_t)k * stride, half, sizeof(half)))
++            return false; /* a gradient */
++      for (unsigned i = 0; i < 4; i++) {
++         color[i] = _mesa_half_to_float(half[i]);
++         if (!isfinite(color[i]))
++            return false;
++      }
++      mm_group_begin(pass, color);
++      mm_group_count(pass, MM_GROUP_COLOUR);
++      pass->rt_written_mask |= 2;
++      pass->stats.hidden_px += (uint64_t)pass->layout.width_px * pass->layout.height_px;
++   }
++   pass->stats.hidden_draws++;
++   return true;
++}
++
++/* The box of attachment_clear's rectangle (path_blit_vert: two corners in constant buffer 1, the matrix in 2), as the target has it */
++static bool
++mm_group_clear_box(const struct mm_draw *d, const double viewport[6], float corners[4])
++{
++   const struct mm_buffer_binding *r = &d->buffers[0][1], *m = &d->buffers[0][2];
++   if (d->instance_count > 1 || d->index_size || d->vertex_start || d->vertex_count != 4 || d->primitive != MM_PRIM_TRIANGLE_STRIP ||
++       (d->buffer_mask_valid && (d->buffer_mask[0] & 6) != 6) || !r->cpu || r->size < 16 || !m->cpu || m->size < 64 || d->base_instance)
++      return false;
++   float matrix[16], box[4];
++   memcpy(matrix, m->cpu, sizeof(matrix));
++   memcpy(box, r->cpu, sizeof(box));
++   for (unsigned i = 0; i < 4; i++)
++      if (!isfinite(box[i]))
++         return false;
++   matrix[14] = 0; /* it writes no depth of its own: the viewport's nearest */
++   return mm_ca_corners(matrix, box, viewport, corners);
++}
++
++/* A draw that writes the second target, where nothing refuses it any more. Bifrost's blend unit does not know 16-bit floats: each
++ * blended layer of a group runs a blend function that reads the tile and writes it, 1.23 ms a whole layer on the G52 against 0.3 for one
++ * that is only written. But where the target still holds the zeros the group began with, blending (one times the source and something times what
++ * is there) leaves the source: so it is known where something was drawn, and a rectangle beside all of that is written. One
++ * rectangle, because triangles of one draw may lie over each other too. ZERO: take fs_rsd_zero. True: nothing is left to draw, zeros over
++ * zeros. */
++static bool
++mm_group_draw(struct mm_pass *pass, const struct mm_draw *d, const struct mm_pipeline *p, uint32_t first, uint32_t range,
++              const uint16_t px[4], const double viewport[6], bool *zero)
++{
++   struct mm_group *g = &pass->group;
++   *zero = false;
++   if (p->rt_count < 2 || pass->layout.rt_count < 2 || !((p->fs.info.outputs_written >> FRAG_RESULT_DATA1) & 1) || !p->blend[1].color_mask ||
++       !__atomic_load_n(&mm_sw.hidden, __ATOMIC_RELAXED))
++      return false;
++   static const union pipe_color_union none;
++   if (!g->begun && !d->count_mode && pass->load.rts[1].in_bounds_load == PAN_FB_LOAD_NONE && mm_group_untouched(pass))
++      mm_group_begin(pass, none.f); /* what it holds is nobody's: as well zeros, which are known */
++   if (!g->begun) {
++      const struct pan_fb_load_target *lt = &pass->load.rts[1];
++      g->begun = true;
++      if (lt->in_bounds_load != PAN_FB_LOAD_CLEAR || memcmp(&lt->clear.color, &none, sizeof(none)) || pass->layout.sample_count != 1) {
++         g->whole = true;
++         g->count = 1;
++         g->box[0][0] = g->box[0][1] = 0;
++         g->box[0][2] = g->box[0][3] = UINT16_MAX;
++      }
++   }
++   float corners[4];
++   if (p->group_clear) {
++      if (d->count_mode || !mm_group_clear_box(d, viewport, corners)) {
++         mm_group_count(pass, MM_GROUP_ZEROS_DRAWN);
++         return false; /* zeros, but who knows where: what was not zero may still be */
++      }
++      /* the pixels it is sure to write, and those it may */
++      const float in[4] = {MAX2(ceilf(corners[0]), px[0]), MAX2(ceilf(corners[1]), px[1]), MIN2(floorf(corners[2]), px[2]), MIN2(floorf(corners[3]), px[3])};
++      const float may[4] = {MAX2(floorf(corners[0]), px[0]), MAX2(floorf(corners[1]), px[1]), MIN2(ceilf(corners[2]), px[2]), MIN2(ceilf(corners[3]), px[3])};
++      bool over = false;
++      unsigned kept = 0;
++      for (unsigned i = 0; i < g->count; i++) {
++         const uint16_t *b = g->box[i];
++         over |= b[0] < may[2] && may[0] < b[2] && b[1] < may[3] && may[1] < b[3];
++         const float right = MIN2(b[2], pass->layout.width_px), low = MIN2(b[3], pass->layout.height_px);
++         if (!(b[0] >= in[0] && b[1] >= in[1] && right <= in[2] && low <= in[3]))
++            memmove(g->box[kept++], b, sizeof(g->box[0]));
++      }
++      g->count = kept;
++      g->whole &= kept != 0;
++      if (!over)
++         pass->stats.hidden_draws++;
++      mm_group_count(pass, over ? MM_GROUP_ZEROS_DRAWN : MM_GROUP_ZEROS_OUT);
++      return !over;
++   }
++   {
++      float matrix[16], box[4];
++      bool rectangle = false;
++      uint16_t at[4] = {px[0], px[1], px[2], px[3]};
++      if (mm_ca_box(p, d, first, range, matrix, box, &rectangle) && mm_ca_corners(matrix, box, viewport, corners)) {
++         at[0] = (uint16_t)CLAMP(floorf(corners[0]), px[0], px[2]);
++         at[1] = (uint16_t)CLAMP(floorf(corners[1]), px[1], px[3]);
++         at[2] = (uint16_t)CLAMP(ceilf(corners[2]), px[0], px[2]);
++         at[3] = (uint16_t)CLAMP(ceilf(corners[3]), px[1], px[3]);
++      } else {
++         rectangle = false;
++      }
++      bool over = false;
++      for (unsigned i = 0; i < g->count; i++) {
++         const uint16_t *b = g->box[i];
++         over |= b[0] < at[2] && at[0] < b[2] && b[1] < at[3] && at[1] < b[3];
++      }
++      *zero = rectangle && !over && p->fs_rsd_zero && !d->count_mode && d->instance_count <= 1 && !pass->z_image && !pass->s_image;
++      if (p->group_solid) {
++         static unsigned told;
++         mm_group_count(pass, MM_GROUP_COLOUR_DRAWN);
++         if (__atomic_load_n(&told, __ATOMIC_RELAXED) < 12 && __atomic_fetch_add(&told, 1, __ATOMIC_RELAXED) < 12) {
++            const unsigned vb = p->attrs[3].buffer;
++            mm_log("mali-metal: groups: one colour drawn: %s, %u,%u-%u,%u of %ux%u, scissor %u,%u-%u,%u, %u+%u of %llu bytes by %u, target %s%s, culls %d%d",
++                   rectangle ? "a rectangle" : "no rectangle", at[0], at[1], at[2], at[3], pass->layout.width_px, pass->layout.height_px, px[0], px[1],
++                   px[2], px[3], first, range, (unsigned long long)d->vertex_buffer_size[vb], p->buffer_stride[vb],
++                   pass->load.rts[1].in_bounds_load == PAN_FB_LOAD_CLEAR ? "cleared" : pass->load.rts[1].in_bounds_load == PAN_FB_LOAD_NONE ? "nobody's" : "loaded", g->count ? ", drawn in" : "", d->cull_front, d->cull_back);
++         }
++      }
++      if (!p->blend[1].opaque || p->blend_shader[1])
++         mm_group_count(pass, *zero ? MM_GROUP_WRITTEN : g->whole ? MM_GROUP_NO_ZEROS : over ? MM_GROUP_OVER : MM_GROUP_SHAPE);
++      if (g->count < ARRAY_SIZE(g->box)) {
++         memcpy(g->box[g->count++], at, sizeof(at));
++      } else { /* no room: the last one around both */
++         uint16_t *b = g->box[g->count - 1];
++         b[0] = MIN2(b[0], at[0]);
++         b[1] = MIN2(b[1], at[1]);
++         b[2] = MAX2(b[2], at[2]);
++         b[3] = MAX2(b[3], at[3]);
++      }
++   }
++   return false;
++}
++
 +/* CoreAnimation begins nearly every picture of iOS 27 with the same black rectangle four times, one for each of the empty
 + * layers the windows lie in, and draws the wallpaper, as large and opaque, over them: four screens of 1.25 Mpx that nobody
 + * sees. An Apple GPU never shades them; here the pixels are all written, and the forward pixel kill comes too late for a
@@ -6513,20 +6831,7 @@ index 5b494b7..143f281 100644
 +   if (rectangle && opaque &&
 +       (!u->draws || (box[0] <= u->box[0] && box[1] <= u->box[1] && box[2] >= u->box[2] && box[3] >= u->box[3] &&
 +                      px[0] <= u->px[0] && px[1] <= u->px[1] && px[2] >= u->px[2] && px[3] >= u->px[3]))) {
-+      /* the corners as the function and the viewport put them (the sysvals of its push constants) */
-+      const float z = matrix[14];
-+      corners[0] = (float)((matrix[0] * box[0] + matrix[4] * box[1] + matrix[12]) * viewport[2] / 2 + viewport[0] + viewport[2] / 2);
-+      corners[1] = (float)((matrix[1] * box[0] + matrix[5] * box[1] + matrix[13]) * -viewport[3] / 2 + viewport[1] + viewport[3] / 2);
-+      corners[2] = (float)((matrix[0] * box[2] + matrix[4] * box[3] + matrix[12]) * viewport[2] / 2 + viewport[0] + viewport[2] / 2);
-+      corners[3] = (float)((matrix[1] * box[2] + matrix[5] * box[3] + matrix[13]) * -viewport[3] / 2 + viewport[1] + viewport[3] / 2);
-+      for (unsigned i = 0; i < 2; i++)
-+         if (corners[i] > corners[i + 2]) {
-+            const float t = corners[i];
-+            corners[i] = corners[i + 2];
-+            corners[i + 2] = t;
-+         }
-+      /* not cut by the depth range (the tiler drops what is outside), and upright in the target */
-+      hides = z >= 0 && z <= 1 && matrix[2] == 0 && matrix[6] == 0 && matrix[1] == 0 && matrix[4] == 0;
++      hides = mm_ca_corners(matrix, box, viewport, corners);
 +   }
 +   if (hides) {
 +      if (u->draws) {
@@ -6539,10 +6844,7 @@ index 5b494b7..143f281 100644
 +         pass->rt_written_mask = pass->rt_read_mask = 0;
 +         u->draws = 0;
 +      }
-+      /* the centres of the outermost pixels, half a pixel in from the target's edges, are well inside */
-+      u->whole = px[0] == 0 && px[1] == 0 && px[2] >= pass->layout.width_px && px[3] >= pass->layout.height_px &&
-+                 corners[0] <= 0.25f && corners[1] <= 0.25f && corners[2] >= pass->layout.width_px - 0.25f &&
-+                 corners[3] >= pass->layout.height_px - 0.25f;
++      u->whole = mm_covers(pass, px, corners);
 +   }
 +   if (!alone) {
 +      u->off = true;
@@ -6566,7 +6868,7 @@ index 5b494b7..143f281 100644
  bool
  mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
  {
-@@ -2470,6 +2841,8 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
+@@ -2470,6 +3126,8 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
        return true; /* Metal draws nothing, and so do we */
     if (mm_sw.any && mm_switch_skips(pass, p, d))
        return true;
@@ -6575,7 +6877,7 @@ index 5b494b7..143f281 100644
     const struct {
        const char *name;
        const struct pan_shader_info *info;
-@@ -2531,7 +2904,18 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
+@@ -2531,7 +3189,18 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
        const bool strip = d->primitive == MM_PRIM_LINE_STRIP || d->primitive == MM_PRIM_TRIANGLE_STRIP;
        const uint32_t restart = d->index_size == 2 ? UINT16_MAX : UINT32_MAX;
        uint32_t lo = UINT32_MAX, hi = 0;
@@ -6595,31 +6897,17 @@ index 5b494b7..143f281 100644
           uint32_t v;
           if (d->index_size == 2) {
              uint16_t h;
-@@ -2556,6 +2940,23 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
+@@ -2556,6 +3225,9 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
        range = hi - lo + 1;
     }
  
-+   /* CoreAnimation begins a group (struct mm_under's second target) by drawing zeros over its box. When nothing of the pass was in that target yet and
-+    * what it holds at the beginning is nobody's, the tiles can begin with the zeros instead, which costs the GPU nothing: the draw was a whole layer
-+    * of 16-bit floats in most passes of an animation. */
-+   if (p->group_clear && __atomic_load_n(&mm_sw.hidden, __ATOMIC_RELAXED) && !d->count_mode && !((pass->rt_written_mask | pass->rt_read_mask) & 2) &&
-+       pass->layout.rt_count > 1 && !pass->load_images[1] && pass->layout.sample_count == 1) {
-+      struct pan_fb_load_target *lt = &pass->load.rts[1];
-+      const bool cleared = lt->in_bounds_load == PAN_FB_LOAD_CLEAR, zeros = !memcmp(&lt->clear.color, &(union pipe_color_union){0}, sizeof(lt->clear.color));
-+      if (cleared ? zeros : lt->in_bounds_load == PAN_FB_LOAD_NONE) {
-+         if (!cleared) {
-+            *lt = (struct pan_fb_load_target){.in_bounds_load = PAN_FB_LOAD_CLEAR, .border_load = PAN_FB_LOAD_CLEAR, .msaa = PAN_FB_MSAA_COPY_ALL};
-+            pass->load0.rts[1] = *lt; /* mm_pass_continue begins with it */
-+         }
-+         pass->stats.hidden_draws++;
-+         return true;
-+      }
-+   }
++   if (mm_group_starts(pass, d, p, first, range, NULL, NULL)) /* zeros where the target can begin with them */
++      return true;
 +
     /* Instances (PanVK's jm draw and Gallium's, non-IDVS): the vertex job shades instances x range vertices, each
      * instance `padded` apart in the varyings (pan_padded_vertex_count, a size the hardware can divide by); the
      * per-vertex attributes repeat with that period (1D_MODULUS). One instance keeps the plain layout. */
-@@ -2570,9 +2971,12 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
+@@ -2570,9 +3242,12 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
     struct pan_ptr vertex = pan_pool_alloc_desc(pool, COMPUTE_JOB);
     struct pan_ptr tiler = pan_pool_alloc_desc(pool, TILER_JOB);
     struct pan_ptr viewport = pan_pool_alloc_desc(pool, VIEWPORT);
@@ -6634,7 +6922,7 @@ index 5b494b7..143f281 100644
     struct pan_ptr attrs = pan_pool_alloc_desc_array(pool, MAX2(nr_attrs, 1), ATTRIBUTE);
     const unsigned nr_vary_bufs = util_bitcount(p->present);
     struct pan_ptr vary_bufs = pan_pool_alloc_desc_array(pool, nr_vary_bufs + 1, ATTRIBUTE_BUFFER);
-@@ -2586,26 +2990,57 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
+@@ -2586,26 +3261,57 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
     for (unsigned b = 0; b < p->attribute_buffer_count; b++) {
        const uint64_t addr = d->vertex_buffers[b];
        misalign[b] = addr & 63;
@@ -6700,7 +6988,7 @@ index 5b494b7..143f281 100644
           }
        } else {
           pan_pack(&ar[i], ATTRIBUTE, cfg)
-@@ -2651,24 +3086,51 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
+@@ -2651,24 +3357,51 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
        const struct pan_shader_info *info = stage ? &p->fs.info : &p->vs.info;
        if (!info->fau.count)
           continue;
@@ -6760,7 +7048,7 @@ index 5b494b7..143f281 100644
        push[stage] = t.gpu;
     }
  
-@@ -2685,6 +3147,15 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
+@@ -2685,6 +3418,15 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
     }
     if (minx >= maxx || miny >= maxy)
        return true; /* the scissor culls everything: Metal draws nothing */
@@ -6776,7 +7064,7 @@ index 5b494b7..143f281 100644
     pan_cast_and_pack(viewport.cpu, VIEWPORT, cfg) {
        cfg.scissor_minimum_x = minx;
        cfg.scissor_minimum_y = miny;
-@@ -2733,7 +3204,8 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
+@@ -2733,7 +3475,8 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
     }
  
     /* Constant buffers: each stage's uniform buffer table by Metal buffer index (panfrost_emit_const_buf, without its
@@ -6786,16 +7074,28 @@ index 5b494b7..143f281 100644
      * Bytes the GPU cannot read in place (setBytes:, or an offset off 16 bytes) are copied into the pass. */
     uint64_t ubos[2] = {0};
     /* P6: what the GPU reads in place of each constant buffer (mm_pass_use below); a copied one it does not read */
-@@ -2915,7 +3387,7 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
+@@ -2911,11 +3654,18 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
+       else
+          cfg.fixed_sized = 1.0f; /* Metal draws lines one pixel wide, and points one pixel without point_size */
+    }
++   const uint16_t px[4] = {(uint16_t)minx, (uint16_t)miny, (uint16_t)maxx, (uint16_t)maxy};
++   const double viewport_at[6] = {vx, vy, vw, vh, zn, zf};
++   bool over_zero = false;
++   if (mm_group_starts(pass, d, p, first, range, px, viewport_at) || mm_group_draw(pass, d, p, first, range, px, viewport_at, &over_zero))
++      return true;
+    /* MM_DEPTH: in a pass with a depth or a stencil attachment the draw's own RENDERER_STATE and BLENDs, with its
      * depth/stencil state (PanVK makes one a draw whose state changed; so here: the last one again for the same
      * pipeline and state) */
-    uint64_t fs_rsd = p->fs_rsd;
+-   uint64_t fs_rsd = p->fs_rsd;
 -   if (pass->z_image || pass->s_image) {
++   uint64_t fs_rsd = over_zero ? p->fs_rsd_zero : p->fs_rsd;
++   if (over_zero)
++      __atomic_fetch_add(&pass->dev->draw_stats.hidden_blends, 1, __ATOMIC_RELAXED);
 +   if (pass->z_image || pass->s_image || d->zs.counted) {
        if (pass->zs_last_rsd && pass->zs_last_pipeline == p && !memcmp(&pass->zs_last, &d->zs, sizeof(d->zs))) {
           fs_rsd = pass->zs_last_rsd;
        } else {
-@@ -2924,8 +3396,7 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
+@@ -2924,8 +3674,7 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
           if (!t.cpu)
              return false;
           struct mali_renderer_state_packed rsd;
@@ -6805,7 +7105,7 @@ index 5b494b7..143f281 100644
           memcpy(t.cpu, &rsd, sizeof(rsd));
           memcpy((char *)t.cpu + pan_size(RENDERER_STATE), (const char *)p->fs_rsd_cpu + pan_size(RENDERER_STATE),
                  p->rt_count * pan_size(BLEND));
-@@ -2962,8 +3433,18 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
+@@ -2962,8 +3711,17 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
        cfg.textures = textures[1];
        cfg.samplers = samplers[1];
        cfg.push_uniforms = push[1];
@@ -6818,24 +7118,23 @@ index 5b494b7..143f281 100644
  
 +   /* from here nothing refuses the draw: what it covers whole may go (MM_HIDDEN) */
 +   float corners[4] = {0};
-+   const bool hides = mm_draw_hides(pass, d, p, first, range, (const uint16_t[4]){(uint16_t)minx, (uint16_t)miny, (uint16_t)maxx, (uint16_t)maxy},
-+                                    (const double[6]){vx, vy, vw, vh, zn, zf}, corners);
++   const bool hides = mm_draw_hides(pass, d, p, first, range, px, viewport_at, corners);
 +
     const unsigned vertex_index =
        pan_jc_add_job(&pass->vtc_jc, MALI_JOB_TYPE_VERTEX, false, false, 0, 0, &vertex, false);
     if (!mm_sw.no_tiler) /* MM_NO_TILER: the vertex jobs alone (an experiment: nothing is drawn) */
-@@ -2984,7 +3465,9 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
+@@ -2984,7 +3742,9 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
        pass->notes[pass->nr_notes++] = (struct mm_draw_note){
           .vertex_job = vertex.gpu, .tiler_job = tiler.gpu, .pipeline = p, .first = first, .range = range,
           .instances = instances, .padded = padded, .count = d->vertex_count, .index_size = d->index_size,
 -         .primitive = d->primitive, .textures = d->texture_count};
 +         .primitive = d->primitive, .textures = d->texture_count, .positions = positions,
 +         .box = {(uint16_t)minx, (uint16_t)miny, (uint16_t)maxx, (uint16_t)maxy},
-+         .hides = hides, .corners = {corners[0], corners[1], corners[2], corners[3]}};
++         .hides = hides, .over_zero = over_zero, .corners = {corners[0], corners[1], corners[2], corners[3]}};
     pass->jobs += mm_sw.no_tiler ? 1 : 2;
     /* What the draw reads (its textures, vertex buffers and buffers bound by address) and what its shaders may write
      * (a buffer, where a stage writes global memory), for the caller's cache maintenance of imported memory. The
-@@ -3011,9 +3494,14 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
+@@ -3011,9 +3771,14 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
              if (p->attrs[a].format && p->attrs[a].buffer == b)
                 end = MAX2(end, p->attrs[a].offset +
                                    util_format_get_blocksize(mm_vertex_pipe_format(p->attrs[a].format)));
@@ -6853,7 +7152,7 @@ index 5b494b7..143f281 100644
        }
        if (lo < hi)
           mm_uses_add(&pass->uses, d->vertex_buffers[b] + lo, hi - lo, false, MM_USE_VERTEX, b);
-@@ -3075,12 +3563,51 @@ mm_pass_scratch(struct mm_pass *pass)
+@@ -3075,12 +3840,51 @@ mm_pass_scratch(struct mm_pass *pass)
     }
     pass->tls_info.tls.size = pass->max_tls;
     pass->tls_info.tls.ptr = pass->scratch = scratch.gpu;
@@ -6905,7 +7204,7 @@ index 5b494b7..143f281 100644
  bool
  mm_pass_end(struct mm_pass *pass, uint64_t *vtc_jc, uint64_t *frag_jc)
  {
-@@ -3113,7 +3640,11 @@ mm_pass_end(struct mm_pass *pass, uint64_t *vtc_jc, uint64_t *frag_jc)
+@@ -3113,7 +3917,11 @@ mm_pass_end(struct mm_pass *pass, uint64_t *vtc_jc, uint64_t *frag_jc)
              continue;
           const bool written = (pass->rt_written_mask & BITFIELD_BIT(rt)) != 0;
           const bool read = (pass->rt_read_mask & BITFIELD_BIT(rt)) != 0;
@@ -6918,7 +7217,7 @@ index 5b494b7..143f281 100644
              pass->load.rts[rt] = (struct pan_fb_load_target){0};
              pass->load_images[rt] = NULL;
              pass->store.rts[rt] = (struct pan_fb_store_target){0};
-@@ -3125,11 +3656,8 @@ mm_pass_end(struct mm_pass *pass, uint64_t *vtc_jc, uint64_t *frag_jc)
+@@ -3125,11 +3933,8 @@ mm_pass_end(struct mm_pass *pass, uint64_t *vtc_jc, uint64_t *frag_jc)
     }
  
     /* The framebuffer descriptor and its render target, by Mesa's own emitter (as panvk_vX_cmd_buffer.c). */
@@ -6931,7 +7230,7 @@ index 5b494b7..143f281 100644
     const unsigned fbd_size = rts_offset + pass->layout.rt_count * pan_size(RENDER_TARGET);
     pass->fbd = pan_pool_alloc_aligned(&pass->pool.base, fbd_size, pan_alignment(FRAMEBUFFER));
     pass->frag_job = pan_pool_alloc_desc(&pass->pool.base, FRAGMENT_JOB);
-@@ -3159,11 +3687,12 @@ mm_pass_end(struct mm_pass *pass, uint64_t *vtc_jc, uint64_t *frag_jc)
+@@ -3159,11 +3964,12 @@ mm_pass_end(struct mm_pass *pass, uint64_t *vtc_jc, uint64_t *frag_jc)
     const uint64_t tagged_fbd = pass->fbd.gpu | GENX(pan_emit_fb_desc)(&info, &descs);
  
     /* panvk_cmd_prepare_fragment_job(). */
@@ -6948,7 +7247,7 @@ index 5b494b7..143f281 100644
        payload.framebuffer = tagged_fbd;
     }
     struct pan_jc frag = {0};
-@@ -3187,7 +3716,7 @@ mm_kernel_new(struct mm_device *dev, const struct mm_air_function *fn)
+@@ -3187,7 +3993,7 @@ mm_kernel_new(struct mm_device *dev, const struct mm_air_function *fn)
        return NULL;
     }
     if (!mm_compile_air_kernel(dev, fn, k)) {
@@ -6957,7 +7256,7 @@ index 5b494b7..143f281 100644
        return NULL;
     }
     return k;
-@@ -3196,9 +3725,17 @@ mm_kernel_new(struct mm_device *dev, const struct mm_air_function *fn)
+@@ -3196,9 +4002,17 @@ mm_kernel_new(struct mm_device *dev, const struct mm_air_function *fn)
  void
  mm_kernel_destroy(struct mm_kernel *k)
  {
@@ -6975,7 +7274,7 @@ index 5b494b7..143f281 100644
  void
  mm_kernel_get_props(const struct mm_kernel *k, struct mm_kernel_props *out)
  {
-@@ -3207,7 +3744,8 @@ mm_kernel_get_props(const struct mm_kernel *k, struct mm_kernel_props *out)
+@@ -3207,7 +4021,8 @@ mm_kernel_get_props(const struct mm_kernel *k, struct mm_kernel_props *out)
        constant &= ~BITFIELD_BIT(k->cs.const_ubo);
     *out = (struct mm_kernel_props){
        .static_threadgroup_bytes = k->static_wls,
@@ -6985,7 +7284,7 @@ index 5b494b7..143f281 100644
        .threadgroup_arg_base = k->tg_arg_base,
        .device_buffers = k->device_buffers,
        .constant_buffers = constant,
-@@ -3246,6 +3784,10 @@ mm_wls_props(const struct mm_gpu *gpu)
+@@ -3246,6 +4061,10 @@ mm_wls_props(const struct mm_gpu *gpu)
        .max_tasks_per_core = MAX2(gpu->max_tasks_per_core, 1),
     };
     p.max_threads_per_wg = gpu->max_threads_per_wg ? gpu->max_threads_per_wg : p.max_threads_per_core;
@@ -6996,7 +7295,7 @@ index 5b494b7..143f281 100644
     return p;
  }
  
-@@ -3269,8 +3811,8 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
+@@ -3269,8 +4088,8 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
                     MM_DISPATCH_MAX_THREADS);
        return false;
     }
@@ -7007,7 +7306,7 @@ index 5b494b7..143f281 100644
     /* INVOCATION packs the six counts minus one into 32 bits, each in ceil(log2) of them (pan_pack_work_groups_compute) */
     unsigned bits = 0;
     for (unsigned i = 0; i < 3; i++)
-@@ -3286,7 +3828,19 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
+@@ -3286,7 +4105,19 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
                     info->texture_count, info->sampler_count, d->texture_count, d->sampler_count);
        return false;
     }
@@ -7028,7 +7327,7 @@ index 5b494b7..143f281 100644
     if (wls > MM_DISPATCH_MAX_WLS) {
        mm_set_error("mali-metal: %u bytes of threadgroup memory (at most %u)", wls, MM_DISPATCH_MAX_WLS);
        return false;
-@@ -3301,6 +3855,8 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
+@@ -3301,6 +4132,8 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
     uint32_t *tw = table.cpu;
     memcpy(tw + MM_KT_GROUP_SIZE / 4, l, 12);
     memcpy(tw + MM_KT_GROUPS / 4, g, 12);
@@ -7037,7 +7336,7 @@ index 5b494b7..143f281 100644
     u_foreach_bit(i, k->device_buffers) {
        const struct mm_buffer_binding *b = &d->buffers[i];
        uint64_t addr = b->gpu;
-@@ -3362,15 +3918,16 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
+@@ -3362,15 +4195,16 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
      * texture n, its buffer record 2n the level's memory and 2n+1 that record's continuation with the level's size
      * and row stride; one empty record ends the buffers. */
     uint64_t attributes = 0, attribute_buffers = 0;
@@ -7058,7 +7357,7 @@ index 5b494b7..143f281 100644
        if (!a.cpu || !ab.cpu)
           return false;
        struct mali_attribute_packed *attr = a.cpu;
-@@ -3378,16 +3935,25 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
+@@ -3378,16 +4212,25 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
        memset(attr, 0, n * pan_size(ATTRIBUTE));
        memset(bufs, 0, (2 * n + 1) * pan_size(ATTRIBUTE_BUFFER));
        for (unsigned i = 0; i < n; i++) {
@@ -7087,7 +7386,7 @@ index 5b494b7..143f281 100644
                           img ? "is memoryless" : "the dispatch does not bind");
              return false;
           }
-@@ -3395,18 +3961,15 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
+@@ -3395,18 +4238,15 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
           const bool srgb = util_format_is_srgb(img->view.format) && mm_image_mutation != 3;
           const enum pipe_format format = srgb ? util_format_linear(img->view.format) : img->view.format;
           if (srgb)
@@ -7110,7 +7409,7 @@ index 5b494b7..143f281 100644
              return false;
           }
           pan_pack(&attr[i], ATTRIBUTE, cfg) {
-@@ -3414,19 +3977,44 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
+@@ -3414,19 +4254,44 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
              cfg.offset_enable = false;
              cfg.format = hw;
           }
@@ -7158,7 +7457,7 @@ index 5b494b7..143f281 100644
           }
        }
        attributes = mm_image_mutation == 2 ? 0 : a.gpu;
-@@ -3556,7 +4144,7 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
+@@ -3556,7 +4421,7 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
     /* What it reads and may write, for the cache maintenance of imported memory. */
     for (unsigned i = 0; i < info->texture_count; i++)
        mm_pass_use_image(pass, d->textures[i], false, MM_USE_TEXTURE, i);
@@ -7167,7 +7466,7 @@ index 5b494b7..143f281 100644
        mm_pass_use_image(pass, d->textures[i], true, MM_USE_TEXTURE, i);
     for (unsigned i = 0; i < MM_MAX_BUFFERS; i++) {
        if (d->buffers[i].size && d->buffers[i].gpu)
-@@ -3596,6 +4184,44 @@ mm_pass_heap_used(const struct mm_pass *pass)
+@@ -3596,6 +4461,44 @@ mm_pass_heap_used(const struct mm_pass *pass)
     return bottom - h->gpu;
  }
  
@@ -7212,7 +7511,7 @@ index 5b494b7..143f281 100644
  /* GPU_DONE: the pass's jobs completed cleanly (or never ran), so its buffers may serve the next passes. */
  void
  mm_pass_destroy_done(struct mm_pass *pass, bool gpu_done)
-@@ -3610,6 +4236,7 @@ mm_pass_destroy_done(struct mm_pass *pass, bool gpu_done)
+@@ -3610,6 +4513,7 @@ mm_pass_destroy_done(struct mm_pass *pass, bool gpu_done)
        mm_device_heap_drop(pass->dev, used);
     free(pass->expect);
     free(pass->notes);
@@ -7220,7 +7519,7 @@ index 5b494b7..143f281 100644
     free(pass->uses.ranges);
     free(pass);
  }
-@@ -3626,6 +4253,163 @@ mm_pass_cpu(const struct mm_pass *pass, uint64_t gpu, uint64_t size)
+@@ -3626,6 +4530,163 @@ mm_pass_cpu(const struct mm_pass *pass, uint64_t gpu, uint64_t size)
     return NULL;
  }
  
@@ -7384,7 +7683,7 @@ index 5b494b7..143f281 100644
  bool
  mm_pass_chain_faulted(const struct mm_pass *pass, uint64_t first_job)
  {
-@@ -3775,7 +4559,7 @@ mm_pass_rt_report(const struct mm_pass *pass, unsigned rt, struct mm_rt_report *
+@@ -3775,7 +4836,7 @@ mm_pass_rt_report(const struct mm_pass *pass, unsigned rt, struct mm_rt_report *
  {
     if (!pass->fbd.cpu || rt >= pass->layout.rt_count)
        return false;
@@ -7393,7 +7692,7 @@ index 5b494b7..143f281 100644
     pan_unpack((const struct mali_rgb_render_target_packed *)(rts + rt * pan_size(RENDER_TARGET)), RGB_RENDER_TARGET,
                r);
     *out = (struct mm_rt_report){
-@@ -3992,7 +4776,7 @@ mm_pass_same_targets(const struct mm_pass *pass, const struct mm_pass *next)
+@@ -3992,7 +5053,7 @@ mm_pass_same_targets(const struct mm_pass *pass, const struct mm_pass *next)
        return false;
     for (unsigned rt = 0; rt < pass->layout.rt_count; rt++)
        if (pass->target_base[rt] != next->target_base[rt] || pass->target_level[rt] != next->target_level[rt] ||
@@ -7402,7 +7701,7 @@ index 5b494b7..143f281 100644
           return false;
     return true;
  }
-@@ -4016,7 +4800,7 @@ mm_pass_why_not_continue(const struct mm_pass *pass, const struct mm_pass *next)
+@@ -4016,7 +5077,7 @@ mm_pass_why_not_continue(const struct mm_pass *pass, const struct mm_pass *next)
        if (next->target_base[rt] && next->target_load[rt] == MM_LOAD_CLEAR)
           return (next->target_memoryless & BITFIELD_BIT(rt)) ? "memoryless cleared" : "clear";
     }
@@ -7411,7 +7710,7 @@ index 5b494b7..143f281 100644
        return "uses";
     return NULL;
  }
-@@ -4026,6 +4810,9 @@ mm_pass_describe_targets(const struct mm_pass *pass, char *out, size_t size)
+@@ -4026,6 +5087,9 @@ mm_pass_describe_targets(const struct mm_pass *pass, char *out, size_t size)
  {
     size_t n = (size_t)snprintf(out, size, "%ux%u, %u draws:", pass->layout.width_px, pass->layout.height_px,
                                 pass->compute ? pass->dispatches : pass->draws);
@@ -7421,7 +7720,7 @@ index 5b494b7..143f281 100644
     for (unsigned rt = 0; rt < pass->layout.rt_count && n < size; rt++)
        n += (size_t)snprintf(out + n, size - n, " rt%u %s0x%llx/l%u/f%u load %u store %u", rt,
                              (pass->target_memoryless & BITFIELD_BIT(rt)) ? "memoryless " : "",
-@@ -4314,6 +5101,6 @@ mm_pass_hang_report(const struct mm_pass *pass, const char *what, uint64_t vtc_j
+@@ -4314,6 +5378,6 @@ mm_pass_hang_report(const struct mm_pass *pass, const char *what, uint64_t vtc_j
            "0x%llx; frame shader 0x%llx", (unsigned long long)h->gpu, (unsigned long long)(h->gpu + h->size),
            (unsigned long long)(h->size >> 10), (unsigned long long)bottom, (unsigned long long)top,
            (unsigned long long)plist, (unsigned long long)pass->frame_shader_code);
@@ -7930,7 +8229,7 @@ index 0000000..8d3b312
 +   return made;
 +}
 diff --git a/mali-metal/src/mm_private.h b/mali-metal/src/mm_private.h
-index 23d3bb4..3e32958 100644
+index 23d3bb4..dfc2a13 100644
 --- a/mali-metal/src/mm_private.h
 +++ b/mali-metal/src/mm_private.h
 @@ -22,7 +22,7 @@
@@ -7942,7 +8241,15 @@ index 23d3bb4..3e32958 100644
  #error "mali-metal is built for Bifrost v6 (Mali-G72) only"
  #endif
  
-@@ -145,9 +145,22 @@ struct mm_shader {
+@@ -132,6 +132,7 @@ struct mm_shader {
+    struct pan_shader_info info;
+    uint64_t code;      /* GPU address of the binary */
+    uint32_t code_size;
++   uint64_t code_hash; /* of the binary's bytes */
+    int const_ubo;        /* the uniform buffer holding the function's constant data, -1: none */
+    uint32_t const_size;
+    uint64_t const_data;  /* GPU address of it */
+@@ -145,9 +146,22 @@ struct mm_shader {
      * dev_k in [dev_kmin, dev_kmax], c from dev_cmin to dev_end (the furthest byte); the rest is synced whole */
     uint32_t dev_known;
     uint32_t dev_kmin[MM_MAX_BUFFERS], dev_kmax[MM_MAX_BUFFERS], dev_cmin[MM_MAX_BUFFERS], dev_end[MM_MAX_BUFFERS];
@@ -7965,7 +8272,14 @@ index 23d3bb4..3e32958 100644
  struct mm_pipeline {
     struct mm_device *dev;
     char label[112]; /* its functions, "vertex / fragment" (mm_pass_hang_report) */
-@@ -164,15 +177,20 @@ struct mm_pipeline {
+@@ -158,23 +172,32 @@ struct mm_pipeline {
+    struct pan_varying_layout vs_layout;
+    /* Packed once: the VS RSD, the FS RSD + BLEND, the varying ATTRIBUTE records (VS then FS). */
+    uint64_t vs_rsd, fs_rsd, varyings;
++   uint64_t fs_rsd_zero; /* fs_rsd for where the second target holds zeros: written, not blended (0: none) */
+    uint64_t blend_shader[MM_MAX_COLORS]; /* an attachment's blend shader (BLEND_MODE_SHADER), 0: none */
+    uint32_t vs_varying_count, fs_varying_count;
+    unsigned present;        /* PAN_VARY_* buffers the draw provides */
     uint32_t general_stride; /* bytes per vertex in the general varying buffer */
     /* Vertex attributes (Metal's vertex descriptor): ATTRIBUTE records per draw, as a buffer's address is only known
      * then and Bifrost wants the record's offset to carry the address's misalignment below 64 bytes. */
@@ -7983,12 +8297,17 @@ index 23d3bb4..3e32958 100644
     const void *fs_rsd_cpu; /* fs_rsd's bytes: the RENDERER_STATE and rt_count BLENDs */
 +   struct mm_variants *variants; /* MM_KNOWN: the same pipeline for what its constants hold, NULL: none */
 +   struct mm_push push[2];       /* vertex, fragment */
-+   bool group_clear; /* CoreAnimation's attachment_clear: zeros into the second target alone (mm_pass_draw) */
++   bool group_clear; /* CoreAnimation's attachment_clear: zeros into the second target alone (mm_group_starts) */
++   bool group_solid; /* ... and its one colour into the second target alone, added to what is there */
 +   bool ca_fixed; /* CoreAnimation's fixed_vert functions: position = the matrix in constant buffer 2 x attribute 0 (struct mm_under) */
  };
  
++void mm_group_functions(struct mm_pipeline *p); /* fs_rsd_zero, group_clear and group_solid (the tests call it again) */
++
  struct mm_image {
-@@ -195,8 +213,13 @@ struct mm_sampler {
+    struct mm_device *dev;
+    struct pan_image image;
+@@ -195,8 +218,14 @@ struct mm_sampler {
  struct mm_switches {
     char skip_pipelines[256]; /* MM_SKIP_PIPELINES: draws whose functions' names contain one of these (comma list) */
     uint32_t draw_limit, pass_limit; /* MM_DRAW_LIMIT (a pass's first N draws), MM_PASS_LIMIT (a command buffer's) */
@@ -8000,10 +8319,11 @@ index 23d3bb4..3e32958 100644
 +   unsigned known;  /* MM_KNOWN: heavy functions compiled again for what their constants hold (src/known.c); 2: as urgently as if they were ready */
 +   unsigned group8; /* MM_GROUP8 (off): CoreAnimation's second target, where groups are drawn, with 8 bits (mm_group_format): pieces glitched */
 +   unsigned hidden; /* MM_HIDDEN: draws an opaque rectangle covers whole are left out (struct mm_under) */
++   bool code_hashes; /* MM_CODE_HASHES: each pipeline's code in the log (mm_solid_code) */
     unsigned hang_reports; /* MM_HANG_REPORTS: how many unfinished passes a process reports (1) */
     unsigned lazy_heap;    /* MM_LAZY_HEAP=1: the tiler heap and the sample positions at the first render pass */
     unsigned idle_heap;    /* MM_IDLE_HEAP=1: the tiler heap given back at deep idle, memory pressure and the background */
-@@ -207,6 +230,27 @@ struct mm_switches {
+@@ -207,6 +236,34 @@ struct mm_switches {
  };
  extern struct mm_switches mm_sw;
  
@@ -8028,10 +8348,17 @@ index 23d3bb4..3e32958 100644
 +   float matrix[16];
 +};
 +
++/* What of the pass's second target is not zero any more: boxes around what was drawn there (mm_group_draw) */
++struct mm_group {
++   bool begun, whole; /* whole: it did not begin with zeros */
++   uint8_t count;
++   uint16_t box[12][4];
++};
++
  struct mm_pass {
     struct mm_device *dev;
     struct mm_pool pool; /* descriptors for this pass only */
-@@ -220,10 +264,13 @@ struct mm_pass {
+@@ -220,10 +277,13 @@ struct mm_pass {
     bool holds_heap; /* counted in the device's heap_users until the pass is destroyed */
     uint32_t draws;
     uint32_t skipped; /* draws an experiment left out (mm_sw) */
@@ -8045,7 +8372,7 @@ index 23d3bb4..3e32958 100644
     uint32_t jobs;
     bool ended;
     bool compute;        /* mm_compute_begin: dispatches, no targets */
-@@ -245,6 +292,12 @@ struct mm_pass {
+@@ -245,6 +305,12 @@ struct mm_pass {
     struct mm_draw_zs zs_last;
     uint64_t zs_last_rsd;
     uint32_t zs_states;
@@ -8058,17 +8385,19 @@ index 23d3bb4..3e32958 100644
     struct mm_job_expect *expect;                     /* P3: every job's header as the encoder left it (mm_pass_record_jobs) */
     unsigned nr_expect;
     /* N1d, --verbose: the first draws' position buffers (filled with 0xee before the GPU writes them), for the dump */
-@@ -257,13 +310,18 @@ struct mm_pass {
+@@ -257,13 +323,20 @@ struct mm_pass {
        uint64_t vertex_job, tiler_job;
        const struct mm_pipeline *pipeline;
        uint32_t first, range, instances, padded, count, index_size, primitive, textures;
 +      uint64_t positions;             /* where its vertices come out, four floats each (mm_pass_costs) */
 +      uint16_t box[4];                /* what the viewport and the scissor leave: x0, y0, x1, y1 */
 +      bool hides;                     /* it took the place of others, its corners expected at `corners` (mm_pass_hidden_check) */
++   bool over_zero; /* drawn with fs_rsd_zero */
 +      float corners[4];
     } *notes;
     unsigned nr_notes, cap_notes;
 +   struct mm_under under;
++   struct mm_group group;
     /* Pass merging (MM_PASS_MERGE, mm_pass_continue): the pass as it was begun -- each attachment's memory, level and
      * format, its load action, and the load and store before mm_pass_end's hygiene -- so an ended pass can take the
      * draws of a later encoder on the same attachments; the stats already folded into the device's; encoders merged. */
@@ -8078,7 +8407,7 @@ index 23d3bb4..3e32958 100644
     uint8_t target_load[PAN_MAX_RTS], target_store[PAN_MAX_RTS];
     uint32_t target_memoryless; /* bit rt: attachment rt is memoryless (the tile buffer only) */
     struct pan_fb_load load0;
-@@ -286,6 +344,9 @@ struct mm_pass {
+@@ -286,6 +359,9 @@ struct mm_pass {
  /* then a word: bit n, texture n is an sRGB texture a kernel writes or reads as an attribute image, bound as its linear
   * twin; the kernel encodes what it writes to it and decodes what it reads (mm_lower_srgb_images) */
  #define MM_KT_SRGB (MM_KT_TEXTURES + 16 * MM_MAX_TEXTURES)
@@ -8088,7 +8417,7 @@ index 23d3bb4..3e32958 100644
  #define MM_KT_BYTES (MM_KT_SRGB + 16)
  struct mm_kernel {
     struct mm_device *dev;
-@@ -295,8 +356,10 @@ struct mm_kernel {
+@@ -295,8 +371,10 @@ struct mm_kernel {
     uint32_t device_buffers;  /* bit n: Metal buffer n is read or written as `device` memory */
     uint32_t texture_sizes;   /* bit n: texture n's size or level count is queried (MM_KT_TEXTURES) */
     uint32_t static_wls;      /* bytes of the kernel's own threadgroup arrays */
@@ -8100,7 +8429,7 @@ index 23d3bb4..3e32958 100644
  };
  struct nir_shader;
  struct pan_varying_layout;
-@@ -307,7 +370,18 @@ bool mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *
+@@ -307,7 +385,18 @@ bool mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *
   * of the driver table's word MM_KT_SRGB is set; TABLE the table's uniform buffer. True when it changed the shader. */
  struct nir_shader;
  bool mm_lower_srgb_images(struct nir_shader *nir, int table);
@@ -8119,7 +8448,7 @@ index 23d3bb4..3e32958 100644
  extern unsigned mm_swizzle_mutation; /* tests: 1 drops a texture's swizzle (the frontend before it had one) */
  
  /* src/frame.c: the pre-frame DRAW for the pass's colour loads (none: dcd_pointer 0) */
-@@ -333,6 +407,26 @@ bool mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *
+@@ -333,6 +422,26 @@ bool mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *
                             const struct pan_varying_layout *vs_layout, struct pan_varying_layout *vs_layout_out,
                             const enum pipe_format *rt_formats, const struct mm_air_function *const *linked,
                             unsigned num_linked, struct mm_shader *out);
@@ -10956,10 +11285,10 @@ index 0000000..90a5f0e
 +}
 diff --git a/mali-metal/tests/test_hidden.c b/mali-metal/tests/test_hidden.c
 new file mode 100644
-index 0000000..f689946
+index 0000000..0312e4c
 --- /dev/null
 +++ b/mali-metal/tests/test_hidden.c
-@@ -0,0 +1,306 @@
+@@ -0,0 +1,512 @@
 +/* SPDX-License-Identifier: MIT */
 +/*
 + * Draws left out because an opaque rectangle covers them (MM_HIDDEN, struct mm_under). Passes of random draws -- opaque,
@@ -10973,6 +11302,7 @@ index 0000000..f689946
 +#include <string.h>
 +
 +#include "mm_private.h"
++#include "util/half_float.h"
 +#include "mm_test.h"
 +#include "mm_tri_air.h"
 +#include "mm_state.h"
@@ -11074,6 +11404,205 @@ index 0000000..f689946
 +            break; /* a shared edge is drawn once */
 +         }
 +      }
++}
++
++/* ---- the groups: what is in the second target ---------------------------------------------------------------------
++ * Draws that blend into the second target (one times what they draw, and something times what is there), CoreAnimation's zeros, its one colour,
++ * draws that read the target, in random passes. The model's colours are names: blended over zeros a name is itself, over another it is a new
++ * one. Every draw in order, against what the pass kept: its tiles' beginning, and its draws, those "over zeros" written, not blended. */
++enum { G_ZEROS, G_BLEND, G_SOLID, G_READ, G_OPAQUE, G_FOREIGN, G_KINDS };
++#define UNKNOWN 0xffffffffu /* nobody's: whatever comes out of it is not compared */
++
++static uint32_t
++gr_over(uint32_t name, uint32_t was)
++{
++   return was == UNKNOWN ? UNKNOWN : !was || !name ? was | name : mix(name, was);
++}
++
++static void
++gr_run(const struct hd_draw *d, uint32_t name, bool written, uint32_t c[2][H][W])
++{
++   static uint32_t times[2][H][W]; /* how many of its triangles lie over a pixel */
++   struct hd_draw cover = *d;
++   cover.kind = 4; /* writes its name into the second target alone */
++   for (unsigned y = 0; y < H; y++)
++      for (unsigned x = 0; x < W; x++)
++         times[1][y][x] = 0;
++   hd_run(&cover, 1, times);
++   for (unsigned y = 0; y < H; y++)
++      for (unsigned x = 0; x < W; x++) {
++         if (!times[1][y][x])
++            continue;
++         uint32_t *p0 = &c[0][y][x], *p1 = &c[1][y][x];
++         if (d->kind == G_ZEROS)
++            *p1 = 0;
++         else if (d->kind == G_READ)
++            *p0 = *p1 == UNKNOWN ? UNKNOWN : mix(name, *p1);
++         else if (d->kind == G_OPAQUE)
++            *p0 = name;
++         else
++            *p1 = written ? name : gr_over(name, *p1);
++      }
++}
++
++static void
++gr_test(struct mm_device *dev, struct mm_air_function *vs, struct mm_air_function *const fs[3], struct mm_image *const image[3],
++        struct mm_sampler *sampler, struct mm_bo *vbo)
++{
++   static const uint8_t function[G_KINDS] = {1, 1, 1, 2, 0, 1};
++   struct mm_pipeline *pipe[G_KINDS] = {0};
++   bool ok = true;
++   for (unsigned i = 0; ok && i < G_KINDS; i++) {
++      const bool second = function[i] == 1;
++      struct mm_pipeline_desc pd = {
++         .vs_air = vs, .fs_air = fs[function[i]], .color_formats = {MM_FMT_BGRA8_UNORM, 115 /* RGBA16Float */},
++         .attribute_count = 4, .attributes = {{31, 0, 0}, {29, 16, 0}, {29, 16, 0}, {27, 32, 0}}, .buffer_stride = {48},
++      };
++      for (unsigned rt = 0; rt < 2; rt++) {
++         const struct NmbColorAttachment c = {.format = pd.color_formats[rt], .write_mask = rt == second ? 0xf : 0,
++                                              .blending = rt && second && i != G_ZEROS, .source_rgb = 1, .destination_rgb = 5,
++                                              .source_alpha = 1, .destination_alpha = 5};
++         ok &= mm_blend_pack(pd.color_formats[rt], &c, &pd.blend[rt]);
++      }
++      pipe[i] = ok ? mm_pipeline_new(dev, &pd) : NULL;
++      if (!(ok &= pipe[i] != NULL))
++         break;
++      /* what CoreAnimation's own functions would have given it */
++      pipe[i]->ca_fixed = i != G_FOREIGN && i != G_ZEROS;
++      if (i == G_ZEROS)
++         snprintf(pipe[i]->label, sizeof(pipe[i]->label), "path_blit_vert / attachment_clear_frag_1");
++      if (i == G_SOLID)
++         pipe[i]->vs.code_hash = 0x4565a08e83a48d62ull, pipe[i]->fs.code_hash = 0xe5f6051c05d76d82ull;
++      mm_group_functions(pipe[i]);
++      CHECK(pipe[i]->group_clear == (i == G_ZEROS) && pipe[i]->group_solid == (i == G_SOLID) &&
++               (pipe[i]->fs_rsd_zero != 0) == (i == G_BLEND || i == G_SOLID),
++            "groups: pipeline %u: clear %d, solid %d, over zeros %d", i, pipe[i]->group_clear, pipe[i]->group_solid, pipe[i]->fs_rsd_zero != 0);
++   }
++   CHECK(ok, "groups: %s", mm_last_error());
++   unsigned wrong = 0, left_out = 0, written = 0, blended = 0, colours = 0, went_on = 0;
++   static uint32_t all[2][H][W], some[2][H][W];
++   for (unsigned n = 0; ok && n < 8000; n++) {
++      static const unsigned loads[] = {MM_LOAD_DONT_CARE, MM_LOAD_DONT_CARE, MM_LOAD_CLEAR, MM_LOAD_LOAD};
++      const unsigned load = loads[rnd(4)];
++      const struct mm_pass_desc pd = {.colors = {{.image = image[0], .load = MM_LOAD_LOAD, .store = MM_STORE_STORE},
++                                                 {.image = image[1], .load = load, .store = rnd(2) ? MM_STORE_STORE : MM_STORE_DONT_CARE}}};
++      struct mm_pass *pass = mm_pass_begin(dev, &pd);
++      if (!pass) {
++         CHECK(0, "groups: %s", mm_last_error());
++         break;
++      }
++      for (unsigned y = 0; y < H; y++)
++         for (unsigned x = 0; x < W; x++)
++            all[0][y][x] = LOADED, all[1][y][x] = load == MM_LOAD_LOAD ? LOADED1 : load == MM_LOAD_CLEAR ? 0 : UNKNOWN;
++      struct hd_draw d[24];
++      float matrices[24][16], corners[24][4];
++      uint32_t name[24];
++      unsigned id[24] = {0};
++      const unsigned nr = 1 + rnd(rnd(6) ? 7 : 24), on = rnd(4) ? nr : rnd(nr);
++      uint64_t vtc = 0, frag = 0;
++      for (unsigned i = 0; i < nr; i++) {
++         if (i && i == on) { /* the next encoder draws into the same targets */
++            CHECK(mm_pass_end(pass, &vtc, &frag), "groups: %s", mm_last_error());
++            struct mm_pass *next = mm_pass_begin(dev, &pd);
++            if (!next || !mm_pass_continue(pass, next)) {
++               if (next)
++                  mm_pass_destroy(next);
++               goto compare;
++            }
++            went_on++;
++            for (unsigned k = 0; load != MM_LOAD_LOAD && k < W * H; k++)
++               all[1][k / W][k % W] = UNKNOWN;
++         }
++         d[i] = (struct hd_draw){.kind = (i || !rnd(6)) && rnd(5) ? G_BLEND + rnd(rnd(4) ? 2 : 5) : G_ZEROS, .matrix = rnd(8) ? 0 : rnd(4),
++                                 .shape = rnd(8) ? rnd(2) : rnd(5)};
++         const float whole[4] = {0, 0, W, H};
++         memcpy(d[i].box, whole, sizeof(whole));
++         if (rnd(3)) {
++            const bool small = rnd(2);
++            d[i].box[0] = (float)rnd(W - 2) + 0.25f * (float)rnd(4), d[i].box[1] = (float)rnd(H - 2) + 0.25f * (float)rnd(4);
++            d[i].box[2] = d[i].box[0] + 0.5f + 0.25f * (float)rnd(small ? 20 : 4 * W);
++            d[i].box[3] = d[i].box[1] + 0.5f + 0.25f * (float)rnd(small ? 20 : 4 * H);
++         }
++         if (i && rnd(3) == 0)
++            memcpy(d[i].box, d[i - 1].box, sizeof(d[i].box));
++         if (!rnd(5)) {
++            d[i].scissor[0] = rnd(W - 1), d[i].scissor[1] = rnd(H - 1);
++            d[i].scissor[2] = 1 + rnd(W - d[i].scissor[0]), d[i].scissor[3] = 1 + rnd(H - d[i].scissor[1]);
++         }
++         if (d[i].kind == G_ZEROS)
++            d[i].shape = 0;
++         name[i] = 100 + i;
++         const bool gradient = !rnd(6);
++         uint16_t half[4] = {_mesa_float_to_half((float)(i + 1)), 0, 0, 0x3800};
++         if (d[i].kind == G_SOLID && !rnd(8))
++            name[i] = 0, memset(half, 0, sizeof(half));
++         const unsigned first = 4 * (i + 1);
++         float *v = (float *)((char *)vbo->cpu + 48 * first);
++         for (unsigned k = 0; k < 4; k++) {
++            const float at[4] = {d[i].box[shapes[d[i].shape].at[k] & 1 ? 2 : 0], d[i].box[shapes[d[i].shape].at[k] & 2 ? 3 : 1], 0, 1};
++            memcpy(v + 12 * k, at, sizeof(at));
++            memcpy(v + 12 * k + 8, half, sizeof(half));
++            if (gradient && k == 3 && name[i])
++               ((uint16_t *)(v + 12 * k + 8))[1] = 0x3c00;
++         }
++         uint16_t *index = (uint16_t *)((char *)vbo->cpu + 32768 + 16 * i);
++         for (unsigned k = 0; k < 6; k++)
++            index[k] = (uint16_t)(shapes[d[i].shape].index[k] + first);
++         hd_matrix(d[i].matrix, matrices[i]);
++         memcpy(corners[i], d[i].box, sizeof(corners[i]));
++         struct mm_draw draw = {
++            .pipeline = pipe[d[i].kind], .primitive = MM_PRIM_TRIANGLE, .vertex_count = 6, .index_size = 2,
++            .index_cpu = index, .index_gpu = vbo->gpu + 32768 + 16 * i, .vertex_buffers = {vbo->gpu}, .vertex_buffer_size = {48 * (first + 4)}, /* to its last byte */
++            .textures = {image[2]}, .samplers = {sampler}, .texture_count = 1, .sampler_count = 1,
++            .buffers = {{{.gpu = vbo->gpu, .cpu = vbo->cpu, .size = 32768}, {.cpu = corners[i], .size = 16}, {.cpu = matrices[i], .size = 64}}},
++         };
++         if (d[i].kind == G_ZEROS)
++            draw.primitive = MM_PRIM_TRIANGLE_STRIP, draw.vertex_count = 4, draw.index_size = 0;
++         memcpy(draw.scissor, d[i].scissor, sizeof(draw.scissor));
++         if (d[i].kind == G_ZEROS && matrices[i][14] > 1)
++            d[i].matrix = 0; /* its depth is its own */
++         const unsigned before = pass->nr_notes;
++         const unsigned clears = pass->load.rts[1].in_bounds_load == PAN_FB_LOAD_CLEAR && pass->load.rts[1].clear.color.f[0] != 0;
++         CHECK(mm_pass_draw(pass, &draw), "groups: %s", mm_last_error());
++         colours += !clears && pass->load.rts[1].in_bounds_load == PAN_FB_LOAD_CLEAR && pass->load.rts[1].clear.color.f[0] != 0;
++         if (pass->nr_notes && (pass->nr_notes != before || (d[i].kind != G_ZEROS && pass->notes[0].first == first)))
++            id[pass->nr_notes - 1] = i;
++         gr_run(&d[i], name[i], false, all);
++      }
++      CHECK(mm_pass_end(pass, &vtc, &frag), "groups: %s", mm_last_error());
++   compare:;
++      const struct pan_fb_load_target *lt = &pass->load.rts[1];
++      const uint32_t begins = lt->in_bounds_load == PAN_FB_LOAD_IMAGE   ? LOADED1
++                              : lt->in_bounds_load != PAN_FB_LOAD_CLEAR ? POISON
++                              : lt->clear.color.f[0] != 0               ? 99 + (uint32_t)lt->clear.color.f[0]
++                                                                        : 0;
++      for (unsigned y = 0; y < H; y++)
++         for (unsigned x = 0; x < W; x++)
++            some[0][y][x] = pass->load.rts[0].in_bounds_load == PAN_FB_LOAD_IMAGE || !pass->store.rts[0].store ? LOADED : POISON, some[1][y][x] = begins;
++      for (unsigned i = 0; i < pass->nr_notes; i++) {
++         const unsigned k = id[i];
++         gr_run(&d[k], name[k], pass->notes[i].over_zero, some);
++         written += pass->notes[i].over_zero;
++         blended += !pass->notes[i].over_zero && (d[k].kind == G_BLEND || d[k].kind == G_SOLID);
++      }
++      left_out += pass->draws < nr ? nr - pass->draws : 0;
++      bool same = true;
++      for (unsigned rt = 0; rt < 2; rt++)
++         for (unsigned k = 0; pass->store.rts[rt].store && k < W * H; k++)
++            same &= all[rt][k / W][k % W] == UNKNOWN || all[rt][k / W][k % W] == some[rt][k / W][k % W];
++      if (!same && !wrong++)
++         CHECK(0, "groups: pass %u (%u draws, %u kept, load %u) leaves another picture", n, nr, pass->nr_notes, load);
++      mm_pass_destroy(pass);
++   }
++   CHECK(!wrong, "groups: %u passes of 8000 leave another picture", wrong);
++   CHECK(!ok || (left_out > 5000 && written > 3000 && blended > 3000 && colours > 300 && went_on > 300),
++         "groups: %u left out, %u written, %u blended, %u colours, %u went on: too few to say anything", left_out, written, blended, colours, went_on);
++   if (ok && !wrong)
++      printf("mali-metal: groups: 8000 passes, %u draws left out (%u of them a colour the tiles begin with), %u written over zeros, %u blended, %u passes "
++             "gone on with, the same pictures\n", left_out, colours, written, blended, went_on);
++   for (unsigned i = 0; i < G_KINDS; i++)
++      if (pipe[i])
++         mm_pipeline_destroy(pipe[i]);
 +}
 +
 +void
@@ -11213,13 +11742,17 @@ index 0000000..f689946
 +      printf("mali-metal: hidden draws: 6000 passes, %u draws left out, %u kept, %u loads spared, the same pictures\n", left_out, kept, loads);
 +   /* CoreAnimation's zeros into a group's target: the first ones of a pass are its tiles' beginning, no draw; not after a draw in there, nor over what
 +    * the target holds; and the pass that goes on with the next encoder still begins with them */
-+   if (ok)
-+      pipe[4]->group_clear = true; /* writes the second target alone */
++   if (ok) { /* writes the second target alone */
++      snprintf(pipe[4]->label, sizeof(pipe[4]->label), "path_blit_vert / attachment_clear_frag_1");
++      mm_group_functions(pipe[4]);
++      CHECK(pipe[4]->group_clear, "group clear: not known by its name");
++   }
 +   static const struct {
 +      unsigned load;
 +      unsigned before; /* the kind drawn before it */
 +      unsigned kept;
-+   } gc[] = {{MM_LOAD_DONT_CARE, 2, 1}, {MM_LOAD_CLEAR, 2, 1}, {MM_LOAD_LOAD, 2, 2}, {MM_LOAD_DONT_CARE, 3, 2}, {MM_LOAD_DONT_CARE, 7, 2}};
++      bool begins; /* its tiles with zeros, by the draw before too where the contents were nobody's */
++   } gc[] = {{MM_LOAD_DONT_CARE, 2, 1, true}, {MM_LOAD_CLEAR, 2, 1, true}, {MM_LOAD_LOAD, 2, 2}, {MM_LOAD_DONT_CARE, 3, 2, true}, {MM_LOAD_DONT_CARE, 7, 2}};
 +   for (unsigned n = 0; ok && n < ARRAY_SIZE(gc); n++) {
 +      const struct mm_pass_desc pd = {.colors = {{.image = image[0], .load = MM_LOAD_LOAD, .store = MM_STORE_STORE},
 +                                                 {.image = image[1], .load = gc[n].load, .store = MM_STORE_DONT_CARE}}};
@@ -11236,7 +11769,7 @@ index 0000000..f689946
 +         };
 +         CHECK(pass && mm_pass_draw(pass, &draw), "group clear: %s", mm_last_error());
 +      }
-+      const bool clear = gc[n].kept == 1;
++      const bool clear = gc[n].begins;
 +      uint64_t vtc = 0, frag = 0;
 +      CHECK(pass->draws == gc[n].kept && (pass->load.rts[1].in_bounds_load == PAN_FB_LOAD_CLEAR) == clear,
 +            "group clear %u: %u draws, load %d", n, pass->draws, pass->load.rts[1].in_bounds_load);
@@ -11249,6 +11782,8 @@ index 0000000..f689946
 +      }
 +      mm_pass_destroy(pass);
 +   }
++   if (ok)
++      gr_test(dev, vs, fs, image, sampler, &vbo);
 +   for (unsigned i = 0; i < ARRAY_SIZE(kinds); i++)
 +      if (pipe[i])
 +         mm_pipeline_destroy(pipe[i]);
@@ -13534,7 +14069,7 @@ index 0a4d4d3..bcee1df 100755
          break
  else:
 diff --git a/native-metal/include/mm_device.h b/native-metal/include/mm_device.h
-index 1b8086d..5b85756 100644
+index 1b8086d..5cb6f0c 100644
 --- a/native-metal/include/mm_device.h
 +++ b/native-metal/include/mm_device.h
 @@ -57,6 +57,9 @@ void mm_device_destroy(struct mm_device *);
@@ -13547,11 +14082,15 @@ index 1b8086d..5b85756 100644
  /* What the shader cache did since the device opened (the tests). */
  void mm_device_shader_stats(const struct mm_device *, unsigned *compiles, unsigned *hits, unsigned *stores);
  struct mm_bo_cache_stats {
-@@ -82,6 +85,9 @@ struct mm_draw_stats {
+@@ -82,6 +85,13 @@ struct mm_draw_stats {
     uint64_t ubo_unbounded;     /* copies of a buffer with no air.buffer_size: the rest of the buffer, up to 64 KiB */
     uint64_t index_read_bytes;  /* indices read on the CPU for an indexed draw's vertex range */
     uint64_t pass_zeroed;       /* P6: pass memory zeroed (a recycled buffer's, as far as it is handed out) */
 +   uint64_t hidden_draws, hidden_px; /* MM_HIDDEN: draws left out because an opaque rectangle covers them, and their pixels */
++   uint64_t hidden_blends;     /* draws into a group's target written, not blended: it held zeros there */
++   /* the draws into a group's target by what became of them: zeros the tiles' beginning, left out, drawn; one colour the beginning, drawn;
++    * layers written, blended over others, of other shapes, where the target does not begin with zeros */
++   uint64_t group[9];
 +   uint64_t hidden_loads;      /* and first targets not loaded, covered whole by the first draw */
 +   uint64_t known_draws, known_nothing, known_missed; /* MM_KNOWN: draws by a function made for their constants, left out for them, and by the whole function for want of one */
  };
@@ -14220,17 +14759,23 @@ index 78630f8..15c97d2 100644
  void mo_sync_why_add(NmbDevice *d, unsigned k, uint64_t bytes, const struct mm_range *use);
  
 diff --git a/native-metal/src/device/report.c b/native-metal/src/device/report.c
-index f9226de..918909b 100644
+index f9226de..010ffea 100644
 --- a/native-metal/src/device/report.c
 +++ b/native-metal/src/device/report.c
-@@ -100,6 +100,14 @@ mo_perf_tick(NmbDevice *d, bool force, bool count_frame)
+@@ -100,6 +100,20 @@ mo_perf_tick(NmbDevice *d, bool force, bool count_frame)
            (double)(es.ubo_unbounded - ep.ubo_unbounded) / f,
            (double)(es.index_read_bytes - ep.index_read_bytes) / 1024.0 / f,
            (double)(es.pass_zeroed - ep.pass_zeroed) / 1024.0 / f);
-+   if (es.hidden_draws > ep.hidden_draws || es.hidden_loads > ep.hidden_loads)
-+      mm_log(MM_DRIVER ": hidden (per frame): %.2f draws of %.2f Mpx left out under opaque rectangles, %.2f targets not loaded",
++   if (es.hidden_draws > ep.hidden_draws || es.hidden_loads > ep.hidden_loads || es.hidden_blends > ep.hidden_blends)
++      mm_log(MM_DRIVER ": hidden (per frame): %.2f draws of %.2f Mpx left out under opaque rectangles, %.2f targets not loaded, %.2f blends over nothing written",
 +             (double)(es.hidden_draws - ep.hidden_draws) / f, (double)(es.hidden_px - ep.hidden_px) / 1e6 / f,
-+             (double)(es.hidden_loads - ep.hidden_loads) / f);
++             (double)(es.hidden_loads - ep.hidden_loads) / f, (double)(es.hidden_blends - ep.hidden_blends) / f);
++   double g[9], all = 0;
++   for (unsigned i = 0; i < 9; i++)
++      all += g[i] = (double)(es.group[i] - ep.group[i]) / f;
++   if (all > 0)
++      mm_log(MM_DRIVER ": groups (per frame): zeros %.2f the tiles' beginning, %.2f left out, %.2f drawn; one colour %.2f the beginning, %.2f drawn; layers "
++             "%.2f written, %.2f over others, %.2f of other shapes, %.2f over no zeros", g[0], g[1], g[2], g[3], g[4], g[5], g[6], g[7], g[8]);
 +   const uint64_t kd = es.known_draws - ep.known_draws, kn = es.known_nothing - ep.known_nothing, km = es.known_missed - ep.known_missed;
 +   if (kd + kn + km)
 +      mm_log(MM_DRIVER ": known constants (per frame): %.2f draws by a shorter function, %.2f left out, %.2f by the whole one", (double)kd / f,
@@ -14238,7 +14783,7 @@ index f9226de..918909b 100644
     /* P7: the completion thread's CPU work between passes */
     {
        static uint64_t last_n[MO_CPU_KINDS], last_us[MO_CPU_KINDS], last_bytes[MO_CPU_KINDS], last_synced, last_wc;
-@@ -267,6 +275,7 @@ mo_perf_tick(NmbDevice *d, bool force, bool count_frame)
+@@ -267,6 +281,7 @@ mo_perf_tick(NmbDevice *d, bool force, bool count_frame)
        if (ft.nslow)
           mm_log(MM_DRIVER ": slowest gaps (ms): %s", sl);
     }
