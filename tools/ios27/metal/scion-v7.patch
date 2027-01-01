@@ -540,10 +540,10 @@ index 0000000..b6e8b89
 +}
 diff --git a/mali-metal/mmtest/known_check.c b/mali-metal/mmtest/known_check.c
 new file mode 100644
-index 0000000..ee2ca98
+index 0000000..45e54ec
 --- /dev/null
 +++ b/mali-metal/mmtest/known_check.c
-@@ -0,0 +1,273 @@
+@@ -0,0 +1,280 @@
 +/* SPDX-License-Identifier: MIT */
 +/*
 + * mm-pipelines' check of MM_KNOWN (src/known.c): a pipeline's whole fragment function and the shorter one made for given constants,
@@ -816,6 +816,13 @@ index 0000000..ee2ca98
 +known_check_on(void)
 +{
 +   mm_nir_tap = take;
++}
++
++/* MM_PIPELINES_CYCLES=1: what a pixel of it costs by the compiler's count, and the registers it takes */
++void
++known_cycles(const struct mm_pipeline *p, const char *name)
++{
++   printf("mm-pipelines: cycles: %.2f, %u registers, %s\n", (double)p->fs.info.stats.bifrost.cycles, p->fs.info.work_reg_count, name);
 +}
 diff --git a/mali-metal/mmtest/mmtest.c b/mali-metal/mmtest/mmtest.c
 index 782b048..49c8065 100644
@@ -2431,7 +2438,7 @@ index 0000000..7b3442b
 +   return !fake && (m.wrong || m.refused);
 +}
 diff --git a/mali-metal/mmtest/pipelines.c b/mali-metal/mmtest/pipelines.c
-index f277c9c..9411a8a 100644
+index f277c9c..28c8271 100644
 --- a/mali-metal/mmtest/pipelines.c
 +++ b/mali-metal/mmtest/pipelines.c
 @@ -35,11 +35,18 @@
@@ -2453,7 +2460,7 @@ index f277c9c..9411a8a 100644
   *
   * Exit status: 0 when every pipeline (or function) was made, 1 when some were not, 2 on a usage or input error.
   */
-@@ -54,6 +61,39 @@
+@@ -54,6 +61,42 @@
  #include "mmd_abi.h"
  #include "../tests/mm_test.h"
  #include "isolate.h"
@@ -2466,6 +2473,7 @@ index f277c9c..9411a8a 100644
 +
 +/* MM_PIPELINES_KNOWN=FILE: the variants the file's lines name (src/known.c), for the cache; MM_PIPELINES_KNOWN_CHECK=N with
 + * MM_PIPELINES_CONSTANTS=FILE: N kinds of constants tried against the whole function. False: one failed. */
++void known_cycles(const struct mm_pipeline *p, const char *name); /* known_check.c */
 +static bool
 +known_work(NmbRenderPipeline *rp, const char *name)
 +{
@@ -2485,6 +2493,8 @@ index f277c9c..9411a8a 100644
 +   const int made = count ? mm_variants_warm(rp->p, lines, count) : 0;
 +   if (made)
 +      printf("mm-pipelines: known: %d variants of %s\n", made, name);
++   if (getenv("MM_PIPELINES_CYCLES")) /* the compiler's count: cycles a pixel, tuples, registers, and the targets */
++      known_cycles(rp->p, name);
 +   return made >= 0 && (!trials || known_check(rp->p, name, (unsigned)atoi(trials), getenv("MM_PIPELINES_CONSTANTS")) == 0);
 +}
 +
@@ -2493,7 +2503,7 @@ index f277c9c..9411a8a 100644
  
  enum mm_isolate_result mm_compute_pipeline_isolated(NmbDevice *dev, NmbFunction *fn, char *why, size_t size);
  
-@@ -431,15 +471,55 @@ make_function(const struct fn_spec *fs)
+@@ -431,15 +474,55 @@ make_function(const struct fn_spec *fs)
     if (!strcmp(fs->name, "-"))
        return NULL;
     const char *name = base_name(fs->name);
@@ -2554,7 +2564,7 @@ index f277c9c..9411a8a 100644
  }
  
  /* ---- texture shapes (the console's "native-metal: texture" lines) ---------------------------------------------- */
-@@ -637,6 +717,8 @@ draw_pipeline(NmbDevice *dev, NmbQueue *q, NmbRenderPipeline *rp, const struct N
+@@ -637,6 +720,8 @@ draw_pipeline(NmbDevice *dev, NmbQueue *q, NmbRenderPipeline *rp, const struct N
                                  "pandecode: a vertex/tiler chain it does not accept", example);
                 if (getenv("MM_PIPELINES_DUMP"))
                    fprintf(stderr, "==== %s ====\n%s\n", example, text ? text : "");
@@ -2563,7 +2573,7 @@ index f277c9c..9411a8a 100644
              }
              free(text);
           }
-@@ -1077,6 +1159,7 @@ replay_journal(NmbDevice *dev, char *text)
+@@ -1077,6 +1162,7 @@ replay_journal(NmbDevice *dev, char *text)
     char **seen = NULL;
     unsigned nr_seen = 0;
     read_aliases(text);
@@ -2571,7 +2581,7 @@ index f277c9c..9411a8a 100644
     NmbQueue *q = mmd_queue_new(dev);
     const bool draws = getenv("MM_PIPELINES_DRAW") && *getenv("MM_PIPELINES_DRAW") == '1';
     for (char *save = NULL, *line = strtok_r(text, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
-@@ -1109,17 +1192,37 @@ replay_journal(NmbDevice *dev, char *text)
+@@ -1109,17 +1195,37 @@ replay_journal(NmbDevice *dev, char *text)
           continue;
        }
        journal_ok += r->journal_ok;
@@ -2610,7 +2620,7 @@ index f277c9c..9411a8a 100644
        if (getenv("MM_PIPELINES_TIMES"))
           printf("mm-pipelines: time: %.1f ms for %s, colour 0 format %llu, %s\n", ms, example,
                  (unsigned long long)r->d.colors[0].format, rp ? "made" : "not made");
-@@ -1128,9 +1231,15 @@ replay_journal(NmbDevice *dev, char *text)
+@@ -1128,9 +1234,15 @@ replay_journal(NmbDevice *dev, char *text)
                  (unsigned long long)r->d.colors[0].format, rp ? "made" : mmd_last_error());
        if (rp) {
           built++;
@@ -2626,7 +2636,7 @@ index f277c9c..9411a8a 100644
           if (frame_wanted() && frame_keep(rp, &r->d, vf, ff, example)) {
              free(r);
              continue; /* the frame owns the pipeline and its functions now */
-@@ -1147,8 +1256,10 @@ replay_journal(NmbDevice *dev, char *text)
+@@ -1147,8 +1259,10 @@ replay_journal(NmbDevice *dev, char *text)
        mmd_render_pipeline_release(rp);
        mmd_function_release(vf);
        mmd_function_release(ff);
@@ -2637,7 +2647,7 @@ index f277c9c..9411a8a 100644
     for (unsigned i = 0; i < nr_seen; i++)
        free(seen[i]);
     free(seen);
-@@ -1334,7 +1445,21 @@ main(int argc, char **argv)
+@@ -1334,7 +1448,21 @@ main(int argc, char **argv)
        fprintf(stderr, "usage: mm-pipelines LIBRARY[:LIBRARY...]|@LIBRARIES|builtin [pipelines.log]\n");
        return 2;
     }
@@ -7420,10 +7430,10 @@ index e71c5d9..2e3213b 100644
     else
 diff --git a/mali-metal/src/known.c b/mali-metal/src/known.c
 new file mode 100644
-index 0000000..dbe0777
+index 0000000..8d3b312
 --- /dev/null
 +++ b/mali-metal/src/known.c
-@@ -0,0 +1,447 @@
+@@ -0,0 +1,468 @@
 +/* SPDX-License-Identifier: MIT */
 +/*
 + * MM_KNOWN: a heavy function compiled again for what its constants hold.
@@ -7658,6 +7668,26 @@ index 0000000..dbe0777
 +   return true;
 +}
 +
++/* Functions of so many cycles have what the cache holds read by the draw that wants it, a millisecond or two. Left to the thread, the
++ * picture that opens something new was drawn with the whole functions: 34 ms of GPU on the G05 for the panes of glass of a question
++ * whose ready variants needed 2 ms each, and the picture after it still waited for theirs (1 January 2027). */
++#define MM_KNOWN_AT_ONCE 12.0f
++
++/* With the lock held, which is let go meanwhile; the draw's pipeline keeps the variants there. false: not in the cache */
++static bool
++mm_known_now(struct mm_variants *of, struct mm_variant *x)
++{
++   if (of->cycles < MM_KNOWN_AT_ONCE)
++      return false;
++   const bool reads = reads_only;
++   pthread_mutex_unlock(&lock);
++   reads_only = true;
++   const bool done = mm_known_work(of, x);
++   reads_only = reads;
++   pthread_mutex_lock(&lock);
++   return done;
++}
++
 +/* with the lock held; false: no memory, or no thread */
 +static bool
 +mm_known_ask(struct mm_variants *of, struct mm_variant *x)
@@ -7782,8 +7812,11 @@ index 0000000..dbe0777
 +      return p; /* the draw's pixels are counted: it is drawn as it is */
 +   const struct mm_pipeline *use = p;
 +   pthread_mutex_lock(&lock);
-+   if (v->reads_state == MM_READS_NEW)
-+      v->reads_state = mm_known_ask(v, NULL) ? MM_READS_WAIT : MM_READS_FAILED;
++   if (v->reads_state == MM_READS_NEW) {
++      v->reads_state = MM_READS_WAIT; /* (another thread's draw leaves it alone) */
++      if (!mm_known_now(v, NULL) && !mm_known_ask(v, NULL))
++         v->reads_state = MM_READS_FAILED;
++   }
 +   if (v->reads_state != MM_READS_READY)
 +      goto out;
 +   char code[MM_KNOWN_MAX + 1];
@@ -7795,6 +7828,15 @@ index 0000000..dbe0777
 +      if (v->v[i]->hash == hash && !strcmp(v->v[i]->code, code))
 +         x = v->v[i];
 +   }
++   if (!x && v->count < MM_VARIANTS && (x = calloc(1, sizeof(*x)))) {
++      x->hash = hash;
++      memcpy(x->code, code, sizeof(code));
++      v->v[v->count++] = x;
++      if (v->count == MM_VARIANTS)
++         mm_log("known: %s: %u kinds of constants, no more are made", mm_air_function_name(v->desc.fs_air), v->count);
++      if (!mm_known_now(v, x) && !mm_known_ask(v, x))
++         x->state = MM_VARIANT_FAILED;
++   }
 +   if (x && x->state == MM_VARIANT_READY) {
 +      use = x->p;
 +      pass->stats.known_draws++;
@@ -7804,17 +7846,6 @@ index 0000000..dbe0777
 +   } else {
 +      pass->stats.known_missed++;
 +   }
-+   if (x || v->count == MM_VARIANTS)
-+      goto out;
-+   if (!(x = calloc(1, sizeof(*x))))
-+      goto out;
-+   x->hash = hash;
-+   memcpy(x->code, code, sizeof(code));
-+   v->v[v->count++] = x;
-+   if (!mm_known_ask(v, x))
-+      x->state = MM_VARIANT_FAILED;
-+   else if (v->count == MM_VARIANTS)
-+      mm_log("known: %s: %u kinds of constants, no more are made", mm_air_function_name(v->desc.fs_air), v->count);
 +out:
 +   pthread_mutex_unlock(&lock);
 +   return use;

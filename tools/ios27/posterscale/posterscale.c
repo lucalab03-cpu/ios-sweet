@@ -13,17 +13,25 @@
  * seconds, and the window server, which waits for its picture, up to 90 ms for a turn. Its CADisplayLink gets the range 30..30; its motion is made from the
  * link's times, so it goes as fast as before. That also halves its processor time (9 ms a picture).
  *
+ * The link is not the only one who draws: each change of what the wallpaper follows (the finger that unlocks, the light) asks its layer for a new picture
+ * (-setNeedsDisplay), and with the link at 30 the phone still drew 60 (the twelfth package: 69 pictures of 104 one refresh after the last, up to 396 ms of
+ * GPU a second). So a drawable asked for less than a refresh and a half after the layer's last is refused, which the program takes as "no picture this
+ * time", and the layer is asked again when the time has come: the last state is always drawn.
+ *
  * Put there by the kernel: boot-arg sweetinject=/usr/local/lib/posterscale.dylib,MercuryPosterExtension. Boot-args posterscale=PERCENT (60; 100: off),
  * posterfps=PICTURES (30; 60: off).
  * On the console: "POSTERSCALE: ...". No Apple headers: built on Linux as tools/ios27/sbfps.
  */
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <dispatch/dispatch.h>
 #include <sys/sysctl.h>
+#include <time.h>
 #include <unistd.h>
 
 static double part = 0.60;
@@ -68,6 +76,53 @@ static void *my_make_link(void *class, void *sel, void *target, void *action)
 	if (link)
 		link_range(link, range_name, (range){ pictures, pictures, pictures });
 	return link;
+}
+
+/* the layers' last drawables; the program has two or three layers, all drawn by its main thread */
+static struct { void *layer; uint64_t at; int again; } drawn[8];
+static uint64_t apart;  /* ns */
+static void *(*next_drawable)(void *, void *);
+static void (*send)(void *, void *);
+static void *display_name, *(*keep)(void *);
+static void (*let_go)(void *);
+
+static void draw_again(void *layer)
+{
+	for (unsigned i = 0; i < 8; i++)
+		if (drawn[i].layer == layer)
+			drawn[i].again = 0;
+	send(layer, display_name);
+	let_go(layer);
+}
+
+static void *my_next_drawable(void *self, void *sel)
+{
+	static unsigned given, refused, oldest;
+	unsigned i = 0;
+	if (!pthread_main_np())
+		return next_drawable(self, sel);
+	while (i < 8 && drawn[i].layer != self)
+		i++;
+	if (i == 8) {
+		i = oldest++ % 8;
+		drawn[i].layer = self;
+		drawn[i].at = 0;
+		drawn[i].again = 0;
+	}
+	uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW), since = now - drawn[i].at;
+	if (drawn[i].at && since < apart) {
+		refused++;
+		if (!drawn[i].again) {
+			drawn[i].again = 1;
+			dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(apart - since)), dispatch_get_main_queue(), keep(self), draw_again);
+		}
+		return NULL;
+	}
+	void *is = next_drawable(self, sel);
+	drawn[i].at = now;
+	if (++given % 300 == 0)
+		say("POSTERSCALE: %s[%d]: %u pictures, %u put off\n", getprogname(), getpid(), given, refused);
+	return is;
 }
 
 static double my_native_scale(void *self, void *sel)
@@ -127,5 +182,12 @@ __attribute__((constructor)) static void start(void)
 		take("CADisplayLink", "setPreferredFramesPerSecond:", 0, "v24@0:8q16", (void *)my_link_rate, &link_rate);
 		if (link_range)
 			take("CADisplayLink", "displayLinkWithTarget:selector:", 1, "@32@0:8@16:24", (void *)my_make_link, &make_link);
+		send = (void (*)(void *, void *))dlsym(RTLD_DEFAULT, "objc_msgSend");
+		keep = (void *(*)(void *))dlsym(RTLD_DEFAULT, "objc_retain");
+		let_go = (void (*)(void *))dlsym(RTLD_DEFAULT, "objc_release");
+		display_name = selector("setNeedsDisplay");
+		apart = (uint64_t)(1e9 / fps - 1e9 / 120);      /* half a refresh early: the refreshes are not even */
+		if (send && keep && let_go)
+			take("CAMetalLayer", "nextDrawable", 0, "@16@0:8", (void *)my_next_drawable, &next_drawable);
 	}
 }
