@@ -5,9 +5,11 @@ applies them after the copy. Two are scion-kernel's own, made after the commit i
 - b79bc6e "IOSurface: the rules of a release in two steps" (the fork's half, b1f2c49, is in lamu.patch).
 And ours (not in scion-kernel as of 1 January 2027):
 - a network's TIMESTAMP (iOS 27, offset 0x8d0) and the reason of a lost link: without the first auto-join throws every network away as too old.
+- iOS 27's request 564, which events a program wants: refused, wifid never opens its dynamic store, never sees the interface's address and
+  leaves every network a minute after joining it. Also what a request to leave says (its reason), in the log.
 
 diff --git a/bsd/dev/hakios.apple80211.c b/bsd/dev/hakios.apple80211.c
-index 17d66ae..3ad7b94 100644
+index 17d66ae..982b388 100644
 --- a/bsd/dev/hakios.apple80211.c
 +++ b/bsd/dev/hakios.apple80211.c
 @@ -238,12 +238,41 @@ give(const struct apple80211req *request, const void *data, size_t length)
@@ -70,7 +72,33 @@ index 17d66ae..3ad7b94 100644
  	error = give(request, result, sizeof(*result));
  	kfree_data(result, sizeof(*result));
  	return error;
-@@ -713,14 +753,27 @@ hakios_apple80211_event(enum hakios_sta_event event, int status)
+@@ -636,8 +676,24 @@ set(const struct apple80211req *request, char *said, size_t said_size)
+ 	switch (request->req_type) {
+ 	case 20:
+ 		return set_join(request, said, said_size);
+-	case 22:                                /* leave the network */
++	case 22: {                              /* leave the network */
++		uint32_t why[3] = { 0 };
++
++		if (request->req_len >= sizeof(why) && copyin(request->req_data, why, sizeof(why)) == 0) {
++			snprintf(said, said_size, " (leave the network: %u, %u, %u)", why[0], why[1], why[2]);
++		}
+ 		return hakios_sta_ask_leave();
++	}
++#ifdef HAKIOS_APPLE80211_27
++	/*
++	 * iOS 27: which events the program wants (a bit each, 33 bytes: Apple80211FilterMonitoringEvent, the last of what
++	 * wifid's WiFiDeviceScheduleWithQueue asks for). Refused, wifid gives up there, before it opens its dynamic store: it
++	 * never sees the interface's address, and a minute after each join its timer finds the network "not routable" and leaves
++	 * it. Every event goes to everybody here (kev_post_msg), and who did not ask for one does not look at it.
++	 */
++	case 564:
++		return 0;
++#endif
+ 	case 19: {                              /* the radio's power */
+ 		struct {
+ 			uint32_t version, radios, state[4];
+@@ -713,14 +769,27 @@ hakios_apple80211_event(enum hakios_sta_event event, int status)
  		lck_mtx_lock(&apple80211_lock);
  		result_next = 0;
  		lck_mtx_unlock(&apple80211_lock);

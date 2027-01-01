@@ -12421,10 +12421,10 @@ index b71dfba..6c58960 100644
     CHECK(r.status == 0 && strstr(r.out, "scheduled handlers") && strstr(r.out, "stays and waits on"),
 diff --git a/mali-metal/tests/test_recall.c b/mali-metal/tests/test_recall.c
 new file mode 100644
-index 0000000..74d8ee2
+index 0000000..3821551
 --- /dev/null
 +++ b/mali-metal/tests/test_recall.c
-@@ -0,0 +1,205 @@
+@@ -0,0 +1,223 @@
 +/* SPDX-License-Identifier: MIT */
 +/* What a program's pipelines were made of last time (native-metal/src/mesa/recall.h): a second start finds the binaries
 + * without the cache's files and the functions made before they are asked for, and no damage to the file is more than a
@@ -12625,6 +12625,24 @@ index 0000000..74d8ee2
 +         util_dynarray_fini(&code);
 +         mm_recall_close(r);
 +      }
++
++      /* the same formats and keys, but another build of the driver (its compiler may be another one): not read either */
++      mm_recall_stamp++;
++      if ((r = mm_recall_open(sub, &other))) {
++         mm_recall_settle(r, &st);
++         CHECK(!st.shaders && !st.functions, "recall: the file of another build of this driver is not read");
++         mm_recall_add_shader(r, key, info, layout, "third", 5, true);
++         mm_recall_settle(r, NULL);
++         mm_recall_close(r);
++      }
++      for (unsigned i = 0; i < 2; i++, mm_recall_stamp--) {
++         if (!(r = mm_recall_open(sub, &other)))
++            continue;
++         mm_recall_settle(r, &st);
++         CHECK(st.shaders == !i, "recall: and its own is, by it alone (%u, %u)", i, st.shaders);
++         mm_recall_close(r);
++      }
++      mm_recall_stamp++;
 +   }
 +   free(whole);
 +   unsetenv("MM_RECALL");
@@ -15067,10 +15085,10 @@ index 25b5d9c..96d6726 100644
     const nir_shader_compiler_options *compiler = mm_air_nir_options(fn->stage);
 diff --git a/native-metal/src/mesa/recall.c b/native-metal/src/mesa/recall.c
 new file mode 100644
-index 0000000..44d0dd4
+index 0000000..fda45eb
 --- /dev/null
 +++ b/native-metal/src/mesa/recall.c
-@@ -0,0 +1,644 @@
+@@ -0,0 +1,652 @@
 +/* SPDX-License-Identifier: MIT */
 +/* recall.h: a program's binaries and functions of last time. */
 +#include <errno.h>
@@ -15090,11 +15108,17 @@ index 0000000..44d0dd4
 +/* The file: this, then records, each with its length and the first eight bytes of the hash of its contents. The first
 + * that is not whole ends it, and what is added later is written over it. */
 +#define MM_RECALL_MAGIC "mmagain1"
++/* The driver that wrote it. The cache's keys may be kept the same over a change of the compiler (a package then brings the
++ * cache's files made again), and a program's file of last time would go on giving the binaries of the old one: on the G05
++ * SpringBoard's blur was the slow one for two packages after it had been made eight times as fast. */
++#ifndef MM_RECALL_STAMP
++#define MM_RECALL_STAMP 0u
++#endif
 +#define MM_RECALL_MAX_BYTES (24u << 20) /* a file that has grown past this is begun anew */
 +struct mm_recall_header {
 +   char magic[8];
 +   struct mm_recall_format format;
-+   uint32_t reserved;
++   uint32_t stamp;
 +};
 +enum { MM_RECALL_SHADER = 1, MM_RECALL_FUNCTION = 2 };
 +struct mm_recall_record {
@@ -15150,6 +15174,8 @@ index 0000000..44d0dd4
 +
 +/* This thread is the one that makes the functions of last time: they are no news. */
 +static _Thread_local bool making;
++
++uint32_t mm_recall_stamp = MM_RECALL_STAMP; /* (the tests change it) */
 +
 +static pthread_mutex_t all_lock = PTHREAD_MUTEX_INITIALIZER;
 +static struct mm_recall *all;
@@ -15250,7 +15276,7 @@ index 0000000..44d0dd4
 +      close(fd);
 +   struct mm_recall_header h;
 +   if (size < sizeof(h) || (memcpy(&h, file, sizeof(h)), memcmp(h.magic, MM_RECALL_MAGIC, sizeof(h.magic))) ||
-+       memcmp(&h.format, &r->format, sizeof(h.format)) != 0) {
++       memcmp(&h.format, &r->format, sizeof(h.format)) != 0 || h.stamp != mm_recall_stamp) {
 +      free(file);
 +      return; /* none, or another driver's: written anew, from its first byte */
 +   }
@@ -15354,7 +15380,7 @@ index 0000000..44d0dd4
 +   struct util_dynarray out;
 +   util_dynarray_init(&out, NULL);
 +   if (r->end <= sizeof(struct mm_recall_header) || r->end > MM_RECALL_MAX_BYTES) {
-+      struct mm_recall_header h = {.format = r->format};
++      struct mm_recall_header h = {.format = r->format, .stamp = mm_recall_stamp};
 +      memcpy(h.magic, MM_RECALL_MAGIC, sizeof(h.magic));
 +      util_dynarray_append_array(&out, uint8_t, &h, sizeof(h));
 +      r->end = 0;
@@ -15717,10 +15743,10 @@ index 0000000..44d0dd4
 +}
 diff --git a/native-metal/src/mesa/recall.h b/native-metal/src/mesa/recall.h
 new file mode 100644
-index 0000000..eca2b3b
+index 0000000..93c3126
 --- /dev/null
 +++ b/native-metal/src/mesa/recall.h
-@@ -0,0 +1,52 @@
+@@ -0,0 +1,54 @@
 +/* SPDX-License-Identifier: MIT */
 +/* What a program's pipelines were made of the last time it ran, in memory before it asks again.
 + *
@@ -15749,6 +15775,8 @@ index 0000000..eca2b3b
 +struct mm_recall_format {
 +   uint32_t version, info_size, layout_size; /* the shader cache's: a file of others is begun anew */
 +};
++
++extern uint32_t mm_recall_stamp; /* the driver's own: a file of another driver's is begun anew too */
 +
 +/* The program's file in DIR, or NULL (it is not listed). One for all of a process's devices: each open is closed. */
 +struct mm_recall *mm_recall_open(const char *dir, const struct mm_recall_format *);

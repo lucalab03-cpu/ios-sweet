@@ -21,7 +21,11 @@ sed 's/libpan-arch-v6/libpan-arch-v7/' "$SCION/tools/ios27/metal2/mesa-cflags.py
 python3 "$O/mesa-cflags.py" "$MB" "$O/mesa.cflags"
 MESA=$(cat "$O/mesa.cflags")
 COMMON="-O2 -g -Wall -Wno-unused-function -Wno-unknown-warning-option"
-FLAGS="-std=c11 $COMMON -Werror -DPAN_ARCH=7 -I$MM/include -I$MM/src -I$NM/include -I$NM/src -I$MM/tables/include -I$HERE/drm -I$HERE/include -I$BRIDGE -I$O/gen -I$AIR"
+# (what a program's file of last time is good for: this driver and this compiler, recall.c)
+STAMP=0x$(cat "$MM"/src/*.[ch] "$NM"/src/*/*.[ch] "$AIR"/*.[ch] "$MB/src/panfrost/compiler/bifrost/libpanfrost_bifrost.a" \
+	"$MB/src/panfrost/compiler/libpanfrost_compiler.a" "$MB/src/compiler/nir/libnir.a" | sha256sum | cut -c1-8)
+echo "$STAMP" > "$OUT/recall.stamp"
+FLAGS="-std=c11 $COMMON -DMM_RECALL_STAMP=${STAMP}u -Werror -DPAN_ARCH=7 -I$MM/include -I$MM/src -I$NM/include -I$NM/src -I$MM/tables/include -I$HERE/drm -I$HERE/include -I$BRIDGE -I$O/gen -I$AIR"
 for s in $(sed -n 's/^for s in \(mm_tri_vs .*\); do$/\1/p' "$SCION/tools/ios27/metal2/mk-mmtest.sh"); do
 	"${LLVM_AS:-llvm-as-18}" "$MM/shaders/$s.ll" -o "$O/gen/$s.bc"
 	set -- "$@" "${s}_bc=$O/gen/$s.bc"
