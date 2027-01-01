@@ -65,3 +65,6 @@
 /System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.69 7c00848 ca01014a b40022d1 7c00968 ca01014a b4001ed1 7c00b00 ca01014a b4000d11 7c00be0 ca01014a b4000b11
 /System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.71 7c00848 ca01014a b40022d1 7c00968 ca01014a b4001ed1 7c00b00 ca01014a b4000d11 7c00be0 ca01014a b4000b11
 /System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.73 7c00848 ca01014a b40022d1 7c00968 ca01014a b4001ed1 7c00b00 ca01014a b4000d11 7c00be0 ca01014a b4000b11
+# The Files app's service (fileproviderd) takes our volume, which is HFS+ and not APFS: it asked FPVolumeFPFSSupported, got a no, had no volume at all and ended itself at
+# every start (1/1/2027; after Scion-Project/scion-kernel #1140, MIT):
+/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.23 db880 34000a40 d503201f

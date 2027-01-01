@@ -212,3 +212,6 @@
 0x2c8000968 ca01014a b4001ed1 libobjcMsgSend: objc_msgLookup, no method there yet
 0x2c8000b00 ca01014a b4000d11 libobjcMsgSend: objc_msgSendSuper2, no method there yet
 0x2c8000be0 ca01014a b4000b11 libobjcMsgSend: objc_msgLookupSuper2, no method there yet
+# FileProviderDaemon: a volume that is not APFS is taken too. Ours is HFS+; FPVolumeFPFSSupported says no, -[FPDVolume initWithStatFS:knownRole:volumeManager:]
+# gives nothing, and fileproviderd ends itself for want of its root volume (1/1/2027; after Scion-Project/scion-kernel #1140, MIT).
+0x1d84db880 34000a40 d503201f FileProviderDaemon: -[FPDVolume initWithStatFS:knownRole:volumeManager:], FPVolumeFPFSSupported's no
