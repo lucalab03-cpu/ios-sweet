@@ -8831,10 +8831,10 @@ index 0000000..863faa8
 +#endif /* ARM64_BOARD_CONFIG_SWEET */
 diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
 new file mode 100644
-index 0000000..5bddb4e
+index 0000000..e4b2e64
 --- /dev/null
 +++ b/bsd/dev/sweet_mali.c
-@@ -0,0 +1,5229 @@
+@@ -0,0 +1,5309 @@
 +/*
 + * Moto G05 (MT6768 "lamu") Mali-G52 MC2 bring-up from XNU, steps 1 to 6.
 + *
@@ -8951,6 +8951,7 @@ index 0000000..5bddb4e
 +#define JS_FLUSH_ID_NEXT    0x70u       /* 0245 */
 +#define JS_CONFIG_REDUCTION (1u << 14)  /* 0245: no flush at the start when one came after JS_FLUSH_ID */
 +#define JS_CONFIG           ((3u << 8) | (3u << 12) | (8u << 16))   /* AS 0, caches flushed at both ends */
++#define JS_CONFIG_END       (3u << 12)  /* 0246: the flush at the end */
 +
 +#define AS0                 0x2400u
 +#define AS_TRANSTAB_LO      0x00u
@@ -10434,6 +10435,7 @@ index 0000000..5bddb4e
 +	uint8_t state;                         /* 0234: JOB_* */
 +	bool reduced, spare;                   /* 0245: started without its first flush if it could be; whether it could */
 +	uint32_t flush;                        /* 0245: GPU_LATEST_FLUSH when it was sent */
++	bool followed, tail;                   /* 0246: a pass's vertices; started in the time of "no flush between a pass's two chains" */
 +};
 +
 +#define JOB_QUEUED          1
@@ -10533,7 +10535,7 @@ index 0000000..5bddb4e
 + * when this one waited in the queue meanwhile. The GPU can tell ("flush reduction"): it counts its flushes in GPU_LATEST_FLUSH, the chain brings the
 + * count of the moment it was sent, and the flush is left out when the count has moved on. Linux does it on the same GPU (drivers/gpu/drm/panfrost:
 + * hw_features_g52 has HW_FEATURE_FLUSH_REDUCTION; panfrost_job_hw_submit), and so do Scion's Galaxy S9 queue (sgu_flushred) and cooblg's Note 9.
-+ * Boot-arg and sysctl sweetmaliflush: 0 never, 1 always, 2 (default): for the first five minutes of drawing two seconds of eight are as before, and
++ * Boot-arg sweetmalistart (sweetmaliflush until 0246: 0178 had that name already) and sysctl sweetmali.flush: 0 never, 1 always, 2 (default): for the first five minutes of drawing two seconds of eight are as before, and
 + * the two are compared (only chains whose first flush is or could have been left out): one line a minute, and the slower way is given up.
 + */
 +#define FLUSH_TRIAL_S       300u
@@ -10547,6 +10549,25 @@ index 0000000..5bddb4e
 +
 +SYSCTL_UINT(_sweetmali, OID_AUTO, flush, CTLFLAG_RW | CTLFLAG_LOCKED, &queue_flush, 0,
 +    "0245: a chain's flush at its start left out when the GPU has flushed since it was sent: 0 never, 1 always, 2 after a trial");
++/*
++ * ios-sweet 0246 (2027-01-01): and no flush between a pass's two chains. What the vertices' chain leaves behind (the list of each tile's triangles, the
++ * numbers handed on to the pixels) only the GPU reads, in the pixels' chain right after it, out of the same L2; that one's end writes everything to
++ * memory as before, and only then is the pass over for anyone who waits. ARM's own driver has always done it this way: its programs send vertices with
++ * BASE_JD_REQ_SKIP_CACHE_END (mali_kbase_jm_hw.c: JS_CONFIG_END_FLUSH_NO_ACTION). Where the GPU has not flushed since the pass was sent, the pixels'
++ * chain does it at its start (0245): nothing the processor wrote can be missed. Chains of kernels, and vertices sent alone, flush as before.
++ * Boot-arg sweetmalipass and sysctl sweetmali.pass: 0 never, 1 always, 2 (default): three seconds of eight for the first five minutes, compared with the
++ * three after them (both as 0245 has it, the other two are its old way), then the faster one for good.
++ */
++#define PASS_KINDS          2
++static uint32_t queue_pass = 2;
++static bool pass_judged, pass_good = true;
++static uint64_t pass_first, pass_told;
++static struct {
++	uint64_t chains, time;
++} pass_seen[2][PASS_KINDS];                 /* [no flush between][vertices; the pixels of 128x128 or less] */
++
++SYSCTL_UINT(_sweetmali, OID_AUTO, pass, CTLFLAG_RW | CTLFLAG_LOCKED, &queue_pass, 0,
++    "0246: no cache flush between a pass's vertices and its pixels: 0 never, 1 always, 2 after a trial");
 +static uint64_t queue_started;              /* when the newest chain started */
 +static bool queue_over;                     /* a chain has ended, and who waits for it has not been woken yet */
 +static struct {
@@ -11075,6 +11096,60 @@ index 0000000..5bddb4e
 +	}
 +}
 +
++/* 0246, with queue_lock held: whether this is a time without the flush between a pass's two chains */
++static bool
++pass_leave_out(uint64_t now)
++{
++	if (queue_pass != 2) {
++		return queue_pass != 0;
++	}
++	if (pass_judged) {
++		return pass_good;
++	}
++	if (pass_first == 0) {
++		pass_first = now;
++	}
++	return (abs_to_us(now - pass_first) / 1000000) % 8 < 3;
++}
++
++/* 0246, with queue_lock held: a chain that ended well goes into the comparison */
++static void
++pass_note(uint32_t s, const struct queued_job *job, uint64_t took)
++{
++	const uint32_t w = job->size & 0xffff, h = job->size >> 16;
++	const int kind = s == 1 ? (job->followed ? 0 : -1) : w * h != 0 && w * h <= 128 * 128 ? 1 : -1;
++
++	if (queue_pass == 2 && !pass_judged && job->reduced && kind >= 0) {
++		pass_seen[job->tail][kind].chains++;
++		pass_seen[job->tail][kind].time += took;
++	}
++}
++
++/* 0246, with queue_lock held, between two chains: as flush_line */
++static void
++pass_line(uint64_t now)
++{
++	uint64_t each[2][PASS_KINDS];
++
++	if (queue_pass != 2 || pass_judged || pass_first == 0 || abs_to_us(now - MAX(pass_told, pass_first)) < 60000000) {
++		return;
++	}
++	pass_told = now;
++	for (int way = 0; way < 2; way++) {
++		for (int k = 0; k < PASS_KINDS; k++) {
++			each[way][k] = pass_seen[way][k].chains != 0 ? abs_to_us(pass_seen[way][k].time) * 10 / pass_seen[way][k].chains : 0;
++		}
++	}
++	if (abs_to_us(now - pass_first) >= FLUSH_TRIAL_S * 1000000ull && pass_seen[0][0].chains >= 500 && pass_seen[1][0].chains >= 500) {
++		pass_judged = true;
++		pass_good = each[1][0] + each[1][1] <= each[0][0] + each[0][1] + 10;
++	}
++	printf("SWEET MALI: no flush between a pass's two chains (0246): vertices %llu.%llu us (%llu), small pixels %llu.%llu (%llu); with it %llu.%llu (%llu), "
++	    "%llu.%llu (%llu)%s\n", each[1][0] / 10, each[1][0] % 10, pass_seen[1][0].chains, each[1][1] / 10, each[1][1] % 10, pass_seen[1][1].chains,
++	    each[0][0] / 10, each[0][0] % 10, pass_seen[0][0].chains, each[0][1] / 10, each[0][1] % 10, pass_seen[0][1].chains,
++	    !pass_judged ? "" : pass_good ? ": left out from now on" : ": kept from now on");
++}
++
 +/* With queue_lock held: a chain of `slot` is started. */
 +static void
 +start_job(uint32_t s, struct queued_job *job)
@@ -11093,7 +11168,8 @@ index 0000000..5bddb4e
 +	job->reduced = flush_leave_out(now);            /* 0245 */
 +	job->spare = queue_flush == 2 && !flush_judged && rd(mali, GPU_LATEST_FLUSH) != job->flush;
 +	wr(mali, js + JS_FLUSH_ID_NEXT, job->flush);
-+	wr(mali, js + JS_CONFIG_NEXT, JS_CONFIG | (job->reduced ? JS_CONFIG_REDUCTION : 0));
++	job->tail = pass_leave_out(now);                /* 0246 */
++	wr(mali, js + JS_CONFIG_NEXT, (job->followed && job->tail ? JS_CONFIG & ~JS_CONFIG_END : JS_CONFIG) | (job->reduced ? JS_CONFIG_REDUCTION : 0));
 +	wr(mali, js + JS_COMMAND_NEXT, 1);
 +	q->running = true;
 +	q->run = (uint32_t)(job - q->jobs);
@@ -11197,6 +11273,7 @@ index 0000000..5bddb4e
 +		qstats.faults++;
 +	} else {
 +		flush_note(s, job, took);       /* 0245 */
++		pass_note(s, job, took);        /* 0246 */
 +	}
 +	queue_over = true;
 +	if (queue_tight == 0) {
@@ -11359,6 +11436,7 @@ index 0000000..5bddb4e
 +	}
 +	queue_slows = 0;
 +	flush_line(now);                        /* 0245 */
++	pass_line(now);                         /* 0246 */
 +	/* 0217: once a second at the most, not up to ten times (half of round 83's log); the DDR's level when it is another one,
 +	 * the temperature every 10 s */
 +	if (qstats.chains >= 256 && abs_to_us(now - qstats.first) >= 1000000) {
@@ -11758,6 +11836,7 @@ index 0000000..5bddb4e
 +	job->queued = mach_absolute_time();
 +	job->size = c->fragment ? chain_size(c->chain) : 0;   /* 0217 */
 +	job->owner = c->owner;
++	job->followed = c->followed;            /* 0246 */
 +	/* (0245: read here, when the processor has written all the chain reads) */
 +	job->flush = rd(mali, GPU_LATEST_FLUSH);
 +	job->turn = (uint8_t)MIN(c->turn, SWEET_MALI_TURN_FIRST);
@@ -11911,7 +11990,8 @@ index 0000000..5bddb4e
 +	(void)PE_parse_boot_argn("sweetmalifault", &queue_fault_us, sizeof(queue_fault_us));
 +	(void)PE_parse_boot_argn("sweetmalitight", &queue_tight, sizeof(queue_tight));
 +	(void)PE_parse_boot_argn("sweetmaliturns", &queue_turns, sizeof(queue_turns));
-+	(void)PE_parse_boot_argn("sweetmaliflush", &queue_flush, sizeof(queue_flush));
++	(void)PE_parse_boot_argn("sweetmalistart", &queue_flush, sizeof(queue_flush));
++	(void)PE_parse_boot_argn("sweetmalipass", &queue_pass, sizeof(queue_pass));
 +	(void)PE_parse_boot_argn("sweetmaliquiet", &queue_quiet, sizeof(queue_quiet));
 +	(void)PE_parse_boot_argn("sweetmalistarve", &queue_starve, sizeof(queue_starve));
 +	printf("SWEET MALI: %s (0234)\n", queue_turns != 0 ? "the window server's chains go first" :
@@ -17467,10 +17547,10 @@ index 0000000..942240a
 +#endif /* _SYS_LAMU_PANEL_H_ */
 diff --git a/bsd/sys/sweet_mali_queue.h b/bsd/sys/sweet_mali_queue.h
 new file mode 100644
-index 0000000..72ff529
+index 0000000..3d78a30
 --- /dev/null
 +++ b/bsd/sys/sweet_mali_queue.h
-@@ -0,0 +1,36 @@
+@@ -0,0 +1,37 @@
 +/*
 + * ios-sweet 0234 (2026-12-26): one job chain for the Mali's queue, from the service (iokit/Kernel/arm/SweetMali.cpp) to
 + * the queue (bsd/dev/sweet_mali.c, which says what the turns are for).
@@ -17496,6 +17576,7 @@ index 0000000..72ff529
 +	uint32_t ndeps, nsurfaces, owner /* pid */, turn;
 +	bool fragment;
 +	bool named;                     /* `surfaces` is all of them; false: it may use any */
++	bool followed;                  /* 0246: a pass's vertices: the same program's fragment chain comes right after it */
 +};
 +
 +#ifdef __cplusplus
@@ -22305,10 +22386,10 @@ index b0f108b..c503fe9 100644
 +#endif /* _SWEET_FRAMEBUFFER_PACE_H */
 diff --git a/iokit/Kernel/arm/SweetMali.cpp b/iokit/Kernel/arm/SweetMali.cpp
 new file mode 100644
-index 0000000..d9bae59
+index 0000000..71bf6ab
 --- /dev/null
 +++ b/iokit/Kernel/arm/SweetMali.cpp
-@@ -0,0 +1,1842 @@
+@@ -0,0 +1,1844 @@
 +/*
 + * SweetMali: the Mali-G52 of the Moto G05 for programs to draw with.
 + *
@@ -23691,6 +23772,8 @@ index 0000000..d9bae59
 +		chain.turn = fTurn;
 +		chain.fragment = fragment;
 +		chain.named = (chains[i].requirements & SWEET_NAMES_SURFACES) != 0;
++		/* 0246: what nobody waits for, and the pixels of the same pass behind it */
++		chain.followed = !fragment && chains[i].out_sync == 0 && i + 1 < n && (chains[i + 1].requirements & SWEET_PANFROST_JD_REQ_FS) != 0;
 +		fence = sweet_mali_queue(&chain);
 +		if (fence == 0) {
 +			ret = kIOReturnNoResources;

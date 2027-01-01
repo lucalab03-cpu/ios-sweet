@@ -82,7 +82,7 @@ static bool install(int box, uint64_t at, uint64_t size, const char *path, uint3
 		good = whole(box, chunk, n, at + done) && write(out, chunk, n) == (ssize_t)n;
 		done += n;
 	}
-	good = good && fsync(out) == 0 && fchmod(out, mode & 07777) == 0;
+	good = good && fchmod(out, mode & 07777) == 0;
 	if (out >= 0) close(out);
 	if (good && rename(tmp, path) == 0) return true;
 	int e = errno;
@@ -179,9 +179,14 @@ int main(void) {
 	}
 	if (at != 64 + length) bad++, say("the package ends in the middle, at %llu", (unsigned long long)at);
 	say("package %llu: %d files, %d problems", (unsigned long long)generation, files, bad);
+	/* All files to the card at once, not one by one (28000 of them took a good part of a minute); before the number, so that an end in the middle
+	 * has the package put in again. */
+	if (sync_volume_np("/", SYNC_VOLUME_FULLSYNC | SYNC_VOLUME_WAIT) != 0) sync();
 	/* written also with a problem: a file that cannot be installed would be tried at every boot */
 	if ((f = fopen(APPLIED, "w")) != NULL) {
 		fprintf(f, "%llu\n", (unsigned long long)generation);
+		fflush(f);
+		fsync(fileno(f));
 		fclose(f);
 	}
 	for (int i = 0; i < runs; i++) {
