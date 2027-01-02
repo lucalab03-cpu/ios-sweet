@@ -55,6 +55,18 @@
 0x1c53d3448 54000340 b4000349 SpringBoardHome: -[SBIconView setContentVisibility:], always visible (2)
 0x1c565aee4 9a890114 aa0803f4 SpringBoardHome: a widget's container shows it live, not a picture of it and then the widget again
 0x1c558f098 52000280 52800000 SpringBoardHome: the clock's icon ticks
+# The widgets in the page's corner (02/01/2027, Luca's photo: Screen Time alone, large, over the status bar; the same in QEMU with the processor drawing): the words just above
+# have every widget made at once, so at the first visit to the widget page through the lock screen or the curtain they are there before their list is in the page.
+# -[SBHTodayViewController iconListView:didAddIconView:] makes each the page's child with bs_addChildViewController:, which hangs on the page itself whatever is not inside
+# it yet: the eight widgets went out of their places into the corner, one over the other (layers read in SpringBoard's memory: places right and empty). It says
+# withSuperview: the icon view now, and a widget that is in its place stays there. The test for no widget goes (the function called makes it itself) for the room.
+0x1c543334c b40000e0 f94007e0 SpringBoardHome: a widget stays in its place when the page adopts it (1)
+0x1c5433350 f94007e0 94b23d20 SpringBoardHome: a widget stays in its place when the page adopts it (2)
+0x1c5433354 94b23d1f 370000a0 SpringBoardHome: a widget stays in its place when the page adopts it (3)
+0x1c5433358 37000080 aa1303e0 SpringBoardHome: a widget stays in its place when the page adopts it (4)
+0x1c543335c aa1303e0 aa1403e2 SpringBoardHome: a widget stays in its place when the page adopts it (5)
+0x1c5433360 aa1403e2 f94007e3 SpringBoardHome: a widget stays in its place when the page adopts it (6)
+0x1c5433364 94af515f 94b208d7 SpringBoardHome: a widget stays in its place when the page adopts it (7)
 # A widget that is archived for the home screen carries a description of each of its views for VoiceOver; working them out takes the widgets' processes many seconds of
 # processor in the rush of the start (danstronics' S9+ port, cache-patches.py "widget-axtext", 28/12/2026: Stocks 36 s of a core, killed for it and begun again; on this phone
 # StocksWidget and chronod are among the largest of the first minute). Each description is taken as empty: tbnz w0, #0 -> b, the same loop (DisplayListTransform.value). The price:

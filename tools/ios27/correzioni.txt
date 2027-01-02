@@ -81,3 +81,6 @@
 # The widgets' pictures (RenderBox, RB::ColorMode::pixel_format): on this family of GPU in two planes ('_RB4', format 542), another one the Mali does not read and the driver copies
 # before each pass that shows it, on the Home Screen too. Ordinary BGRA8 (80/81) always, as on the older GPUs: b.cc -> b:
 /System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.13 319e37c 540000a3 14000005
+# The widget page reached from the lock screen or the curtain keeps each widget in its place, and no longer all of them in the corner one over the other, the large one on
+# top (02/01/2027; cache-words-lamu.txt has the whole story):
+/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.17 503334c b40000e0 f94007e0 5033350 f94007e0 94b23d20 5033354 94b23d1f 370000a0 5033358 37000080 aa1303e0 503335c aa1303e0 aa1403e2 5033360 aa1403e2 f94007e3 5033364 94af515f 94b208d7
