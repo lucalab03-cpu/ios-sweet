@@ -5865,7 +5865,7 @@ index 04f7517..c242ad2 100644
     if (!drmIoctl(g->fd, DRM_IOCTL_PANFROST_GET_PARAM, &p))
        g->gpu.max_threads_per_wg = (uint32_t)p.value;
 diff --git a/mali-metal/src/encoder.c b/mali-metal/src/encoder.c
-index 5b494b7..6fbb849 100644
+index 5b494b7..95d6573 100644
 --- a/mali-metal/src/encoder.c
 +++ b/mali-metal/src/encoder.c
 @@ -42,6 +42,7 @@
@@ -7125,7 +7125,7 @@ index 5b494b7..6fbb849 100644
     const unsigned vertex_index =
        pan_jc_add_job(&pass->vtc_jc, MALI_JOB_TYPE_VERTEX, false, false, 0, 0, &vertex, false);
     if (!mm_sw.no_tiler) /* MM_NO_TILER: the vertex jobs alone (an experiment: nothing is drawn) */
-@@ -2980,11 +3740,21 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
+@@ -2980,11 +3740,30 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
           pass->cap_notes = cap;
        }
     }
@@ -7139,17 +7139,26 @@ index 5b494b7..6fbb849 100644
 +         .box = {(uint16_t)minx, (uint16_t)miny, (uint16_t)maxx, (uint16_t)maxy},
 +         .hides = hides, .over_zero = over_zero, .corners = {corners[0], corners[1], corners[2], corners[3]}};
 +      struct mm_note_texture *const t = pass->notes[pass->nr_notes - 1].texture;
-+      for (unsigned i = 0; i < 2 && i < d->texture_count; i++) {
++      for (unsigned i = 0; i < d->texture_count; i++) {
 +         const struct mm_image *const img = d->textures[i];
-+         if (img)
-+            t[i] = (struct mm_note_texture){.width = (uint16_t)img->image.props.extent_px.width, .height = (uint16_t)img->image.props.extent_px.height,
-+                                            .format = (uint16_t)img->view.format, .packed = drm_is_afbc(img->image.props.modifier)};
++         if (!img)
++            continue;
++         const struct mm_note_texture m = {.width = (uint16_t)img->image.props.extent_px.width, .height = (uint16_t)img->image.props.extent_px.height,
++                                           .format = (uint16_t)img->view.format, .packed = drm_is_afbc(img->image.props.modifier)};
++         const uint32_t size = (uint32_t)m.width * m.height;
++         /* the two largest: QuartzCore fills the slots it does not use with a 1x1 picture, and those come first */
++         if (size > (uint32_t)t[0].width * t[0].height) {
++            t[1] = t[0];
++            t[0] = m;
++         } else if (size > (uint32_t)t[1].width * t[1].height) {
++            t[1] = m;
++         }
 +      }
 +   }
     pass->jobs += mm_sw.no_tiler ? 1 : 2;
     /* What the draw reads (its textures, vertex buffers and buffers bound by address) and what its shaders may write
      * (a buffer, where a stage writes global memory), for the caller's cache maintenance of imported memory. The
-@@ -3011,9 +3781,14 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
+@@ -3011,9 +3790,14 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
              if (p->attrs[a].format && p->attrs[a].buffer == b)
                 end = MAX2(end, p->attrs[a].offset +
                                    util_format_get_blocksize(mm_vertex_pipe_format(p->attrs[a].format)));
@@ -7167,7 +7176,7 @@ index 5b494b7..6fbb849 100644
        }
        if (lo < hi)
           mm_uses_add(&pass->uses, d->vertex_buffers[b] + lo, hi - lo, false, MM_USE_VERTEX, b);
-@@ -3075,12 +3850,51 @@ mm_pass_scratch(struct mm_pass *pass)
+@@ -3075,12 +3859,51 @@ mm_pass_scratch(struct mm_pass *pass)
     }
     pass->tls_info.tls.size = pass->max_tls;
     pass->tls_info.tls.ptr = pass->scratch = scratch.gpu;
@@ -7219,7 +7228,7 @@ index 5b494b7..6fbb849 100644
  bool
  mm_pass_end(struct mm_pass *pass, uint64_t *vtc_jc, uint64_t *frag_jc)
  {
-@@ -3113,7 +3927,11 @@ mm_pass_end(struct mm_pass *pass, uint64_t *vtc_jc, uint64_t *frag_jc)
+@@ -3113,7 +3936,11 @@ mm_pass_end(struct mm_pass *pass, uint64_t *vtc_jc, uint64_t *frag_jc)
              continue;
           const bool written = (pass->rt_written_mask & BITFIELD_BIT(rt)) != 0;
           const bool read = (pass->rt_read_mask & BITFIELD_BIT(rt)) != 0;
@@ -7232,7 +7241,7 @@ index 5b494b7..6fbb849 100644
              pass->load.rts[rt] = (struct pan_fb_load_target){0};
              pass->load_images[rt] = NULL;
              pass->store.rts[rt] = (struct pan_fb_store_target){0};
-@@ -3125,11 +3943,8 @@ mm_pass_end(struct mm_pass *pass, uint64_t *vtc_jc, uint64_t *frag_jc)
+@@ -3125,11 +3952,8 @@ mm_pass_end(struct mm_pass *pass, uint64_t *vtc_jc, uint64_t *frag_jc)
     }
  
     /* The framebuffer descriptor and its render target, by Mesa's own emitter (as panvk_vX_cmd_buffer.c). */
@@ -7245,7 +7254,7 @@ index 5b494b7..6fbb849 100644
     const unsigned fbd_size = rts_offset + pass->layout.rt_count * pan_size(RENDER_TARGET);
     pass->fbd = pan_pool_alloc_aligned(&pass->pool.base, fbd_size, pan_alignment(FRAMEBUFFER));
     pass->frag_job = pan_pool_alloc_desc(&pass->pool.base, FRAGMENT_JOB);
-@@ -3159,11 +3974,12 @@ mm_pass_end(struct mm_pass *pass, uint64_t *vtc_jc, uint64_t *frag_jc)
+@@ -3159,11 +3983,12 @@ mm_pass_end(struct mm_pass *pass, uint64_t *vtc_jc, uint64_t *frag_jc)
     const uint64_t tagged_fbd = pass->fbd.gpu | GENX(pan_emit_fb_desc)(&info, &descs);
  
     /* panvk_cmd_prepare_fragment_job(). */
@@ -7262,7 +7271,7 @@ index 5b494b7..6fbb849 100644
        payload.framebuffer = tagged_fbd;
     }
     struct pan_jc frag = {0};
-@@ -3187,7 +4003,7 @@ mm_kernel_new(struct mm_device *dev, const struct mm_air_function *fn)
+@@ -3187,7 +4012,7 @@ mm_kernel_new(struct mm_device *dev, const struct mm_air_function *fn)
        return NULL;
     }
     if (!mm_compile_air_kernel(dev, fn, k)) {
@@ -7271,7 +7280,7 @@ index 5b494b7..6fbb849 100644
        return NULL;
     }
     return k;
-@@ -3196,9 +4012,17 @@ mm_kernel_new(struct mm_device *dev, const struct mm_air_function *fn)
+@@ -3196,9 +4021,17 @@ mm_kernel_new(struct mm_device *dev, const struct mm_air_function *fn)
  void
  mm_kernel_destroy(struct mm_kernel *k)
  {
@@ -7289,7 +7298,7 @@ index 5b494b7..6fbb849 100644
  void
  mm_kernel_get_props(const struct mm_kernel *k, struct mm_kernel_props *out)
  {
-@@ -3207,7 +4031,8 @@ mm_kernel_get_props(const struct mm_kernel *k, struct mm_kernel_props *out)
+@@ -3207,7 +4040,8 @@ mm_kernel_get_props(const struct mm_kernel *k, struct mm_kernel_props *out)
        constant &= ~BITFIELD_BIT(k->cs.const_ubo);
     *out = (struct mm_kernel_props){
        .static_threadgroup_bytes = k->static_wls,
@@ -7299,7 +7308,7 @@ index 5b494b7..6fbb849 100644
        .threadgroup_arg_base = k->tg_arg_base,
        .device_buffers = k->device_buffers,
        .constant_buffers = constant,
-@@ -3246,6 +4071,10 @@ mm_wls_props(const struct mm_gpu *gpu)
+@@ -3246,6 +4080,10 @@ mm_wls_props(const struct mm_gpu *gpu)
        .max_tasks_per_core = MAX2(gpu->max_tasks_per_core, 1),
     };
     p.max_threads_per_wg = gpu->max_threads_per_wg ? gpu->max_threads_per_wg : p.max_threads_per_core;
@@ -7310,7 +7319,7 @@ index 5b494b7..6fbb849 100644
     return p;
  }
  
-@@ -3269,8 +4098,8 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
+@@ -3269,8 +4107,8 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
                     MM_DISPATCH_MAX_THREADS);
        return false;
     }
@@ -7321,7 +7330,7 @@ index 5b494b7..6fbb849 100644
     /* INVOCATION packs the six counts minus one into 32 bits, each in ceil(log2) of them (pan_pack_work_groups_compute) */
     unsigned bits = 0;
     for (unsigned i = 0; i < 3; i++)
-@@ -3286,7 +4115,19 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
+@@ -3286,7 +4124,19 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
                     info->texture_count, info->sampler_count, d->texture_count, d->sampler_count);
        return false;
     }
@@ -7342,7 +7351,7 @@ index 5b494b7..6fbb849 100644
     if (wls > MM_DISPATCH_MAX_WLS) {
        mm_set_error("mali-metal: %u bytes of threadgroup memory (at most %u)", wls, MM_DISPATCH_MAX_WLS);
        return false;
-@@ -3301,6 +4142,8 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
+@@ -3301,6 +4151,8 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
     uint32_t *tw = table.cpu;
     memcpy(tw + MM_KT_GROUP_SIZE / 4, l, 12);
     memcpy(tw + MM_KT_GROUPS / 4, g, 12);
@@ -7351,7 +7360,7 @@ index 5b494b7..6fbb849 100644
     u_foreach_bit(i, k->device_buffers) {
        const struct mm_buffer_binding *b = &d->buffers[i];
        uint64_t addr = b->gpu;
-@@ -3362,15 +4205,16 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
+@@ -3362,15 +4214,16 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
      * texture n, its buffer record 2n the level's memory and 2n+1 that record's continuation with the level's size
      * and row stride; one empty record ends the buffers. */
     uint64_t attributes = 0, attribute_buffers = 0;
@@ -7372,7 +7381,7 @@ index 5b494b7..6fbb849 100644
        if (!a.cpu || !ab.cpu)
           return false;
        struct mali_attribute_packed *attr = a.cpu;
-@@ -3378,16 +4222,25 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
+@@ -3378,16 +4231,25 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
        memset(attr, 0, n * pan_size(ATTRIBUTE));
        memset(bufs, 0, (2 * n + 1) * pan_size(ATTRIBUTE_BUFFER));
        for (unsigned i = 0; i < n; i++) {
@@ -7401,7 +7410,7 @@ index 5b494b7..6fbb849 100644
                           img ? "is memoryless" : "the dispatch does not bind");
              return false;
           }
-@@ -3395,18 +4248,15 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
+@@ -3395,18 +4257,15 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
           const bool srgb = util_format_is_srgb(img->view.format) && mm_image_mutation != 3;
           const enum pipe_format format = srgb ? util_format_linear(img->view.format) : img->view.format;
           if (srgb)
@@ -7424,7 +7433,7 @@ index 5b494b7..6fbb849 100644
              return false;
           }
           pan_pack(&attr[i], ATTRIBUTE, cfg) {
-@@ -3414,19 +4264,44 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
+@@ -3414,19 +4273,44 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
              cfg.offset_enable = false;
              cfg.format = hw;
           }
@@ -7472,7 +7481,7 @@ index 5b494b7..6fbb849 100644
           }
        }
        attributes = mm_image_mutation == 2 ? 0 : a.gpu;
-@@ -3556,7 +4431,7 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
+@@ -3556,7 +4440,7 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
     /* What it reads and may write, for the cache maintenance of imported memory. */
     for (unsigned i = 0; i < info->texture_count; i++)
        mm_pass_use_image(pass, d->textures[i], false, MM_USE_TEXTURE, i);
@@ -7481,7 +7490,7 @@ index 5b494b7..6fbb849 100644
        mm_pass_use_image(pass, d->textures[i], true, MM_USE_TEXTURE, i);
     for (unsigned i = 0; i < MM_MAX_BUFFERS; i++) {
        if (d->buffers[i].size && d->buffers[i].gpu)
-@@ -3596,6 +4471,44 @@ mm_pass_heap_used(const struct mm_pass *pass)
+@@ -3596,6 +4480,44 @@ mm_pass_heap_used(const struct mm_pass *pass)
     return bottom - h->gpu;
  }
  
@@ -7526,7 +7535,7 @@ index 5b494b7..6fbb849 100644
  /* GPU_DONE: the pass's jobs completed cleanly (or never ran), so its buffers may serve the next passes. */
  void
  mm_pass_destroy_done(struct mm_pass *pass, bool gpu_done)
-@@ -3610,6 +4523,7 @@ mm_pass_destroy_done(struct mm_pass *pass, bool gpu_done)
+@@ -3610,6 +4532,7 @@ mm_pass_destroy_done(struct mm_pass *pass, bool gpu_done)
        mm_device_heap_drop(pass->dev, used);
     free(pass->expect);
     free(pass->notes);
@@ -7534,7 +7543,7 @@ index 5b494b7..6fbb849 100644
     free(pass->uses.ranges);
     free(pass);
  }
-@@ -3626,6 +4540,171 @@ mm_pass_cpu(const struct mm_pass *pass, uint64_t gpu, uint64_t size)
+@@ -3626,6 +4549,171 @@ mm_pass_cpu(const struct mm_pass *pass, uint64_t gpu, uint64_t size)
     return NULL;
  }
  
@@ -7706,7 +7715,7 @@ index 5b494b7..6fbb849 100644
  bool
  mm_pass_chain_faulted(const struct mm_pass *pass, uint64_t first_job)
  {
-@@ -3775,7 +4854,7 @@ mm_pass_rt_report(const struct mm_pass *pass, unsigned rt, struct mm_rt_report *
+@@ -3775,7 +4863,7 @@ mm_pass_rt_report(const struct mm_pass *pass, unsigned rt, struct mm_rt_report *
  {
     if (!pass->fbd.cpu || rt >= pass->layout.rt_count)
        return false;
@@ -7715,7 +7724,7 @@ index 5b494b7..6fbb849 100644
     pan_unpack((const struct mali_rgb_render_target_packed *)(rts + rt * pan_size(RENDER_TARGET)), RGB_RENDER_TARGET,
                r);
     *out = (struct mm_rt_report){
-@@ -3992,7 +5071,7 @@ mm_pass_same_targets(const struct mm_pass *pass, const struct mm_pass *next)
+@@ -3992,7 +5080,7 @@ mm_pass_same_targets(const struct mm_pass *pass, const struct mm_pass *next)
        return false;
     for (unsigned rt = 0; rt < pass->layout.rt_count; rt++)
        if (pass->target_base[rt] != next->target_base[rt] || pass->target_level[rt] != next->target_level[rt] ||
@@ -7724,7 +7733,7 @@ index 5b494b7..6fbb849 100644
           return false;
     return true;
  }
-@@ -4016,7 +5095,7 @@ mm_pass_why_not_continue(const struct mm_pass *pass, const struct mm_pass *next)
+@@ -4016,7 +5104,7 @@ mm_pass_why_not_continue(const struct mm_pass *pass, const struct mm_pass *next)
        if (next->target_base[rt] && next->target_load[rt] == MM_LOAD_CLEAR)
           return (next->target_memoryless & BITFIELD_BIT(rt)) ? "memoryless cleared" : "clear";
     }
@@ -7733,7 +7742,7 @@ index 5b494b7..6fbb849 100644
        return "uses";
     return NULL;
  }
-@@ -4026,6 +5105,9 @@ mm_pass_describe_targets(const struct mm_pass *pass, char *out, size_t size)
+@@ -4026,6 +5114,9 @@ mm_pass_describe_targets(const struct mm_pass *pass, char *out, size_t size)
  {
     size_t n = (size_t)snprintf(out, size, "%ux%u, %u draws:", pass->layout.width_px, pass->layout.height_px,
                                 pass->compute ? pass->dispatches : pass->draws);
@@ -7743,7 +7752,7 @@ index 5b494b7..6fbb849 100644
     for (unsigned rt = 0; rt < pass->layout.rt_count && n < size; rt++)
        n += (size_t)snprintf(out + n, size - n, " rt%u %s0x%llx/l%u/f%u load %u store %u", rt,
                              (pass->target_memoryless & BITFIELD_BIT(rt)) ? "memoryless " : "",
-@@ -4314,6 +5396,6 @@ mm_pass_hang_report(const struct mm_pass *pass, const char *what, uint64_t vtc_j
+@@ -4314,6 +5405,6 @@ mm_pass_hang_report(const struct mm_pass *pass, const char *what, uint64_t vtc_j
            "0x%llx; frame shader 0x%llx", (unsigned long long)h->gpu, (unsigned long long)(h->gpu + h->size),
            (unsigned long long)(h->size >> 10), (unsigned long long)bottom, (unsigned long long)top,
            (unsigned long long)plist, (unsigned long long)pass->frame_shader_code);
@@ -8391,7 +8400,7 @@ index 0000000..de75b46
 +{"glass_background_sdf_minimal_lph", "3"},
 +{"glass_background_sdf_minimal_lph", "4"},
 diff --git a/mali-metal/src/mm_private.h b/mali-metal/src/mm_private.h
-index 23d3bb4..3617d95 100644
+index 23d3bb4..86b60f9 100644
 --- a/mali-metal/src/mm_private.h
 +++ b/mali-metal/src/mm_private.h
 @@ -22,7 +22,7 @@
@@ -8554,7 +8563,7 @@ index 23d3bb4..3617d95 100644
 +      struct mm_note_texture {
 +         uint16_t width, height, format;
 +         bool packed;                 /* AFBC */
-+      } texture[2];                   /* the first two it samples */
++      } texture[2];                   /* the two largest it samples */
 +      uint64_t positions;             /* where its vertices come out, four floats each (mm_pass_costs) */
 +      uint16_t box[4];                /* what the viewport and the scissor leave: x0, y0, x1, y1 */
 +      bool hides;                     /* it took the place of others, its corners expected at `corners` (mm_pass_hidden_check) */
@@ -21941,7 +21950,7 @@ index 6c228ab..bfd5106 100644
  /* air_fc.c: function constant resolution, lookup, and folding */
  bool air_fc_resolve(struct air_ctx *c);
 diff --git a/tools/mesa/air/air_to_nir.c b/tools/mesa/air/air_to_nir.c
-index e8c2182..7323acc 100644
+index e8c2182..95d008a 100644
 --- a/tools/mesa/air/air_to_nir.c
 +++ b/tools/mesa/air/air_to_nir.c
 @@ -254,6 +254,10 @@ slot_base(struct air_ctx *c, const struct air_val *v, unsigned *index)
@@ -23319,7 +23328,269 @@ index e8c2182..7323acc 100644
        return air_translate_call(c, in, callee->name);
     }
     case AIR_OP_RET:
-@@ -5032,6 +6065,9 @@ translate_callee(struct air_ctx *c, const struct air_function *f,
+@@ -4445,25 +5478,6 @@ val_from_leaves(struct air_ctx *c, const struct air_type *t, nir_def **in, unsig
+    return air_val_ssa(c, in[(*n)++]);
+ }
+ 
+-/* Whether a resolution inside this value carries an offset computed at run
+- * time. Checked before anything is built, so the refusal names the argument
+- * rather than arriving from the middle of the callee's body.
+- */
+-static bool
+-val_offset_is_computed(const struct air_val *v)
+-{
+-   if (!v)
+-      return false;
+-   if (v->kind == AIR_VAL_AGG) {
+-      for (unsigned i = 0; i < v->num_elems; i++)
+-         if (val_offset_is_computed(v->elems[i]))
+-            return true;
+-      return false;
+-   }
+-   return v->kind == AIR_VAL_PTR && v->ptr.offset &&
+-          !nir_src_is_const(nir_src_for_ssa(v->ptr.offset));
+-}
+-
+ /* The caller's resolution, with every byte offset in it rebuilt in whichever
+  * builder is current now.
+  *
+@@ -4548,7 +5562,15 @@ ptr_offset_to_pass(struct air_val *v)
+  * dereferences while adding uses: a segfault, not a message. That is the same
+  * rule, for the same reason, as the type_leaves/val_leaves pair below.
+  */
+-#define AIR_MAX_SLOT_LEAVES 16
++#define AIR_MAX_SLOT_LEAVES 64
++
++/* A constant of another function's impl, made again in the one being built. */
++static nir_def *
++const_here(struct air_ctx *c, nir_def *def)
++{
++   nir_load_const_instr *k = nir_def_as_load_const(def);
++   return nir_build_imm(&c->b, def->num_components, def->bit_size, k->value);
++}
+ 
+ static bool
+ slot_leaves(struct air_ctx *c, struct air_val *v, nir_def **out, unsigned *n)
+@@ -4562,6 +5584,13 @@ slot_leaves(struct air_ctx *c, struct air_val *v, nir_def **out, unsigned *n)
+             return false;
+       return true;
+    case AIR_VAL_PTR:
++      if (v->ptr.base && !nir_src_is_const(nir_src_for_ssa(v->ptr.base))) {
++         if (*n >= AIR_MAX_SLOT_LEAVES)
++            return false;
++         if (out)
++            out[*n] = v->ptr.base;
++         (*n)++;
++      }
+       if (!v->ptr.offset || nir_src_is_const(nir_src_for_ssa(v->ptr.offset)))
+          return true;
+       break;
+@@ -4605,8 +5634,16 @@ rebind_slot_contents(struct air_ctx *c, struct air_val *v, nir_def **got,
+    }
+    case AIR_VAL_PTR: {
+       struct air_ptr p = v->ptr;
++      if (p.base) {
++         if (nir_src_is_const(nir_src_for_ssa(p.base)))
++            p.base = const_here(c, p.base);
++         else if (*k >= ngot)
++            return NULL;
++         else
++            p.base = got[(*k)++];
++      }
+       if (!p.offset)
+-         return v;
++         return air_val_ptr(c, p);
+       nir_src src = nir_src_for_ssa(p.offset);
+       if (nir_src_is_const(src)) {
+          /* a constant of the caller is still a def of the caller's impl */
+@@ -4647,6 +5684,95 @@ slot_arg_leaves(struct air_ctx *c, struct air_val *v, nir_def **out, unsigned *n
+    return slot_leaves(c, c->slots[v->ptr.binding].val, out, n);
+ }
+ 
++/* THE ARGUMENTS THAT ARE BOUND, not passed (a pointer, or a value with one inside): which of their defs have to cross
++ * into the callee as parameters all the same. Three kinds belong to the caller's impl: a byte offset computed at run time
++ * (ptr_offset_to_pass), the ADDRESS an AIR_PTR_GLOBAL counts from -- read out of an argument buffer, or a buffer's own
++ * address -- and a plain number beside the pointer in a struct. Leaving the address out was a cross-function def/use,
++ * and nir_repair_ssa then asked the callee for a dominance tree it has not got: VFX's particle_quad_frag with
++ * has_pbr_lighting hands `constant` tables it reads out of its argument buffer to its lighting functions, and the
++ * Weather app died there in range_minimum_query the first time its clouds were asked for with their real constants.
++ *
++ * bound_leaves and rebind_bound are a pair, like slot_leaves and rebind_slot_contents: elements in index order, then a
++ * pointer's base, then its offset. A constant is not passed but made again on the other side, so that what the
++ * translation reads off it (an index, a size) is still readable there.
++ */
++static bool
++bound_walk(struct air_ctx *c, struct air_val *v, nir_def **out, unsigned *n)
++{
++   nir_def *leaf[2];
++   unsigned m = 0;
++   if (!v)
++      return true;
++   if (v->kind == AIR_VAL_AGG) {
++      for (unsigned i = 0; i < v->num_elems; i++)
++         if (!bound_walk(c, v->elems[i], out, n))
++            return false;
++      return true;
++   }
++   if (v->kind == AIR_VAL_SSA && v->def)
++      leaf[m++] = v->def;
++   if (v->kind == AIR_VAL_PTR && v->ptr.base)
++      leaf[m++] = v->ptr.base;
++   if (v->kind == AIR_VAL_PTR && v->ptr.offset)
++      leaf[m++] = v->ptr.offset;
++   for (unsigned i = 0; i < m; i++) {
++      if (nir_src_is_const(nir_src_for_ssa(leaf[i])))
++         continue;
++      if (*n >= AIR_MAX_SLOT_LEAVES)
++         return false;
++      /* an offset is 32 bits by air_ptr's own word, but a gep of an i64 index can leave a wider def behind */
++      if (out)
++         out[*n] = v->kind == AIR_VAL_PTR && leaf[i] == v->ptr.offset ? nir_u2u32(&c->b, leaf[i]) : leaf[i];
++      (*n)++;
++   }
++   return true;
++}
++
++static bool
++bound_leaves(struct air_ctx *c, struct air_val *v, nir_def **out, unsigned *n)
++{
++   *n = 0;
++   if (v && v->kind == AIR_VAL_PTR && v->ptr.class == AIR_PTR_SLOT && !ptr_offset_to_pass(v))
++      return slot_arg_leaves(c, v, out, n);
++   return bound_walk(c, v, out, n);
++}
++
++static struct air_val *
++rebind_bound(struct air_ctx *c, struct air_val *v, nir_def **got, unsigned ngot, unsigned *k)
++{
++   if (!v)
++      return v;
++   if (v->kind == AIR_VAL_AGG) {
++      struct air_val *n = air_val_agg(c, v->num_elems);
++      for (unsigned i = 0; i < v->num_elems; i++)
++         if (v->elems[i] && !(n->elems[i] = rebind_bound(c, v->elems[i], got, ngot, k)))
++            return NULL;
++      return n;
++   }
++   nir_def *leaf[2] = { v->kind == AIR_VAL_SSA ? v->def : v->kind == AIR_VAL_PTR ? v->ptr.base : NULL,
++                        v->kind == AIR_VAL_PTR ? v->ptr.offset : NULL };
++   if (!leaf[0] && !leaf[1])
++      return v;
++   for (unsigned i = 0; i < 2; i++) {
++      if (!leaf[i])
++         continue;
++      if (nir_src_is_const(nir_src_for_ssa(leaf[i]))) {
++         leaf[i] = i ? nir_imm_int(&c->b, nir_src_as_uint(nir_src_for_ssa(leaf[i]))) : const_here(c, leaf[i]);
++         continue;
++      }
++      if (*k >= ngot)
++         return NULL;
++      leaf[i] = got[(*k)++];
++   }
++   if (v->kind == AIR_VAL_SSA)
++      return air_val_ssa(c, leaf[0]);
++   struct air_ptr p = v->ptr;
++   p.base = leaf[0];
++   p.offset = leaf[1];
++   return air_val_ptr(c, p);
++}
++
++/* A pointer a callee RETURNED, for its caller (the other direction): only what holds no def of the callee's. */
+ static struct air_val *
+ rebind_here(struct air_ctx *c, struct air_val *v, unsigned arg)
+ {
+@@ -4662,6 +5788,10 @@ rebind_here(struct air_ctx *c, struct air_val *v, unsigned arg)
+       }
+       return n;
+    }
++   if (v->kind == AIR_VAL_PTR && v->ptr.base) {
++      air_error(c, "intrinsic: a call returning in field %u a pointer at an address the callee computed", arg);
++      return NULL;
++   }
+    if (v->kind != AIR_VAL_PTR || !v->ptr.offset)
+       return v;
+    nir_src src = nir_src_for_ssa(v->ptr.offset);
+@@ -4763,20 +5893,7 @@ translate_callee(struct air_ctx *c, const struct air_function *f,
+       if (f->args[i].type && f->args[i].type->kind == AIR_TYPE_POINTER &&
+           (!argv || !argv[i] || argv[i]->kind == AIR_VAL_NONE))
+          ptr = true;
+-      /* A constant byte offset is rebuilt in the callee's own builder
+-       * (rebind_here) and a run-time one on the pointer ITSELF is passed as a
+-       * parameter (ptr_offset_to_pass). What is left -- a run-time offset on a
+-       * pointer buried inside a struct -- is refused.
+-       */
+-      if (ptr && !ptr_offset_to_pass(argv[i]) && val_offset_is_computed(argv[i])) {
+-         air_error(c, "intrinsic: a call passing a pointer at an offset computed at run "
+-                      "time as argument %u, whose value belongs to the caller's own "
+-                      "function", i);
+-         return NULL;
+-      }
+-      /* The same reason, for the two pointers that are values: a chosen
+-       * pointer's condition is a def of the CALLER's impl, and a slot's
+-       * soundness rests on every use being in one block of one function.
++      /* A chosen pointer's condition is a def of the CALLER's impl, and it is two pointers.
+        */
+       if (argv && argv[i] && argv[i]->kind == AIR_VAL_PTR_SELECT) {
+          air_error(c, "intrinsic: a call passing a pointer chosen at run time as "
+@@ -4843,13 +5960,9 @@ translate_callee(struct air_ctx *c, const struct air_function *f,
+    unsigned nargparams = 0;
+    for (unsigned i = 0; i < f->num_args; i++) {
+       if (!is_param[i]) {
+-         if (ptr_offset_to_pass(argv ? argv[i] : NULL)) {
+-            nargparams++;
+-            continue;
+-         }
+-         /* a slot's value leaves, which are the caller's defs: slot_arg_leaves */
++         /* the caller's defs inside it: bound_leaves */
+          unsigned ns = 0;
+-         if (!slot_arg_leaves(c, argv ? argv[i] : NULL, NULL, &ns)) {
++         if (!bound_leaves(c, argv ? argv[i] : NULL, NULL, &ns)) {
+             air_error(c, "intrinsic: a call passing a local that holds a pointer as "
+                          "argument %u, whose contents this cannot hand across a "
+                          "function boundary", i);
+@@ -4893,18 +6006,13 @@ translate_callee(struct air_ctx *c, const struct air_function *f,
+    }
+    for (unsigned i = 0; i < f->num_args; i++) {
+       if (!is_param[i]) {
+-         /* a bound pointer whose byte offset is a value: see ptr_offset_to_pass */
+-         if (ptr_offset_to_pass(argv ? argv[i] : NULL)) {
+-            fn->params[idx++] = (nir_parameter){ .num_components = 1, .bit_size = 32 };
+-            continue;
+-         }
+-         /* a slot's value leaves. Each parameter is declared from its own def's
++         /* a bound argument's leaves. Each parameter is declared from its own def's
+           * shape and the source is passed unconverted, so the two match by
+           * construction rather than by a width this would have to choose.
+           */
+          nir_def *sv[AIR_MAX_SLOT_LEAVES];
+          unsigned ns = 0;
+-         if (!slot_arg_leaves(c, argv ? argv[i] : NULL, sv, &ns))
++         if (!bound_leaves(c, argv ? argv[i] : NULL, sv, &ns))
+             return NULL;   /* counted above, so this cannot fail; not assumed */
+          for (unsigned k = 0; k < ns; k++)
+             fn->params[idx++] = (nir_parameter){
+@@ -4993,19 +6101,12 @@ translate_callee(struct air_ctx *c, const struct air_function *f,
+    unsigned pidx = nret;
+    for (unsigned i = 0; i < f->num_args && ok; i++) {
+       if (!is_param[i]) {
+-         if (ptr_offset_to_pass(argv[i])) {
+-            /* the binding from the caller, the offset from a parameter */
+-            struct air_ptr pp = argv[i]->ptr;
+-            pp.offset = nir_load_param(&c->b, pidx++);
+-            air_set(c, &f->args[i], air_val_ptr(c, pp));
+-            continue;
+-         }
+          /* A SLOT: a new slot of the same type for this function, filled with
+           * the caller's resolutions rebuilt here and its values read out of the
+           * parameters declared above, in the order slot_leaves walked them.
+           */
+          if (argv[i] && argv[i]->kind == AIR_VAL_PTR &&
+-             argv[i]->ptr.class == AIR_PTR_SLOT) {
++             argv[i]->ptr.class == AIR_PTR_SLOT && !ptr_offset_to_pass(argv[i])) {
+             nir_def *sv[AIR_MAX_SLOT_LEAVES];
+             unsigned ns = 0;
+             if (!slot_arg_leaves(c, argv[i], sv, &ns)) {
+@@ -5032,12 +6133,24 @@ translate_callee(struct air_ctx *c, const struct air_function *f,
                 .pointee = argv[i]->ptr.pointee ? argv[i]->ptr.pointee : st,
              };
              c->slots[sp.binding].val = inner;
@@ -23329,7 +23600,25 @@ index e8c2182..7323acc 100644
              air_set(c, &f->args[i], air_val_ptr(c, sp));
              continue;
           }
-@@ -5116,7 +6152,8 @@ linked_function(struct air_ctx *c, const char *name, const struct air_linked_mod
+-         /* the caller's own resolution, with its offsets rebuilt here */
+-         struct air_val *bound = rebind_here(c, argv[i], i);
+-         if (!bound && argv[i]) {
++         /* the caller's own resolution, with the numbers in it taken from the parameters declared above */
++         nir_def *sv[AIR_MAX_SLOT_LEAVES];
++         unsigned ns = 0, used = 0;
++         if (!bound_leaves(c, argv[i], NULL, &ns)) {
++            ok = false;
++            break;
++         }
++         for (unsigned k = 0; k < ns; k++)
++            sv[k] = nir_load_param(&c->b, pidx++);
++         struct air_val *bound = rebind_bound(c, argv[i], sv, ns, &used);
++         if (used != ns || (!bound && argv[i])) {
++            air_error(c, "intrinsic: a call's argument %u rebuilt with %u of its %u parameters", i, used, ns);
+             ok = false;
+             break;
+          }
+@@ -5116,7 +6229,8 @@ linked_function(struct air_ctx *c, const char *name, const struct air_linked_mod
     const struct air_stitch_function *src = NULL;
     for (unsigned i = 0; i < num; i++) {
        const struct air_stitch_function *k = &c->options->linked_functions[i];
@@ -23339,7 +23628,7 @@ index e8c2182..7323acc 100644
           src = k;
           break;
        }
-@@ -5130,7 +6167,7 @@ linked_function(struct air_ctx *c, const char *name, const struct air_linked_mod
+@@ -5130,7 +6244,7 @@ linked_function(struct air_ctx *c, const char *name, const struct air_linked_mod
        return true;
     }
  
@@ -23348,7 +23637,7 @@ index e8c2182..7323acc 100644
     const char *why = NULL;
     lm.m = air_module_read(c->mem_ctx, src->bitcode, src->size, &why);
     if (!lm.m)
-@@ -5140,28 +6177,61 @@ linked_function(struct air_ctx *c, const char *name, const struct air_linked_mod
+@@ -5140,28 +6254,61 @@ linked_function(struct air_ctx *c, const char *name, const struct air_linked_mod
     if (!lm.f || !lm.f->base.name || strcmp(lm.f->base.name, src->name))
        return air_error(c, "intrinsic: the linked function %s is not the air.visible function of its module",
                         src->name);
@@ -23422,7 +23711,7 @@ index e8c2182..7323acc 100644
     if (c->error[0])
        return false;
  
-@@ -5171,6 +6241,23 @@ linked_function(struct air_ctx *c, const char *name, const struct air_linked_mod
+@@ -5171,6 +6318,23 @@ linked_function(struct air_ctx *c, const char *name, const struct air_linked_mod
     return true;
  }
  
@@ -23446,7 +23735,7 @@ index e8c2182..7323acc 100644
  /* A call of a function this module defines. The callee is translated as a
   * nir_function (above) and the call becomes a nir_call, which
   * nir_inline_functions folds in after the whole shader is translated.
-@@ -5235,18 +6322,49 @@ air_call_in_module(struct air_ctx *c, const struct air_inst *in, const char *nam
+@@ -5235,18 +6399,49 @@ air_call_in_module(struct air_ctx *c, const struct air_inst *in, const char *nam
           return false;
     }
  
@@ -23496,7 +23785,62 @@ index e8c2182..7323acc 100644
     if (!fn)
        return false;   /* translate_callee has said why */
  
-@@ -6034,11 +7152,16 @@ resolve_pointer_phi(struct air_ctx *c, const struct air_inst *in, const bool *li
+@@ -5289,18 +6484,13 @@ air_call_in_module(struct air_ctx *c, const struct air_inst *in, const char *nam
+           * parameter declares, because a gep of an i64 index can leave a wider
+           * def behind and a call source must match its parameter exactly.
+           */
+-         nir_def *off = ptr_offset_to_pass(argv[i]);
+-         if (off) {
+-            call->params[idx++] = nir_src_for_ssa(nir_u2u32(&c->b, off));
+-            continue;
+-         }
+          /* a slot's value leaves, in the order translate_callee declared them
+           * (slot_leaves), and unconverted because each parameter was declared
+           * from the def that fills it
+           */
+          nir_def *sv[AIR_MAX_SLOT_LEAVES];
+          unsigned ns = 0;
+-         if (!slot_arg_leaves(c, argv[i], sv, &ns))
++         if (!bound_leaves(c, argv[i], sv, &ns))
+             return air_error(c, "intrinsic: a call passing a local that holds a pointer "
+                                 "as argument %u, whose contents this cannot hand across "
+                                 "a function boundary", i);
+@@ -5573,17 +6763,12 @@ wrap_library_function(struct air_ctx *c, const struct air_md *out_md,
+           * did, so the source is pushed here rather than left to the count
+           * check below to catch
+           */
+-         nir_def *off = ptr_offset_to_pass(argv[i]);
+-         if (off) {
+-            call->params[idx++] = nir_src_for_ssa(nir_u2u32(&c->b, off));
+-            continue;
+-         }
+          /* and no argument this wrapper supplies is a slot either, for the same
+           * reason: a slot is something a module's own code allocates
+           */
+          nir_def *sv[AIR_MAX_SLOT_LEAVES];
+          unsigned ns = 0;
+-         if (!slot_arg_leaves(c, argv[i], sv, &ns))
++         if (!bound_leaves(c, argv[i], sv, &ns))
+             return air_error(c, "library: argument %u is a local holding a pointer "
+                                 "whose contents cannot be passed", i);
+          for (unsigned k = 0; k < ns; k++)
+@@ -5910,14 +7095,9 @@ stitch_graph(struct air_ctx *c)
+             /* as in the wrapper above: a bound pointer takes no parameter
+              * unless its byte offset is a value (ptr_offset_to_pass)
+              */
+-            nir_def *off = ptr_offset_to_pass(argv[a]);
+-            if (off) {
+-               call->params[idx++] = nir_src_for_ssa(nir_u2u32(&c->b, off));
+-               continue;
+-            }
+             nir_def *sv[AIR_MAX_SLOT_LEAVES];
+             unsigned ns = 0;
+-            if (!slot_arg_leaves(c, argv[a], sv, &ns))
++            if (!bound_leaves(c, argv[a], sv, &ns))
+                return air_error(c, "stitch: node %u argument %u is a local holding a "
+                                    "pointer whose contents cannot be passed", n, a);
+             for (unsigned k = 0; k < ns; k++)
+@@ -6034,11 +7214,16 @@ resolve_pointer_phi(struct air_ctx *c, const struct air_inst *in, const bool *li
        if (undef_operand(in->operands[k]))
           continue;
        struct hash_entry *e = _mesa_hash_table_search(c->values, in->operands[k]);
@@ -23515,7 +23859,7 @@ index e8c2182..7323acc 100644
        if (!v || v->kind != AIR_VAL_PTR)
           return air_error(c, "instruction: a phi of pointers one of whose operands is "
                               "%s", v && v->kind == AIR_VAL_PTR_SELECT
-@@ -6046,8 +7169,12 @@ resolve_pointer_phi(struct air_ctx *c, const struct air_inst *in, const bool *li
+@@ -6046,8 +7231,12 @@ resolve_pointer_phi(struct air_ctx *c, const struct air_inst *in, const bool *li
                                        : "not a resolved pointer");
        if (!first)
           first = v;
@@ -23529,7 +23873,7 @@ index e8c2182..7323acc 100644
           return air_error(c, "instruction: a phi between pointers that name different "
                               "places, which would have to be chosen at run time");
        else if (!same_ptr(&first->ptr, &v->ptr))
-@@ -6057,8 +7184,12 @@ resolve_pointer_phi(struct air_ctx *c, const struct air_inst *in, const bool *li
+@@ -6057,8 +7246,12 @@ resolve_pointer_phi(struct air_ctx *c, const struct air_inst *in, const bool *li
        return air_error(c, "instruction: a phi of pointers whose operand comes in over "
                            "a loop edge, so which resource it is depends on the "
                            "iteration");   /* every live operand over a back edge: nothing to name the resource by */
@@ -23544,7 +23888,7 @@ index e8c2182..7323acc 100644
     if (!carried) {
        air_set(c, &in->base, first);
        return true;
-@@ -6068,6 +7199,17 @@ resolve_pointer_phi(struct air_ctx *c, const struct air_inst *in, const bool *li
+@@ -6068,6 +7261,17 @@ resolve_pointer_phi(struct air_ctx *c, const struct air_inst *in, const bool *li
      * while translating, which a value known only at run time cannot be
      */
     const enum air_ptr_class cl = first->ptr.class;
@@ -23562,7 +23906,7 @@ index e8c2182..7323acc 100644
     if (first->ptr.is_image || (cl != AIR_PTR_UBO && cl != AIR_PTR_SSBO && cl != AIR_PTR_SHARED &&
                                 cl != AIR_PTR_SCRATCH && cl != AIR_PTR_CONSTANT_DATA))
        return air_error(c, "instruction: a phi of a pointer that is not into memory (class %u) "
-@@ -6336,6 +7478,8 @@ translate_body(struct air_ctx *c)
+@@ -6336,6 +7540,8 @@ translate_body(struct air_ctx *c)
                 taken_succ[bi] = (int)to->index;
                 nir_goto(&c->b, nir_block_of(c, to));
              } else {
@@ -23571,7 +23915,7 @@ index e8c2182..7323acc 100644
                 live[term->targets[0]->index] = true;
                 live[term->targets[1]->index] = true;
                 nir_goto_if(&c->b, nir_block_of(c, term->targets[0]), cond,
-@@ -6400,6 +7544,8 @@ translate_body(struct air_ctx *c)
+@@ -6400,6 +7606,8 @@ translate_body(struct air_ctx *c)
              nir_goto(&c->b, nir_block_of(c, (struct air_block *)to));
              break;
           }
@@ -23580,7 +23924,7 @@ index e8c2182..7323acc 100644
           for (unsigned k = 0; k < term->num_targets; k++)
              live[term->targets[k]->index] = true;
           nir_block *deflt = nir_block_of(c, term->targets[0]);
-@@ -6491,6 +7637,14 @@ translate_body(struct air_ctx *c)
+@@ -6491,6 +7699,14 @@ translate_body(struct air_ctx *c)
                 struct hash_entry *pe = _mesa_hash_table_search(c->values, &in->base);
                 struct hash_entry *oe = _mesa_hash_table_search(c->values, in->operands[k]);
                 const struct air_val *pv = pe ? pe->data : NULL, *ov = oe ? oe->data : NULL;
@@ -23595,7 +23939,7 @@ index e8c2182..7323acc 100644
                 if (!pv || !ov || ov->kind != AIR_VAL_PTR || ov->ptr.class != pv->ptr.class ||
                     ov->ptr.binding != pv->ptr.binding || ov->ptr.is_image != pv->ptr.is_image)
                    return air_error(c, "instruction: a phi of pointers whose operand over "
-@@ -6542,6 +7696,61 @@ function_constant_index(struct air_ctx *c, const struct air_global *g)
+@@ -6542,6 +7758,61 @@ function_constant_index(struct air_ctx *c, const struct air_global *g)
     return -1;
  }
  
@@ -23657,7 +24001,7 @@ index e8c2182..7323acc 100644
  /* Decide what every global is: once per shader, because this appends inline
   * samplers to info->resources and lays out the shared and scratch memory. It
   * records rather than builds -- making the value needs a builder, and which
-@@ -6767,6 +7976,9 @@ plan_global_folding(struct air_ctx *c)
+@@ -6767,6 +8038,9 @@ plan_global_folding(struct air_ctx *c)
        const struct air_global *g = c->m->globals[i];
        if (pl->skip || pl->class != AIR_PTR_SCRATCH)
           continue;
@@ -23667,7 +24011,7 @@ index e8c2182..7323acc 100644
  
        const struct air_type *t = g->value_type;
        if (!t || t->kind != AIR_TYPE_INT ||
-@@ -6884,6 +8096,8 @@ write_constant(struct air_ctx *c, const struct air_type *t, const struct air_val
+@@ -6884,6 +8158,8 @@ write_constant(struct air_ctx *c, const struct air_type *t, const struct air_val
     }
  }
  
@@ -23676,7 +24020,7 @@ index e8c2182..7323acc 100644
  /* A sampler the shader declares itself (a `__air_sampler_state` global): a resource past the API's samplers, and,
   * with PL, the global's plan. */
  static bool
-@@ -6895,15 +8109,6 @@ plan_inline_sampler(struct air_ctx *c, const struct air_global *g, const char *n
+@@ -6895,15 +8171,6 @@ plan_inline_sampler(struct air_ctx *c, const struct air_global *g, const char *n
      * goes after the API's samplers, and the runtime creates the sampler
      * from the state word (docs/air.md section 7.7).
      */
@@ -23692,7 +24036,7 @@ index e8c2182..7323acc 100644
     uint64_t word = 0;
     if (g->init && !air_const_uint(g->init, &word)) {
        /* newer AIR (macOS 26's CoreAnimation, home_affordance_base) gives the state as an aggregate: its
-@@ -6921,7 +8126,34 @@ plan_inline_sampler(struct air_ctx *c, const struct air_global *g, const char *n
+@@ -6921,7 +8188,34 @@ plan_inline_sampler(struct air_ctx *c, const struct air_global *g, const char *n
           return false;
        }
     }
@@ -23727,7 +24071,7 @@ index e8c2182..7323acc 100644
     info->resources = reralloc(c->mem_ctx, info->resources, struct air_resource,
                                info->num_resources + 1);
     info->resources[info->num_resources++] = (struct air_resource) {
-@@ -6938,9 +8170,60 @@ plan_inline_sampler(struct air_ctx *c, const struct air_global *g, const char *n
+@@ -6938,9 +8232,60 @@ plan_inline_sampler(struct air_ctx *c, const struct air_global *g, const char *n
     return true;
  }
  
@@ -23788,7 +24132,7 @@ index e8c2182..7323acc 100644
     c->global_plan = rzalloc_array(c->mem_ctx, struct air_global_plan,
                                    MAX2(c->m->num_globals, 1));
     for (unsigned i = 0; i < c->m->num_globals; i++) {
-@@ -6958,6 +8241,14 @@ plan_globals(struct air_ctx *c)
+@@ -6958,6 +8303,14 @@ plan_globals(struct air_ctx *c)
  
        if (g->externally_initialized) {
           int idx = function_constant_index(c, g);
@@ -23803,7 +24147,7 @@ index e8c2182..7323acc 100644
           if (idx < 0) {
              air_error(c, "interface: an externally initialized variable that is not a "
                           "function constant");
-@@ -7039,9 +8330,18 @@ plan_globals(struct air_ctx *c)
+@@ -7039,9 +8392,18 @@ plan_globals(struct air_ctx *c)
           pl->offset = c->scratch_size;
           pl->has_offset = true;
           c->scratch_size += air_type_alloc_size(c->m, g->value_type);
@@ -23822,7 +24166,7 @@ index e8c2182..7323acc 100644
     /* after the loop, because it reads the class every global ended up with */
     plan_global_folding(c);
  }
-@@ -7085,6 +8385,18 @@ materialise_globals(struct air_ctx *c)
+@@ -7085,6 +8447,18 @@ materialise_globals(struct air_ctx *c)
        const struct air_global_plan *pl = &c->global_plan[i];
        if (pl->skip || pl->class != AIR_PTR_SLOT)
           continue;
@@ -23841,7 +24185,7 @@ index e8c2182..7323acc 100644
        if (pl->binding >= c->num_slots || !c->slots[pl->binding].init)
           continue;
        struct air_val *v = air_get(c, c->slots[pl->binding].init);
-@@ -7275,6 +8587,9 @@ keep_info(void *mem_ctx, struct air_shader_info *info)
+@@ -7275,6 +8649,9 @@ keep_info(void *mem_ctx, struct air_shader_info *info)
        for (unsigned i = 0; i < info->num_notes; i++)
           info->notes[i] = ralloc_strdup(mem_ctx, info->notes[i]);
     }
@@ -23851,7 +24195,7 @@ index e8c2182..7323acc 100644
     info->entry_point = ralloc_strdup(mem_ctx, info->entry_point);
     if (info->constant_data && info->constant_data_size) {
        info->constant_data =
-@@ -7305,7 +8620,7 @@ air_to_nir(void *mem_ctx, const void *bitcode, size_t size, const char *entry_po
+@@ -7305,7 +8682,7 @@ air_to_nir(void *mem_ctx, const void *bitcode, size_t size, const char *entry_po
     c.info->constant_data_ubo = -1;
  
     const char *read_error = NULL;
@@ -23860,7 +24204,7 @@ index e8c2182..7323acc 100644
     if (!c.m) {
        if (error)
           *error = ralloc_asprintf(mem_ctx, "reader: %s", read_error);
-@@ -7431,12 +8746,19 @@ air_to_nir(void *mem_ctx, const void *bitcode, size_t size, const char *entry_po
+@@ -7431,12 +8808,19 @@ air_to_nir(void *mem_ctx, const void *bitcode, size_t size, const char *entry_po
     for (unsigned i = 0; i < (in_node ? in_node->num_ops : 0) && !c.error[0]; i++)
        translate_input(&c, in_node->ops[i], &next_in_varying);
  
@@ -23881,7 +24225,7 @@ index e8c2182..7323acc 100644
        allocate_argbuf_indices(&c);
     if (!c.error[0] && options && options->interface_only) {
        /* a shader's own samplers are module globals, which only the body's plan reads: asked for, they are added
-@@ -7446,6 +8768,8 @@ air_to_nir(void *mem_ctx, const void *bitcode, size_t size, const char *entry_po
+@@ -7446,6 +8830,8 @@ air_to_nir(void *mem_ctx, const void *bitcode, size_t size, const char *entry_po
           if (!strncmp(name, "__air_sampler_state", 19))
              plan_inline_sampler(&c, c.m->globals[i], name, NULL);
        }
@@ -23890,7 +24234,7 @@ index e8c2182..7323acc 100644
        goto interface_read;
     }
  
-@@ -7459,7 +8783,7 @@ air_to_nir(void *mem_ctx, const void *bitcode, size_t size, const char *entry_po
+@@ -7459,7 +8845,7 @@ air_to_nir(void *mem_ctx, const void *bitcode, size_t size, const char *entry_po
  
     if (!c.error[0])
        plan_globals(&c);
@@ -23899,7 +24243,7 @@ index e8c2182..7323acc 100644
        /* the threadgroup argument past the static arrays, 16-aligned as Metal
         * aligns threadgroup memory; the value is shared with every use of the
         * parameter (air_set keeps the pointer), so setting it here moves them all
-@@ -7467,13 +8791,16 @@ air_to_nir(void *mem_ctx, const void *bitcode, size_t size, const char *entry_po
+@@ -7467,13 +8853,16 @@ air_to_nir(void *mem_ctx, const void *bitcode, size_t size, const char *entry_po
        c.shared_size = ALIGN_POT(c.shared_size, 16);
        c.info->has_threadgroup_arg = true;
        c.info->threadgroup_arg_base = c.shared_size;
@@ -23918,7 +24262,7 @@ index e8c2182..7323acc 100644
  
     if (!c.error[0]) {
        if (stitch) {
-@@ -7489,6 +8816,8 @@ air_to_nir(void *mem_ctx, const void *bitcode, size_t size, const char *entry_po
+@@ -7489,6 +8878,8 @@ air_to_nir(void *mem_ctx, const void *bitcode, size_t size, const char *entry_po
        else
           translate_body(&c);
     }
