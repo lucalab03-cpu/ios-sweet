@@ -540,10 +540,10 @@ index 0000000..b6e8b89
 +}
 diff --git a/mali-metal/mmtest/known_check.c b/mali-metal/mmtest/known_check.c
 new file mode 100644
-index 0000000..45e54ec
+index 0000000..013a1f5
 --- /dev/null
 +++ b/mali-metal/mmtest/known_check.c
-@@ -0,0 +1,280 @@
+@@ -0,0 +1,341 @@
 +/* SPDX-License-Identifier: MIT */
 +/*
 + * mm-pipelines' check of MM_KNOWN (src/known.c): a pipeline's whole fragment function and the shorter one made for given constants,
@@ -812,10 +812,71 @@ index 0000000..45e54ec
 +   return differ ? -1 : 0;
 +}
 +
++/* MM_PIPELINES_LEAVE_CHECK=N: mm_leave_early's function (src/air.c) against the one before it, N made-up sets of constants: the same pixels thrown
++ * away, the others' colours the same to the bit */
++static void
++leave_check(nir_shader *before, nir_shader *after, const char *entry)
++{
++   const unsigned trials = (unsigned)atoi(getenv("MM_PIPELINES_LEAVE_CHECK"));
++   seed = 7;
++   unsigned pixels = 0, killed = 0, differ = 0, nan = 0, nan_differ = 0;
++   unsigned long long was = 0, now = 0, inside = 0, quads = 0;
++   for (unsigned t = 0; t < trials; t++) {
++      static uint8_t mem[16][1024];
++      struct mm_eval_in in;
++      memset(&in, 0, sizeof(in));
++      const unsigned how = t & 1 ? 0 : t % 3;
++      for (unsigned b = 0; b < 16; b++) {
++         for (unsigned at = 0; at < sizeof(mem[0]); at += 2) {
++            const uint16_t h = _mesa_float_to_half(rnd(3) == 0 ? (float)rnd(3) : how == 0 ? rndf(0, 1) : how == 1 ? rndf(-2, 2) : rndf(0, 12));
++            memcpy(mem[b] + at, &h, 2);
++         }
++         if (t & 1) /* CoreAnimation's lights along the edge: how deep each reaches, where the edge lies in the made-up picture */
++            for (unsigned at = 0xd0; at < 0x106; at += 2) {
++               const float x = at == 0xe6 ? -rndf(0, 1.2f) : at == 0xd2 || at == 0xdc || at == 0xe4 || at == 0xea ? rndf(0, 1) : rndf(0.02f, 0.7f);
++               memcpy(mem[b] + at, &(uint16_t){_mesa_float_to_half(x)}, 2);
++            }
++         in.ubo[b] = mem[b];
++         in.ubo_size[b] = sizeof(mem[b]);
++      }
++      const float bias = rndf(-2, 2);
++      memcpy(mem[2], &bias, 4);
++      for (unsigned q = 0; q < 32; q++) {
++         for (unsigned l = 0; l < ARRAY_SIZE(in.varying); l++)
++            for (unsigned c = 0; c < 4; c++) {
++               const float at = rndf(0, 1), dx = rndf(0, 1) / 64, dy = rndf(0, 1) / 64;
++               for (unsigned i = 0; i < 4; i++)
++                  in.varying[l][i][c] = at + (i & 1 ? dx : 0) + (i >> 1 ? dy : 0);
++            }
++         struct mm_eval_out a, b;
++         char why[128];
++         if (!mm_nir_eval(before, &in, &a, why) || !mm_nir_eval(after, &in, &b, why)) {
++            printf("leave check: %s: %s\n", entry, why);
++            return;
++         }
++         was += a.instrs, now += b.instrs, quads++, inside += b.instrs * 2 < a.instrs;
++         for (unsigned i = 0; i < 4; i++) {
++            pixels++;
++            killed += a.killed[i];
++            nan += a.nan[i];
++            if (a.killed[i] != b.killed[i] || memcmp(a.color[i], b.color[i], sizeof(a.color[i])))
++               if (a.nan[i] ? (nan_differ++, false) : differ++ < 4)
++                  printf("leave check: %s: trial %u: thrown away %u / %u, %g %g %g %g / %g %g %g %g\n", entry, t, a.killed[i], b.killed[i], (double)a.color[i][0],
++                         (double)a.color[i][1], (double)a.color[i][2], (double)a.color[i][3], (double)b.color[i][0], (double)b.color[i][1],
++                         (double)b.color[i][2], (double)b.color[i][3]);
++         }
++      }
++   }
++   printf("leave check: %s: %u pixels, %u differ, %u thrown away, %u with no number on the way (%u of them differ); %llu of %llu left early; instructions %.0f, now %.0f\n", entry, pixels,
++          differ, killed, nan, nan_differ, inside, quads, (double)was / (double)quads, (double)now / (double)quads);
++}
++
 +void
 +known_check_on(void)
 +{
 +   mm_nir_tap = take;
++   if (getenv("MM_PIPELINES_LEAVE_CHECK"))
++      mm_leave_tap = leave_check;
 +}
 +
 +/* MM_PIPELINES_CYCLES=1: what a pixel of it costs by the compiler's count, and the registers it takes */
@@ -2438,7 +2499,7 @@ index 0000000..7b3442b
 +   return !fake && (m.wrong || m.refused);
 +}
 diff --git a/mali-metal/mmtest/pipelines.c b/mali-metal/mmtest/pipelines.c
-index f277c9c..28c8271 100644
+index f277c9c..a96f765 100644
 --- a/mali-metal/mmtest/pipelines.c
 +++ b/mali-metal/mmtest/pipelines.c
 @@ -35,11 +35,18 @@
@@ -2585,7 +2646,7 @@ index f277c9c..28c8271 100644
           continue;
        }
        journal_ok += r->journal_ok;
-+      if (getenv("MM_PIPELINES_KNOWN_CHECK"))
++      if (getenv("MM_PIPELINES_KNOWN_CHECK") || getenv("MM_PIPELINES_LEAVE_CHECK"))
 +         known_check_on();
        const double t0 = now_ms();
        NmbFunction *vf = make_function(&r->v);
@@ -4376,10 +4437,10 @@ index 0000000..9dca9c4
 +!9 = !{i32 4, !"air.thread_index_in_threadgroup", !"air.arg_type_name", !"uint", !"air.arg_name", !"i"}
 +!10 = !{i32 5, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint3", !"air.arg_name", !"gid"}
 diff --git a/mali-metal/src/air.c b/mali-metal/src/air.c
-index 2b05e6c..c45a9cf 100644
+index 2b05e6c..130707e 100644
 --- a/mali-metal/src/air.c
 +++ b/mali-metal/src/air.c
-@@ -26,6 +26,9 @@
+@@ -26,9 +26,13 @@
  #include "compiler/nir/nir_format_convert.h"
  #include "lib/pan_blend.h"
  #include "lib/pan_shader.h"
@@ -4389,7 +4450,11 @@ index 2b05e6c..c45a9cf 100644
  #include "util/hash_table.h"
  #include "util/mesa-blake3.h"
  #include "util/ralloc.h"
-@@ -335,6 +338,84 @@ mm_entry_code(const struct util_dynarray *binary, struct mm_ubo_ext *ubo, bool *
++#include "util/simple_mtx.h"
+ #include "util/u_dynarray.h"
+ 
+ /* Bump when what a cache entry holds, or how a binary is made from AIR, changes (a new Mesa pin or patch too). */
+@@ -335,6 +339,84 @@ mm_entry_code(const struct util_dynarray *binary, struct mm_ubo_ext *ubo, bool *
     return code;
  }
  
@@ -4474,7 +4539,7 @@ index 2b05e6c..c45a9cf 100644
  const nir_shader_compiler_options *
  mm_air_nir_options(mesa_shader_stage stage)
  {
-@@ -401,8 +482,39 @@ mm_device_set_cache(struct mm_device *dev, const char *dir)
+@@ -401,8 +483,39 @@ mm_device_set_cache(struct mm_device *dev, const char *dir)
     mm_shader_cache_open(&dev->cache, dir);
  }
  
@@ -4514,7 +4579,7 @@ index 2b05e6c..c45a9cf 100644
  static bool
  lower_viewport(nir_builder *b, nir_intrinsic_instr *intr, void *data)
  {
-@@ -486,6 +598,14 @@ mm_simd_group_intrinsic(nir_intrinsic_op op)
+@@ -486,6 +599,14 @@ mm_simd_group_intrinsic(nir_intrinsic_op op)
     }
  }
  
@@ -4529,7 +4594,7 @@ index 2b05e6c..c45a9cf 100644
  /* What this path does not bind yet, found before the Bifrost compiler asserts on it: refused instead. Constant
   * buffers are bound (the encoder's uniform buffer table, by Metal buffer index): *ubo_mask is the ones read. */
  static const char *
-@@ -495,7 +615,7 @@ mm_air_unsupported(nir_shader *nir, uint32_t *ubo_mask)
+@@ -495,7 +616,7 @@ mm_air_unsupported(nir_shader *nir, uint32_t *ubo_mask)
     /* MM_VISIBLE: a kernel's stores to and loads from 2D textures are attribute images the dispatch binds
      * (mm_pass_dispatch); every other image operation, and an image in a vertex or fragment function, refuses */
     const bool images = nir->info.stage == MESA_SHADER_COMPUTE && mm_switch_visible();
@@ -4538,7 +4603,7 @@ index 2b05e6c..c45a9cf 100644
        return "texture writes and read-write textures (v6 has them as attribute images, which the encoder does not "
               "bind)";
     if (nir->info.num_ssbos)
-@@ -526,8 +646,9 @@ mm_air_unsupported(nir_shader *nir, uint32_t *ubo_mask)
+@@ -526,8 +647,9 @@ mm_air_unsupported(nir_shader *nir, uint32_t *ubo_mask)
                                nir_intrinsic_infos[intr->intrinsic].name);
                       return what;
                    }
@@ -4550,7 +4615,7 @@ index 2b05e6c..c45a9cf 100644
                    if (!nir_src_is_const(intr->src[0]) || nir_src_as_uint(intr->src[0]) >= MM_MAX_TEXTURES)
                       return "a written texture chosen at run time";
                 }
-@@ -575,6 +696,8 @@ mm_noperspective_mask(const struct mm_air_function *vs_fn, const struct mm_air_f
+@@ -575,6 +697,8 @@ mm_noperspective_mask(const struct mm_air_function *vs_fn, const struct mm_air_f
     return mask;
  }
  
@@ -4559,7 +4624,7 @@ index 2b05e6c..c45a9cf 100644
  /* What Metal gives a kernel at dispatch time, from the driver's table (MM_KT_*): the threadgroup size and the grid,
   * which Bifrost has only as the job's INVOCATION fields, and each `device` buffer's address and length. nir_lower_ssbo
   * has made every device access a global one at load_ssbo_address(index) + offset. */
-@@ -596,6 +719,13 @@ lower_kernel_table(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+@@ -596,6 +720,13 @@ lower_kernel_table(nir_builder *b, nir_intrinsic_instr *intr, void *data)
     case nir_intrinsic_load_num_workgroups:
        offset = MM_KT_GROUPS, comps = 3, bits = 32;
        break;
@@ -4573,7 +4638,7 @@ index 2b05e6c..c45a9cf 100644
     case nir_intrinsic_load_ssbo_address:
     case nir_intrinsic_get_ssbo_size: {
        if (!nir_src_is_const(intr->src[0])) {
-@@ -700,8 +830,8 @@ lower_tex_query(nir_builder *b, nir_instr *instr, void *data)
+@@ -700,8 +831,8 @@ lower_tex_query(nir_builder *b, nir_instr *instr, void *data)
     if (tex->op != nir_texop_txs && tex->op != nir_texop_query_levels && tex->op != nir_texop_texture_samples)
        return false;
     b->cursor = nir_before_instr(&tex->instr);
@@ -4584,7 +4649,7 @@ index 2b05e6c..c45a9cf 100644
        return true;
     }
     if (nir_tex_instr_src_index(tex, nir_tex_src_texture_offset) >= 0 ||
-@@ -781,6 +911,45 @@ lower_srgb_image(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+@@ -781,6 +912,45 @@ lower_srgb_image(nir_builder *b, nir_intrinsic_instr *intr, void *data)
     return true;
  }
  
@@ -4630,7 +4695,7 @@ index 2b05e6c..c45a9cf 100644
  bool
  mm_lower_srgb_images(nir_shader *nir, int table)
  {
-@@ -789,6 +958,260 @@ mm_lower_srgb_images(nir_shader *nir, int table)
+@@ -789,6 +959,505 @@ mm_lower_srgb_images(nir_shader *nir, int table)
     return progress;
  }
  
@@ -4888,10 +4953,255 @@ index 2b05e6c..c45a9cf 100644
 +   return progress;
 +}
 +
++/* A function that throws a pixel away when the sum of some lights is next to nothing, left at once where each light is 0. CoreAnimation's key and fill
++ * lights on glass (TdkfBvcm) shine along the shape's edge alone: each is a product with one factor that is exactly 0 deeper than the light reaches. iOS
++ * lays that function over the whole screen two or three times while an application is open over its glass, and every pixel inside computed all four
++ * lights, read the target and made the colours to throw itself away: 4.1 cycles each, 12 to 20 ms of each of Weather's pictures (the G05's log of 2
++ * January). So the distance and the factors come first, and the rest is for the pixels that one of them leaves. What is drawn is the same: the other
++ * factors are between 0 and 1, so the sum is 0 and the pixel was thrown away. MM_LEAVE=0: as before. */
++#define MM_LEAVE_TERMS 8
++
++static nir_scalar
++mm_leave_plain(nir_scalar s) /* past moves and changes of width */
++{
++   s = nir_scalar_resolved(s.def, s.comp);
++   while (nir_scalar_is_alu(s) && (nir_scalar_alu_op(s) == nir_op_f2f16 || nir_scalar_alu_op(s) == nir_op_f2f32)) {
++      s = nir_scalar_chase_alu_src(s, 0);
++      s = nir_scalar_resolved(s.def, s.comp);
++   }
++   return s;
++}
++
++/* the leaves of a tree of `op`; false: more than there is room for */
++static bool
++mm_leave_leaves(nir_scalar s, nir_op op, nir_scalar *out, unsigned *n)
++{
++   s = mm_leave_plain(s);
++   if (nir_scalar_is_alu(s) && nir_scalar_alu_op(s) == op)
++      return mm_leave_leaves(nir_scalar_chase_alu_src(s, 0), op, out, n) && mm_leave_leaves(nir_scalar_chase_alu_src(s, 1), op, out, n);
++   if (*n == MM_LEAVE_TERMS)
++      return false;
++   out[(*n)++] = s;
++   return true;
++}
++
++struct mm_leave {
++   nir_block *block;
++   struct set *need;
++   unsigned cost;
++   bool neighbours; /* something of the quad's others is in it */
++   bool failed;
++};
++
++static bool mm_leave_need(nir_instr *in, struct mm_leave *l);
++static bool
++mm_leave_need_src(nir_src *src, void *data)
++{
++   return mm_leave_need(nir_def_instr(src->ssa), data);
++}
++
++static bool
++mm_leave_of_neighbours(const nir_instr *in)
++{
++   if (in->type == nir_instr_type_tex)
++      return nir_tex_instr_has_implicit_derivative(nir_instr_as_tex(in));
++   if (in->type != nir_instr_type_intrinsic)
++      return false;
++   switch (nir_instr_as_intrinsic(in)->intrinsic) {
++   case nir_intrinsic_ddx: case nir_intrinsic_ddx_fine: case nir_intrinsic_ddx_coarse:
++   case nir_intrinsic_ddy: case nir_intrinsic_ddy_fine: case nir_intrinsic_ddy_coarse:
++      return true;
++   default:
++      return false;
++   }
++}
++
++/* what `in` is made of, in the first block, goes before the branch */
++static bool
++mm_leave_need(nir_instr *in, struct mm_leave *l)
++{
++   if (l->failed || in->block != l->block)
++      return !(l->failed = true);
++   if (_mesa_set_search(l->need, in))
++      return true;
++   if (in->type == nir_instr_type_intrinsic) {
++      const nir_intrinsic_op op = nir_instr_as_intrinsic(in)->intrinsic;
++      if (op == nir_intrinsic_ddx || op == nir_intrinsic_ddy || op == nir_intrinsic_ddx_coarse || op == nir_intrinsic_ddy_coarse ||
++          op == nir_intrinsic_ddx_fine || op == nir_intrinsic_ddy_fine)
++         l->neighbours = true;
++      else if (op != nir_intrinsic_load_ubo && op != nir_intrinsic_load_interpolated_input && op != nir_intrinsic_load_input &&
++               op != nir_intrinsic_load_barycentric_pixel && op != nir_intrinsic_load_barycentric_centroid && op != nir_intrinsic_load_barycentric_sample)
++         return !(l->failed = true);
++   } else if (in->type != nir_instr_type_alu && in->type != nir_instr_type_tex && in->type != nir_instr_type_load_const &&
++              in->type != nir_instr_type_undef) {
++      return !(l->failed = true);
++   }
++   _mesa_set_add(l->need, in);
++   l->cost += in->type == nir_instr_type_tex ? 8 : in->type == nir_instr_type_alu;
++   return nir_foreach_src(in, mm_leave_need_src, l) && !l->failed;
++}
++
++static bool
++mm_leave_impl(nir_function_impl *impl)
++{
++   nir_block *first = nir_start_block(impl), *last = nir_impl_last_block(impl);
++   nir_cf_node *node = nir_cf_node_next(&first->cf_node);
++   if (!node || node->type != nir_cf_node_if || first == last)
++      return false;
++   nir_if *nif = nir_cf_node_as_if(node);
++   nir_block *then = nir_if_first_then_block(nif), *other = nir_if_first_else_block(nif);
++   if (then != nir_if_last_then_block(nif) || other != nir_if_last_else_block(nif) || !exec_list_is_empty(&other->instr_list) ||
++       exec_list_length(&then->instr_list) != 1)
++      return false;
++   nir_instr *kill = nir_block_first_instr(then);
++   if (kill->type != nir_instr_type_intrinsic || nir_instr_as_intrinsic(kill)->intrinsic != nir_intrinsic_demote)
++      return false;
++
++   /* thrown away when S < c, c above 0 */
++   nir_scalar conds[MM_LEAVE_TERMS], sum = {0};
++   unsigned nr_conds = 0;
++   if (!mm_leave_leaves(nir_get_scalar(nif->condition.ssa, 0), nir_op_ior, conds, &nr_conds))
++      return false;
++   for (unsigned i = 0; i < nr_conds && !sum.def; i++) {
++      if (!nir_scalar_is_alu(conds[i]) || nir_scalar_alu_op(conds[i]) != nir_op_flt)
++         continue;
++      const nir_scalar a = nir_scalar_chase_alu_src(conds[i], 0), c = nir_scalar_chase_alu_src(conds[i], 1);
++      const nir_scalar p = mm_leave_plain(a);
++      if (nir_scalar_is_const(c) && nir_scalar_as_float(c) > 0 && nir_scalar_is_alu(p) &&
++          (nir_scalar_alu_op(p) == nir_op_fadd || nir_scalar_alu_op(p) == nir_op_fmul))
++         sum = a;
++   }
++   nir_scalar term[MM_LEAVE_TERMS], zero[MM_LEAVE_TERMS];
++   unsigned nr_terms = 0;
++   if (!sum.def || !mm_leave_leaves(sum, nir_op_fadd, term, &nr_terms))
++      return false;
++
++   struct mm_leave l = {.block = first, .need = _mesa_pointer_set_create(NULL)};
++   bool good = true;
++   for (unsigned t = 0; good && t < nr_terms; t++) {
++      nir_scalar f[MM_LEAVE_TERMS];
++      unsigned n = 0, best = ~0u, best_cost = ~0u, loose = 0, at = 0;
++      good = mm_leave_leaves(term[t], nir_op_fmul, f, &n) && n > 1;
++      for (unsigned i = 0; good && i < n; i++) {
++         /* the factor whose 0 is asked for need not be between 0 and 1; each of the others must */
++         const bool bound = nir_scalar_is_alu(f[i]) && (nir_scalar_alu_op(f[i]) == nir_op_fsat || nir_scalar_alu_op(f[i]) == nir_op_b2f32 ||
++                                                        nir_scalar_alu_op(f[i]) == nir_op_b2f16);
++         if (!bound) {
++            loose++;
++            at = i;
++         }
++      }
++      good = good && loose <= 1;
++      for (unsigned i = 0; good && i < n; i++) {
++         if ((loose && i != at) || nir_scalar_is_const(f[i]))
++            continue;
++         struct mm_leave one = {.block = first, .need = _mesa_pointer_set_create(NULL)};
++         if (mm_leave_need(nir_def_instr(f[i].def), &one) && !one.neighbours && one.cost < best_cost) {
++            best = i;
++            best_cost = one.cost;
++         }
++         _mesa_set_destroy(one.need, NULL);
++      }
++      good = good && best != ~0u && mm_leave_need(nir_def_instr(f[best].def), &l);
++      if (good)
++         zero[t] = f[best];
++   }
++   /* the quad's pixels may go different ways after it: what they ask of each other comes before */
++   unsigned all = 0;
++   nir_foreach_block(block, impl) {
++      nir_foreach_instr(in, block) {
++         all += in->type == nir_instr_type_tex ? 8 : in->type == nir_instr_type_alu;
++         if (good && mm_leave_of_neighbours(in))
++            good = mm_leave_need(in, &l);
++      }
++   }
++   /* what is written is written once, at the end */
++   nir_foreach_function_impl(any, impl->function->shader)
++      good = good && any == impl;
++   nir_intrinsic_instr *store[8];
++   unsigned stores = 0;
++   nir_foreach_block(block, impl) {
++      nir_foreach_instr(in, block) {
++         if (good && in->type == nir_instr_type_intrinsic && !nir_intrinsic_infos[nir_instr_as_intrinsic(in)->intrinsic].has_dest && in != kill) {
++            nir_intrinsic_instr *intr = nir_instr_as_intrinsic(in);
++            good = intr->intrinsic == nir_intrinsic_store_output && block == last && stores < ARRAY_SIZE(store) && nir_src_is_const(intr->src[1]) &&
++                   nir_src_as_uint(intr->src[1]) == 0;
++            if (good)
++               store[stores++] = intr;
++         }
++      }
++   }
++   good = good && stores && all >= l.cost + 96;
++   if (!good) {
++      _mesa_set_destroy(l.need, NULL);
++      return false;
++   }
++
++   nir_builder b = nir_builder_create(impl);
++   nir_cursor to = nir_before_block(first);
++   nir_foreach_instr_safe(in, first) {
++      if (_mesa_set_search(l.need, in)) {
++         nir_instr_move(to, in);
++         to = nir_after_instr(in);
++      }
++   }
++   _mesa_set_destroy(l.need, NULL);
++   b.cursor = to;
++   nir_def *none = NULL;
++   for (unsigned t = 0; t < nr_terms; t++) {
++      nir_def *is = nir_feq_imm(&b, nir_channel(&b, zero[t].def, zero[t].comp), 0.0);
++      none = none ? nir_iand(&b, none, is) : is;
++   }
++   for (unsigned i = 0; i < stores; i++) /* their places are constants: made again after the branch */
++      nir_instr_remove(&store[i]->instr);
++   nir_cf_list rest;
++   nir_cf_extract(&rest, b.cursor, nir_after_impl(impl));
++   b.cursor = nir_after_impl(impl);
++   nir_if *leave = nir_push_if(&b, none);
++   nir_demote(&b);
++   nir_def *nothing[ARRAY_SIZE(store)];
++   for (unsigned i = 0; i < stores; i++)
++      nothing[i] = nir_imm_zero(&b, store[i]->src[0].ssa->num_components, store[i]->src[0].ssa->bit_size);
++   nir_push_else(&b, leave);
++   nir_cf_reinsert(&rest, b.cursor);
++   b.cursor = nir_after_cf_list(&leave->else_list);
++   nir_pop_if(&b, leave);
++   for (unsigned i = 0; i < stores; i++) {
++      nir_def *value = nir_if_phi(&b, nothing[i], store[i]->src[0].ssa);
++      nir_def *place = nir_imm_int(&b, 0);
++      store[i]->src[0] = nir_src_for_ssa(value);
++      store[i]->src[1] = nir_src_for_ssa(place);
++      nir_builder_instr_insert(&b, &store[i]->instr);
++   }
++   return true;
++}
++
++void (*mm_leave_tap)(nir_shader *before, nir_shader *after, const char *entry); /* the host's check */
++
++static bool
++mm_leave_early(nir_shader *nir, const char *entry)
++{
++   static int off = -1;
++   if (off < 0) {
++      const char *e = getenv("MM_LEAVE");
++      off = e && *e == '0';
++   }
++   if (off || nir->info.stage != MESA_SHADER_FRAGMENT)
++      return false;
++   nir_shader *before = mm_leave_tap ? nir_shader_clone(NULL, nir) : NULL;
++   bool progress = false;
++   nir_foreach_function_impl(impl, nir)
++      progress |= nir_progress(mm_leave_impl(impl), impl, nir_metadata_none);
++   if (before && progress)
++      mm_leave_tap(before, nir, entry);
++   ralloc_free(before);
++   return progress;
++}
++
  /* Runs the lowering above with `*table` the driver table's uniform buffer, or, when there is none yet (-1), the next
   * one past the shader's; false and the reason in mm_set_error when a query cannot be lowered. */
  static bool
-@@ -811,6 +1234,330 @@ mm_lower_tex_queries(nir_shader *nir, const char *entry, int *table, uint32_t *t
+@@ -811,6 +1480,384 @@ mm_lower_tex_queries(nir_shader *nir, const char *entry, int *table, uint32_t *t
     return true;
  }
  
@@ -5217,12 +5527,66 @@ index 2b05e6c..c45a9cf 100644
 +}
 +
 +/* a check's (mmtest/pipelines.c): each render function's NIR on its way into the compiler */
++/* A large function is made again for each kind of its constants, and half of that time went to its translation, which is the same each time
++ * (fixed_frag_lph_cpf: 42 s of the processor in the G05's log of 2 January, for seven kinds, while Weather was in use). The last large one's stays
++ * here, and a copy of it is what the compiler takes apart. */
++#define MM_KEPT_LARGE 4000 /* values in it: fixed_frag_lph_cpf has some 15000, glass fewer */
++struct mm_kept_nir {
++   void *ctx;
++   nir_shader *nir;
++   struct air_shader_info info;
++   uint8_t fc_hash[32];
++   uint32_t uses;
++};
++static simple_mtx_t mm_kept_lock = SIMPLE_MTX_INITIALIZER;
++static struct mm_kept_nir mm_kept;
++
++static void
++mm_kept_back(void *holder)
++{
++   struct mm_kept_nir old;
++   simple_mtx_lock(&mm_kept_lock);
++   old = mm_kept;
++   mm_kept = *(struct mm_kept_nir *)holder;
++   simple_mtx_unlock(&mm_kept_lock);
++   ralloc_free(old.ctx);
++}
++
++static nir_shader *
++mm_translate_known(void *ctx, const struct mm_air_function *fn, struct air_shader_info *info)
++{
++   struct mm_kept_nir k = {0};
++   simple_mtx_lock(&mm_kept_lock);
++   if (mm_kept.nir && !memcmp(mm_kept.fc_hash, fn->fc_hash, sizeof(k.fc_hash))) {
++      k = mm_kept;
++      memset(&mm_kept, 0, sizeof(mm_kept)); /* ours until the compiler is done with what it points to */
++   }
++   simple_mtx_unlock(&mm_kept_lock);
++   if (!k.nir) {
++      k.ctx = ralloc_context(NULL);
++      k.nir = mm_air_translate(k.ctx, fn, NULL, 0, &k.info);
++      if (!k.nir || nir_shader_get_entrypoint(k.nir)->ssa_alloc < MM_KEPT_LARGE) {
++         ralloc_steal(ctx, k.ctx);
++         *info = k.info;
++         return k.nir;
++      }
++      memcpy(k.fc_hash, fn->fc_hash, sizeof(k.fc_hash));
++   } else if (!k.uses++) {
++      mm_log("known: %s: its translation is kept", fn->entry);
++   }
++   struct mm_kept_nir *holder = ralloc(ctx, struct mm_kept_nir);
++   *holder = k;
++   ralloc_set_destructor(holder, mm_kept_back);
++   *info = k.info;
++   return nir_shader_clone(ctx, k.nir);
++}
++
 +void (*mm_nir_tap)(nir_shader *nir, bool known);
 +
  bool
  mm_compile_air(struct mm_device *dev, const struct mm_air_function *fn, const struct mm_air_function *vs_fn,
                 const struct pan_varying_layout *vs_layout, struct pan_varying_layout *vs_layout_out,
-@@ -824,6 +1571,15 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
+@@ -824,6 +1871,15 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
                        const struct pan_varying_layout *vs_layout, struct pan_varying_layout *vs_layout_out,
                        const enum pipe_format *rt_formats, const struct mm_air_function *const *linked,
                        unsigned num_linked, struct mm_shader *out)
@@ -5238,7 +5602,7 @@ index 2b05e6c..c45a9cf 100644
  {
     const uint64_t gpu_id = dev->gpu->gpu_id;
     const mesa_shader_stage stage = fn->stage;
-@@ -845,6 +1601,7 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
+@@ -845,6 +1901,7 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
     const uint32_t sizes[3] = {MM_CACHE_VERSION, sizeof(struct pan_shader_info), sizeof(struct pan_varying_layout)};
     _mesa_blake3_init(&b);
     _mesa_blake3_update(&b, "mali-metal air", 14);
@@ -5246,7 +5610,7 @@ index 2b05e6c..c45a9cf 100644
     _mesa_blake3_update(&b, sizes, sizeof(sizes));
     _mesa_blake3_update(&b, &gpu_id, sizeof(gpu_id));
     _mesa_blake3_update(&b, &stage, sizeof(stage));
-@@ -852,6 +1609,13 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
+@@ -852,6 +1909,13 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
     if (stage == MESA_SHADER_VERTEX)
        _mesa_blake3_update(&b, &noperspective, sizeof(noperspective));
     mm_air_hash_linked(&b, linked, num_linked);
@@ -5260,7 +5624,7 @@ index 2b05e6c..c45a9cf 100644
     if (stage == MESA_SHADER_FRAGMENT) {
        /* the targets' formats: a framebuffer fetch converts from them in the binary */
        enum pipe_format formats[MM_MAX_COLORS] = {0};
-@@ -899,6 +1663,10 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
+@@ -899,9 +1963,14 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
     if (!hit) {
        if (mm_shader_cache_only_miss(fn->entry))
           goto fail;
@@ -5270,8 +5634,13 @@ index 2b05e6c..c45a9cf 100644
 +      }
        void *ctx = ralloc_context(NULL);
        struct air_shader_info info;
-       nir_shader *nir = mm_air_translate(ctx, fn, linked, num_linked, &info);
-@@ -953,7 +1721,11 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
+-      nir_shader *nir = mm_air_translate(ctx, fn, linked, num_linked, &info);
++      nir_shader *nir = known && fn->specialized && !num_linked ? mm_translate_known(ctx, fn, &info)
++                                                                 : mm_air_translate(ctx, fn, linked, num_linked, &info);
+       if (!nir)
+          goto fail_ctx;
+ 
+@@ -953,7 +2022,13 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
           .gpu_id = gpu_id,
           .no_idvs = true, /* as the built-in shaders: a VERTEX job and a TILER job */
        };
@@ -5280,10 +5649,12 @@ index 2b05e6c..c45a9cf 100644
 +      mm_narrow_loop_compares(nir);
        pan_preprocess_nir(nir, gpu_id);
 +      NIR_PASS(_, nir, mm_skip_zero_weights);
++      bool leaves = false;
++      NIR_PASS(leaves, nir, mm_leave_early, fn->entry);
        if (stage == MESA_SHADER_VERTEX) {
           pan_varying_collect_formats(&layout, nir, gpu_id, false, false);
           pan_build_varying_layout_compact(&layout, nir, gpu_id);
-@@ -986,8 +1758,25 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
+@@ -986,8 +2061,27 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
        const bool with_ext = mm_ubo_mutation != 2 && mm_ubo_ext_wanted(fn, ubo_mask);
        if (with_ext)
           mm_nir_ubo_extents(nir, &ext);
@@ -5304,13 +5675,15 @@ index 2b05e6c..c45a9cf 100644
 -      out->info.ubo_mask = ubo_mask; /* the compiler's is every UBO when it pushes none: the encoder binds these */
 +      if (nothing)
 +         MM_DRAWS_NOTHING(&out->info) = 1;
++      if (leaves)
++         MM_LEAVES_EARLY(&out->info) = 1;
 +      out->info.sampler_count = MAX2(out->info.sampler_count, mm_samplers_declared(&info));
 +      /* the compiler's is every UBO when it pushes none, else those a load is left of: the encoder binds these */
 +      out->info.ubo_mask = inputs.fau.pushable_ubos ? out->info.ubo_mask & ubo_mask : ubo_mask;
        if (binary.size == 0) {
           mm_set_error("mali-metal: the Bifrost compiler gave no code for %s", fn->entry);
           goto fail_ctx;
-@@ -995,6 +1784,8 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
+@@ -995,6 +2089,8 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
        /* The binary's trailer, cached with it: the constant data, its size and its uniform buffer (-1: none). */
        const uint32_t csize = const_ubo >= 0 ? info.constant_data_size : 0;
        const int32_t cubo = csize ? const_ubo : -1;
@@ -5319,7 +5692,7 @@ index 2b05e6c..c45a9cf 100644
        /* P8: the device extents, past the code, before the UBO extents (where P7's build looks for those) */
        if (with_dev && kl.buffers)
           util_dynarray_append_array(&binary, uint8_t, &dext, sizeof(dext));
-@@ -1044,6 +1835,10 @@ compiled:
+@@ -1044,6 +2140,10 @@ compiled:
     struct mm_dev_ext dext;
     bool has_ubo, has_dev;
     uint32_t code_size = mm_entry_code(&binary, &ext, &has_ubo, &dext, &has_dev);
@@ -5330,7 +5703,7 @@ index 2b05e6c..c45a9cf 100644
     if (has_ubo) {
        /* P7: a constant buffer with no air.buffer_size is cut to what the loads reach (16 bytes at least) */
        if (mm_ubo_mutation != 2) {
-@@ -1066,12 +1861,13 @@ compiled:
+@@ -1066,12 +2166,13 @@ compiled:
        if (!cd.cpu)
           goto fail;
        memset(cd.cpu, 0, ALIGN_POT(csize, 16));
@@ -5345,7 +5718,7 @@ index 2b05e6c..c45a9cf 100644
     util_dynarray_fini(&binary);
     if (stage == MESA_SHADER_VERTEX) {
        /* The renderer state's attribute count bounds the index an LD_ATTR may use. The records keep Metal's holes (NIR
-@@ -1094,8 +1890,8 @@ fail:
+@@ -1094,8 +2195,8 @@ fail:
  
  /* ---- kernels (M3) ------------------------------------------------------------------------------------------ */
  
@@ -5356,7 +5729,7 @@ index 2b05e6c..c45a9cf 100644
  
  bool
  mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, struct mm_kernel *out)
-@@ -1114,6 +1910,7 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
+@@ -1114,6 +2215,7 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
     const mesa_shader_stage stage = MESA_SHADER_COMPUTE;
     _mesa_blake3_init(&b);
     _mesa_blake3_update(&b, "mali-metal air kernel", 21);
@@ -5364,7 +5737,7 @@ index 2b05e6c..c45a9cf 100644
     _mesa_blake3_update(&b, sizes, sizeof(sizes));
     _mesa_blake3_update(&b, &gpu_id, sizeof(gpu_id));
     _mesa_blake3_update(&b, &stage, sizeof(stage));
-@@ -1125,7 +1922,17 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
+@@ -1125,7 +2227,17 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
     struct pan_varying_layout layout;
     memset(&layout, 0, sizeof(layout));
  
@@ -5383,7 +5756,7 @@ index 2b05e6c..c45a9cf 100644
        if (mm_shader_cache_only_miss(fn->entry))
           goto fail;
        void *ctx = ralloc_context(NULL);
-@@ -1138,7 +1945,7 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
+@@ -1138,7 +2250,7 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
        nir->info.shared_size = info.threadgroup_bytes;
        air_lower_panfrost_nir(nir);
        const int const_ubo = air_lower_constant_data_to_ubo(nir, &info);
@@ -5392,7 +5765,7 @@ index 2b05e6c..c45a9cf 100644
           mm_set_error("mali-metal: not supported: function %s: texture writes and read-write textures (v6 has them "
                        "as attribute images, which the encoder does not bind; MM_VISIBLE=1 turns them on)", fn->entry);
           goto fail_ctx;
-@@ -1155,15 +1962,19 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
+@@ -1155,15 +2267,19 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
        uint32_t tex_sizes = 0;
        if (!mm_lower_tex_queries(nir, fn->entry, &kl.table, &tex_sizes))
           goto fail_ctx;
@@ -5413,7 +5786,7 @@ index 2b05e6c..c45a9cf 100644
        pan_preprocess_nir(nir, gpu_id);
        pan_postprocess_nir(nir, &inputs, &out->cs.info);
        if (air_nir_compute_reads_stage_in(nir)) {
-@@ -1172,23 +1983,26 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
+@@ -1172,23 +2288,26 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
           goto fail_ctx;
        }
        pan_shader_compile(nir, &inputs, &binary, &out->cs.info);
@@ -5445,7 +5818,7 @@ index 2b05e6c..c45a9cf 100644
        dev->air_compiles++;
        goto compiled;
     fail_ctx:
-@@ -1212,16 +2026,33 @@ compiled:;
+@@ -1212,16 +2331,33 @@ compiled:;
     uint32_t trailer[MM_KERNEL_TRAILER];
     memcpy(trailer, (const uint8_t *)binary.data + binary.size - tail, sizeof(trailer));
     if (csize > binary.size - tail || (csize && (cubo < 0 || cubo >= (int32_t)out->cs.info.ubo_count)) ||
@@ -5482,7 +5855,7 @@ index 2b05e6c..c45a9cf 100644
     out->cs.const_ubo = csize ? cubo : -1;
     out->cs.table_ubo = -1; /* the kernel's own (out->table_ubo) is filled at dispatch */
     out->cs.const_size = csize;
-@@ -1230,7 +2061,7 @@ compiled:;
+@@ -1230,7 +2366,7 @@ compiled:;
        if (!cd.cpu)
           goto fail;
        memset(cd.cpu, 0, ALIGN_POT(csize, 16));
@@ -7788,10 +8161,10 @@ index e71c5d9..2e3213b 100644
     else
 diff --git a/mali-metal/src/known.c b/mali-metal/src/known.c
 new file mode 100644
-index 0000000..c105566
+index 0000000..56cd079
 --- /dev/null
 +++ b/mali-metal/src/known.c
-@@ -0,0 +1,559 @@
+@@ -0,0 +1,568 @@
 +/* SPDX-License-Identifier: MIT */
 +/*
 + * MM_KNOWN: a heavy function compiled again for what its constants hold.
@@ -7825,7 +8198,7 @@ index 0000000..c105566
 +#include "mesa/air_function.h"
 +
 +#define MM_VARIANTS 64       /* of one pipeline: past them the whole function draws */
-+#define MM_GENERAL 8         /* and so many for any of them (below) */
++#define MM_GENERAL 16        /* and so many for any of them (below) */
 +float mm_known_cycles = 5; /* a cheaper function is left as it is */
 +
 +/* The numbers worth knowing, by the constant's size: of 4 bytes, the whole numbers glass's kinds of outline are (4 and 5, negative for
@@ -8200,8 +8573,8 @@ index 0000000..c105566
 +   return true;
 +}
 +
-+/* With the lock held: the shortest one that is there and serves, for a draw whose own variant is not; or else the first of the general
-+ * ones that serves and that the cache has, which a draw reads once */
++/* With the lock held: the shortest one that is there and serves, for a draw whose own variant is not; and of the general ones the
++ * first that serves and that the cache has, which a draw reads once, if that is shorter */
 +static struct mm_variant *
 +mm_known_near(struct mm_variants *v, const char *code)
 +{
@@ -8214,19 +8587,27 @@ index 0000000..c105566
 +          (!best || x->p->fs.info.stats.bifrost.cycles < best->p->fs.info.stats.bifrost.cycles))
 +         best = x;
 +   }
-+   for (unsigned i = 0; !best && mm_generals[i].function; i++) {
-+      struct mm_variant *x;
++   for (unsigned i = 0; mm_generals[i].function; i++) { /* the lines go from the one that holds the most to the one that holds the least */
++      struct mm_variant *x = NULL;
 +      char less[MM_KNOWN_MAX + 1];
-+      if (((v->general >> i) & 1) || v->count == ARRAY_SIZE(v->v) || !mm_known_general(v, i, less) || !mm_known_serves(less, code) ||
-+          !(x = calloc(1, sizeof(*x))))
++      if (!mm_known_general(v, i, less) || !mm_known_serves(less, code))
 +         continue;
-+      v->general |= 1ull << i;
-+      strcpy(x->code, less); /* (its hash stays 0: no draw finds it by its own code) */
-+      v->v[v->count++] = x;
-+      if (!mm_known_now(v, x))
-+         x->state = MM_VARIANT_FAILED;
-+      if (x->state == MM_VARIANT_READY || x->state == MM_VARIANT_NOTHING)
++      if ((v->general >> i) & 1) {
++         for (unsigned k = 0; k < v->count && !x; k++)
++            x = strcmp(v->v[k]->code, less) ? NULL : v->v[k];
++      } else if (v->count < ARRAY_SIZE(v->v) && (x = calloc(1, sizeof(*x)))) {
++         v->general |= 1ull << i;
++         strcpy(x->code, less); /* (its hash stays 0: no draw finds it by its own code) */
++         v->v[v->count++] = x;
++         if (!mm_known_now(v, x))
++            x->state = MM_VARIANT_FAILED;
++      }
++      if (!x || (x->state != MM_VARIANT_READY && x->state != MM_VARIANT_NOTHING))
++         continue;
++      if (!best || (best->state == MM_VARIANT_READY &&
++                    (x->state == MM_VARIANT_NOTHING || x->p->fs.info.stats.bifrost.cycles < best->p->fs.info.stats.bifrost.cycles)))
 +         best = x;
++      break;
 +   }
 +   return best;
 +}
@@ -8284,6 +8665,7 @@ index 0000000..c105566
 +   }
 +out:
 +   pthread_mutex_unlock(&lock);
++   pass->stats.leave_draws += use && MM_LEAVES_EARLY(&use->fs.info);
 +   return use;
 +}
 +
@@ -8353,19 +8735,24 @@ index 0000000..c105566
 +}
 diff --git a/mali-metal/src/known_general.inc b/mali-metal/src/known_general.inc
 new file mode 100644
-index 0000000..de75b46
+index 0000000..dfe67b4
 --- /dev/null
 +++ b/mali-metal/src/known_general.inc
-@@ -0,0 +1,42 @@
+@@ -0,0 +1,47 @@
 +/* The general variants (src/known.c): FUNCTION, CODE; what the code does not reach is not known. The first that serves a draw is taken.
 + * Glass's first constant is the kind of its outline. fixed_frag_lph_cpf's are what the kinds seen on the G05 until 2 January 2027 have in common,
 + * in groups of like ones: 223 to 377 cycles of 841. */
++{"fixed_frag_lph_cpf", ".00...000.0..000000000000.0..011.0010000000.200020002000.20002.00200.0.00.000..0000.0000....0022..0...022222222.0..00.020"},
++{"fixed_frag_lph_cpf", "..0000000001..00000000000.0..0...00.0000....200020002000.20002000200002002000..2000200002...0......0...22222222.0"},
++{"fixed_frag_lph_cpf", "000000000001..0000000000..0..0...00.0000000.2000200020.0.200020002000...0...0..20...00002...0......0..222222222.0"},
 +{"fixed_frag_lph_cpf", ".00000000001..0000000000..0..0.0.0000000....20.020002000.200020.02000...0...0...0...00002...0..0......0..222222.....00"},
-+{"fixed_frag_lph_cpf", "..000000000...0000000000..0..0.0.0.00000....20.020002000.200020.02000.......................0............222222.....0"},
++{"fixed_frag_lph_cpf", "..0000000001..00000000000.0..0...00.0000....200020002000.20002000200002002000...000200002..........0............0"},
 +{"fixed_frag_lph_cpf", "000...000.01.00000000000..0..0...00.0000....200020002000.200020002000..........00....000....02.0.2.0..0.........032.00"},
-+{"fixed_frag_lph_cpf", "..0...000.0...00000000000.0..0...00.0000000.200020002000.20002.00200.0.00.000...000.0000....0..........22222222.0"},
-+{"fixed_frag_lph_cpf", "..0...000.0...0000000000..0..0...00.0000....200020002000.20002.00200............0....000....0...................0"},
-+{"fixed_frag_lph_cpf", "..0...000.0...0000000000..0..0...0..0000....20.020002000.20002..0200........................0"},
++{"fixed_frag_lph_cpf", ".00000000001..0000000000..0..0...00.0000....20.0200020.0.200020.02000...0...0...0...00002...0............222222"},
++{"fixed_frag_lph_cpf", "..0...000.0..00000000000..0..0...0..0000000.200020002000.20002.00200........................0.22..0....22222222.0...0.020"},
++{"fixed_frag_lph_cpf", "..0000000001..0000000000..0..0...00.0000....20.0200020.0.200020.02000...0...0...0...00002"},
++{"fixed_frag_lph_cpf", "..0...000.01..0000000000..0..0...00.0000....20.0200020.0.200020.02000...........0....000"},
++{"fixed_frag_lph_cpf", "..0...000.0...0000000000..0..0...0..0000....20.0200020.0.20002..0200"},
 +{"glass_background_sdf_all_lph", "0.20..1.2....0....0...0...0...0201..0..2.........................321.100.02"},
 +{"glass_background_sdf_all_lph", "1.20..1.2....0....0...0...0...0201..0..2.........................321.100.02"},
 +{"glass_background_sdf_all_lph", "2.20..1.2....0....0...0...0...0201..0..2.........................321.100.02"},
@@ -8400,7 +8787,7 @@ index 0000000..de75b46
 +{"glass_background_sdf_minimal_lph", "3"},
 +{"glass_background_sdf_minimal_lph", "4"},
 diff --git a/mali-metal/src/mm_private.h b/mali-metal/src/mm_private.h
-index 23d3bb4..86b60f9 100644
+index 23d3bb4..9b8046e 100644
 --- a/mali-metal/src/mm_private.h
 +++ b/mali-metal/src/mm_private.h
 @@ -22,7 +22,7 @@
@@ -8494,7 +8881,7 @@ index 23d3bb4..86b60f9 100644
     unsigned hang_reports; /* MM_HANG_REPORTS: how many unfinished passes a process reports (1) */
     unsigned lazy_heap;    /* MM_LAZY_HEAP=1: the tiler heap and the sample positions at the first render pass */
     unsigned idle_heap;    /* MM_IDLE_HEAP=1: the tiler heap given back at deep idle, memory pressure and the background */
-@@ -207,6 +236,34 @@ struct mm_switches {
+@@ -207,6 +236,36 @@ struct mm_switches {
  };
  extern struct mm_switches mm_sw;
  
@@ -8506,6 +8893,8 @@ index 23d3bb4..86b60f9 100644
 +};
 +/* a fragment function that throws every pixel away for its known constants: kept in numbers only vertex functions have */
 +#define MM_DRAWS_NOTHING(info) ((info)->stats_idvs_varying.bifrost.instrs)
++/* and one that leaves at once the pixels no light reaches (mm_leave_early): for the log */
++#define MM_LEAVES_EARLY(info) ((info)->stats_idvs_varying.bifrost.tuples)
 +
 +/* What lies under an opaque rectangle (MM_HIDDEN, mm_draw_hides): the draws a pass begins with, as long as each writes the
 + * first target alone and its vertices are CoreAnimation's, all through one matrix. A rectangle that writes that target whole
@@ -8529,7 +8918,7 @@ index 23d3bb4..86b60f9 100644
  struct mm_pass {
     struct mm_device *dev;
     struct mm_pool pool; /* descriptors for this pass only */
-@@ -220,10 +277,13 @@ struct mm_pass {
+@@ -220,10 +279,13 @@ struct mm_pass {
     bool holds_heap; /* counted in the device's heap_users until the pass is destroyed */
     uint32_t draws;
     uint32_t skipped; /* draws an experiment left out (mm_sw) */
@@ -8543,7 +8932,7 @@ index 23d3bb4..86b60f9 100644
     uint32_t jobs;
     bool ended;
     bool compute;        /* mm_compute_begin: dispatches, no targets */
-@@ -245,6 +305,12 @@ struct mm_pass {
+@@ -245,6 +307,12 @@ struct mm_pass {
     struct mm_draw_zs zs_last;
     uint64_t zs_last_rsd;
     uint32_t zs_states;
@@ -8556,7 +8945,7 @@ index 23d3bb4..86b60f9 100644
     struct mm_job_expect *expect;                     /* P3: every job's header as the encoder left it (mm_pass_record_jobs) */
     unsigned nr_expect;
     /* N1d, --verbose: the first draws' position buffers (filled with 0xee before the GPU writes them), for the dump */
-@@ -257,13 +323,24 @@ struct mm_pass {
+@@ -257,13 +325,24 @@ struct mm_pass {
        uint64_t vertex_job, tiler_job;
        const struct mm_pipeline *pipeline;
        uint32_t first, range, instances, padded, count, index_size, primitive, textures;
@@ -8582,7 +8971,7 @@ index 23d3bb4..86b60f9 100644
     uint8_t target_load[PAN_MAX_RTS], target_store[PAN_MAX_RTS];
     uint32_t target_memoryless; /* bit rt: attachment rt is memoryless (the tile buffer only) */
     struct pan_fb_load load0;
-@@ -286,6 +363,9 @@ struct mm_pass {
+@@ -286,6 +365,9 @@ struct mm_pass {
  /* then a word: bit n, texture n is an sRGB texture a kernel writes or reads as an attribute image, bound as its linear
   * twin; the kernel encodes what it writes to it and decodes what it reads (mm_lower_srgb_images) */
  #define MM_KT_SRGB (MM_KT_TEXTURES + 16 * MM_MAX_TEXTURES)
@@ -8592,7 +8981,7 @@ index 23d3bb4..86b60f9 100644
  #define MM_KT_BYTES (MM_KT_SRGB + 16)
  struct mm_kernel {
     struct mm_device *dev;
-@@ -295,8 +375,10 @@ struct mm_kernel {
+@@ -295,8 +377,10 @@ struct mm_kernel {
     uint32_t device_buffers;  /* bit n: Metal buffer n is read or written as `device` memory */
     uint32_t texture_sizes;   /* bit n: texture n's size or level count is queried (MM_KT_TEXTURES) */
     uint32_t static_wls;      /* bytes of the kernel's own threadgroup arrays */
@@ -8604,7 +8993,7 @@ index 23d3bb4..86b60f9 100644
  };
  struct nir_shader;
  struct pan_varying_layout;
-@@ -307,7 +389,18 @@ bool mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *
+@@ -307,7 +391,18 @@ bool mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *
   * of the driver table's word MM_KT_SRGB is set; TABLE the table's uniform buffer. True when it changed the shader. */
  struct nir_shader;
  bool mm_lower_srgb_images(struct nir_shader *nir, int table);
@@ -8623,7 +9012,7 @@ index 23d3bb4..86b60f9 100644
  extern unsigned mm_swizzle_mutation; /* tests: 1 drops a texture's swizzle (the frontend before it had one) */
  
  /* src/frame.c: the pre-frame DRAW for the pass's colour loads (none: dcd_pointer 0) */
-@@ -333,6 +426,32 @@ bool mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *
+@@ -333,6 +428,33 @@ bool mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *
                             const struct pan_varying_layout *vs_layout, struct pan_varying_layout *vs_layout_out,
                             const enum pipe_format *rt_formats, const struct mm_air_function *const *linked,
                             unsigned num_linked, struct mm_shader *out);
@@ -8633,6 +9022,7 @@ index 23d3bb4..86b60f9 100644
 +                          const enum pipe_format *rt_formats, const struct mm_air_function *const *linked,
 +                          unsigned num_linked, const struct mm_known *known, struct mm_shader *out);
 +extern void (*mm_nir_tap)(struct nir_shader *nir, bool known);
++extern void (*mm_leave_tap)(struct nir_shader *before, struct nir_shader *after, const char *entry);
 +bool mm_air_known_reads(struct mm_device *dev, const struct mm_air_function *fn, struct mm_known *out);
 +/* src/known.c: a pipeline's variants (NULL: it has none); the one a draw is to use, P itself while there is none, NULL when
 + * the draw would throw away every pixel */
@@ -9026,10 +9416,10 @@ index 8968c64..d0a27d0 100644
  void mm_test_d32s8(void); /* Depth32Float_Stencil8 as a Depth32Float and a Stencil8 image (called by mm_test_depth_abi) */
 diff --git a/mali-metal/tests/nir_eval.c b/mali-metal/tests/nir_eval.c
 new file mode 100644
-index 0000000..b6f50ce
+index 0000000..691951c
 --- /dev/null
 +++ b/mali-metal/tests/nir_eval.c
-@@ -0,0 +1,265 @@
+@@ -0,0 +1,306 @@
 +/* SPDX-License-Identifier: MIT */
 +/* nir_eval.h: the four pixels go through the function together, each with its own mask, so that derivatives have neighbours. */
 +#include <math.h>
@@ -9129,6 +9519,15 @@ index 0000000..b6f50ce
 +         }
 +         break;
 +      }
++      case nir_intrinsic_load_interpolated_input:
++      case nir_intrinsic_load_input: { /* (before the compiler's own lowering) */
++         const unsigned loc = nir_intrinsic_io_semantics(intr).location - VARYING_SLOT_VAR0;
++         if (loc >= ARRAY_SIZE(r->in->varying))
++            return unknown(r, "varying past the sixteenth in", name);
++         for (unsigned c = 0; c < intr->def.num_components; c++)
++            d[c] = put(r->in->varying[loc][p][(c + nir_intrinsic_component(intr)) & 3], bits);
++         break;
++      }
 +      case nir_intrinsic_load_barycentric_pixel:
 +      case nir_intrinsic_load_blend_descriptor_pan:
 +         memset(d, 0, sizeof(r->v[0][0]));
@@ -9165,6 +9564,7 @@ index 0000000..b6f50ce
 +      case nir_intrinsic_load_sample_id:
 +         memset(d, 0, sizeof(r->v[0][0]));
 +         break;
++      case nir_intrinsic_load_output:
 +      case nir_intrinsic_load_tile_pan:
 +      case nir_intrinsic_load_tile_res_pan: /* what the target holds */
 +         for (unsigned c = 0; c < intr->def.num_components; c++)
@@ -9192,6 +9592,12 @@ index 0000000..b6f50ce
 +      case nir_intrinsic_terminate_if:
 +         r->out->killed[p] |= on[p] && SRC(0)[0].u32;
 +         break;
++      case nir_intrinsic_store_output: {
++         const nir_def *c4 = intr->src[0].ssa;
++         for (unsigned c = 0; c < 4 && on[p] && nir_intrinsic_io_semantics(intr).location <= FRAG_RESULT_DATA0; c++)
++            r->out->color[p][c] = c < c4->num_components ? (float)num(r->v[c4->index][p][c], c4->bit_size) : 0;
++         break;
++      }
 +      case nir_intrinsic_blend_pan: {
 +         const nir_def *c4 = intr->src[2].ssa;
 +         for (unsigned c = 0; c < 4 && on[p]; c++)
@@ -9202,6 +9608,27 @@ index 0000000..b6f50ce
 +         return unknown(r, "intrinsic", name);
 +      }
 +#undef SRC
++   }
++   return true;
++}
++
++/* A texture is a made-up picture, smooth in its place and level */
++static bool
++run_tex(struct run *r, const nir_tex_instr *tex)
++{
++   const int at = nir_tex_instr_src_index(tex, nir_tex_src_coord), bias = nir_tex_instr_src_index(tex, nir_tex_src_bias),
++             lod = nir_tex_instr_src_index(tex, nir_tex_src_lod);
++   if (at < 0 || (tex->op != nir_texop_tex && tex->op != nir_texop_txb && tex->op != nir_texop_txl))
++      return unknown(r, "instruction", "of a texture");
++   for (unsigned p = 0; p < 4; p++) {
++      const nir_const_value *xy = r->v[tex->src[at].src.ssa->index][p];
++      const unsigned wide = tex->src[at].src.ssa->bit_size;
++      const double x = num(xy[0], wide), y = tex->coord_components > 1 ? num(xy[1], wide) : 0;
++      const int l = lod >= 0 ? lod : bias;
++      const double level = l < 0 ? 0 : num(r->v[tex->src[l].src.ssa->index][p][0], tex->src[l].src.ssa->bit_size);
++      const double f[4] = {sin(5 * x + 3 * y + level), sin(7 * x - 4 * y + 2 + tex->texture_index), cos(3 * x + 6 * y - level), 1};
++      for (unsigned c = 0; c < tex->def.num_components; c++)
++         r->v[tex->def.index][p][c] = put(c == 3 ? 0.9 : x == x && y == y && fabs(x) < 1e6 && fabs(y) < 1e6 ? 0.5 + 0.45 * f[c] : 0, tex->def.bit_size);
 +   }
 +   return true;
 +}
@@ -9239,6 +9666,10 @@ index 0000000..b6f50ce
 +         break;
 +      case nir_instr_type_intrinsic:
 +         if (!run_intrinsic(r, nir_instr_as_intrinsic(instr), on))
++            return false;
++         break;
++      case nir_instr_type_tex:
++         if (!run_tex(r, nir_instr_as_tex(instr)))
 +            return false;
 +         break;
 +      default:
@@ -14344,7 +14775,7 @@ index 0a4d4d3..bcee1df 100755
          break
  else:
 diff --git a/native-metal/include/mm_device.h b/native-metal/include/mm_device.h
-index 1b8086d..d836562 100644
+index 1b8086d..e2a36c4 100644
 --- a/native-metal/include/mm_device.h
 +++ b/native-metal/include/mm_device.h
 @@ -57,6 +57,9 @@ void mm_device_destroy(struct mm_device *);
@@ -14357,7 +14788,7 @@ index 1b8086d..d836562 100644
  /* What the shader cache did since the device opened (the tests). */
  void mm_device_shader_stats(const struct mm_device *, unsigned *compiles, unsigned *hits, unsigned *stores);
  struct mm_bo_cache_stats {
-@@ -82,6 +85,14 @@ struct mm_draw_stats {
+@@ -82,6 +85,15 @@ struct mm_draw_stats {
     uint64_t ubo_unbounded;     /* copies of a buffer with no air.buffer_size: the rest of the buffer, up to 64 KiB */
     uint64_t index_read_bytes;  /* indices read on the CPU for an indexed draw's vertex range */
     uint64_t pass_zeroed;       /* P6: pass memory zeroed (a recycled buffer's, as far as it is handed out) */
@@ -14369,6 +14800,7 @@ index 1b8086d..d836562 100644
 +   uint64_t hidden_loads;      /* and first targets not loaded, covered whole by the first draw */
 +   uint64_t known_draws, known_nothing, known_missed; /* MM_KNOWN: draws by a function made for their constants, left out for them, and by the whole function for want of one */
 +   uint64_t known_near; /* by one made for more kinds than theirs, while theirs is not there */
++   uint64_t leave_draws; /* MM_LEAVE: draws by a function that leaves the pixels no light reaches at once */
  };
  void mm_device_draw_stats(struct mm_device *, struct mm_draw_stats *);
  /* P3: the pass cache's refusals: a buffer a live pass owned handed out again, a buffer put in twice */
@@ -15043,7 +15475,7 @@ index 78630f8..15c97d2 100644
  void mo_sync_why_add(NmbDevice *d, unsigned k, uint64_t bytes, const struct mm_range *use);
  
 diff --git a/native-metal/src/device/report.c b/native-metal/src/device/report.c
-index f9226de..64b0316 100644
+index f9226de..1907418 100644
 --- a/native-metal/src/device/report.c
 +++ b/native-metal/src/device/report.c
 @@ -100,6 +100,21 @@ mo_perf_tick(NmbDevice *d, bool force, bool count_frame)
@@ -15063,8 +15495,8 @@ index f9226de..64b0316 100644
 +   const uint64_t kd = es.known_draws - ep.known_draws, kn = es.known_nothing - ep.known_nothing, km = es.known_missed - ep.known_missed,
 +                  ko = es.known_near - ep.known_near;
 +   if (kd + kn + km + ko)
-+      mm_log(MM_DRIVER ": known constants (per frame): %.2f draws by a shorter function, %.2f left out, %.2f by a function for more kinds, %.2f by the whole one",
-+             (double)kd / f, (double)kn / f, (double)ko / f, (double)km / f);
++      mm_log(MM_DRIVER ": known constants (per frame): %.2f draws by a shorter function, %.2f left out, %.2f by a function for more kinds, %.2f by the whole one; %.2f leave early",
++             (double)kd / f, (double)kn / f, (double)ko / f, (double)km / f, (double)(es.leave_draws - ep.leave_draws) / f);
     /* P7: the completion thread's CPU work between passes */
     {
        static uint64_t last_n[MO_CPU_KINDS], last_us[MO_CPU_KINDS], last_bytes[MO_CPU_KINDS], last_synced, last_wc;
