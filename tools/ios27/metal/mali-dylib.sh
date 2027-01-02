@@ -37,7 +37,7 @@ python3 "$MM/shaders/embed.py" "$O/gen/mm_tri_air.h" "$@"
 
 rm -f "$O/jobs"
 job() { src=$1; shift; echo "$SDK/cc $* -c $src -o $O/$(basename "$src" .c).o" >> "$O/jobs"; }
-for f in encoder frame shaders air known states gpu pass_report fake_gpu drm_gpu panel; do job "$MM/src/$f.c" $FLAGS $MESA; done
+for f in encoder frame shaders air known ramp told states gpu pass_report fake_gpu drm_gpu panel; do job "$MM/src/$f.c" $FLAGS $MESA; done
 for f in "$NM"/src/*/*.c "$MM"/tables/src/mmt_raster.c "$MM"/tables/src/mmt_blend.c "$MM"/tables/src/mmt_format.c \
 	"$MM"/tables/src/mmt_sampler.c "$MM"/tables/src/mmt_depth.c "$MM"/tables/src/mmt_pass.c; do job "$f" $FLAGS $MESA; done
 for f in air_atomics air_groups air_bitcode air_fc air_layout air_metallib air_module air_print air_stitch air_lower_nir air_to_nir air_intrinsics; do
