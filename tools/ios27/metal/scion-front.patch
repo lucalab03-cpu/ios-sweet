@@ -7,18 +7,27 @@ What scion-kernel (MIT) did to its Metal frontend after the commit in scion.env,
 - NBFunctionConstant (02/01/2027, this port's): functionConstantsDictionary says what a function declares; it was empty, and VFX gave Weather's particles no values.
 
 diff --git a/tools/ios27/metal2/AirReflect.h b/tools/ios27/metal2/AirReflect.h
-index ad3dd00..5b8c54b 100644
+index ad3dd00..ac8b241 100644
 --- a/tools/ios27/metal2/AirReflect.h
 +++ b/tools/ios27/metal2/AirReflect.h
-@@ -61,6 +61,7 @@ struct Type;
+@@ -61,6 +61,8 @@ struct Type;
  struct Member {
  	std::string name;
  	uint64_t offset = 0;
-+	uint64_t argument = 0;        // of an argument buffer: its [[id(n)]]
++	uint64_t argument = 0;        // of an argument buffer: its [[id(n)]] (inside a structure of one: counted from the structure's)
++	bool numbered = false;        // it has one
  	std::shared_ptr<Type> type;
  };
  struct Type {
-@@ -541,37 +542,14 @@ static inline bool reflectModule(const void *data, size_t size, std::vector<Func
+@@ -69,6 +71,7 @@ struct Type {
+ 	uint64_t size = 0, align = 0; // bytes
+ 	std::string typeName;         // Struct: the source name, with namespaces ("coreimage::sampler")
+ 	std::vector<Member> members;  // Struct
++	bool argumentBuffer = false;  // what a buffer points to: an argument buffer ("air.indirect_buffer")
+ 	std::shared_ptr<Type> element; // Array, Pointer; Texture: the texel type
+ 	uint64_t count = 0;           // Array: elements
+ 	std::string textureKind;      // Texture: "texture_2d", "depth_2d", ...
+@@ -541,37 +544,14 @@ static inline bool reflectModule(const void *data, size_t size, std::vector<Func
  	return true;
  }
  
@@ -62,7 +71,7 @@ index ad3dd00..5b8c54b 100644
  	if (size < 0x58) { error = "library header is cut short"; return false; }
  	uint64_t funcs = rd64(b + 0x18), bcOff = rd64(b + 0x48), bcLen = rd64(b + 0x50);
  	if (funcs > size || size - funcs < 4 || bcOff > size || bcLen > size - bcOff) { error = "library header points past the data"; return false; }
-@@ -607,7 +585,6 @@ static inline bool reflectLibrary(const void *data, size_t size, std::vector<Fun
+@@ -607,7 +587,6 @@ static inline bool reflectLibrary(const void *data, size_t size, std::vector<Fun
  		if (modOff >= bcLen || (haveSize && modSize > bcLen - modOff)) { error = "function module outside the bitcode section"; return false; }
  		entries.push_back({name, modOff, modSize, haveSize});
  	}
@@ -70,7 +79,7 @@ index ad3dd00..5b8c54b 100644
  	for (auto &en : entries) {
  		if (!en.sized) {
  			uint64_t next = bcLen;
-@@ -616,15 +593,58 @@ static inline bool reflectLibrary(const void *data, size_t size, std::vector<Fun
+@@ -616,15 +595,58 @@ static inline bool reflectLibrary(const void *data, size_t size, std::vector<Fun
  			en.size = next - en.off;
  		}
  		const uint8_t *mod = b + bcOff + en.off;
@@ -136,10 +145,10 @@ index ad3dd00..5b8c54b 100644
  // A line per fact, for tests and logs:  "fn k2 -> 6 (coreimage::sampler src:29{...}, ...)".
 diff --git a/tools/ios27/metal2/AirStages.h b/tools/ios27/metal2/AirStages.h
 new file mode 100644
-index 0000000..1052aad
+index 0000000..976ac8f
 --- /dev/null
 +++ b/tools/ios27/metal2/AirStages.h
-@@ -0,0 +1,311 @@
+@@ -0,0 +1,336 @@
 +// AirStages.h: what a Metal library says about the arguments of its vertex, fragment and kernel functions, read from the AIR
 +// itself: the buffers with their structs, the textures, the samplers, the threadgroup memory and the vertex inputs that
 +// MTLRenderPipelineReflection, MTLComputePipelineReflection and MTLFunction.vertexAttributes report. Plain C++17 over
@@ -159,7 +168,7 @@ index 0000000..1052aad
 +//        ["air.arg_unused"] }
 +// A struct's members, one after the other:
 +//      ["air.struct_type_info", !{ members }], offset, size, elements (0: no array), "type name", "name",
-+//      ["air.indirect_argument", !{ an argument as above }]
++//      ["air.indirect_argument", !{ an argument as above } | the number of a structure's first member]
 +#pragma once
 +#include "AirReflect.h"
 +
@@ -284,7 +293,8 @@ index 0000000..1052aad
 +			const MD *resource = nullptr;
 +			if (str(op(info, i), key) && key == "air.indirect_argument") {   // of an argument buffer
 +				resource = op(info, i + 1);
-+				(void)integer(after(resource, "air.location_index"), mem.argument);
++				// (a structure of resources inside it, VFX's texture2d_wrapper, is its number alone: its members are in its own type)
++				mem.numbered = integer(after(resource, "air.location_index"), mem.argument) || integer(resource, mem.argument);
 +				if (!resource || resource->ops.empty() || has(resource, "air.indirect_constant")) resource = nullptr;   // it lies there itself
 +				i += 2;
 +			}
@@ -314,6 +324,7 @@ index 0000000..1052aad
 +	bool pointee(const MD *a, Type &t, unsigned depth)
 +	{
 +		std::string name;
++		t.argumentBuffer = has(a, "air.indirect_buffer");
 +		if (!str(after(a, "air.arg_type_name"), name)) return m.fail("a buffer without a type name");
 +		if (name == "void") { t.align = 4; return true; }
 +		if (!integer(after(a, "air.arg_type_size"), t.size) || !integer(after(a, "air.arg_type_align_size"), t.align)) {
@@ -410,6 +421,29 @@ index 0000000..1052aad
 +
 +}   // namespace detail
 +
++// Where an argument encoder puts each member of an argument buffer, in the order they lie there. A structure inside it has a number
++// too, and its own resources are numbered on from that (VFX's texture2d_wrapper: [[id(201)]], the texture in it 201 as well).
++struct ArgumentPlace {
++	uint64_t index = 0, count = 1, offset = 0, stride = 8;
++	bool constant = false;
++};
++static inline void argumentPlaces(const Type &t, std::vector<ArgumentPlace> &out, uint64_t number = 0, uint64_t at = 0, unsigned depth = 0)
++{
++	for (const Member &m : t.members) {
++		if (!m.type || (depth && !m.numbered)) continue;
++		const bool array = m.type->kind == Type::Array && m.type->element;
++		const Type::Kind kind = array ? m.type->element->kind : m.type->kind;
++		if (kind == Type::Struct && !array && m.numbered && depth < 16) argumentPlaces(*m.type, out, number + m.argument, at + m.offset, depth + 1);
++		ArgumentPlace p;
++		p.index = number + m.argument;
++		p.offset = at + m.offset;
++		p.count = array && m.type->count ? m.type->count : 1;
++		p.constant = kind != Type::Pointer && kind != Type::Texture && kind != Type::Sampler;
++		p.stride = p.constant || array ? m.type->size : 8;
++		out.push_back(p);
++	}
++}
++
 +// The function `name` of a library (as reflectLibrary takes one). False and `error` when the library cannot be read, has no such
 +// vertex, fragment or kernel function, or describes one of its arguments in a way not known above.
 +static inline bool reflectStage(const void *data, size_t size, const char *name, Stage &out, std::string &error)
@@ -453,10 +487,10 @@ index 0000000..1052aad
 +}   // namespace airreflect
 diff --git a/tools/ios27/metal2/ArgumentWords.h b/tools/ios27/metal2/ArgumentWords.h
 new file mode 100644
-index 0000000..ad00451
+index 0000000..532b0f1
 --- /dev/null
 +++ b/tools/ios27/metal2/ArgumentWords.h
-@@ -0,0 +1,145 @@
+@@ -0,0 +1,144 @@
 +// Argument buffers: MTLArgumentEncoder over the layout the shaders read them with (the AIR front end's, tools/mesa/air/nir_air.h).
 +//
 +// A member of an argument buffer is eight bytes: a buffer's GPU address with its offset, a texture's, a sampler's or a pipeline's
@@ -573,17 +607,16 @@ index 0000000..ad00451
 + if(![binding isKindOfClass:[NBStageBinding class]])return nil;
 + const auto &a=((NBStageBinding *)binding)->_argument;
 + if(a.kind!=airreflect::BindBuffer || a.type.kind!=airreflect::Type::Struct)return nil;
++ std::vector<airreflect::ArgumentPlace> places;
++ airreflect::argumentPlaces(a.type,places);
 + std::vector<NBArgumentMember> members;
-+ for(const auto &from:a.type.members) {
-+  if(!from.type)continue;
-+  const bool array=from.type->kind==airreflect::Type::Array && from.type->element;
-+  const auto kind=array?from.type->element->kind:from.type->kind;
++ for(const auto &p:places) {
 +  NBArgumentMember m;
-+  m.index=(NSUInteger)from.argument;m.offset=(NSUInteger)from.offset;m.count=array && from.type->count?(NSUInteger)from.type->count:1;
-+  m.constant=kind!=airreflect::Type::Pointer && kind!=airreflect::Type::Texture && kind!=airreflect::Type::Sampler;
-+  m.stride=m.constant || array?(NSUInteger)from.type->size:8;
++  m.index=(NSUInteger)p.index;m.count=(NSUInteger)p.count;m.offset=(NSUInteger)p.offset;m.stride=(NSUInteger)p.stride;m.constant=p.constant;
 +  members.push_back(m);
 + }
++ static std::atomic<int> said{0};
++ if(said.fetch_add(1)<4)NBLOG(@"native-metal: an argument encoder for %s: %zu members, %llu bytes",a.name.c_str(),members.size(),(unsigned long long)a.type.size);
 + return NBArgumentEncoderOf(std::move(members),(NSUInteger)a.type.size,MAX((NSUInteger)a.type.align,(NSUInteger)8));
 +}
 +static NBArgumentEncoder *NBArgumentEncoderWithFunction(id function,NSUInteger index) {
@@ -626,9 +659,18 @@ index 0000000..79c6de5
 +}
 +@end
 diff --git a/tools/ios27/metal2/KernelLibraries.h b/tools/ios27/metal2/KernelLibraries.h
-index d88f985..554a53e 100644
+index d88f985..ac6a735 100644
 --- a/tools/ios27/metal2/KernelLibraries.h
 +++ b/tools/ios27/metal2/KernelLibraries.h
+@@ -47,7 +47,7 @@ static MTLType *NBKMakeType(const airreflect::Type &t);
+ - (MTLBindingAccess)access {return MTLBindingAccessReadOnly;}
+ - (NSUInteger)alignment {return _nbk.element?(NSUInteger)_nbk.element->align:0;}
+ - (NSUInteger)dataSize {return _nbk.element?(NSUInteger)_nbk.element->size:0;}
+-- (BOOL)elementIsArgumentBuffer {return NO;}
++- (BOOL)elementIsArgumentBuffer {return _nbk.element && _nbk.element->argumentBuffer;}   // (VFX asks: with NO it writes the constants alone, no texture)
+ - (MTLStructType *)elementStructType {return _nbk.element && _nbk.element->kind==airreflect::Type::Struct?(MTLStructType *)NBKMakeType(*_nbk.element):nil;}
+ - (MTLArrayType *)elementArrayType {return _nbk.element && _nbk.element->kind==airreflect::Type::Array?(MTLArrayType *)NBKMakeType(*_nbk.element):nil;}
+ @end
 @@ -70,7 +70,7 @@ static MTLType *NBKMakeType(const airreflect::Type &t);
  - (NSString *)name {return [NSString stringWithUTF8String:_nbk.name.c_str()];}
  - (NSUInteger)offset {return (NSUInteger)_nbk.offset;}
